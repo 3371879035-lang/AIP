@@ -1,0 +1,5 @@
+source: https://github.com/esengine/DeepSeek-Reasonix.git
+branch: main-v2
+commit: d40748158c38b1ba7725553f101f0a156796894c
+observed_at: 2026-07-30T14:39:39+08:00
+purpose: AIP Graph Runtime v1 integration baseline

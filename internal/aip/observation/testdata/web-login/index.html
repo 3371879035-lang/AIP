@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>AIP login fixture</title></head>
+  <body>
+    <main>
+      <h1>Sign in</h1>
+      <label>Username <input aria-label="Username" id="username"></label>
+      <label>Password <input aria-label="Password" id="password" type="password"></label>
+      <button type="button" id="submit">Sign in</button>
+      <p role="alert" id="status">Waiting</p>
+    </main>
+    <script>
+      const status = document.querySelector("#status");
+      document.querySelector("#submit").addEventListener("click", async () => {
+        const username = document.querySelector("#username").value.trim();
+        const password = document.querySelector("#password").value;
+        if (!username || !password) {
+          status.textContent = "Please fill in all fields";
+          console.warn("login rejected: missing input");
+          return;
+        }
+        if (username !== "student" || password !== "safe-pass") {
+          status.textContent = "Invalid credentials";
+          console.warn("login rejected: invalid credentials");
+          return;
+        }
+        const response = await fetch("/api/session", { method: "POST" });
+        if (!response.ok) {
+          status.textContent = "Service unavailable";
+          return;
+        }
+        status.textContent = "Welcome, student";
+        console.info("login accepted");
+      });
+    </script>
+  </body>
+</html>

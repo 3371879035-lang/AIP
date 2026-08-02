@@ -218,11 +218,26 @@ func environmentProxyFunc() func(*http.Request) (*url.URL, error) {
 func autoProxyFunc() func(*http.Request) (*url.URL, error) {
 	pf := httpproxy.FromEnvironment().ProxyFunc()
 	return func(req *http.Request) (*url.URL, error) {
+		if isLoopbackURL(req.URL) {
+			return nil, nil
+		}
 		if u, err := pf(req.URL); err != nil || u != nil {
 			return u, err
 		}
 		return sysproxy.ForURL(req.URL)
 	}
+}
+
+func isLoopbackURL(value *url.URL) bool {
+	if value == nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value.Hostname())), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func customProxyURL(spec ProxySpec) (*url.URL, error) {

@@ -1,0 +1,373 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/intent"
+	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/semantic"
+)
+
+type AcceptancePreparationRequest struct {
+	Intent             contract.IntentDraft
+	Scope              contract.ScopeProposal
+	Workspace          Workspace
+	Commands           []CommandSpec
+	Verifier           VerifierPort
+	AllowedTestPaths   []string
+	RequireObservation bool
+	ArtifactsDir       string
+	ObservationStarts  map[string]observation.StartSpec
+	Observers          map[semantic.InteractionTarget]observation.RuntimeObserver
+}
+
+type AcceptancePreparationResult struct {
+	Plan                 contract.AcceptancePlan `json:"plan"`
+	PlanSHA256           string                  `json:"plan_sha256"`
+	PublicPatch          []byte                  `json:"-"`
+	PublicPatchSHA       string                  `json:"public_patch_sha256,omitempty"`
+	PublicTestPaths      []string                `json:"public_test_paths"`
+	OriginalBaseline     []CommandResult         `json:"original_baseline"`
+	FrozenBaseline       []CommandResult         `json:"frozen_baseline"`
+	VerifierSession      string                  `json:"verifier_session"`
+	Transcript           string                  `json:"transcript,omitempty"`
+	BaselineObservations []observation.Receipt   `json:"baseline_observations,omitempty"`
+}
+
+// PrepareAcceptance gives the independent Verifier the project baseline and
+// freezes its mechanically proven behavior contract before a Program exists.
+// It always restores the workspace to the source baseline before returning.
+func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest) (AcceptancePreparationResult, error) {
+	if request.Verifier == nil {
+		return AcceptancePreparationResult{}, errors.New("verifier is required before canonical compilation")
+	}
+	if len(request.Commands) == 0 {
+		return AcceptancePreparationResult{}, errors.New("verification-unavailable")
+	}
+	if err := request.Workspace.Reset(); err != nil {
+		return AcceptancePreparationResult{}, err
+	}
+	defer func() { _ = request.Workspace.Reset() }()
+
+	original, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
+	if err != nil {
+		return AcceptancePreparationResult{}, err
+	}
+	if request.ArtifactsDir != "" {
+		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "original-baseline.json"), original); writeErr != nil {
+			return AcceptancePreparationResult{}, writeErr
+		}
+	}
+	if stop := commandInfrastructureStop(original); stop != "" {
+		return AcceptancePreparationResult{}, errors.New(stop)
+	}
+	if err := preflightAcceptanceObservers(ctx, request); err != nil {
+		return AcceptancePreparationResult{}, err
+	}
+	verified, err := request.Verifier.Prepare(ctx, VerifierInput{
+		Intent: request.Intent, Scope: request.Scope, Baseline: original,
+		AllowedTestPaths:        request.AllowedTestPaths,
+		ObservationCapabilities: observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation),
+	})
+	if err != nil {
+		return AcceptancePreparationResult{}, fmt.Errorf("verifier-error: %w", err)
+	}
+	// Persist the untrusted Verifier response before semantic validation. A
+	// rejected plan is still evidence and must remain diagnosable.
+	if request.ArtifactsDir != "" {
+		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verifier-candidate.json"), verified); writeErr != nil {
+			return AcceptancePreparationResult{}, writeErr
+		}
+		if verified.Transcript != "" {
+			if writeErr := WriteArtifact(filepath.Join(request.ArtifactsDir, "verifier.jsonl"), []byte(verified.Transcript)); writeErr != nil {
+				return AcceptancePreparationResult{}, writeErr
+			}
+		}
+		if len(verified.PublicPatch) > 0 {
+			if writeErr := WriteArtifact(filepath.Join(request.ArtifactsDir, "verifier-candidate.diff"), verified.PublicPatch); writeErr != nil {
+				return AcceptancePreparationResult{}, writeErr
+			}
+		}
+	}
+	if strings.TrimSpace(verified.SessionID) == "" {
+		return AcceptancePreparationResult{}, errors.New("verifier-session-boundary-invalid")
+	}
+
+	plan := verified.Plan
+	if strings.TrimSpace(plan.IntentID) != strings.TrimSpace(request.Intent.ID) {
+		return AcceptancePreparationResult{}, errors.New("verifier intent boundary is invalid")
+	}
+	requirements := make([]contract.Requirement, 0, len(request.Intent.Requirements))
+	for _, requirement := range request.Intent.Requirements {
+		requirements = append(requirements, contract.Requirement{ID: requirement.ID, Description: requirement.Description})
+	}
+	if err := intent.ValidateAcceptanceDraft(requirements, plan); err != nil {
+		return AcceptancePreparationResult{}, fmt.Errorf("verifier-acceptance-invalid: %w", err)
+	}
+	if request.RequireObservation && len(plan.ObservationPlans) == 0 {
+		return AcceptancePreparationResult{}, errors.New("verifier-observation-required")
+	}
+	if request.RequireObservation && len(bytes.TrimSpace(verified.PublicPatch)) > 0 {
+		return AcceptancePreparationResult{}, errors.New("verifier-observation-public-test-forbidden")
+	}
+	paths := []string{}
+	if len(bytes.TrimSpace(verified.PublicPatch)) > 0 {
+		paths, err = patchPaths(verified.PublicPatch)
+		if err != nil || len(paths) == 0 {
+			return AcceptancePreparationResult{}, errors.New("verifier-test-patch-invalid")
+		}
+		if len(request.AllowedTestPaths) == 0 || !allPathsWithin(paths, request.AllowedTestPaths) {
+			return AcceptancePreparationResult{}, errors.New("verifier-test-scope-invalid")
+		}
+		if len(verified.PublicTestPaths) > 0 && !samePathSet(paths, verified.PublicTestPaths) {
+			return AcceptancePreparationResult{}, errors.New("verifier test path evidence does not match patch")
+		}
+	}
+	baselineObservations, observationHash, err := proveBaselineObservations(ctx, request, plan)
+	if err != nil {
+		return AcceptancePreparationResult{}, err
+	}
+	plan.ObservationBaselineSHA256 = observationHash
+
+	frozen := original
+	switch plan.Mode {
+	case contract.VerificationGeneratedFailure:
+		if commandFailed(original, plan.CommandID) {
+			return AcceptancePreparationResult{}, errors.New("generated_failure baseline already fails")
+		}
+		if len(paths) == 0 && len(baselineObservations) == 0 {
+			return AcceptancePreparationResult{}, errors.New("generated_failure requires a public failing test or observation")
+		}
+		if len(paths) > 0 {
+			if applyErr := request.Workspace.ApplyPatch(verified.PublicPatch); applyErr != nil {
+				normalized, changed, normalizeErr := normalizeReplacementPadding(request.Workspace.Root, verified.PublicPatch)
+				if normalizeErr != nil || !changed {
+					return AcceptancePreparationResult{}, fmt.Errorf("verifier-test-patch-invalid: %w", applyErr)
+				}
+				verified.PublicPatch = normalized
+				if request.ArtifactsDir != "" {
+					if writeErr := WriteArtifact(filepath.Join(request.ArtifactsDir, "verifier-normalized.diff"), normalized); writeErr != nil {
+						return AcceptancePreparationResult{}, writeErr
+					}
+				}
+				if err := request.Workspace.ApplyPatch(verified.PublicPatch); err != nil {
+					return AcceptancePreparationResult{}, fmt.Errorf("verifier-test-patch-invalid: %w", err)
+				}
+			}
+			frozen, err = RunCommands(ctx, request.Workspace.Root, request.Commands)
+			if err != nil {
+				return AcceptancePreparationResult{}, err
+			}
+			if !commandFailed(frozen, plan.CommandID) {
+				return AcceptancePreparationResult{}, errors.New("verifier-test-did-not-fail")
+			}
+		}
+	case contract.VerificationExistingFailure:
+		if !commandFailed(original, plan.CommandID) {
+			return AcceptancePreparationResult{}, errors.New("existing failure is not reproducible")
+		}
+		fingerprint, hashErr := contract.SHA256(commandEvidence(original))
+		if hashErr != nil {
+			return AcceptancePreparationResult{}, hashErr
+		}
+		plan.BaselineFingerprint = fingerprint
+	case contract.VerificationRegressionOnly:
+		if commandFailed(original, plan.CommandID) {
+			return AcceptancePreparationResult{}, errors.New("regression baseline is not green")
+		}
+		if len(paths) > 0 {
+			return AcceptancePreparationResult{}, errors.New("regression_only cannot replace the frozen oracle")
+		}
+	case contract.VerificationManual:
+		return AcceptancePreparationResult{}, errors.New("manual verification cannot authorize an automatic worker")
+	default:
+		return AcceptancePreparationResult{}, fmt.Errorf("unsupported verification mode %q", plan.Mode)
+	}
+
+	plan.PublicTestPatchSHA256 = rawSHA256(verified.PublicPatch)
+	plan.Frozen = true
+	plan, planHash, err := intent.FreezeAcceptancePlan(requirements, plan)
+	if err != nil {
+		return AcceptancePreparationResult{}, fmt.Errorf("acceptance-not-frozen: %w", err)
+	}
+
+	result := AcceptancePreparationResult{
+		Plan: plan, PlanSHA256: planHash, PublicPatch: append([]byte(nil), verified.PublicPatch...),
+		PublicPatchSHA: plan.PublicTestPatchSHA256, PublicTestPaths: paths,
+		OriginalBaseline: original, FrozenBaseline: frozen,
+		VerifierSession: verified.SessionID, Transcript: verified.Transcript,
+		BaselineObservations: baselineObservations,
+	}
+	if request.ArtifactsDir != "" {
+		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "acceptance-preparation.json"), result); err != nil {
+			return AcceptancePreparationResult{}, err
+		}
+		if len(result.PublicPatch) > 0 {
+			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, "public-acceptance.diff"), result.PublicPatch); err != nil {
+				return AcceptancePreparationResult{}, err
+			}
+		}
+		if result.Transcript != "" {
+			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, "verifier.jsonl"), []byte(result.Transcript)); err != nil {
+				return AcceptancePreparationResult{}, err
+			}
+		}
+	}
+	return result, nil
+}
+
+func preflightAcceptanceObservers(ctx context.Context, request AcceptancePreparationRequest) error {
+	capabilities := observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation)
+	for index, capability := range capabilities {
+		target := semantic.InteractionTarget(capability.Target)
+		observer := request.Observers[target]
+		start := request.ObservationStarts[capability.StartCommandID]
+		artifacts := filepath.Join(request.ArtifactsDir, "observer-preflight", fmt.Sprintf("%02d-%s", index+1, capability.StartCommandID))
+		if strings.TrimSpace(request.ArtifactsDir) == "" {
+			artifacts = filepath.Join(os.TempDir(), "aip-observer-preflight", capability.StartCommandID)
+		}
+		result, err := observer.Preflight(ctx, observation.Request{
+			WorkspaceRoot: request.Workspace.Root, ArtifactsDir: artifacts,
+			Plan:  semantic.ObservationPlan{ID: "preflight-" + capability.StartCommandID, Target: target, StartCommandID: capability.StartCommandID},
+			Start: start,
+		})
+		if request.ArtifactsDir != "" {
+			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("observer-preflight-%02d.json", index+1)), result)
+		}
+		if err != nil || !result.Ready {
+			return fmt.Errorf("runtime-observer-preflight-failed: %s", capability.StartCommandID)
+		}
+	}
+	return nil
+}
+
+func observationCapabilities(starts map[string]observation.StartSpec, observers map[semantic.InteractionTarget]observation.RuntimeObserver, required ...bool) []ObservationCapability {
+	requireObservation := len(required) > 0 && required[0]
+	capabilities := make([]ObservationCapability, 0, len(starts))
+	for id := range starts {
+		start := starts[id]
+		for _, target := range []semantic.InteractionTarget{semantic.TargetWeb, semantic.TargetWindows} {
+			if observers[target] == nil {
+				continue
+			}
+			if target == semantic.TargetWeb && strings.TrimSpace(start.BaseURL) == "" {
+				continue
+			}
+			if target == semantic.TargetWindows && strings.TrimSpace(start.BaseURL) != "" {
+				continue
+			}
+			capabilities = append(capabilities, ObservationCapability{Target: contract.ObservationTarget(target), StartCommandID: id, Required: requireObservation})
+		}
+	}
+	sort.Slice(capabilities, func(i, j int) bool {
+		if capabilities[i].Target == capabilities[j].Target {
+			return capabilities[i].StartCommandID < capabilities[j].StartCommandID
+		}
+		return capabilities[i].Target < capabilities[j].Target
+	})
+	return capabilities
+}
+
+func proveBaselineObservations(ctx context.Context, request AcceptancePreparationRequest, plan contract.AcceptancePlan) ([]observation.Receipt, string, error) {
+	if len(plan.ObservationPlans) == 0 {
+		if len(plan.InteractionCases) != 0 {
+			return nil, "", errors.New("verifier interaction cases require an observation plan")
+		}
+		return nil, "", nil
+	}
+	interactions, plans := semantic.InteractionsFromContract(plan.InteractionCases, plan.ObservationPlans)
+	caseByPlan := make(map[string][]semantic.InteractionCase, len(plans))
+	for _, item := range interactions {
+		caseByPlan[item.PlanID] = append(caseByPlan[item.PlanID], item)
+	}
+	receipts := make([]observation.Receipt, 0, len(plans))
+	for index, observationPlan := range plans {
+		observer := request.Observers[observationPlan.Target]
+		start, ok := request.ObservationStarts[observationPlan.StartCommandID]
+		if observer == nil || !ok {
+			return nil, "", fmt.Errorf("verifier observation capability %q is not runtime-approved", observationPlan.StartCommandID)
+		}
+		artifacts := filepath.Join(request.ArtifactsDir, "baseline-observation", fmt.Sprintf("%02d-%s", index+1, observationPlan.ID))
+		if strings.TrimSpace(request.ArtifactsDir) == "" {
+			artifacts = filepath.Join(os.TempDir(), "aip-baseline-observation", observationPlan.ID)
+		}
+		receipt := observation.Run(ctx, observer, observation.Request{
+			WorkspaceRoot: request.Workspace.Root, ArtifactsDir: artifacts,
+			Plan: observationPlan, Cases: caseByPlan[observationPlan.ID], Start: start,
+		})
+		if receipt.Status == observation.StatusBlocked || receipt.Status == observation.StatusManualReview {
+			return nil, "", fmt.Errorf("verifier baseline observation %q is not mechanically reproducible: %s", observationPlan.ID, receipt.StopReason)
+		}
+		if caseID, actionID := failedObservationAction(receipt); actionID != "" {
+			return nil, "", fmt.Errorf("verifier-observation-setup-invalid: plan=%s case=%s action=%s", observationPlan.ID, caseID, actionID)
+		}
+		switch plan.Mode {
+		case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure:
+			if receipt.Passed {
+				return nil, "", fmt.Errorf("verifier-observation-did-not-fail: %s", observationPlan.ID)
+			}
+		case contract.VerificationRegressionOnly:
+			if !receipt.Passed {
+				return nil, "", fmt.Errorf("regression observation baseline failed: %s", observationPlan.ID)
+			}
+		}
+		receipts = append(receipts, receipt)
+	}
+	hash, err := observationOutcomeSHA256(receipts)
+	if err != nil {
+		return nil, "", err
+	}
+	return receipts, hash, nil
+}
+
+func failedObservationAction(receipt observation.Receipt) (string, string) {
+	for _, interaction := range receipt.Cases {
+		for _, action := range interaction.Actions {
+			if !action.Passed {
+				return interaction.CaseID, action.ActionID
+			}
+		}
+	}
+	return "", ""
+}
+
+func commandFailed(results []CommandResult, commandID string) bool {
+	for _, result := range results {
+		if result.ID == commandID {
+			return result.TimedOut || result.ExitCode != 0
+		}
+	}
+	return true
+}
+
+func samePathSet(left, right []string) bool {
+	left = contract.NormalizeStrings(left)
+	right = contract.NormalizeStrings(right)
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if filepath.ToSlash(filepath.Clean(left[i])) != filepath.ToSlash(filepath.Clean(right[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+func rawSHA256(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

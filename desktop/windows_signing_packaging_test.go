@@ -214,8 +214,9 @@ func TestWindowsPackagerRejectsMissingOrPartialRequiredPayloadManifest(t *testin
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command("bash", "../scripts/package-windows-desktop.sh", "amd64", payload)
-			cmd.Env = append(os.Environ(), "REASONIX_REQUIRE_PAYLOAD_MANIFEST=1")
+			cmd := exec.Command("bash", bashTestPath(t, "../scripts/package-windows-desktop.sh"), "amd64", bashTestPath(t, payload))
+			wslEnv := strings.Trim(strings.TrimSpace(os.Getenv("WSLENV"))+":REASONIX_REQUIRE_PAYLOAD_MANIFEST/u", ":")
+			cmd.Env = append(os.Environ(), "REASONIX_REQUIRE_PAYLOAD_MANIFEST=1", "WSLENV="+wslEnv)
 			output, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(output), tc.want) {
 				t.Fatalf("packager error = %v, output = %q, want %q", err, output, tc.want)

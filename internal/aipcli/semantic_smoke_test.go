@@ -1,0 +1,63 @@
+package aipcli
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"reasonix/internal/aip/fileadvisorfixture"
+	"reasonix/internal/event"
+)
+
+func TestParseSemanticSmokeOptions(t *testing.T) {
+	var stderr bytes.Buffer
+	options, code := parseSemanticSmokeOptions([]string{
+		"file-advisor", "--profile", "foundational", "--worker", "aider", "--budget-cny", "2.00",
+	}, &stderr)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	if options.profile != fileadvisorfixture.Foundational || options.worker != "aider" || options.budget.Amount != 2 || options.budget.Currency != "CNY" {
+		t.Fatalf("options = %+v", options)
+	}
+}
+
+func TestSemanticExperimentPathLeavesRoomForWindowsGitInternals(t *testing.T) {
+	home := filepath.Join(`C:\Users\student\AppData\Roaming`, strings.Repeat("a", 48))
+	root := semanticExperimentRoot(home, time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC), fileadvisorfixture.Foundational, "reasonix", strings.Repeat("f", 32))
+	deepest := filepath.Join(root, "s", "aip", "p", "aip-sessions", "20260716T120000.000Z-12345678", "workspace", ".git", "hooks", "applypatch-msg.sample")
+	if len(deepest) >= 240 {
+		t.Fatalf("semantic experiment path leaves too little Windows path headroom: %d %s", len(deepest), deepest)
+	}
+}
+
+func TestSemanticSmokeRejectsUnknownCaseProfileAndWorker(t *testing.T) {
+	for _, args := range [][]string{
+		{"memory-cleaner"},
+		{"file-advisor", "--profile", "magical"},
+		{"file-advisor", "--worker", "uncontrolled"},
+	} {
+		var stderr bytes.Buffer
+		if _, code := parseSemanticSmokeOptions(args, &stderr); code == 0 {
+			t.Fatalf("args %v unexpectedly accepted", args)
+		}
+	}
+}
+
+func TestSemanticExperimentAnswersValueQuestionsAndUsesFirstControlChoice(t *testing.T) {
+	questions := []event.AskQuestion{
+		{ID: "unknown-visible-outcome"},
+		{ID: "unknown-privacy"},
+		{ID: "aip-result", Options: []event.AskOption{{Label: "keep isolated"}, {Label: "write back"}}},
+	}
+	answers, err := semanticExperimentAsk(context.Background(), questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != len(questions) || answers[0].Selected[0] == "" || answers[1].Selected[0] == "" || answers[2].Selected[0] != "keep isolated" {
+		t.Fatalf("answers = %#v", answers)
+	}
+}

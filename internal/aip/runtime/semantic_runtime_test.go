@@ -1,0 +1,145 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/semantic"
+)
+
+func TestWorkerTaskViewIsDerivedFromFrozenCanonicalProgram(t *testing.T) {
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	view, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.SemanticSHA256 != compiled.SemanticSHA256 || view.RequirementRevisionID != compiled.Program.Requirement.ID || len(view.BehaviorCases) != 2 {
+		t.Fatalf("worker task view = %+v", view)
+	}
+	if len(view.WritePaths) != 1 || view.WritePaths[0] != "app.py" || view.HiddenOverlaySHA256 != "" {
+		t.Fatalf("worker view leaked or widened authority: %+v", view)
+	}
+}
+
+func TestWorkerTaskViewCarriesOnlyPublicInteractionContract(t *testing.T) {
+	compiled, plan, scope := interactionRuntimeFixture(t)
+	view, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.InteractionCases) != 1 || len(view.ObservationPlans) != 1 {
+		t.Fatalf("public interaction semantics missing: %+v", view)
+	}
+	if view.HiddenOverlaySHA256 != "" {
+		t.Fatalf("hidden evidence leaked into worker view: %+v", view)
+	}
+}
+
+func TestLoopStateIsInvalidatedBySemanticRevisionChange(t *testing.T) {
+	state := NewLoopState("semantic-a", "graph-a")
+	if err := state.Advance("implement", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Validate("semantic-a", "graph-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Validate("semantic-b", "graph-a"); err == nil || !state.Invalidated {
+		t.Fatalf("semantic revision change did not invalidate loop: %+v err=%v", state, err)
+	}
+}
+
+func TestVerificationReceiptCannotClaimVerifiedWithoutHarnessEvidence(t *testing.T) {
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	view, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ExecutionRequest{TaskView: view, AcceptancePlan: &plan}
+	failed := BuildVerificationReceipt(request, ExecutionResult{State: contract.StateReady, StopReason: "verified"})
+	if failed.HarnessVerified {
+		t.Fatalf("empty execution evidence produced a verified receipt: %+v", failed)
+	}
+	passed := BuildVerificationReceipt(request, ExecutionResult{
+		State: contract.StateReady, StopReason: "verified", FinalSHA256: "diff-hash",
+		Attempts: []AttemptResult{{ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "test", ExitCode: 0}}}},
+	})
+	if !passed.HarnessVerified || passed.SemanticSHA256 != compiled.SemanticSHA256 || passed.PublicTestPatchSHA256 != plan.PublicTestPatchSHA256 {
+		t.Fatalf("verified receipt = %+v", passed)
+	}
+}
+
+func TestRepositoryIndexLinksSymbolsAndAdjacentTestsDeterministically(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"parser.py":      "def parse_value(value):\n    return value\n",
+		"test_parser.py": "from parser import parse_value\n\ndef test_parse_value():\n    assert parse_value('x') == 'x'\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := BuildRepositoryIndex(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := BuildRepositoryIndex(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SHA256 == "" || first.SHA256 != second.SHA256 || len(first.Symbols) == 0 || len(first.TestFiles) != 1 || first.TestFiles[0] != "test_parser.py" {
+		t.Fatalf("repository index is incomplete or unstable: %+v / %+v", first, second)
+	}
+	if tests := first.AdjacentTests["parser.py"]; len(tests) != 1 || tests[0] != "test_parser.py" {
+		t.Fatalf("adjacent tests = %v", tests)
+	}
+}
+
+func canonicalRuntimeFixture(t *testing.T) (semantic.CompileResult, contract.AcceptancePlan, contract.ScopeProposal) {
+	t.Helper()
+	intent := contract.IntentDraft{ID: "intent-1", RawRequest: "normalize", Goal: "normalize", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "normalize value"}}}
+	bundle := contract.AcceptanceBundle{IntentID: intent.ID, Frozen: true,
+		BehaviorCases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "A", When: "normalize", Then: "a"},
+			{ID: "boundary", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "empty string", When: "normalize", Then: "returns an empty string"},
+		},
+		Criteria: []contract.AcceptanceCriterion{{ID: "assert-1", RequirementIDs: []string{"req-1"}, Kind: "command", CommandID: "test", Description: "tests pass", Expected: "exit 0"}},
+	}
+	implementation := semantic.Implementation{Kind: "repository_change", Repository: []semantic.RepositoryChange{{ID: "change", TargetBehavior: []string{"req-1"}, ReadPaths: []string{"app.py", "test_app.py"}, WritePaths: []string{"app.py"}, Effects: []string{"filesystem"}}}}
+	compiled, err := semantic.FromAcceptanceBundle(intent, bundle, implementation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := contract.AcceptancePlan{IntentID: intent.ID, Mode: contract.VerificationGeneratedFailure, CommandID: "test", PublicTestPatchSHA256: "public-hash", HiddenOverlaySHA256: "hidden-hash", Frozen: true, Cases: bundle.BehaviorCases}
+	scope := contract.ScopeProposal{ID: "scope", ReadPaths: []string{"app.py", "test_app.py"}, WritePaths: []string{"app.py"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	return compiled, plan, scope
+}
+
+func interactionRuntimeFixture(t *testing.T) (semantic.CompileResult, contract.AcceptancePlan, contract.ScopeProposal) {
+	t.Helper()
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	intent := contract.IntentDraft{ID: "intent-ui", RawRequest: "show validation", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "show validation"}}}
+	interactions := []contract.InteractionCase{{
+		ID: "login", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"positive"}, PlanID: "web",
+		Actions:    []contract.InteractionAction{{ID: "open", Kind: contract.InteractionNavigate, Path: "/login"}},
+		Assertions: []contract.InteractionAssertion{{ID: "message", Kind: contract.InteractionExists, Selector: contract.InteractionSelector{Role: "alert"}}},
+	}}
+	plans := []contract.ObservationPlan{{ID: "web", Target: contract.ObservationWeb, StartCommandID: "serve", CaseIDs: []string{"login"}, ManualFallback: true}}
+	bundle := contract.AcceptanceBundle{
+		IntentID: intent.ID, Frozen: true, BehaviorCases: plan.Cases, InteractionCases: interactions, ObservationPlans: plans,
+		Criteria: []contract.AcceptanceCriterion{{ID: "assert", RequirementIDs: []string{"req-1"}, Kind: "interaction", Description: "message appears", Expected: "exists"}},
+	}
+	implementation := compiled.Program.Implementation
+	compiled, err := semantic.FromAcceptanceBundle(intent, bundle, implementation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.IntentID = intent.ID
+	plan.InteractionCases = interactions
+	plan.ObservationPlans = plans
+	scope.CommandIDs = []string{"serve", "test"}
+	return compiled, plan, scope
+}

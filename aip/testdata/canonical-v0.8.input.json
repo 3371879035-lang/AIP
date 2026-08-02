@@ -1,0 +1,21 @@
+{
+  "version": "aip.reasonix/v0.8",
+  "run_id": "run-008",
+  "parent_session_id": "会话-001",
+  "state": "guiding",
+  "stage": "guiding",
+  "role": "aligner",
+  "risk": "medium",
+  "stop_reason": "",
+  "needs_input": true,
+  "budget_usd": 0,
+  "spent_usd": 0,
+  "budget": {
+    "limit": { "amount": 0.10, "currency": "CNY" },
+    "spent": { "amount": 0.02, "currency": "CNY" },
+    "calls": 2,
+    "max_calls": 8,
+    "cost_known": true,
+    "stop_reason": ""
+  }
+}

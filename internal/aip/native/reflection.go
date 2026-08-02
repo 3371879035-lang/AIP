@@ -1,0 +1,44 @@
+package native
+
+import (
+	"regexp"
+	"strings"
+
+	"reasonix/internal/aip/reflection"
+)
+
+var dependencyNegationPattern = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|never)\b[^.!?\n]{0,160}\b(?:add|introduce|install)\b[^.!?\n]{0,32}\b(?:dependencies|dependency|packages?)\b`)
+
+func researchSignals(request string) reflection.ResearchSignals {
+	lower := strings.ToLower(request)
+	contains := func(values ...string) bool {
+		for _, value := range values {
+			if strings.Contains(lower, strings.ToLower(value)) {
+				return true
+			}
+		}
+		return false
+	}
+	dependencyMentioned := contains("依赖", "框架", "库", "安装", "dependency", "dependencies", "framework", "library", "package")
+	dependencyRejected := contains("不新增依赖", "不添加依赖", "不要添加依赖", "禁止新增依赖", "仅使用标准库", "只用标准库", "do not add dependencies", "do not add a dependency", "without dependencies", "without external dependency", "no external dependency", "no external packages", "standard-library-only", "standard library only", "stdlib only") || dependencyNegationPattern.MatchString(request)
+	return reflection.ResearchSignals{
+		UserRequested:        contains("搜索", "联网", "调研", "github", "research", "look up", "search the web"),
+		ExternalFact:         contains("最新", "当前版本", "api", "兼容", "协议", "latest", "current version", "compatibility"),
+		NewDependency:        dependencyMentioned && !dependencyRejected,
+		UnfamiliarApproach:   contains("陌生", "不熟悉", "unknown approach", "unfamiliar"),
+		PerformanceClaim:     contains("性能", "速度", "延迟", "吞吐", "performance", "latency", "throughput"),
+		SecurityOrLegal:      contains("安全", "隐私", "法律", "许可证", "security", "privacy", "legal", "license"),
+		ArchitectureDecision: contains("架构", "平台", "系统设计", "architecture", "platform", "system design"),
+	}
+}
+
+func reflectionFailureReason(trigger reflection.ResearchTrigger, err error) string {
+	if err == nil {
+		return ""
+	}
+	reason := strings.TrimSpace(err.Error())
+	if trigger.Required {
+		return "research-unavailable:" + reason
+	}
+	return reason
+}

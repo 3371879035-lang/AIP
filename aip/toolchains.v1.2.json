@@ -1,0 +1,35 @@
+{
+  "version": "1.2",
+  "install_root": "D:\\AI编程项目\\.toolchains",
+  "tools": {
+    "aider": {
+      "version": "0.86.0",
+      "environment_variable": "AIP_AIDER_BIN",
+      "global_install_required": false
+    },
+    "dafny": {
+      "version": "4.11.0",
+      "environment_variable": "AIP_DAFNY_BIN",
+      "global_install_required": false,
+      "role": "optional-pure-function-verifier"
+    },
+    "playwright_cli": {
+      "package": "@playwright/cli",
+      "version": "0.1.9",
+      "tag_commit": "ee24ded1770c7a4f7a8cbb8e22aac9812e151feb",
+      "license": "Apache-2.0",
+      "environment_variable": "AIP_PLAYWRIGHT_CLI_BIN",
+      "global_install_required": false,
+      "role": "web-runtime-observer"
+    },
+    "winapp_cli": {
+      "package": "@microsoft/winappcli",
+      "version": "0.3.1",
+      "tag_commit": "c8ada4a403c43b96780b87abc454cba51f649c60",
+      "license": "MIT",
+      "environment_variable": "AIP_WINAPP_CLI_BIN",
+      "global_install_required": false,
+      "role": "windows-uia-runtime-observer"
+    }
+  }
+}

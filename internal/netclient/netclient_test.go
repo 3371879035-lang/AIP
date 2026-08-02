@@ -17,6 +17,24 @@ import (
 	"time"
 )
 
+func TestAutoProxyBypassesLoopback(t *testing.T) {
+	proxy := autoProxyFunc()
+	for _, rawURL := range []string{
+		"http://127.0.0.1:8080/v1",
+		"http://localhost:8080/v1",
+		"http://[::1]:8080/v1",
+	} {
+		request := &http.Request{URL: mustURL(rawURL)}
+		got, err := proxy(request)
+		if err != nil {
+			t.Fatalf("proxy lookup for %s: %v", rawURL, err)
+		}
+		if got != nil {
+			t.Fatalf("loopback URL %s was routed through %s", rawURL, got)
+		}
+	}
+}
+
 func TestCustomProxyBuildsSocks5URL(t *testing.T) {
 	pf, err := proxyFunc(ProxySpec{
 		Mode:     "custom",

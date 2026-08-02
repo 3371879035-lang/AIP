@@ -1,0 +1,223 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	aipruntime "reasonix/internal/aip/runtime"
+)
+
+type fakeExecutionPhases struct {
+	precheck  aipruntime.PhaseOutcome
+	builder   aipruntime.PhaseOutcome
+	verify    aipruntime.PhaseOutcome
+	postcheck aipruntime.PhaseOutcome
+	result    aipruntime.ExecutionResult
+	err       error
+}
+
+func (f *fakeExecutionPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	return f.precheck, f.err
+}
+
+func (f *fakeExecutionPhases) RunBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	return f.builder, f.err
+}
+
+func (f *fakeExecutionPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	return f.verify, f.err
+}
+
+func (f *fakeExecutionPhases) RunPostcheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	return f.postcheck, f.err
+}
+
+func (f *fakeExecutionPhases) PrepareDelivery(context.Context) (aipruntime.ExecutionResult, error) {
+	return f.result, f.err
+}
+
+func (f *fakeExecutionPhases) Result() aipruntime.ExecutionResult { return f.result }
+func (f *fakeExecutionPhases) Close()                             {}
+
+type repairingExecutionPhases struct {
+	calls   []string
+	attempt int
+	result  aipruntime.ExecutionResult
+}
+
+func (f *repairingExecutionPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "precheck")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePrecheck, Passed: true}, nil
+}
+
+func (f *repairingExecutionPhases) RunBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.attempt++
+	f.calls = append(f.calls, "builder")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *repairingExecutionPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "harness")
+	return aipruntime.PhaseOutcome{
+		Phase: aipruntime.PhaseVerify, Attempt: f.attempt,
+		Passed: f.attempt > 1, NeedsRepair: f.attempt == 1,
+	}, nil
+}
+
+func (f *repairingExecutionPhases) RunPostcheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "checker")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePostcheck, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *repairingExecutionPhases) PrepareDelivery(context.Context) (aipruntime.ExecutionResult, error) {
+	f.calls = append(f.calls, "deliver")
+	return f.result, nil
+}
+
+func (f *repairingExecutionPhases) Result() aipruntime.ExecutionResult { return f.result }
+func (f *repairingExecutionPhases) Close()                             {}
+
+func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
+	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1}}
+	adapter := &graphExecutionAdapter{session: phases}
+	_, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err == nil {
+		t.Fatal("unverified result received a harness pass")
+	}
+	phases.verify.Passed = true
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["verified"] != "true" {
+		t.Fatalf("harness did not issue mechanical verified signal: %#v, %v", receipt, err)
+	}
+}
+
+func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
+	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
+		Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true,
+	}}
+	adapter := &graphExecutionAdapter{session: phases}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["repair"] != "true" || receipt.Signals["verified"] != "false" {
+		t.Fatalf("mechanical repair was not routed back to builder: %#v, %v", receipt, err)
+	}
+}
+
+func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
+	result := aipruntime.ExecutionResult{
+		State:   contract.StateReady,
+		Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{
+			Checker:       contract.CheckResult{Verdict: "pass"},
+			TechnicalPass: true,
+			ScopeValid:    true,
+		}},
+	}
+	phases := &fakeExecutionPhases{
+		postcheck: aipruntime.PhaseOutcome{Phase: aipruntime.PhasePostcheck, Attempt: 1, Passed: true},
+		result:    result,
+	}
+	adapter := &graphExecutionAdapter{session: phases}
+	checkerReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker}, graph.GraphInstance{})
+	if err != nil || checkerReceipt.Signals["checker_passed"] != "true" {
+		t.Fatalf("checker evidence was rejected: %#v, %v", checkerReceipt, err)
+	}
+	deliveryReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err != nil || deliveryReceipt.Signals["ready"] != "true" {
+		t.Fatalf("delivery did not require and preserve evidence: %#v, %v", deliveryReceipt, err)
+	}
+
+	phases.err = errors.New("fixture stop")
+	if _, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{}); err == nil {
+		t.Fatal("delivery ignored a stopped execution session")
+	}
+}
+
+func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
+	intent := graphFixtureIntent()
+	acceptance := graphFixtureAcceptance()
+	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := graph.Start(template, graph.GraphSeed{Request: "change one thing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"inspect", "understand", "guidance"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = graph.FreezeTask(instance, frozenTaskSemantics(intent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"freeze-task", "scope", "baseline", "verifier"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "critic", graph.Skipped, "simple", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = graph.FreezeAcceptance(instance, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"freeze-acceptance", "plan"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	phases := &repairingExecutionPhases{result: aipruntime.ExecutionResult{
+		State:   contract.StateReady,
+		Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{
+			Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true,
+		}},
+	}}
+	adapter := &graphExecutionAdapter{session: phases}
+	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
+	if len(phases.calls) != len(want) {
+		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
+	}
+	for index := range want {
+		if phases.calls[index] != want[index] {
+			t.Fatalf("phase calls=%v want=%v", phases.calls, want)
+		}
+	}
+	if result.State["deliver"].Signals["ready"] != "true" || result.State["builder"].Iterations != 2 {
+		t.Fatalf("graph did not preserve repair evidence: %#v", result.State)
+	}
+}
+
+func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
+	template := buildGraphTemplate(false)
+	got := make([]string, 0, len(template.Nodes))
+	var guidance graph.NodeTemplate
+	for _, node := range template.Nodes {
+		got = append(got, node.ID)
+		if node.ID == "guidance" {
+			guidance = node
+		}
+	}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "baseline", "verifier", "critic", "freeze-acceptance", "plan", "precheck", "builder", "harness", "checker", "deliver"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
+	}
+	if guidance.Loop == nil || guidance.Loop.MaxIterations != 5 {
+		t.Fatalf("guidance is not a five-round bounded graph node: %#v", guidance)
+	}
+}

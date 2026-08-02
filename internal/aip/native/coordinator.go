@@ -1,0 +1,1167 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"reasonix/internal/aip/adapter"
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/forecast"
+	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/reflection"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
+	"reasonix/internal/config"
+	"reasonix/internal/control"
+	"reasonix/internal/event"
+)
+
+type Coordinator struct {
+	Factory           adapter.ControllerFactory
+	ProjectRoot       string
+	SessionDir        string
+	Budget            contract.Money
+	BudgetUSD         float64 // Deprecated compatibility field.
+	MaxModelCalls     int
+	MaxSteps          int
+	Model             string
+	WorkerKind        string
+	AiderBin          string
+	AiderModel        string
+	ToolchainsDir     string
+	ObservationStarts map[string]observation.StartSpec
+	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
+	ObserveLive       bool
+	SyntheticProvider string
+	Sink              event.Sink
+
+	mu     sync.RWMutex
+	status contract.AIPRunStatus
+}
+
+var _ control.AIPCoordinator = (*Coordinator)(nil)
+
+func (c *Coordinator) ShouldHandle(input string) bool {
+	return scope.ClassifyRoute(input).Kind != scope.RouteChat
+}
+
+func (c *Coordinator) Status() contract.AIPRunStatus {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.status
+}
+
+func (c *Coordinator) setStatus(state contract.State, stage, stop string, needsInput bool, budget *adapter.BudgetMeter) {
+	c.mu.Lock()
+	c.status.Version = contract.Version
+	c.status.State = state
+	c.status.Stage = stage
+	c.status.StopReason = stop
+	c.status.NeedsInput = needsInput
+	if budget != nil {
+		c.status.Budget = budget.Status()
+		if c.status.Budget.Limit.Currency == "USD" {
+			c.status.BudgetUSD = c.status.Budget.Limit.Amount
+			c.status.SpentUSD = c.status.Budget.Spent.Amount
+		}
+	}
+	status := c.status
+	c.mu.Unlock()
+	if c.Sink != nil {
+		c.Sink.Emit(event.Event{Kind: event.Phase, Text: stage, Detail: stop})
+		c.Sink.Emit(event.Event{Kind: event.AIPStateChanged, AIP: &event.AIPState{
+			RunID: status.RunID, Stage: status.Stage, State: status.State,
+			Role: status.Role, Risk: status.Risk, StopReason: status.StopReason,
+			NeedsInput: status.NeedsInput,
+		}})
+	}
+}
+
+func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error {
+	if c.Factory == nil {
+		return errors.New("native AIP coordinator has no agent factory")
+	}
+	route := scope.ClassifyRoute(req.RawInput)
+	if route.Kind == scope.RouteChat {
+		return errors.New("native AIP coordinator received a chat-only request")
+	}
+	root := strings.TrimSpace(req.WorkspaceRoot)
+	if root == "" {
+		root = strings.TrimSpace(c.ProjectRoot)
+	}
+	root, err := filepath.Abs(root)
+	if err != nil || root == "" {
+		return errors.New("AIP requires a valid project workspace")
+	}
+
+	budget := adapter.NewNativeBudgetMeter(c.budgetLimit(), c.modelCallLimit())
+	if strings.TrimSpace(c.SyntheticProvider) != "" {
+		budget.MarkSynthetic(c.SyntheticProvider)
+	}
+	store, err := aipruntime.NewSessionStore(c.linkedRunHome(req.SessionPath), req.RawInput, root)
+	if err != nil {
+		return err
+	}
+	if err := store.LinkParent(req.SessionPath); err != nil {
+		return err
+	}
+	defer func() { _, _ = store.WriteJSON("model-calls.json", budget.CallManifest()) }()
+	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
+	recordPreparationReceipt := func(receipt graph.NodeReceipt) {
+		preparationReceipts = append(preparationReceipts, receipt)
+		path := fmt.Sprintf("graph-receipt-%02d-%s.json", len(preparationReceipts), receipt.NodeID)
+		_, _ = store.WriteJSON(path, receipt)
+		_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
+		_ = store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason)
+	}
+	persistPreparationState := func(state graph.GraphInstance) error {
+		_, writeErr := store.WriteJSON("graph-state.json", state)
+		return writeErr
+	}
+	_, requestGraphTemplate, graphErr := buildGraphArtifacts(
+		contract.IntentDraft{ID: "request-" + shortID(req.RawInput), Goal: req.RawInput, Requirements: []contract.IntentRequirement{{ID: "request", Description: req.RawInput}}},
+		contract.AcceptanceBundle{Criteria: []contract.AcceptanceCriterion{{ID: "request", RequirementIDs: []string{"request"}, Description: req.RawInput}}},
+		contract.ScopeProposal{}, false,
+	)
+	if graphErr != nil {
+		return graphErr
+	}
+	requestGraph, graphErr := graph.Start(requestGraphTemplate, graph.GraphSeed{Request: req.RawInput, WorkspaceRoot: root, ParentSessionID: req.SessionPath, Route: string(route.Kind)})
+	if graphErr != nil {
+		return graphErr
+	}
+	if _, graphErr := store.WriteJSON("graph-instance.json", requestGraph); graphErr != nil {
+		return graphErr
+	}
+	if _, graphErr := store.WriteJSON("graph-state.json", requestGraph); graphErr != nil {
+		return graphErr
+	}
+	if _, graphErr := store.WriteJSON("graph-template.json", requestGraphTemplate); graphErr != nil {
+		return graphErr
+	}
+	if _, graphErr := store.WriteJSON("graph-seed.json", requestGraph); graphErr != nil {
+		return graphErr
+	}
+	c.mu.Lock()
+	c.status = contract.AIPRunStatus{
+		Version: contract.Version, RunID: store.Status.SessionID, ParentSessionID: req.SessionPath,
+		Role: "user", Risk: contract.ScopeLow, Budget: budget.Status(),
+	}
+	c.mu.Unlock()
+	if err := c.transition(store, budget, contract.StateAligning, "aligning", "alignment.started", "", false); err != nil {
+		return err
+	}
+
+	var inspection aipruntime.ProjectInspection
+	var repositoryIndex aipruntime.RepositoryIndex
+	var observationStarts map[string]observation.StartSpec
+	var observers map[semantic.InteractionTarget]observation.RuntimeObserver
+	var selectedWorker aipruntime.Worker
+	inspectStage := "inspect"
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "inspect", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		var inspectErr error
+		inspection, inspectErr = aipruntime.InspectProject(root)
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if _, inspectErr = store.WriteJSON("project-inspection.json", inspection); inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "repository-index: " + inspectErr.Error()}, inspectErr
+		}
+		if _, inspectErr = store.WriteJSON("repository-index.json", repositoryIndex); inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		inspectStage = "observer-preflight"
+		observationStarts, observers, inspectErr = c.runtimeObservationBackends(root, req.RawInput)
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		// All sandbox, command, observer, and worker preflights complete before
+		// the Aligner can spend a token.
+		inspectStage = "preflight"
+		if inspectErr = verificationPreflight(inspection.Commands, true); inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if inspectErr = aipruntime.PreflightCommands(ctx, root, inspection.Commands); inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if len(observationStarts) > 0 {
+			inspectStage = "observer-preflight"
+			if inspectErr = aipruntime.PreflightObservationCapabilities(ctx, root, filepath.Join(store.Dir, "evidence", "observer-preflight"), observationStarts, observers); inspectErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+			}
+		}
+		inspectStage = "worker-preflight"
+		selectedWorker, inspectErr = c.worker(store, budget)
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if aiderWorker, ok := selectedWorker.(*adapter.AiderWorker); ok {
+			config.LoadProviderCredentialsForRoot(root)
+			receipt, preflightErr := aiderWorker.Preflight(ctx)
+			_, _ = store.WriteJSON("worker-preflight.json", receipt)
+			if preflightErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
+			}
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "project-and-runtime-preflight-passed",
+			Artifacts:  []string{"project-inspection.json", "repository-index.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, inspectStage, graphErr.Error(), false)
+	}
+	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+
+	var evidencePaths []string
+	var brief contract.IdeaBrief
+	var draft contract.IntentDraft
+	var preReflection adapter.ReflectionResult
+	var meaningFrame semantic.MeaningFrame
+	understandStopState := contract.StateNeedsHumanReview
+	understandStopStage := "understand"
+	understandStopReason := ""
+	understandNeedsInput := false
+	failUnderstand := func(node graph.NodeTemplate, state contract.State, stage, reason string, needsInput bool, cause error) (graph.NodeReceipt, error) {
+		understandStopState = state
+		understandStopStage = stage
+		understandStopReason = reason
+		understandNeedsInput = needsInput
+		if cause == nil {
+			cause = errors.New(reason)
+		}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reason}, cause
+	}
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		evidencePaths = alignmentEvidence(inspection, req.RawInput)
+		researchTrigger := reflection.AssessResearch(researchSignals(req.RawInput))
+		reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
+			Budget: budget, Factory: c.Factory,
+		}}
+		var reflectErr error
+		preReflection, reflectErr = reflector.PreReflect(ctx, req.RawInput, root, evidencePaths, researchTrigger)
+		if preReflection.Transcript != "" {
+			_, _ = store.Write("pre-reflection-transcript.jsonl", []byte(preReflection.Transcript))
+		}
+		if reflectErr != nil {
+			_, _ = store.WriteJSON("pre-reflection-error.json", struct {
+				Error string `json:"error"`
+			}{Error: reflectErr.Error()})
+			reason := reflectionFailureReason(researchTrigger, reflectErr)
+			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", reason, false, reflectErr)
+		}
+		if _, writeErr := store.WriteJSON("pre-reflection.json", preReflection.Report); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", writeErr.Error(), false, writeErr)
+		}
+		c.emitReflectionNotice(preReflection.Report)
+		if _, writeErr := store.WriteJSON("research-trigger.json", researchTrigger); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", writeErr.Error(), false, writeErr)
+		}
+		brief = fallbackBrief(req.RawInput, evidencePaths, nil)
+		candidate, alignErr := adapter.AlignIdeaBriefWithReflection(ctx, req.RawInput, root, evidencePaths, &preReflection.Report, adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner"),
+			Budget: budget, Factory: c.Factory,
+		})
+		if candidate.Transcript != "" {
+			_, _ = store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript))
+		}
+		if alignErr != nil {
+			brief = fallbackBrief(req.RawInput, evidencePaths, alignErr)
+			_, _ = store.WriteJSON("alignment-error.json", struct {
+				Error     string `json:"error"`
+				SessionID string `json:"session_id"`
+			}{Error: alignErr.Error(), SessionID: candidate.SessionID})
+		} else {
+			brief = candidate.Brief
+			brief.ID = "idea-" + shortID(req.RawInput)
+			brief.RawRequest = req.RawInput
+			brief = contract.NormalizeBrief(brief)
+		}
+		if reflectionHash, hashErr := contract.SHA256(preReflection.Report); hashErr == nil {
+			brief.EvidenceRefs = contract.NormalizeStrings(append(brief.EvidenceRefs, "reflection:pre:"+reflectionHash))
+		}
+		if _, writeErr := store.WriteJSON("idea-brief.json", brief); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+		}
+
+		meaningFrame = meaningFrameFromBrief(brief, route, alignErr != nil)
+		var technicalVerificationConstraints []semantic.MeaningRequirement
+		meaningFrame, technicalVerificationConstraints = separateVerificationProcessRequirements(meaningFrame)
+		if len(technicalVerificationConstraints) > 0 {
+			_, _ = store.WriteJSON("technical-verification-constraints.json", technicalVerificationConstraints)
+		}
+		if _, writeErr := store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "meaning-frame-created",
+			Artifacts:  []string{"idea-brief.json", "meaning-frame.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		if understandStopReason == "" {
+			understandStopReason = graphErr.Error()
+		}
+		return c.stop(store, budget, understandStopState, understandStopStage, understandStopReason, understandNeedsInput)
+	}
+
+	guidanceRound := 0
+	understandStopStage = "guiding"
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "guidance", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		guidanceRound++
+		agenda, agendaErr := semantic.BuildDecisionAgenda(meaningFrame, 5)
+		if agendaErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", agendaErr.Error(), false, agendaErr)
+		}
+		unknown, hasQuestion := semantic.NextDecisionQuestion(agenda)
+		if hasQuestion {
+			if transitionErr := c.transition(store, budget, contract.StateGuiding, "guiding", "intent.guidance.requested", unknown.ID, false); transitionErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", transitionErr.Error(), false, transitionErr)
+			}
+			if !req.Interactive || req.Ask == nil {
+				reason := "unresolved-high-impact-intent:" + unknown.ID
+				return failUnderstand(node, contract.StateNeedsInput, "guiding", reason, true, nil)
+			}
+			selected, askErr := askGuidance(ctx, req.Ask, unknown)
+			if askErr != nil {
+				return failUnderstand(node, contract.StateRejected, "guiding", askErr.Error(), false, askErr)
+			}
+			updated, decision, guidanceErr := applyMeaningGuidanceSelection(meaningFrame, unknown, selected, "user")
+			if guidanceErr != nil {
+				return failUnderstand(node, contract.StateRejected, "guiding", guidanceErr.Error(), false, guidanceErr)
+			}
+			meaningFrame = updated
+			_, _ = store.WriteJSON(fmt.Sprintf("guidance-%02d.json", guidanceRound), decision)
+			_, _ = store.WriteJSON("meaning-frame.json", meaningFrame)
+			nextAgenda, nextErr := semantic.BuildDecisionAgenda(meaningFrame, 5)
+			if nextErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", nextErr.Error(), false, nextErr)
+			}
+			if _, moreQuestions := semantic.NextDecisionQuestion(nextAgenda); moreQuestions {
+				if guidanceRound >= 5 {
+					understandStopState = contract.StateNeedsInput
+					understandStopStage = "guiding"
+					understandStopReason = "intent-alignment-limit"
+					understandNeedsInput = true
+					return graph.NodeReceipt{
+						NodeID: node.ID, Role: node.Role, Status: graph.Blocked,
+						StopReason: understandStopReason,
+						Artifacts:  []string{fmt.Sprintf("guidance-%02d.json", guidanceRound), "meaning-frame.json"},
+					}, nil
+				}
+				return graph.NodeReceipt{
+					NodeID: node.ID, Role: node.Role, Status: graph.Running,
+					StopReason: "guidance-answer-recorded",
+					Artifacts:  []string{fmt.Sprintf("guidance-%02d.json", guidanceRound), "meaning-frame.json"},
+				}, nil
+			}
+		}
+		if agenda, agendaErr := semantic.BuildDecisionAgenda(meaningFrame, 5); agendaErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", agendaErr.Error(), false, agendaErr)
+		} else if _, hasQuestion := semantic.NextDecisionQuestion(agenda); hasQuestion {
+			return failUnderstand(node, contract.StateNeedsInput, "guiding", "intent-alignment-limit", true, nil)
+		}
+		if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
+			return failUnderstand(node, contract.StateNeedsInput, "meaning-frame", validateErr.Error(), true, validateErr)
+		}
+		currentState := c.Status().State
+		if currentState != contract.StateGuiding {
+			currentState = contract.StateAligning
+		}
+		if transitionErr := c.transition(store, budget, currentState, "semantic-checking", "spec-check.started", "", false); transitionErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", transitionErr.Error(), false, transitionErr)
+		}
+		specChecker := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "spec-checker"),
+			Budget: budget, Factory: c.Factory,
+		}}
+		specCheck, specTranscript, specErr := specChecker.Review(ctx, meaningFrame, root, evidencePaths)
+		if specTranscript != "" {
+			_, _ = store.Write("spec-check-transcript.jsonl", []byte(specTranscript))
+		}
+		if specErr != nil {
+			_, _ = store.WriteJSON("spec-check-error.json", struct {
+				Error string `json:"error"`
+			}{Error: specErr.Error()})
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
+		}
+		if _, writeErr := store.WriteJSON("spec-check-result.json", specCheck); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+		}
+		if specCheck.Verdict == semantic.SpecCheckNeedsInput {
+			return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, nil)
+		}
+		if specCheck.Verdict != semantic.SpecCheckPass {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", "spec-check-blocked", false, nil)
+		}
+		var compileErr error
+		draft, compileErr = semantic.CompileIntent(meaningFrame, specCheck)
+		if compileErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", compileErr.Error(), false, compileErr)
+		}
+		if _, writeErr := store.WriteJSON("intent-draft.json", draft); writeErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "intent-and-spec-check-passed",
+			Artifacts:  []string{"meaning-frame.json", "spec-check-result.json", "intent-draft.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		if understandStopReason == "" {
+			understandStopReason = graphErr.Error()
+		}
+		return c.stop(store, budget, understandStopState, understandStopStage, understandStopReason, understandNeedsInput)
+	}
+	requestGraph, graphErr = graph.FreezeTask(requestGraph, frozenTaskSemantics(draft))
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "freeze-task", graphErr.Error(), false)
+	}
+	requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "freeze-task", graph.Passed, "task-semantics-frozen", recordPreparationReceipt, persistPreparationState, "frozen-task-semantics.json")
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.freeze-task", graphErr.Error(), false)
+	}
+	_, _ = store.WriteJSON("frozen-task-semantics.json", frozenTaskSemantics(draft))
+	_, _ = store.WriteJSON("graph-instance.json", requestGraph)
+	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+	if err := c.transition(store, budget, contract.StateAwaitingScope, "awaiting_scope", "scope.derivation.started", route.Reason, false); err != nil {
+		return err
+	}
+
+	var discovery aipruntime.Discovery
+	var workspace aipruntime.Workspace
+	var proposal contract.ScopeProposal
+	var approval contract.ScopeApproval
+	scopeStopState := contract.StateNeedsHumanReview
+	scopeStopStage := "awaiting_scope"
+	scopeStopReason := ""
+	scopeNeedsInput := false
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "scope", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		var scopeErr error
+		discovery, scopeErr = aipruntime.DeriveScope(inspection, intentScopeQuery(draft))
+		if scopeErr != nil {
+			scopeStopState = contract.StateNeedsInput
+			scopeStopReason = "needs-scope"
+			scopeNeedsInput = true
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		if scopeErr = aipruntime.AttachObservationCommands(&discovery, observationStarts); scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		preview, proposeErr := scope.Propose(discovery.Trusted, discovery.Candidate)
+		if proposeErr != nil {
+			scopeStopReason = proposeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, proposeErr
+		}
+		if _, scopeErr = store.WriteJSON("scope-preview.json", preview); scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		c.mu.Lock()
+		c.status.Risk = preview.Risk
+		c.mu.Unlock()
+		if preview.Risk == contract.ScopeHigh || len(preview.BlockedReasons) > 0 {
+			scopeStopReason = "high-risk-scope:" + strings.Join(preview.BlockedReasons, ",")
+			scopeErr = errors.New(scopeStopReason)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		if preview.Risk == contract.ScopeMedium {
+			if !req.Interactive || req.Ask == nil {
+				scopeStopState = contract.StateNeedsInput
+				scopeStopReason = "scope-approval-required"
+				scopeNeedsInput = true
+				scopeErr = errors.New(scopeStopReason)
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+			}
+			if scopeErr = askScope(ctx, req.Ask, preview); scopeErr != nil {
+				scopeStopState = contract.StateRejected
+				scopeStopReason = scopeErr.Error()
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+			}
+		}
+
+		// Scope owns isolation: no workspace exists until intent and exact
+		// permissions are stable, and the source remains untouched.
+		scopeStopStage = "isolation"
+		workspace, scopeErr = aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"))
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		if workspace.SourceSnapshot.SHA256 != inspection.Snapshot.SHA256 {
+			scopeStopReason = "project-snapshot-changed"
+			scopeErr = errors.New(scopeStopReason)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		scopeStopStage = "awaiting_scope"
+		discovery.Trusted.ProjectRoot = workspace.Root
+		discovery.Snapshot.Root = workspace.Root
+		proposal, scopeErr = scope.Propose(discovery.Trusted, discovery.Candidate)
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		approval, scopeErr = scope.Approve(proposal, "reasonix-user", fmt.Sprintf("%d", time.Now().UnixNano()))
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		_, _ = store.WriteJSON("source-snapshot.json", workspace.SourceSnapshot)
+		_, _ = store.WriteJSON("scope-proposal.json", proposal)
+		_, _ = store.WriteJSON("scope-approval.json", approval)
+		_, _ = store.WriteJSON("verification-commands.json", discovery.Commands)
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "scope-approved-and-isolated",
+			Artifacts:  []string{"scope-proposal.json", "scope-approval.json", "source-snapshot.json", "verification-commands.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		if scopeStopReason == "" {
+			scopeStopReason = graphErr.Error()
+		}
+		return c.stop(store, budget, scopeStopState, scopeStopStage, scopeStopReason, scopeNeedsInput)
+	}
+	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+
+	acceptance, err := acceptanceFromIntent(draft, proposal, discovery.Commands)
+	if err != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "acceptance", err.Error(), false)
+	}
+	complexity := AssessComplexity(len(draft.Requirements), len(proposal.WritePaths), len(proposal.CreatePaths), len(draft.Unknowns), len(proposal.WritePaths)+len(proposal.CreatePaths) > 1)
+	if _, err := store.WriteJSON("complexity-assessment.json", complexity); err != nil {
+		return err
+	}
+	verifierTestPaths := trustedVerifierTestPaths(discovery.Trusted.ReadPaths)
+	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
+		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
+	}
+	verifierTestPaths = contract.NormalizeStrings(verifierTestPaths)
+	if len(verifierTestPaths) == 0 {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", "verification-unavailable:no-trusted-test-path", false)
+	}
+	verifierAgent := &adapter.ReasonixVerifier{Options: adapter.ReasonixOptions{
+		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "verifier"),
+		Budget: budget, Factory: c.Factory,
+	}}
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "baseline", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		if resetErr := workspace.Reset(); resetErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: resetErr.Error()}, resetErr
+		}
+		baseline, runErr := aipruntime.RunCommands(ctx, workspace.Root, discovery.Commands)
+		if runErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: runErr.Error()}, runErr
+		}
+		if _, writeErr := store.WriteJSON("graph-acceptance-baseline.json", baseline); writeErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "acceptance-baseline-recorded", Artifacts: []string{"graph-acceptance-baseline.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.baseline", graphErr.Error(), false)
+	}
+	var preparedAcceptance aipruntime.AcceptancePreparationResult
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "verifier", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		var prepareErr error
+		preparedAcceptance, prepareErr = aipruntime.PrepareAcceptance(ctx, aipruntime.AcceptancePreparationRequest{
+			Intent: draft, Scope: proposal, Workspace: workspace, Commands: discovery.Commands,
+			Verifier: verifierAgent, AllowedTestPaths: verifierTestPaths,
+			RequireObservation: len(observationStarts) > 0,
+			ArtifactsDir:       filepath.Join(store.Dir, "evidence", "verifier"),
+			ObservationStarts:  observationStarts, Observers: observers,
+		})
+		if prepareErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: prepareErr.Error()}, prepareErr
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "acceptance-plan-and-public-failure-test-frozen",
+			Artifacts:  []string{"evidence/verifier/acceptance-preparation.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", graphErr.Error(), false)
+	}
+	acceptance.BehaviorCases = append([]contract.BehaviorCase(nil), preparedAcceptance.Plan.Cases...)
+	acceptance.InteractionCases = append([]contract.InteractionCase(nil), preparedAcceptance.Plan.InteractionCases...)
+	acceptance.ObservationPlans = append([]contract.ObservationPlan(nil), preparedAcceptance.Plan.ObservationPlans...)
+	acceptance.PublicTestSHA256 = preparedAcceptance.Plan.PublicTestPatchSHA256
+	acceptance = contract.NormalizeAcceptanceBundle(acceptance)
+	hiddenOverlay := aipruntime.FrozenHiddenOverlay{}
+	if complexity.Level == contract.ComplexityComplex {
+		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),
+			Budget: budget, Factory: c.Factory,
+		}}
+		var criticPreparation aipruntime.HiddenOverlayPreparationResult
+		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "critic", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			var criticErr error
+			criticPreparation, criticErr = aipruntime.PrepareHiddenOverlay(ctx, aipruntime.HiddenOverlayPreparationRequest{
+				Intent: draft, Scope: proposal, Acceptance: acceptance, Plan: preparedAcceptance.Plan,
+				Workspace: workspace, PublicPatch: preparedAcceptance.PublicPatch,
+				AllowedTestPaths: verifierTestPaths, Critic: criticAgent,
+				ArtifactsDir:      filepath.Join(store.Dir, "evidence", "critic"),
+				ObservationStarts: observationStarts, Observers: observers,
+			})
+			if criticErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: criticErr.Error()}, criticErr
+			}
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				StopReason: "hidden-counterexample-frozen", Artifacts: []string{"evidence/critic/hidden-overlay.json"},
+			}, nil
+		}, recordPreparationReceipt, persistPreparationState)
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "critic", graphErr.Error(), false)
+		}
+		preparedAcceptance.Plan = criticPreparation.Plan
+		hiddenOverlay = criticPreparation.Overlay
+		acceptance.HiddenOverlaySHA256 = hiddenOverlay.SHA256
+		acceptance = contract.NormalizeAcceptanceBundle(acceptance)
+	} else {
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "critic", graph.Skipped, "complexity-route-simple", recordPreparationReceipt, persistPreparationState)
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.critic", graphErr.Error(), false)
+		}
+	}
+	// Compile the host-owned graph only after the task, scope and acceptance are
+	// frozen. This becomes the authority for the execution projection; the
+	// worker still receives only its role-specific task view.
+	frozenTask, graphTemplate, graphErr := buildGraphArtifacts(draft, acceptance, proposal, complexity.Level == contract.ComplexityComplex)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)
+	}
+	if graph.HashJSONOrEmpty(requestGraphTemplate) != graph.HashJSONOrEmpty(graphTemplate) {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", "request graph template changed before freeze", false)
+	}
+	graphInstance, graphErr := graph.FreezeAcceptance(requestGraph, frozenTask)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)
+	}
+	graphInstance, graphErr = advancePreparedGraphNodePersisted(ctx, graphInstance, "freeze-acceptance", graph.Passed, "scope-and-acceptance-frozen", recordPreparationReceipt, persistPreparationState, "frozen-task.json", "acceptance-plan.json")
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.freeze-acceptance", graphErr.Error(), false)
+	}
+	if _, err := store.WriteJSON("frozen-task.json", frozenTask); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("graph-template.json", graphTemplate); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("graph-instance.json", graphInstance); err != nil {
+		return err
+	}
+	evidenceGraph := graph.NewEvidenceGraph()
+	_ = evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true})
+	_ = evidenceGraph.Add(graph.Evidence{ID: "graph-compiled", Kind: graph.EvidenceArtifact, Summary: "host-owned execution graph compiled", Source: "aip-harness", Related: []string{"frozen-task"}, Accepted: true})
+	for i, receipt := range preparationReceipts {
+		receiptHash, _ := graph.HashJSON(receipt)
+		_ = evidenceGraph.Add(graph.Evidence{
+			ID: fmt.Sprintf("node-preparation-%02d-%s", i+1, receipt.NodeID), Kind: graph.EvidenceArtifact,
+			Summary: receipt.NodeID + " completed as " + string(receipt.Status), Source: "graph-runner",
+			Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed || receipt.Status == graph.Skipped,
+			Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
+		})
+	}
+	if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
+		return err
+	}
+	if err := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); err != nil {
+		return err
+	}
+
+	checkerAgent := &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
+		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "checker"),
+		Budget: budget, Factory: c.Factory,
+	}}
+	executionScope, err := scopeWithPublicTests(proposal, workspace.SourceRoot, preparedAcceptance.PublicTestPaths)
+	if err != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", err.Error(), false)
+	}
+	var canonical semantic.CompileResult
+	var program contract.Program
+	var projection aipruntime.ProjectionManifest
+	var taskView aipruntime.WorkerTaskView
+	var programPath string
+	graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "plan", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		var compileErr error
+		canonical, program, projection, compileErr = compileCanonicalExecution(draft, acceptance, proposal)
+		if compileErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
+		}
+		taskView, compileErr = aipruntime.NewWorkerTaskView(canonical, preparedAcceptance.Plan, proposal)
+		if compileErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
+		}
+		programPath, compileErr = store.WriteJSON("canonical-program.json", canonical.Program)
+		if compileErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
+		}
+		_, _ = store.WriteJSON("execution-projection.json", program)
+		_, _ = store.WriteJSON("worker-task-view.json", taskView)
+		_, _ = store.WriteJSON("acceptance-bundle.json", acceptance)
+		_, _ = store.WriteJSON("acceptance-plan.json", preparedAcceptance.Plan)
+		_, _ = store.WriteJSON("program-compile-manifest.json", canonical)
+		_, _ = store.WriteJSON("execution-projection-manifest.json", projection)
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			StopReason: "execution-projection-compiled", Artifacts: []string{"canonical-program.json", "worker-task-view.json"},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.plan", graphErr.Error(), false)
+	}
+	if len(preparationReceipts) > 0 {
+		receipt := preparationReceipts[len(preparationReceipts)-1]
+		if receipt.NodeID == "plan" {
+			receiptHash, _ := graph.HashJSON(receipt)
+			_ = evidenceGraph.Add(graph.Evidence{
+				ID: "node-plan", Kind: graph.EvidenceArtifact,
+				Summary: "plan completed as " + string(receipt.Status), Source: "graph-runner",
+				Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed,
+				Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
+			})
+			_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
+			_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+		}
+	}
+	if err := c.transition(store, budget, contract.StateCompiled, "compiled", "program.compiled", filepath.Base(programPath), false); err != nil {
+		return err
+	}
+	if err := c.transition(store, budget, contract.StatePrecheck, "precheck", "precheck.started", "", false); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("graph-state.json", graphInstance); err != nil {
+		return err
+	}
+	executionRequest := aipruntime.ExecutionRequest{
+		Brief: brief, Intent: draft, Acceptance: acceptance, AcceptancePlan: &preparedAcceptance.Plan,
+		Program: program, TaskView: taskView, Scope: executionScope, AuthorityScope: proposal,
+		Workspace: workspace, Commands: discovery.Commands, Worker: selectedWorker, Checker: checkerAgent,
+		CheckerSessionID: "checker-" + shortID(store.Status.SessionID), Budget: budget, Complexity: complexity.Level,
+		FrozenPublicPatch: preparedAcceptance.PublicPatch, FrozenBaseline: preparedAcceptance.FrozenBaseline,
+		FrozenTestPaths:   preparedAcceptance.PublicTestPaths,
+		HiddenOverlay:     hiddenOverlay,
+		ObservationStarts: observationStarts, Observers: observers, ObserveLive: c.ObserveLive,
+		ArtifactsDir: filepath.Join(store.Dir, "evidence"),
+	}
+	graphExecutor := newGraphExecutionAdapter(executionRequest)
+	defer graphExecutor.Close()
+	workerStarted := time.Now().UTC()
+	executionReceiptSequence := 0
+	_, graphRunErr := (graph.Runner{
+		Executor: graphExecutor,
+		OnReceipt: func(receipt graph.NodeReceipt) {
+			executionReceiptSequence++
+			path := fmt.Sprintf("graph-receipt-execution-%02d-%s.json", executionReceiptSequence, receipt.NodeID)
+			_, _ = store.WriteJSON(path, receipt)
+			_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
+			_ = store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason)
+			if receiptHash, hashErr := graph.HashJSON(receipt); hashErr == nil {
+				_ = evidenceGraph.Add(graph.Evidence{
+					ID: fmt.Sprintf("node-execution-%02d-%s", executionReceiptSequence, receipt.NodeID), Kind: graph.EvidenceArtifact,
+					Summary: receipt.NodeID + " completed as " + string(receipt.Status), Source: "graph-runner",
+					Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed,
+					Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
+				})
+				_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
+				_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+			}
+			switch receipt.NodeID {
+			case "precheck":
+				_ = c.transition(store, budget, contract.StatePrecheck, "precheck", "graph.precheck.completed", receipt.StopReason, false)
+			case "builder":
+				_ = c.transition(store, budget, contract.StateExecuting, "executing", "graph.builder.completed", receipt.StopReason, false)
+			case "harness":
+				_ = c.transition(store, budget, contract.StateVerifying, "verifying", "graph.harness.completed", receipt.StopReason, false)
+			case "checker":
+				_ = c.transition(store, budget, contract.StatePostcheck, "postcheck", "graph.checker.completed", receipt.StopReason, false)
+			}
+		},
+		OnState: func(state graph.GraphInstance) error {
+			_, err := store.WriteJSON("graph-state.json", state)
+			return err
+		},
+	}).Run(ctx, graphInstance)
+	result := graphExecutor.result
+	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
+	_, _ = store.WriteJSON("worker-run-manifest.json", workerManifest)
+	if graphRunErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph", graphRunErr.Error(), false)
+	}
+	resultPath, err := store.WriteJSON("execution-result.json", result)
+	if err != nil {
+		return err
+	}
+	if len(result.FinalDiff) > 0 {
+		_, _ = store.Write("delivery.diff", result.FinalDiff)
+	}
+	postReflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
+		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "post-reflector"),
+		Budget: budget, Factory: c.Factory,
+	}}
+	postReflection, postReflectErr := postReflector.PostReflect(ctx, workspace.Root, canonical.Program, result.Receipt, "pre-reflection.json")
+	if postReflection.Transcript != "" {
+		_, _ = store.Write("post-reflection-transcript.jsonl", []byte(postReflection.Transcript))
+	}
+	if postReflectErr != nil {
+		_, _ = store.WriteJSON("post-reflection-error.json", struct {
+			Error string `json:"error"`
+		}{Error: postReflectErr.Error()})
+		disposition := decidePostReflectionFailure(result.State, postReflectErr)
+		result.State = disposition.State
+		_, _ = store.WriteJSON("post-reflection-advisory.json", disposition)
+	} else if _, err := store.WriteJSON("post-reflection.json", postReflection.Report); err != nil {
+		return err
+	} else {
+		c.emitReflectionNotice(postReflection.Report)
+	}
+	prediction := forecast.IntervalPrediction{
+		CapabilityKey: preReflection.Report.Forecast.CapabilityKey, Model: preReflection.Report.Forecast.Model,
+		Low: preReflection.Report.Forecast.Low, High: preReflection.Report.Forecast.High,
+		Basis: preReflection.Report.Forecast.Basis, Assumptions: preReflection.Report.Forecast.Assumptions,
+		RecordedBeforeRun: preReflection.Report.Forecast.RecordedBeforeRun,
+	}
+	if comparison, comparisonErr := forecast.CompareInterval(prediction, result.Receipt.HarnessVerified); comparisonErr == nil {
+		_, _ = store.WriteJSON("forecast-outcome.json", comparison)
+	} else {
+		_, _ = store.WriteJSON("forecast-outcome-error.json", struct {
+			Error string `json:"error"`
+		}{Error: comparisonErr.Error()})
+	}
+	_ = store.UpdateBudget(budget.Status())
+	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
+	if result.State != contract.StateReady {
+		c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, deliveryOutcome{})
+		stage := result.CurrentNode
+		if result.StopReason == "manual-observation-required" {
+			stage = "manual-review"
+		}
+		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, stage, result.StopReason, false)
+		_ = c.writeRunSnapshot(store, budget, contract.DeliveryKeep)
+		return stopErr
+	}
+	if store.Status.State != contract.StateReady {
+		if err := c.advanceToReady(store, budget, filepath.Base(resultPath)); err != nil {
+			return err
+		}
+	}
+	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
+	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
+	c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, delivery)
+	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
+	return deliveryErr
+}
+
+type postReflectionDisposition struct {
+	State    contract.State `json:"execution_state"`
+	Advisory bool           `json:"advisory"`
+	Warning  string         `json:"warning"`
+}
+
+func decidePostReflectionFailure(executionState contract.State, err error) postReflectionDisposition {
+	warning := ""
+	if err != nil {
+		warning = err.Error()
+	}
+	return postReflectionDisposition{State: executionState, Advisory: true, Warning: warning}
+}
+
+func (c *Coordinator) worker(store *aipruntime.SessionStore, budget *adapter.BudgetMeter) (aipruntime.Worker, error) {
+	kind := strings.ToLower(strings.TrimSpace(c.WorkerKind))
+	if kind == "" {
+		kind = strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WORKER")))
+	}
+	switch kind {
+	case "", "reasonix":
+		return &adapter.ReasonixWorker{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "builder"),
+			Budget: budget, Factory: c.Factory,
+		}}, nil
+	case "aider":
+		bin := strings.TrimSpace(c.AiderBin)
+		if bin == "" {
+			bin = strings.TrimSpace(os.Getenv("AIP_AIDER_BIN"))
+		}
+		model := strings.TrimSpace(c.AiderModel)
+		if model == "" {
+			model = strings.TrimSpace(os.Getenv("AIP_AIDER_MODEL"))
+		}
+		reasonixModel := strings.TrimSpace(c.Model)
+		if reasonixModel == "" {
+			reasonixModel = "deepseek-v4-flash"
+		}
+		if model == "" && reasonixModel == "deepseek-v4-flash" {
+			model = "deepseek/deepseek-v4-flash"
+		}
+		baseURL := strings.TrimSpace(os.Getenv("AIP_AIDER_BASE_URL"))
+		if baseURL == "" {
+			baseURL = "https://api.deepseek.com"
+		}
+		return &adapter.AiderWorker{
+			Executable: bin, Version: adapter.AiderPinnedVersion, Model: model, Budget: budget,
+			ModelIdentity: contract.ModelIdentity{
+				Provider: "deepseek", Model: reasonixModel, BaseURL: baseURL, APIKeyEnv: "DEEPSEEK_API_KEY",
+				ReasonixModelRef: reasonixModel, WorkerModelRef: model,
+			},
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported AIP worker %q", kind)
+	}
+}
+
+func (c *Coordinator) budgetLimit() contract.Money {
+	limit := c.Budget
+	if limit.Amount > 0 {
+		return limit
+	}
+	if c.BudgetUSD > 0 {
+		return contract.Money{Amount: c.BudgetUSD, Currency: "USD"}
+	}
+	return contract.Money{Amount: 0.10, Currency: "CNY"}
+}
+
+func (c *Coordinator) modelCallLimit() int {
+	if c.MaxModelCalls > 0 {
+		return c.MaxModelCalls
+	}
+	return 12
+}
+
+func (c *Coordinator) linkedRunHome(parentSession string) string {
+	base := strings.TrimSuffix(filepath.Base(strings.TrimSpace(parentSession)), filepath.Ext(parentSession))
+	if base == "" || base == "." {
+		base = "headless"
+	}
+	base = shortID(base)
+	root := strings.TrimSpace(c.SessionDir)
+	if root == "" {
+		root = filepath.Join(os.TempDir(), "reasonix-aip")
+	}
+	return filepath.Join(root, "aip", base)
+}
+
+func (c *Coordinator) transition(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, eventType, detail string, needsInput bool) error {
+	if store.Status.State != state {
+		if err := store.Transition(state, eventType, "", detail); err != nil {
+			return err
+		}
+	} else if err := store.Record(eventType, "", detail); err != nil {
+		return err
+	}
+	_ = store.UpdateBudget(budget.Status())
+	c.setStatus(state, stage, "", needsInput, budget)
+	return nil
+}
+
+func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, reason string, needsInput bool) error {
+	if store.Status.State != state && aipruntime.CanTransition(store.Status.State, state) {
+		_ = store.Transition(state, stage+".stopped", "", reason)
+	} else {
+		_ = store.Record(stage+".stopped", "", reason)
+	}
+	_ = store.UpdateBudget(budget.Status())
+	_ = store.UpdateResult(stage, reason, "", "", 0)
+	c.setStatus(state, stage, reason, needsInput, budget)
+	return errors.New("AIP stopped: " + reason)
+}
+
+func (c *Coordinator) nodeCallback(store *aipruntime.SessionStore, budget *adapter.BudgetMeter) func(aipruntime.NodeResult) {
+	return func(node aipruntime.NodeResult) {
+		_ = store.Record("node."+node.Status, "", fmt.Sprintf("%s attempt=%d", node.Kind, node.Attempt))
+		switch {
+		case node.Kind == "synthesize" && node.Status == "running":
+			if store.Status.State == contract.StatePostcheck {
+				_ = store.Transition(contract.StateRepair, "repair.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
+			}
+			if store.Status.State == contract.StatePrecheck || store.Status.State == contract.StateRepair {
+				_ = store.Transition(contract.StateExecuting, "execution.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
+			}
+		case node.Kind == "run" && node.Status == "running" && store.Status.State == contract.StateExecuting:
+			_ = store.Transition(contract.StateVerifying, "verification.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
+		case node.Kind == "review" && node.Status == "running" && store.Status.State == contract.StateVerifying:
+			_ = store.Transition(contract.StatePostcheck, "postcheck.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
+		case node.Kind == "deliver" && node.Status == "passed" && store.Status.State == contract.StatePostcheck:
+			_ = store.Transition(contract.StateReady, "delivery.ready", "delivery.diff", "verified")
+		}
+		_ = store.UpdateBudget(budget.Status())
+		stage := node.Kind
+		if node.Kind == "observe" && node.Status == "running" {
+			stage = "observing"
+		}
+		c.setStatus(store.Status.State, stage, "", false, budget)
+	}
+}
+
+func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, artifact string) error {
+	for _, state := range []contract.State{contract.StateExecuting, contract.StateVerifying, contract.StatePostcheck, contract.StateReady} {
+		if store.Status.State == state {
+			continue
+		}
+		if !aipruntime.CanTransition(store.Status.State, state) {
+			continue
+		}
+		if err := store.Transition(state, string(state)+".completed", artifact, "verified"); err != nil {
+			return err
+		}
+	}
+	_ = store.UpdateBudget(budget.Status())
+	return nil
+}
+
+func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
+	if !req.Interactive || req.Ask == nil {
+		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
+	}
+	answers, err := req.Ask(ctx, []event.AskQuestion{{
+		ID: "aip-result", Header: "AIP 验收", Prompt: "隔离环境中的修改已通过验证，如何处理？",
+		Options: []event.AskOption{
+			{Label: "保留隔离结果", Description: "不修改源项目，保留补丁和证据。"},
+			{Label: "接受并写回", Description: "重新核对源文件哈希，写回后再运行可信验证。"},
+			{Label: "拒绝结果", Description: "不修改源项目。"},
+		},
+	}})
+	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
+		return deliveryOutcome{}, errors.New("AIP result acceptance was not answered")
+	}
+	switch answers[0].Selected[0] {
+	case "保留隔离结果":
+		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
+	case "拒绝结果":
+		if err := store.Transition(contract.StateRejected, "delivery.rejected", "", "user rejected result"); err != nil {
+			return deliveryOutcome{}, err
+		}
+		c.setStatus(contract.StateRejected, "rejected", "user rejected result", false, budget)
+		return deliveryOutcome{Decision: contract.DeliveryReject, UserAcceptanceKnown: true}, nil
+	case "接受并写回":
+		receipt, applyErr := aipruntime.ApplyDelivery(ctx, workspace.SourceRoot, workspace.SourceSnapshot, patch, commands, filepath.Join(store.Dir, "delivery-backup"))
+		if applyErr != nil {
+			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", applyErr.Error(), false)
+		}
+		_, _ = store.WriteJSON("delivery-receipt.json", receipt)
+		if err := store.Transition(contract.StateAccepted, "delivery.accepted", "delivery-receipt.json", "verified after writeback"); err != nil {
+			return deliveryOutcome{}, err
+		}
+		c.setStatus(contract.StateAccepted, "accepted", "", false, budget)
+		return deliveryOutcome{Decision: contract.DeliveryAccept, UserAcceptanceKnown: true, UserAccepted: true}, nil
+	default:
+		return deliveryOutcome{}, errors.New("unknown AIP delivery decision")
+	}
+}
+
+func askGuidance(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), unknown contract.IntentUnknown) (string, error) {
+	options := make([]event.AskOption, 0, len(unknown.Options))
+	for _, option := range unknown.Options {
+		description := option.Outcome + " 代价：" + option.Tradeoff
+		if option.Recommended {
+			description = "推荐。" + description
+		}
+		options = append(options, event.AskOption{Label: option.Label, Description: description})
+	}
+	answers, err := ask(ctx, []event.AskQuestion{{ID: unknown.ID, Header: "AIP 需求确认", Prompt: unknown.Question, Options: options}})
+	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
+		return "", errors.New("intent guidance was not answered")
+	}
+	return answers[0].Selected[0], nil
+}
+
+func askScope(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), proposal contract.ScopeProposal) error {
+	prompt := fmt.Sprintf("是否批准修改 %s，并运行验证命令 %s？", strings.Join(proposal.WritePaths, ", "), strings.Join(proposal.CommandIDs, ", "))
+	answers, err := ask(ctx, []event.AskQuestion{{
+		ID: "aip-scope", Header: "AIP 范围", Prompt: prompt,
+		Options: []event.AskOption{
+			{Label: "批准精确范围", Description: "只允许列出的文件和验证命令。"},
+			{Label: "保留隔离结果", Description: "不启动 Builder。"},
+			{Label: "拒绝请求", Description: "停止本次任务。"},
+		},
+	}})
+	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 || answers[0].Selected[0] != "批准精确范围" {
+		return errors.New("scope was not approved")
+	}
+	return nil
+}
+
+func alignmentEvidence(inspection aipruntime.ProjectInspection, request string) []string {
+	if discovery, err := aipruntime.DeriveScope(inspection, request); err == nil {
+		return discovery.EvidencePaths
+	}
+	var selected, codeEvidence []string
+	for _, file := range inspection.Snapshot.Files {
+		base := strings.ToLower(filepath.Base(file.Path))
+		if strings.HasPrefix(base, "readme") || base == "go.mod" || base == "package.json" || base == "pyproject.toml" || base == "requirements.txt" {
+			selected = append(selected, file.Path)
+		}
+		switch strings.ToLower(filepath.Ext(file.Path)) {
+		case ".go", ".py", ".js", ".mjs", ".ts", ".tsx", ".rs", ".java", ".cs", ".cpp", ".c", ".h":
+			codeEvidence = append(codeEvidence, file.Path)
+		}
+	}
+	// A small repository can be inspected completely without granting write
+	// authority. Larger repositories keep the bounded manifest/document view
+	// until the repository index identifies a narrower candidate set.
+	if len(codeEvidence) <= 8 {
+		selected = append(selected, codeEvidence...)
+	}
+	return contract.NormalizeStrings(selected)
+}
+
+func intentScopeQuery(draft contract.IntentDraft) string {
+	parts := []string{draft.RawRequest, draft.Goal}
+	parts = append(parts, intentRequirementText(draft)...)
+	parts = append(parts, draft.EvidenceRefs...)
+	return strings.Join(contract.NormalizeStrings(parts), "\n")
+}
+
+func intentRequirementText(draft contract.IntentDraft) []string {
+	values := make([]string, 0, len(draft.Requirements))
+	for _, requirement := range draft.Requirements {
+		values = append(values, requirement.Description)
+	}
+	return values
+}
+
+func trustedVerifierTestPaths(paths []string) []string {
+	trusted := []string{}
+	for _, path := range paths {
+		clean := filepath.ToSlash(strings.TrimSpace(path))
+		lower := strings.ToLower(clean)
+		base := strings.ToLower(filepath.Base(clean))
+		if strings.Contains(lower, "/test/") || strings.HasPrefix(lower, "test/") || strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".test.") {
+			trusted = append(trusted, clean)
+		}
+	}
+	return contract.NormalizeStrings(trusted)
+}
+
+func shortID(value string) string {
+	value = strings.TrimSpace(value)
+	runes := []rune(value)
+	if len(runes) > 24 {
+		value = string(runes[:24])
+	}
+	value = strings.NewReplacer(" ", "-", "\\", "-", "/", "-", ":", "-").Replace(value)
+	if value == "" {
+		return "aip"
+	}
+	return value
+}

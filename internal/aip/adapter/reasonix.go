@@ -1,0 +1,1298 @@
+// Package adapter connects the native AIP runtime to Reasonix controllers.
+package adapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"reasonix/internal/aip/checker"
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/intent"
+	"reasonix/internal/aip/reflection"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/semantic"
+	"reasonix/internal/control"
+	"reasonix/internal/event"
+)
+
+type ReasonixOptions struct {
+	Model      string
+	MaxSteps   int
+	SessionDir string
+	Budget     *BudgetMeter
+	Factory    ControllerFactory
+}
+
+// ControllerFactory is supplied by boot so AIP workers reuse the already
+// resolved provider and cache configuration. The adapter owns orchestration,
+// while boot owns construction and tool-bound workspace instances.
+type ControllerFactory interface {
+	NewAIPController(context.Context, string, ReasonixOptions, control.AIPRole, control.AIPPolicySpec, event.Sink) (*control.Controller, error)
+}
+
+type ReasonixWorker struct {
+	Options ReasonixOptions
+}
+
+type ReasonixChecker struct {
+	Options ReasonixOptions
+}
+
+type ReasonixVerifier struct{ Options ReasonixOptions }
+type ReasonixCritic struct{ Options ReasonixOptions }
+type ReasonixSpecChecker struct{ Options ReasonixOptions }
+
+type IdeaBriefCandidate struct {
+	Brief      contract.IdeaBrief
+	CostUSD    float64
+	SessionID  string
+	Transcript string
+}
+
+type BudgetMeter struct {
+	mu          sync.Mutex
+	limit       contract.Money
+	spent       contract.Money
+	maxCalls    int
+	calls       int
+	costKnown   bool
+	stopReason  string
+	callRecords []ModelCallRecord
+	synthetic   bool
+	provider    string
+}
+
+type ModelCallRecord struct {
+	Sequence         int            `json:"sequence"`
+	Role             string         `json:"role"`
+	SessionID        string         `json:"session_id,omitempty"`
+	StartedAt        string         `json:"started_at"`
+	CompletedAt      string         `json:"completed_at,omitempty"`
+	Cost             contract.Money `json:"cost"`
+	TranscriptSHA256 string         `json:"transcript_sha256,omitempty"`
+	OutputRecorded   bool           `json:"output_recorded"`
+}
+
+type ModelCallManifest struct {
+	Version      string                `json:"version"`
+	Budget       contract.BudgetStatus `json:"budget"`
+	Calls        []ModelCallRecord     `json:"calls"`
+	Provider     string                `json:"provider,omitempty"`
+	Synthetic    bool                  `json:"synthetic"`
+	HasRealCalls bool                  `json:"has_real_calls"`
+	Honest       bool                  `json:"honest"`
+}
+
+func NewBudgetMeter(maxUSD float64) *BudgetMeter {
+	if maxUSD <= 0 {
+		maxUSD = 0.10
+	}
+	return NewNativeBudgetMeter(contract.Money{Amount: maxUSD, Currency: "USD"}, 8)
+}
+
+func NewNativeBudgetMeter(limit contract.Money, maxCalls int) *BudgetMeter {
+	limit.Currency = normalizeCurrency(limit.Currency)
+	if limit.Amount <= 0 {
+		limit.Amount = 0.10
+	}
+	if limit.Currency == "" {
+		limit.Currency = "CNY"
+	}
+	if maxCalls <= 0 {
+		maxCalls = 8
+	}
+	return &BudgetMeter{
+		limit: limit, spent: contract.Money{Currency: limit.Currency},
+		maxCalls: maxCalls, costKnown: true,
+	}
+}
+
+func (b *BudgetMeter) BeginCall() error {
+	return b.BeginRoleCall("unspecified", "")
+}
+
+func (b *BudgetMeter) MarkSynthetic(provider string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.synthetic = true
+	b.provider = strings.TrimSpace(provider)
+}
+
+func (b *BudgetMeter) BeginRoleCall(role, sessionID string) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopReason != "" {
+		return errors.New("AIP budget stopped: " + b.stopReason)
+	}
+	if b.calls >= b.maxCalls {
+		b.stopReason = "model-call-limit"
+		return errors.New("AIP model call limit exhausted")
+	}
+	if b.spent.Amount >= b.limit.Amount {
+		b.stopReason = "budget-exhausted"
+		return errors.New("AIP money budget exhausted")
+	}
+	b.calls++
+	b.callRecords = append(b.callRecords, ModelCallRecord{
+		Sequence: b.calls, Role: strings.TrimSpace(role), SessionID: strings.TrimSpace(sessionID),
+		StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Cost: contract.Money{Currency: b.limit.Currency},
+	})
+	return nil
+}
+
+func (b *BudgetMeter) AddMoney(cost contract.Money) error {
+	if b == nil {
+		return nil
+	}
+	cost.Currency = normalizeCurrency(cost.Currency)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cost.Currency == "" {
+		b.costKnown = false
+		if len(b.callRecords) > 0 {
+			b.callRecords[len(b.callRecords)-1].Cost = contract.Money{}
+		}
+		return nil
+	}
+	if cost.Currency != b.limit.Currency {
+		b.stopReason = "currency-mismatch"
+		return fmt.Errorf("provider cost currency %s does not match budget currency %s", cost.Currency, b.limit.Currency)
+	}
+	if cost.Amount > 0 {
+		b.spent.Amount += cost.Amount
+	}
+	if len(b.callRecords) > 0 {
+		b.callRecords[len(b.callRecords)-1].Cost = cost
+	}
+	if b.spent.Amount >= b.limit.Amount {
+		b.stopReason = "budget-exhausted"
+	}
+	return nil
+}
+
+func (b *BudgetMeter) CompleteCall(sessionID, transcript string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := len(b.callRecords) - 1; i >= 0; i-- {
+		record := &b.callRecords[i]
+		if record.CompletedAt != "" || strings.TrimSpace(sessionID) != "" && record.SessionID != strings.TrimSpace(sessionID) {
+			continue
+		}
+		record.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		record.OutputRecorded = strings.TrimSpace(transcript) != ""
+		if record.OutputRecorded {
+			record.TranscriptSHA256, _ = contract.SHA256(transcript)
+		}
+		return
+	}
+}
+
+func (b *BudgetMeter) CallManifest() ModelCallManifest {
+	if b == nil {
+		return ModelCallManifest{Version: "aip.model-calls/v1", Honest: true}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	status := contract.BudgetStatus{
+		Limit: b.limit, Spent: b.spent, Calls: b.calls, MaxCalls: b.maxCalls,
+		CostKnown: b.costKnown, StopReason: b.stopReason,
+	}
+	records := append([]ModelCallRecord(nil), b.callRecords...)
+	return ModelCallManifest{
+		Version: "aip.model-calls/v1", Budget: status, Calls: records,
+		Provider: b.provider, Synthetic: b.synthetic,
+		HasRealCalls: len(records) > 0 && !b.synthetic, Honest: status.Calls == len(records),
+	}
+}
+
+func (b *BudgetMeter) Add(cost float64) {
+	if b == nil {
+		return
+	}
+	_ = b.AddMoney(contract.Money{Amount: cost, Currency: b.limit.Currency})
+}
+
+func (b *BudgetMeter) Spent() float64 {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.spent.Amount
+}
+
+func (b *BudgetMeter) CanStart() bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stopReason == "" && b.calls < b.maxCalls && b.spent.Amount < b.limit.Amount
+}
+
+func (b *BudgetMeter) Status() contract.BudgetStatus {
+	if b == nil {
+		return contract.BudgetStatus{CostKnown: false}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return contract.BudgetStatus{
+		Limit: b.limit, Spent: b.spent, Calls: b.calls, MaxCalls: b.maxCalls,
+		CostKnown: b.costKnown, StopReason: b.stopReason,
+	}
+}
+
+func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerRequest) (aipruntime.WorkerResult, error) {
+	if w.Options.Budget != nil && !w.Options.Budget.CanStart() {
+		return aipruntime.WorkerResult{}, errors.New("AIP budget exhausted before worker call")
+	}
+	sink := &captureSink{}
+	policy, err := workerPolicy(request)
+	if err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	ctrl, err := buildController(ctx, request.WorkspaceRoot, w.Options, control.AIPRoleBuilder, policy, sink)
+	if err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	prompt, err := workerPrompt(request)
+	if err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	if err := w.Options.Budget.BeginRoleCall("builder", ctrl.SessionPath()); err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	defer func() { w.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunTurn(ctx, prompt); err != nil {
+		money := sink.Money()
+		_ = w.Options.Budget.AddMoney(money)
+		return aipruntime.WorkerResult{SessionID: ctrl.SessionPath(), CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL()}, err
+	}
+	money := sink.Money()
+	if err := w.Options.Budget.AddMoney(money); err != nil {
+		return aipruntime.WorkerResult{SessionID: ctrl.SessionPath(), CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL()}, err
+	}
+	return aipruntime.WorkerResult{
+		Text: sink.LastMessage(), SessionID: ctrl.SessionPath(), CallID: fmt.Sprintf("worker-attempt-%d", request.Attempt),
+		CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL(),
+	}, nil
+}
+
+func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (contract.CheckReview, error) {
+	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
+		return contract.CheckReview{}, errors.New("AIP budget exhausted before checker call")
+	}
+	sink := &captureSink{}
+	root := input.Scope.ProjectRoot
+	policy := checkerPolicy(input)
+	ctrl, err := buildController(ctx, root, c.Options, control.AIPRoleChecker, policy, sink)
+	if err != nil {
+		return contract.CheckReview{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := c.Options.Budget.BeginRoleCall("checker", ctrl.SessionPath()); err != nil {
+		return contract.CheckReview{}, err
+	}
+	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, checker.BuildPrompt(input)+checkerOutputContract); err != nil {
+		_ = c.Options.Budget.AddMoney(sink.Money())
+		return contract.CheckReview{
+			ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(), Transcript: sink.JSONL(),
+			Cost: sink.Money(),
+		}, err
+	}
+	if err := c.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return contract.CheckReview{
+			ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(), Transcript: sink.JSONL(), Cost: sink.Money(),
+		}, err
+	}
+	result, err := parseCheckResult(sink.LastMessage(), input.CheckerSessionID, input.CallID, input.Phase)
+	if err != nil {
+		result = contract.CheckResult{
+			Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID,
+			Phase: input.Phase, Verdict: "needs_human_review", StopReason: "checker-invalid-output",
+			Findings: []contract.CheckFinding{{ID: "checker-output", Severity: "warning", Summary: err.Error(), Reproducible: false}},
+		}
+	}
+	return contract.CheckReview{
+		Result: result, ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(),
+		Transcript: sink.JSONL(), Cost: sink.Money(),
+	}, nil
+}
+
+func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.VerifierInput) (aipruntime.VerifierResult, error) {
+	if v.Options.Budget != nil && !v.Options.Budget.CanStart() {
+		return aipruntime.VerifierResult{}, errors.New("AIP budget exhausted before verifier call")
+	}
+	sink := &captureSink{}
+	policy := control.AIPPolicySpec{ReadPaths: append(append([]string{}, input.Scope.ReadPaths...), input.Scope.WritePaths...), ReadOnly: true}
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, v.Options, control.AIPRoleVerifier, policy, sink)
+	if err != nil {
+		return aipruntime.VerifierResult{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := v.Options.Budget.BeginRoleCall("verifier", ctrl.SessionPath()); err != nil {
+		return aipruntime.VerifierResult{}, err
+	}
+	defer func() { v.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	prompt, err := verifierPrompt(input)
+	if err != nil {
+		return aipruntime.VerifierResult{}, err
+	}
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		_ = v.Options.Budget.AddMoney(sink.Money())
+		return aipruntime.VerifierResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	_ = v.Options.Budget.AddMoney(sink.Money())
+	transcript := sink.JSONL()
+	sessionID := ctrl.SessionPath()
+	candidate, candidateText, candidateErr := parseVerifierCandidateMessages(sink.Messages())
+	parsedCandidate := candidateErr == nil
+	if candidateErr == nil {
+		candidate = normalizeVerifierCandidate(input, candidate)
+		candidateErr = validateVerifierCandidate(input, candidate)
+	}
+	if candidateErr != nil {
+		original := candidate
+		repaired, repairSession, repairTranscript, repairErr := v.repairCandidate(ctx, input, policy, candidateText, candidateErr)
+		transcript += repairTranscript
+		if repairErr != nil {
+			return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair failed after %v: %w", candidateErr, repairErr)
+		}
+		if parsedCandidate {
+			if err := validateVerifierRepairPreservesAuthority(original, repaired); err != nil {
+				return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair changed frozen authority: %w", err)
+			}
+		}
+		if err := validateVerifierCandidate(input, repaired); err != nil {
+			return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair remained invalid: %w", err)
+		}
+		candidate = repaired
+		sessionID = repairSession
+	}
+	commandID := ""
+	if len(input.Baseline) > 0 {
+		commandID = input.Baseline[0].ID
+	}
+	return aipruntime.VerifierResult{Plan: contract.AcceptancePlan{
+		IntentID: input.Intent.ID, Mode: candidate.Mode, CommandID: commandID,
+		Cases: candidate.Cases, InteractionCases: candidate.InteractionCases,
+		ObservationPlans:      candidate.ObservationPlans,
+		PublicTestPatchSHA256: hashText(candidate.PublicTestPatch), Frozen: true,
+	}, SessionID: sessionID, Transcript: transcript, PublicPatch: []byte(candidate.PublicTestPatch)}, nil
+}
+
+func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime.VerifierInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (verifierCandidate, string, string, error) {
+	if v.Options.Budget != nil && !v.Options.Budget.CanStart() {
+		return verifierCandidate{}, "", "", errors.New("AIP budget exhausted before verifier format repair")
+	}
+	sink := &captureSink{}
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, v.Options, control.AIPRoleVerifier, policy, sink)
+	if err != nil {
+		return verifierCandidate{}, "", "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := v.Options.Budget.BeginRoleCall("verifier-format-repair", ctrl.SessionPath()); err != nil {
+		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	defer func() { v.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	prompt, err := verifierRepairPrompt(input, invalidOutput, parseErr.Error())
+	if err != nil {
+		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		_ = v.Options.Budget.AddMoney(sink.Money())
+		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	_ = v.Options.Budget.AddMoney(sink.Money())
+	candidate, _, err := parseVerifierCandidateMessages(sink.Messages())
+	if err != nil {
+		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	return normalizeVerifierCandidate(input, candidate), ctrl.SessionPath(), sink.JSONL(), nil
+}
+
+func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInput) (aipruntime.CriticResult, error) {
+	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
+		return aipruntime.CriticResult{}, errors.New("AIP budget exhausted before critic call")
+	}
+	sink := &captureSink{}
+	policy := checkerPolicy(checker.Input{Scope: input.Scope})
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, c.Options, control.AIPRoleCritic, policy, sink)
+	if err != nil {
+		return aipruntime.CriticResult{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := c.Options.Budget.BeginRoleCall("critic", ctrl.SessionPath()); err != nil {
+		return aipruntime.CriticResult{}, err
+	}
+	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, criticPrompt(input)); err != nil {
+		_ = c.Options.Budget.AddMoney(sink.Money())
+		return aipruntime.CriticResult{}, err
+	}
+	_ = c.Options.Budget.AddMoney(sink.Money())
+	candidate, err := parseCriticCandidate(sink.LastMessage())
+	if err != nil {
+		return aipruntime.CriticResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	findings := []string{}
+	if candidate.NoGapReason != "" {
+		findings = append(findings, candidate.NoGapReason)
+	}
+	// Reproducible remains false until the Harness applies and runs the hidden
+	// overlay in its independent validation copy.
+	return aipruntime.CriticResult{Cases: candidate.Cases, InteractionCases: candidate.InteractionCases, HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL(), Findings: findings, Reproducible: false}, nil
+}
+
+func AlignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, options ReasonixOptions) (IdeaBriefCandidate, error) {
+	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, nil, options)
+}
+
+func AlignIdeaBriefWithReflection(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
+	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, advisory, options)
+}
+
+func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
+	if options.Budget != nil && !options.Budget.CanStart() {
+		return IdeaBriefCandidate{}, errors.New("AIP budget exhausted before alignment call")
+	}
+	sink := &captureSink{}
+	policy := alignmentPolicy(evidencePaths)
+	ctrl, err := buildController(ctx, workspaceRoot, options, control.AIPRoleAligner, policy, sink)
+	if err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	prompt := alignmentPrompt(request, evidencePaths, advisory)
+	if err := options.Budget.BeginRoleCall("aligner", ctrl.SessionPath()); err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	defer func() { options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		money := sink.Money()
+		_ = options.Budget.AddMoney(money)
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	money := sink.Money()
+	if err := options.Budget.AddMoney(money); err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	brief, err := parseIdeaBrief(sink.LastMessage(), request)
+	if err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	return IdeaBriefCandidate{Brief: brief, CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+}
+
+func validateIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) error {
+	approved := map[string]bool{}
+	for _, ref := range contract.NormalizeStrings(allowed) {
+		approved[ref] = true
+	}
+	for _, ref := range contract.NormalizeStrings(brief.EvidenceRefs) {
+		if !isApprovedEvidenceReference(ref, approved) {
+			return fmt.Errorf("idea brief references evidence outside supplied context %q", ref)
+		}
+	}
+	return nil
+}
+
+func isApprovedEvidenceReference(ref string, approved map[string]bool) bool {
+	if approved[ref] {
+		return true
+	}
+	for path := range approved {
+		if !strings.HasPrefix(ref, path) || len(ref) == len(path) {
+			continue
+		}
+		switch ref[len(path)] {
+		case ':', '#', '|', ' ', '\t', '(':
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ReasonixSpecChecker) Review(ctx context.Context, frame semantic.MeaningFrame, workspaceRoot string, evidencePaths []string) (semantic.SpecCheckResult, string, error) {
+	if s.Options.Budget != nil && !s.Options.Budget.CanStart() {
+		return semantic.SpecCheckResult{}, "", errors.New("AIP budget exhausted before spec checker call")
+	}
+	sink := &captureSink{}
+	policy := alignmentPolicy(evidencePaths)
+	ctrl, err := buildController(ctx, workspaceRoot, s.Options, control.AIPRoleSpecChecker, policy, sink)
+	if err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	prompt, err := specCheckerPrompt(frame)
+	if err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	if err := s.Options.Budget.BeginRoleCall("spec-checker", ctrl.SessionPath()); err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	defer func() { s.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		money := sink.Money()
+		_ = s.Options.Budget.AddMoney(money)
+		return semantic.SpecCheckResult{}, sink.JSONL(), err
+	}
+	if err := s.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return semantic.SpecCheckResult{}, sink.JSONL(), err
+	}
+	result, err := parseSpecCheckResult(sink.LastMessage(), frame, ctrl.SessionPath())
+	if err == nil {
+		return result, sink.JSONL(), nil
+	}
+	repaired, repairTranscript, repairErr := s.repairSpecCheck(ctx, frame, workspaceRoot, sink.LastMessage(), err)
+	transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
+	if repairErr != nil {
+		return semantic.SpecCheckResult{}, transcript, fmt.Errorf("spec checker contract repair failed after %v: %w", err, repairErr)
+	}
+	return repaired, transcript, nil
+}
+
+func (s *ReasonixSpecChecker) repairSpecCheck(ctx context.Context, frame semantic.MeaningFrame, workspaceRoot, invalidOutput string, parseErr error) (semantic.SpecCheckResult, string, error) {
+	if s.Options.Budget != nil && !s.Options.Budget.CanStart() {
+		return semantic.SpecCheckResult{}, "", errors.New("AIP budget exhausted before spec checker repair")
+	}
+	sink := &captureSink{}
+	policy := control.AIPPolicySpec{ReadOnly: true}
+	ctrl, err := buildController(ctx, workspaceRoot, s.Options, control.AIPRoleSpecChecker, policy, sink)
+	if err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	prompt, err := specCheckerRepairPrompt(frame, invalidOutput, parseErr.Error())
+	if err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	if err := s.Options.Budget.BeginRoleCall("spec-checker-repair", ctrl.SessionPath()); err != nil {
+		return semantic.SpecCheckResult{}, "", err
+	}
+	defer func() { s.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		_ = s.Options.Budget.AddMoney(sink.Money())
+		return semantic.SpecCheckResult{}, sink.JSONL(), err
+	}
+	if err := s.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return semantic.SpecCheckResult{}, sink.JSONL(), err
+	}
+	result, err := parseSpecCheckResult(sink.LastMessage(), frame, ctrl.SessionPath())
+	return result, sink.JSONL(), err
+}
+
+func legacyUSDCost(money contract.Money) float64 {
+	if strings.EqualFold(strings.TrimSpace(money.Currency), "USD") {
+		return money.Amount
+	}
+	return 0
+}
+
+func buildController(ctx context.Context, workspaceRoot string, options ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
+	if options.Factory == nil {
+		return nil, errors.New("AIP controller factory is not configured")
+	}
+	return options.Factory.NewAIPController(ctx, workspaceRoot, options, role, policy, sink)
+}
+
+func workerPolicy(request aipruntime.WorkerRequest) (control.AIPPolicySpec, error) {
+	if len(request.Program.Capabilities) != 1 {
+		return control.AIPPolicySpec{}, fmt.Errorf("AIP worker requires exactly one compiled capability, got %d", len(request.Program.Capabilities))
+	}
+	commands := make([]string, 0, len(request.Commands))
+	for _, command := range request.Commands {
+		commands = append(commands, command.Command)
+	}
+	capability := request.Program.Capabilities[0]
+	return control.AIPPolicySpec{
+		ReadPaths: capability.ReadPaths, WritePaths: capability.WritePaths,
+		CreatePaths: capability.CreatePaths, Commands: commands,
+	}, nil
+}
+
+func checkerPolicy(input checker.Input) control.AIPPolicySpec {
+	readPaths := append(append([]string{}, input.Scope.ReadPaths...), input.Scope.WritePaths...)
+	readPaths = append(readPaths, input.Scope.CreatePaths...)
+	return control.AIPPolicySpec{ReadPaths: readPaths, ReadOnly: true}
+}
+
+func alignmentPolicy(evidencePaths []string) control.AIPPolicySpec {
+	return control.AIPPolicySpec{ReadPaths: append([]string{}, evidencePaths...), ReadOnly: true}
+}
+
+func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
+	authority := any(contract.NormalizeProgram(request.Program))
+	authorityLabel := "Compatibility execution projection"
+	if request.TaskView.Version != "" {
+		authority = request.TaskView
+		authorityLabel = "Frozen Worker Task View"
+	}
+	programJSON, err := contract.CanonicalJSON(authority)
+	if err != nil {
+		return "", err
+	}
+	var feedback string
+	if request.Feedback != nil {
+		data, err := contract.CanonicalJSON(request.Feedback)
+		if err != nil {
+			return "", err
+		}
+		feedback = "\nVerified failure evidence from the previous attempt:\n" + string(data) + "\n"
+	}
+	return fmt.Sprintf(`You are the AIP Worker inside an isolated workspace.
+The AIP runtime, not you, owns permissions, test truth, and final status.
+Read only approved evidence, make the smallest implementation change, and stay inside the approved files.
+You may edit the isolated workspace directly. Do not modify tests unless they are explicitly in create/write scope.
+Do not claim tests passed. The harness will reset the workspace, capture the diff, and run trusted commands after you return.
+Stop and explain if the approved evidence is insufficient. Do not use network tools or install dependencies.
+
+%s:
+%s
+%s
+Implement the frozen task now.`, authorityLabel, string(programJSON), feedback), nil
+}
+
+func alignmentPrompt(request string, evidencePaths []string, advisory *reflection.Report) string {
+	paths, _ := json.Marshal(contract.NormalizeStrings(evidencePaths))
+	advisoryJSON := "null"
+	if advisory != nil {
+		if data, err := contract.CanonicalJSON(advisory); err == nil {
+			advisoryJSON = string(data)
+		}
+	}
+	return fmt.Sprintf(`You are the AIP intent aligner in a read-only independent session.
+Understand the user's desired outcome without choosing frameworks or starting implementation.
+Separate facts, requirements, non-goals, and unknowns. Do not widen file scope.
+The pre-work reflection is advisory evidence about feasibility, tradeoffs, research, and uncertainty. Use it to notice issues, but do not silently convert an option, approximation, external claim, or model forecast into a confirmed user requirement.
+Return JSON only with keys: intent_summary, requirements, non_goals, unknowns, evidence_refs.
+
+User request:
+%s
+
+Available evidence path labels:
+%s
+
+Pre-work reflection:
+%s`, request, paths, advisoryJSON)
+}
+
+func specCheckerPrompt(frame semantic.MeaningFrame) (string, error) {
+	frame = semantic.NormalizeMeaningFrame(frame)
+	data, err := contract.CanonicalJSON(frame)
+	if err != nil {
+		return "", err
+	}
+	claims, sources := specCheckAuthorities(frame)
+	claimJSON, _ := contract.CanonicalJSON(claims)
+	sourceJSON, _ := contract.CanonicalJSON(sources)
+	return fmt.Sprintf(`You are the independent AIP Specification Checker in a read-only session.
+Check whether this candidate meaning preserves the user's request and recorded decisions without inventing behavior.
+You may report omissions, inventions, or drift. You cannot rewrite the meaning frame, add requirements, choose technology, widen scope, or declare implementation success.
+Every finding must use one exact claim_ref and one exact source_ref from the lists below. Do not annotate either value.
+Project tests and symbol references are technical evidence for Verifier and Harness; they do not create a new user requirement or a value question by themselves.
+Do not ask the user to choose shims, test updates, frameworks, or other implementation details. If there is no direct user-semantic omission, invention, or drift, return pass.
+
+Return JSON only:
+{"verdict":"pass|needs_input|blocked","findings":[{"id":"...","kind":"omission|invention|drift","summary":"...","claim_ref":"...","source_ref":"..."}],"evidence_refs":[]}
+
+Exact claim_ref values: %s
+Exact source_ref values: %s
+
+Candidate MeaningFrame:
+%s`, string(claimJSON), string(sourceJSON), string(data)), nil
+}
+
+func specCheckerRepairPrompt(frame semantic.MeaningFrame, invalidOutput, parseError string) (string, error) {
+	frame = semantic.NormalizeMeaningFrame(frame)
+	claims, sources := specCheckAuthorities(frame)
+	payload, err := contract.CanonicalJSON(struct {
+		ParseError    string                `json:"parse_error"`
+		InvalidOutput string                `json:"invalid_output"`
+		Claims        []string              `json:"exact_claim_refs"`
+		Sources       []string              `json:"exact_source_refs"`
+		Frame         semantic.MeaningFrame `json:"meaning_frame"`
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Claims: claims, Sources: sources, Frame: frame})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`You are performing one constrained AIP Specification Checker contract repair.
+Do not call tools, inspect files, rewrite the MeaningFrame, add requirements, or introduce a new finding.
+Preserve an original finding only when it directly identifies a user-semantic omission, invention, or drift and can use one exact claim_ref and source_ref from the supplied lists.
+Remove findings based only on speculative implementation or test compatibility; Verifier and Harness own those checks.
+If no valid original finding remains, return pass with an empty findings array.
+Return one JSON object only using this shape:
+{"verdict":"pass|needs_input|blocked","findings":[{"id":"...","kind":"omission|invention|drift","summary":"...","claim_ref":"...","source_ref":"..."}],"evidence_refs":[]}
+
+Repair input:
+%s`, string(payload)), nil
+}
+
+func specCheckAuthorities(frame semantic.MeaningFrame) ([]string, []string) {
+	claims := []string{"goal", "non_goals", "privacy", "acceptance"}
+	for _, requirement := range frame.Requirements {
+		claims = append(claims, requirement.ID)
+	}
+	sources := append([]string{"source:user-request"}, frame.EvidenceRefs...)
+	for _, decision := range frame.Decisions {
+		sources = append(sources, "decision:"+decision.QuestionID)
+	}
+	return contract.NormalizeStrings(claims), contract.NormalizeStrings(sources)
+}
+
+func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
+	specification, err := contract.CanonicalJSON(struct {
+		Intent                  contract.IntentDraft               `json:"intent"`
+		Scope                   contract.ScopeProposal             `json:"scope"`
+		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
+	}{Intent: input.Intent, Scope: input.Scope, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), ObservationCapabilities: input.ObservationCapabilities})
+	if err != nil {
+		return "", err
+	}
+	observationGuidance := "No runtime observation capability is available; interaction_cases and observation_plans must be empty."
+	if len(input.ObservationCapabilities) > 0 {
+		observationGuidance = `Runtime observation is available. When it directly proves the requested user-visible behavior, use that observation as the generated failure and keep public_test_patch empty. Do not add Node, npm, shell, temporary-file, or other runtime dependencies to a public test merely to duplicate an observable UI case.`
+		if verifierObservationRequired(input.ObservationCapabilities) {
+			observationGuidance = `Runtime observation is required by the deterministic AIP route because this task changes user-visible UI behavior and the project declares a trusted observer. You must provide an interaction case and observation plan for every capability marked required. Set public_test_patch to an empty string; a source-level patch cannot replace or supplement this evidence.`
+		}
+	}
+	return fmt.Sprintf(`You are the independent AIP Verifier operating before Canonical Program compilation.
+Do not modify production code, choose implementation, or decide permissions. Use only the confirmed intent, approved evidence labels, existing tests, and real baseline results.
+Every requirement ID in intent.requirements must appear in at least one behavior case, and every behavior case must reference at least one confirmed requirement ID. Do not emit generic baseline cases with an empty requirement_ids array. New or changed behavior must have positive coverage and boundary or negative coverage. Preservation, scope, signature, dependency, and non-goal constraints may be covered by a regression case without a redundant positive case. The complete plan must contain at least one positive case and at least one boundary, negative, or regression case. A case may reference multiple requirement IDs when one observable example proves them together.
+Before returning, mechanically compare the complete requirement ID list with all cases. Do not omit non-functional constraints: represent scope, signature, dependency, and preservation constraints as regression cases with observable evidence.
+Choose exactly one verification mode:
+- generated_failure: the original baseline is green; provide a public unified test diff that makes the old implementation fail.
+- existing_failure: the trusted baseline already fails for the requested behavior; do not invent another test.
+- regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
+In generated_failure mode, public_test_patch may add only tests whose failure directly proves the requested new or changed behavior is absent. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
+The public diff may touch only allowed_test_paths and must never contain hidden tests.
+Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.
+When observation_capabilities is non-empty, you may also define public interaction_cases and observation_plans. You may reference only the listed target and start_command_id. Actions are limited to navigate, invoke, click, fill, set_value, press, and wait. Assertions are limited to exists, not_exists, equals, contains, and property. Use only role/name/test_id/automation_id selectors, loopback-relative navigation paths, and no shell, JavaScript, coordinates, or URLs.
+Actions execute in array order. Every web interaction must begin with navigate and contain it exactly once, before fill, click, press, or invoke. Windows interactions must never use navigate; a Windows case that only checks the state created by launching the trusted start command may have an empty actions array. exists and not_exists are presence-only assertions: omit property and expected. To reject an unwanted value, assert the exact desired value with equals or contains; never combine not_exists with a value assertion for the same selector. Assertion property, when present, must be one of text, value, name, role, enabled, checked, selected, visible, url, or count. For a Windows AccessibleName use the canonical property name, not accessible_name. Do not guess selectors: use runtime observation only when approved evidence supports the exact accessible role/name, test_id, or automation_id. Otherwise provide a public test patch and return empty interaction_cases and observation_plans.
+An interaction case has exactly: {"id":"...","requirement_ids":["..."],"behavior_ids":["behavior-case-id"],"plan_id":"plan-id","actions":[{"id":"...","kind":"navigate","path":"/relative"},{"id":"...","kind":"fill","selector":{"role":"textbox","name":"Username"},"value":"..."}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"status"},"property":"text","expected":"..."}]}. It must not contain kind, given, when, then, action, target, type, or steps fields outside those exact nested shapes.
+An observation plan has exactly: {"id":"plan-id","target":"web|windows","start_command_id":"approved-id","case_ids":["interaction-id"],"manual_fallback":false}.
+%s
+Return JSON only using this exact top-level shape: %s
+
+Frozen specification inputs:
+%s
+Baseline:
+%s`, observationGuidance, verifierOutputSchema, string(specification), formatVerifierBaseline(input.Baseline)), nil
+}
+
+const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"status"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_patch":""}`
+
+func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseError string) (string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		ParseError              string                             `json:"parse_error"`
+		InvalidOutput           string                             `json:"invalid_output"`
+		Intent                  contract.IntentDraft               `json:"confirmed_intent"`
+		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), ObservationCapabilities: input.ObservationCapabilities})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`You are performing one constrained AIP Verifier contract/format repair.
+Do not call tools, inspect files, add requirements, change permissions, alter confirmed expected outcomes, or explain your reasoning. Return one JSON object only.
+Preserve every valid behavior case and preserve public_test_patch exactly. You may add a missing positive, boundary, negative, or regression case only when it directly restates an existing confirmed requirement.
+When an observation capability is marked required, the repaired output must include a matching interaction case and observation plan; a public test patch alone is invalid.
+Every observation plan must contain at least one case_id, every case_id must name an interaction case, and every interaction case must name an existing behavior case and observation plan. If no interaction case is needed because public_test_patch already proves the behavior, return both interaction_cases and observation_plans as empty arrays. Never leave an empty observation plan.
+Actions execute in array order. Every web interaction must begin with navigate exactly once. Windows interactions must not use navigate, and a Windows launch-state assertion may have an empty actions array. exists and not_exists are presence-only: remove property and expected, and never combine not_exists with another assertion for the same selector. Use equals or contains with the desired value instead of trying to express not-equals. Allowed property names are text, value, name, role, enabled, checked, selected, visible, url, and count; canonicalize AccessibleName or accessible_name to name. Do not guess selectors; remove runtime interaction proposals that lack approved selector evidence and preserve the exact public_test_patch instead.
+Reshape interaction_cases and observation_plans to the exact schema below and remove every unknown field. Never introduce a new runtime dependency in this repair.
+Exact schema: %s
+Repair input: %s`, verifierOutputSchema, string(payload)), nil
+}
+
+func criticPrompt(input aipruntime.CriticInput) string {
+	specification, _ := contract.CanonicalJSON(struct {
+		Intent           contract.IntentDraft      `json:"intent"`
+		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
+		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
+		AllowedTestPaths []string                  `json:"allowed_test_paths"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths)})
+	return fmt.Sprintf(`You are the independent AIP Critic operating before Canonical Program compilation.
+Find a counterexample that satisfies the frozen public tests while violating a confirmed requirement or non-goal.
+Do not change requirements, public acceptance, permissions, implementation, or success status.
+Reuse approved test helpers and existing project oracles whenever they directly prove the counterexample. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Do not choose or weaken trusted oracle parameters. If no approved semantic oracle or mechanically exact assertion can prove the gap, return an explicit no-gap reason instead of inventing a proxy.
+If a concrete code-test gap exists, return JSON only: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}.
+For a runtime-interaction gap, return an empty hidden_test_patch plus interaction_cases that reuse an existing frozen plan_id and use only its target/start command. Do not add or modify observation plans. Hidden actions and assertions have the same restricted vocabulary as public interactions: no shell, JavaScript, coordinates, external URLs, or new permissions.
+The hidden unified diff may touch only allowed_test_paths and must not be copied into public tests.
+If no mechanically testable gap exists, return {"cases":[],"hidden_test_patch":"","no_gap_reason":"..."}.
+The Harness, not you, decides whether any finding is reproducible.
+
+Frozen specification:
+%s`, string(specification))
+}
+
+type criticCandidate struct {
+	Cases            []contract.BehaviorCase    `json:"cases"`
+	InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+	HiddenTestPatch  string                     `json:"hidden_test_patch"`
+	NoGapReason      string                     `json:"no_gap_reason"`
+}
+
+func parseCriticCandidate(text string) (criticCandidate, error) {
+	var value criticCandidate
+	if err := decodeModelJSON(text, &value); err != nil {
+		return criticCandidate{}, err
+	}
+	patch := strings.TrimSpace(value.HiddenTestPatch)
+	noGap := strings.TrimSpace(value.NoGapReason)
+	if patch == "" && len(value.InteractionCases) == 0 {
+		if len(value.Cases) != 0 || noGap == "" {
+			return criticCandidate{}, errors.New("critic must provide a hidden patch/interaction with cases or an explicit no-gap reason")
+		}
+		value.NoGapReason = noGap
+		return value, nil
+	}
+	if noGap != "" {
+		return criticCandidate{}, errors.New("critic evidence cannot include a no-gap claim")
+	}
+	if patch != "" && len(value.Cases) == 0 {
+		return criticCandidate{}, errors.New("critic hidden patch requires behavior cases")
+	}
+	value.HiddenTestPatch = patch
+	value.NoGapReason = ""
+	return value, nil
+}
+
+type verifierCandidate struct {
+	Mode             contract.VerificationMode  `json:"mode"`
+	Cases            []contract.BehaviorCase    `json:"cases"`
+	InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+	ObservationPlans []contract.ObservationPlan `json:"observation_plans"`
+	PublicTestPatch  string                     `json:"public_test_patch"`
+}
+
+func parseVerifierCandidate(text string) (verifierCandidate, error) {
+	var value verifierCandidate
+	if err := decodeModelJSON(text, &value); err != nil {
+		return verifierCandidate{}, err
+	}
+	switch value.Mode {
+	case contract.VerificationGeneratedFailure:
+		if strings.TrimSpace(value.PublicTestPatch) == "" && len(value.ObservationPlans) == 0 {
+			return verifierCandidate{}, errors.New("generated_failure requires a public test patch or public observation plan")
+		}
+	case contract.VerificationExistingFailure, contract.VerificationRegressionOnly:
+		if strings.TrimSpace(value.PublicTestPatch) != "" {
+			return verifierCandidate{}, errors.New("existing_failure and regression_only must use the frozen existing oracle")
+		}
+	default:
+		return verifierCandidate{}, fmt.Errorf("unsupported verifier mode %q", value.Mode)
+	}
+	if len(value.Cases) == 0 {
+		return verifierCandidate{}, errors.New("verifier candidate requires behavior cases")
+	}
+	interactionIDs := make(map[string]bool, len(value.InteractionCases))
+	for _, interaction := range value.InteractionCases {
+		interactionIDs[strings.TrimSpace(interaction.ID)] = true
+	}
+	for _, plan := range value.ObservationPlans {
+		if len(plan.CaseIDs) == 0 {
+			return verifierCandidate{}, fmt.Errorf("observation plan %q requires at least one interaction case", plan.ID)
+		}
+		for _, caseID := range plan.CaseIDs {
+			if !interactionIDs[strings.TrimSpace(caseID)] {
+				return verifierCandidate{}, fmt.Errorf("observation plan %q references unknown interaction case %q", plan.ID, caseID)
+			}
+		}
+	}
+	return value, nil
+}
+
+func parseVerifierCandidateMessages(messages []string) (verifierCandidate, string, error) {
+	var lastErr error
+	latest := ""
+	for index := len(messages) - 1; index >= 0; index-- {
+		message := strings.TrimSpace(messages[index])
+		if message == "" {
+			continue
+		}
+		if latest == "" {
+			latest = messages[index]
+		}
+		candidate, err := parseVerifierCandidate(messages[index])
+		if err == nil {
+			return candidate, messages[index], nil
+		}
+		if lastErr == nil {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("verifier returned no assistant message")
+	}
+	return verifierCandidate{}, latest, lastErr
+}
+
+func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) error {
+	commandID := ""
+	if len(input.Baseline) > 0 {
+		commandID = input.Baseline[0].ID
+	}
+	requirements := make([]contract.Requirement, 0, len(input.Intent.Requirements))
+	for _, requirement := range input.Intent.Requirements {
+		requirements = append(requirements, contract.Requirement{ID: requirement.ID, Description: requirement.Description})
+	}
+	if err := intent.ValidateAcceptanceDraft(requirements, contract.AcceptancePlan{
+		IntentID: input.Intent.ID, Mode: candidate.Mode, CommandID: commandID,
+		Cases: candidate.Cases, InteractionCases: candidate.InteractionCases, ObservationPlans: candidate.ObservationPlans,
+	}); err != nil {
+		return err
+	}
+	for _, capability := range input.ObservationCapabilities {
+		if !capability.Required {
+			continue
+		}
+		matched := false
+		for _, plan := range candidate.ObservationPlans {
+			if plan.Target == capability.Target && plan.StartCommandID == capability.StartCommandID {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("observation-required: missing %s plan for %s", capability.Target, capability.StartCommandID)
+		}
+	}
+	return nil
+}
+
+func normalizeVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) verifierCandidate {
+	for caseIndex := range candidate.InteractionCases {
+		for assertionIndex := range candidate.InteractionCases[caseIndex].Assertions {
+			assertion := &candidate.InteractionCases[caseIndex].Assertions[assertionIndex]
+			property := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(assertion.Property), "-", "_"))
+			switch property {
+			case "accessible_name", "accessiblename":
+				property = "name"
+			}
+			assertion.Property = property
+		}
+	}
+	if verifierObservationRequired(input.ObservationCapabilities) && len(candidate.ObservationPlans) > 0 {
+		// The model may propose additional source-level tests, but a task whose
+		// frozen route requires runtime observation has exactly one public
+		// oracle. Keeping both lets an untrusted, environment-dependent patch
+		// block otherwise valid user-visible evidence.
+		candidate.PublicTestPatch = ""
+	}
+	return candidate
+}
+
+func verifierObservationRequired(capabilities []aipruntime.ObservationCapability) bool {
+	for _, capability := range capabilities {
+		if capability.Required {
+			return true
+		}
+	}
+	return false
+}
+
+func validateVerifierRepairPreservesAuthority(original, repaired verifierCandidate) error {
+	if repaired.Mode != original.Mode {
+		return errors.New("verification mode changed")
+	}
+	if repaired.PublicTestPatch != original.PublicTestPatch {
+		return errors.New("public test patch changed")
+	}
+	repairedCases := make(map[string]contract.BehaviorCase, len(repaired.Cases))
+	for _, item := range repaired.Cases {
+		repairedCases[item.ID] = item
+	}
+	for _, item := range original.Cases {
+		candidate, ok := repairedCases[item.ID]
+		if !ok {
+			return fmt.Errorf("behavior case %q was removed", item.ID)
+		}
+		beforeCase := contract.NormalizeBehaviorCase(item)
+		afterCase := contract.NormalizeBehaviorCase(candidate)
+		if !containsAllStrings(afterCase.RequirementIDs, beforeCase.RequirementIDs) {
+			return fmt.Errorf("behavior case %q lost requirement coverage", item.ID)
+		}
+		beforeCase.RequirementIDs = nil
+		afterCase.RequirementIDs = nil
+		before, _ := contract.SHA256(beforeCase)
+		after, _ := contract.SHA256(afterCase)
+		if before != after {
+			return fmt.Errorf("behavior case %q changed", item.ID)
+		}
+	}
+	return nil
+}
+
+func containsAllStrings(values, required []string) bool {
+	set := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		set[value] = struct{}{}
+	}
+	for _, value := range required {
+		if _, ok := set[value]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func formatVerifierBaseline(results []aipruntime.CommandResult) string {
+	data, _ := contract.CanonicalJSON(results)
+	return string(data)
+}
+func hashText(text string) string { hash, _ := contract.SHA256(text); return hash }
+
+const checkerOutputContract = `
+
+Return JSON only:
+{"verdict":"pass|repair|needs_human_review","findings":[{"id":"...","severity":"info|warning|error","summary":"...","evidence_ref":"...","reproducible":true|false}],"evidence_refs":["optional harness evidence summary"]}
+Do not add other top-level fields.
+Use repair only for findings backed by reproducible harness evidence. Otherwise use needs_human_review.`
+
+func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
+	var value struct {
+		IntentSummary string   `json:"intent_summary"`
+		Requirements  []string `json:"requirements"`
+		NonGoals      []string `json:"non_goals"`
+		Unknowns      []string `json:"unknowns"`
+		EvidenceRefs  []string `json:"evidence_refs"`
+	}
+	if err := decodeModelJSON(text, &value); err != nil {
+		return contract.IdeaBrief{}, fmt.Errorf("invalid Idea Brief candidate: %w", err)
+	}
+	if strings.TrimSpace(value.IntentSummary) == "" {
+		return contract.IdeaBrief{}, errors.New("invalid Idea Brief candidate: intent_summary is empty")
+	}
+	if len(value.Requirements) == 0 {
+		value.Requirements = []string{rawRequest}
+	}
+	return contract.NormalizeBrief(contract.IdeaBrief{
+		Version: contract.Version, ID: "idea-candidate", RawRequest: rawRequest,
+		IntentSummary: value.IntentSummary, Requirements: value.Requirements,
+		NonGoals: value.NonGoals, Unknowns: value.Unknowns, EvidenceRefs: value.EvidenceRefs,
+	}), nil
+}
+
+func parseSpecCheckResult(text string, frame semantic.MeaningFrame, sessionID string) (semantic.SpecCheckResult, error) {
+	var value struct {
+		Verdict      semantic.SpecCheckVerdict `json:"verdict"`
+		Findings     []semantic.SpecFinding    `json:"findings"`
+		EvidenceRefs []string                  `json:"evidence_refs"`
+	}
+	if err := decodeModelJSON(text, &value); err != nil {
+		return semantic.SpecCheckResult{}, fmt.Errorf("invalid spec checker output: %w", err)
+	}
+	hash, err := semantic.MeaningFrameSHA256(frame)
+	if err != nil {
+		return semantic.SpecCheckResult{}, err
+	}
+	result := semantic.SpecCheckResult{
+		Version: semantic.SpecCheckVersion, MeaningFrameSHA256: hash,
+		Verdict: value.Verdict, Findings: value.Findings,
+		EvidenceRefs: contract.NormalizeStrings(value.EvidenceRefs),
+		SessionID:    sessionID, CallID: "spec-check-1",
+	}
+	if err := semantic.ValidateSpecCheck(frame, result); err != nil {
+		return semantic.SpecCheckResult{}, err
+	}
+	return result, nil
+}
+
+func parseCheckResult(text, sessionID, callID string, phases ...string) (contract.CheckResult, error) {
+	phase := "postcheck"
+	if len(phases) > 0 && strings.TrimSpace(phases[0]) != "" {
+		phase = phases[0]
+	}
+	var value struct {
+		Verdict      string                  `json:"verdict"`
+		Findings     []contract.CheckFinding `json:"findings"`
+		EvidenceRef  string                  `json:"evidence_ref"`
+		EvidenceRefs []string                `json:"evidence_refs"`
+	}
+	if err := decodeModelJSON(text, &value); err != nil {
+		return contract.CheckResult{}, err
+	}
+	switch value.Verdict {
+	case "pass", "repair", "needs_human_review", "blocked":
+	default:
+		return contract.CheckResult{}, fmt.Errorf("unsupported checker verdict %q", value.Verdict)
+	}
+	evidenceRefs := append([]string{}, value.EvidenceRefs...)
+	if strings.TrimSpace(value.EvidenceRef) != "" {
+		evidenceRefs = append(evidenceRefs, value.EvidenceRef)
+	}
+	return contract.CheckResult{
+		Version: contract.Version, SessionID: sessionID, CallID: callID, Phase: phase,
+		Verdict: value.Verdict, Findings: value.Findings, EvidenceRefs: contract.NormalizeStrings(evidenceRefs),
+	}, nil
+}
+
+func decodeModelJSON(text string, target any) error {
+	text = strings.TrimSpace(text)
+	// Models sometimes explain their reasoning before a final fenced JSON
+	// object. Prefer explicit JSON fences so braces in prose cannot widen the
+	// decoder slice into invalid mixed content.
+	for remainder := text; ; {
+		start := strings.Index(remainder, "```json")
+		if start < 0 {
+			break
+		}
+		block := remainder[start+len("```json"):]
+		end := strings.Index(block, "```")
+		if end < 0 {
+			break
+		}
+		if err := decodeStrictJSONObject(strings.TrimSpace(block[:end]), target); err == nil {
+			return nil
+		}
+		remainder = block[end+3:]
+	}
+	if strings.HasPrefix(text, "```") {
+		if newline := strings.IndexByte(text, '\n'); newline >= 0 {
+			text = text[newline+1:]
+		}
+		text = strings.TrimSuffix(strings.TrimSpace(text), "```")
+	}
+	start := strings.IndexByte(text, '{')
+	end := strings.LastIndexByte(text, '}')
+	if start < 0 || end < start {
+		return errors.New("response contains no JSON object")
+	}
+	return decodeStrictJSONObject(text[start:end+1], target)
+}
+
+func decodeStrictJSONObject(text string, target any) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+	return dec.Decode(target)
+}
+
+type capturedEvent struct {
+	Kind     int         `json:"kind"`
+	Text     string      `json:"text,omitempty"`
+	Detail   string      `json:"detail,omitempty"`
+	Source   string      `json:"source,omitempty"`
+	Tool     *event.Tool `json:"tool,omitempty"`
+	Usage    any         `json:"usage,omitempty"`
+	Cost     float64     `json:"cost,omitempty"`
+	Currency string      `json:"currency,omitempty"`
+	Cache    any         `json:"cache,omitempty"`
+	Error    string      `json:"error,omitempty"`
+}
+
+type captureSink struct {
+	mu       sync.Mutex
+	events   []capturedEvent
+	message  string
+	messages []string
+	cost     float64
+	currency string
+}
+
+func (s *captureSink) Emit(e event.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record := capturedEvent{Kind: int(e.Kind), Text: e.Text, Detail: e.Detail, Source: e.Source, Cache: e.CacheDiagnostics}
+	if e.Tool.ID != "" || e.Tool.Name != "" {
+		toolCopy := e.Tool
+		record.Tool = &toolCopy
+	}
+	if e.Usage != nil {
+		record.Usage = e.Usage
+		record.Cost = e.Pricing.Cost(e.Usage)
+		record.Currency = e.Pricing.Symbol()
+		s.cost += record.Cost
+		if record.Currency != "" {
+			s.currency = normalizeCurrency(record.Currency)
+		}
+	}
+	if e.Err != nil {
+		record.Error = e.Err.Error()
+	}
+	if e.Kind == event.Message && strings.TrimSpace(e.Text) != "" {
+		s.message = e.Text
+		s.messages = append(s.messages, e.Text)
+	}
+	s.events = append(s.events, record)
+}
+
+func (s *captureSink) LastMessage() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.message
+}
+
+func (s *captureSink) Messages() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.messages...)
+}
+
+func (s *captureSink) Cost() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cost
+}
+
+func (s *captureSink) Money() contract.Money {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return contract.Money{Amount: s.cost, Currency: s.currency}
+}
+
+func normalizeCurrency(value string) string {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "¥", "￥", "RMB", "CNY":
+		return "CNY"
+	case "$", "USD":
+		return "USD"
+	default:
+		return strings.ToUpper(strings.TrimSpace(value))
+	}
+}
+
+func (s *captureSink) JSONL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out bytes.Buffer
+	for _, record := range s.events {
+		data, _ := json.Marshal(record)
+		out.Write(data)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func SessionDir(root, role string) string {
+	return filepath.Join(root, "agent-sessions", role)
+}

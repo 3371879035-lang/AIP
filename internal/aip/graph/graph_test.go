@@ -1,0 +1,445 @@
+package graph
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func testTask() FrozenTask {
+	return FrozenTask{
+		Goal:               "add a safe button",
+		Requirements:       []string{"button is visible"},
+		ObservableOutcomes: []string{"user can see the button"},
+		Acceptance:         []AcceptanceItem{{ID: "a1", Requirement: "button is visible", Kind: "test", Expected: "visible"}},
+	}
+}
+
+func testTemplate() GraphTemplate {
+	return GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect", ForbiddenPowers: []string{"write-production"}}},
+		{ID: "builder", Kind: NodeBuilder, Role: RoleBuilder, Contract: PromptContract{Role: RoleBuilder, OutputSchema: "patch", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}}},
+		{ID: "harness", Kind: NodeHarness, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "receipt", ForbiddenPowers: []string{"modify-task"}}},
+		{ID: "checker", Kind: NodeChecker, Role: RoleChecker, Contract: PromptContract{Role: RoleChecker, OutputSchema: "review", ForbiddenPowers: []string{"write-production"}}},
+	}, Edges: []Edge{{From: "inspect", To: "builder"}, {From: "builder", To: "harness"}, {From: "harness", To: "checker"}}}
+}
+
+func TestCompileIsDeterministic(t *testing.T) {
+	a, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Hash != b.Hash || a.TaskHash != b.TaskHash {
+		t.Fatalf("hash drift: %s/%s vs %s/%s", a.Hash, a.TaskHash, b.Hash, b.TaskHash)
+	}
+}
+
+func TestHashesSeparateTemplateTaskAndExecutionIdentity(t *testing.T) {
+	taskA := testTask()
+	taskB := taskA
+	taskB.RevisionHash = "revision-2"
+	a, err := Compile(testTemplate(), taskA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Compile(testTemplate(), taskB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.TemplateHash == "" || a.FrozenTaskHash == "" || a.ExecutionHash == "" {
+		t.Fatalf("missing graph identities: %#v", a)
+	}
+	if a.TemplateHash != b.TemplateHash {
+		t.Fatal("task revision changed template hash")
+	}
+	if a.FrozenTaskHash == b.FrozenTaskHash || a.ExecutionHash == b.ExecutionHash {
+		t.Fatal("task revision did not invalidate execution identity")
+	}
+	tpl := testTemplate()
+	tpl.Nodes[0].Contract.OutputSchema = "different"
+	c, err := Compile(tpl, taskA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.TemplateHash == c.TemplateHash || a.ExecutionHash == c.ExecutionHash {
+		t.Fatal("template change did not invalidate graph identity")
+	}
+}
+
+func TestGraphStartsAtRequestAndSealsOnlyAfterFreeze(t *testing.T) {
+	seed, err := Start(testTemplate(), GraphSeed{Request: "fix parser", WorkspaceRoot: "C:/fixture", Route: "programming"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seed.RequestHash == "" || seed.Sealed || seed.FrozenTaskHash != "" {
+		t.Fatalf("request graph was prematurely sealed: %#v", seed)
+	}
+	sealed, err := Seal(seed, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sealed.Sealed || sealed.RequestHash != seed.RequestHash || sealed.FrozenTaskHash == "" || sealed.ExecutionHash == "" {
+		t.Fatalf("freeze did not seal request graph: %#v", sealed)
+	}
+}
+
+func TestTaskAndAcceptanceFreezeHaveIndependentIdentity(t *testing.T) {
+	started, err := Start(testTemplate(), GraphSeed{Request: "fix parser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := testTask()
+	taskFrozen, err := FreezeTask(started, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !taskFrozen.TaskFrozen || taskFrozen.AcceptanceFrozen || taskFrozen.TaskSemanticHash == "" {
+		t.Fatalf("unexpected task freeze state: %#v", taskFrozen)
+	}
+
+	changedAcceptance := task
+	changedAcceptance.Acceptance = []AcceptanceItem{{
+		ID: "a1", Requirement: "button is visible", Kind: "test", Expected: "visible with accessible name",
+	}}
+	if got, want := HashTaskSemantics(changedAcceptance), taskFrozen.TaskSemanticHash; got != want {
+		t.Fatalf("acceptance changed task semantics: got %s want %s", got, want)
+	}
+	sealed, err := FreezeAcceptance(taskFrozen, changedAcceptance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sealed.AcceptanceFrozen || !sealed.Sealed || sealed.AcceptanceHash == "" || sealed.ExecutionHash == "" {
+		t.Fatalf("unexpected acceptance freeze state: %#v", sealed)
+	}
+}
+
+func TestAcceptanceFreezeRejectsTaskSemanticDrift(t *testing.T) {
+	started, err := Start(testTemplate(), GraphSeed{Request: "fix parser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskFrozen, err := FreezeTask(started, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := testTask()
+	changed.Requirements = []string{"button is visible", "button is keyboard accessible"}
+	changed.Acceptance = append(changed.Acceptance, AcceptanceItem{
+		ID: "a2", Requirement: "button is keyboard accessible", Kind: "test", Expected: "keyboard accessible",
+	})
+	if _, err := FreezeAcceptance(taskFrozen, changed); err == nil || !strings.Contains(err.Error(), "task semantics changed") {
+		t.Fatalf("expected semantic drift rejection, got %v", err)
+	}
+}
+
+func TestResumeRejectsFrozenTaskRevisionChange(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := testTask()
+	changed.RevisionHash = "new-revision"
+	if err := ValidateResume(instance, changed); err == nil {
+		t.Fatal("expected revision change to invalidate graph resume")
+	}
+}
+
+func TestRunnerBlocksWorkBeforeAcceptanceFreeze(t *testing.T) {
+	instance, err := Start(testTemplate(), GraphSeed{Request: "fix parser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = FreezeTask(instance, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.State["inspect"] = GraphState{Status: Passed}
+	exec := &testExecutor{}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err == nil || !strings.Contains(err.Error(), "acceptance is not frozen") {
+		t.Fatalf("expected acceptance gate, got %v", err)
+	}
+	if len(exec.seen) != 0 || result.State["builder"].Status != Blocked {
+		t.Fatalf("work ran before acceptance freeze: seen=%v state=%#v", exec.seen, result.State["builder"])
+	}
+}
+
+func TestRejectsUnboundedCycleAndInvalidAuthority(t *testing.T) {
+	tpl := testTemplate()
+	tpl.Edges = append(tpl.Edges, Edge{From: "checker", To: "inspect"})
+	if err := ValidateTemplate(tpl); err == nil || !strings.Contains(err.Error(), "unbounded") {
+		t.Fatalf("expected cycle rejection, got %v", err)
+	}
+	tpl = testTemplate()
+	tpl.Nodes[1].Role = RoleChecker
+	if err := ValidateTemplate(tpl); err == nil {
+		t.Fatal("expected builder role rejection")
+	}
+}
+
+func TestDeltaCannotAddAuthorityNode(t *testing.T) {
+	_, err := ApplyDelta(testTemplate(), GraphDelta{RequestedBy: RoleAligner, Reason: "need another check", AddNodes: []NodeTemplate{{ID: "h2", Kind: NodeHarness, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "receipt", ForbiddenPowers: []string{"modify-task"}}}}})
+	if err == nil || !strings.Contains(err.Error(), "authority") {
+		t.Fatalf("expected authority rejection, got %v", err)
+	}
+}
+
+func TestDeltaCannotAddWorkerNode(t *testing.T) {
+	_, err := ApplyDelta(testTemplate(), GraphDelta{RequestedBy: RoleAligner, Reason: "skip verifier", AddNodes: []NodeTemplate{{ID: "b2", Kind: NodeBuilder, Role: RoleBuilder, Contract: PromptContract{Role: RoleBuilder, OutputSchema: "patch", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}}}}})
+	if err == nil || !strings.Contains(err.Error(), "work node") {
+		t.Fatalf("expected worker rejection, got %v", err)
+	}
+}
+
+func TestDeltaCannotSpliceReflectionIntoHostChain(t *testing.T) {
+	_, err := ApplyDelta(testTemplate(), GraphDelta{
+		RequestedBy: RoleCritic,
+		Reason:      "counterexample branch",
+		AddNodes: []NodeTemplate{{
+			ID:       "counterexample",
+			Kind:     NodeAlternative,
+			Role:     RoleAligner,
+			Contract: PromptContract{Role: RoleAligner, OutputSchema: "alternative", ForbiddenPowers: []string{"modify-task"}},
+		}},
+		AddEdges: []Edge{{From: "counterexample", To: "deliver"}},
+	})
+	if err == nil {
+		t.Fatal("expected host-chain splice to be rejected")
+	}
+}
+
+type testExecutor struct {
+	mu      sync.Mutex
+	seen    []string
+	fail    string
+	signals map[string]string
+	running string
+}
+
+func (e *testExecutor) Execute(_ context.Context, n NodeTemplate, _ GraphInstance) (NodeReceipt, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seen = append(e.seen, n.ID)
+	if n.ID == e.fail {
+		return NodeReceipt{NodeID: n.ID, Role: n.Role, Status: Failed}, errors.New("fixture failure")
+	}
+	if n.ID == e.running {
+		return NodeReceipt{NodeID: n.ID, Role: n.Role, Status: Running}, nil
+	}
+	return NodeReceipt{NodeID: n.ID, Role: n.Role, Status: Passed, Signals: e.signals}, nil
+}
+
+func TestRunnerHonorsTopologicalOrderAndStopsOnFailure(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{fail: "builder"}
+	_, err = (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	if len(exec.seen) != 2 || exec.seen[0] != "inspect" || exec.seen[1] != "builder" {
+		t.Fatalf("unexpected execution: %#v", exec.seen)
+	}
+}
+
+func TestRunnerCanAdvanceOneHostSelectedNode(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{}
+	runner := Runner{Executor: exec}
+	beforeHash := instance.Hash
+	if _, err := runner.RunNode(context.Background(), instance, "builder"); err == nil {
+		t.Fatal("runner allowed builder before inspect")
+	}
+	instance, err = runner.RunNode(context.Background(), instance, "inspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.State["inspect"].Status != Passed || instance.State["builder"].Status != Pending {
+		t.Fatalf("single-node advancement changed unrelated state: %#v", instance.State)
+	}
+	if instance.Hash == beforeHash {
+		t.Fatal("graph state changed without refreshing instance hash")
+	}
+	instance, err = runner.RunNode(context.Background(), instance, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exec.seen) != 2 || exec.seen[0] != "inspect" || exec.seen[1] != "builder" {
+		t.Fatalf("unexpected selected execution: %#v", exec.seen)
+	}
+}
+
+func TestRunnerRunsParallelNodesAndJoins(t *testing.T) {
+	tpl := testTemplate()
+	tpl.Nodes = append(tpl.Nodes,
+		NodeTemplate{ID: "check-a", Kind: NodeVerifier, Role: RoleVerifier, ParallelKey: "checks", Contract: PromptContract{Role: RoleVerifier, OutputSchema: "case", ForbiddenPowers: []string{"modify-task"}}},
+		NodeTemplate{ID: "check-b", Kind: NodeCritic, Role: RoleCritic, ParallelKey: "checks", Contract: PromptContract{Role: RoleCritic, OutputSchema: "counterexample", ForbiddenPowers: []string{"modify-task"}}},
+	)
+	tpl.Edges = append(tpl.Edges, Edge{From: "inspect", To: "check-a"}, Edge{From: "inspect", To: "check-b"}, Edge{From: "check-a", To: "builder"}, Edge{From: "check-b", To: "builder"})
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State["checker"].Status != Passed {
+		t.Fatalf("join did not complete: %#v", result.State)
+	}
+}
+
+func TestRunnerSkipsInactiveConditionalBranch(t *testing.T) {
+	tpl := testTemplate()
+	tpl.Nodes = append(tpl.Nodes, NodeTemplate{ID: "optional", Kind: NodeResearch, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "research", ForbiddenPowers: []string{"modify-task"}}})
+	tpl.Edges = append(tpl.Edges, Edge{From: "inspect", To: "optional", Condition: "complex"})
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{signals: map[string]string{"complex": "false"}}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State["optional"].Status != Skipped {
+		t.Fatalf("conditional node was not skipped: %#v", result.State["optional"])
+	}
+}
+
+func TestRunnerStopsBoundedLoopAtLimit(t *testing.T) {
+	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect", ForbiddenPowers: []string{"write-production"}}},
+		{ID: "diagnose", Kind: NodeDiagnose, Role: RoleAligner, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleAligner, OutputSchema: "diagnosis", ForbiddenPowers: []string{"modify-task"}}},
+	}, Edges: []Edge{{From: "inspect", To: "diagnose"}}}
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{running: "diagnose"}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err == nil {
+		t.Fatal("expected bounded loop to stop")
+	}
+	if result.State["diagnose"].Status != Blocked || result.State["diagnose"].Iterations != 2 {
+		t.Fatalf("unexpected loop state: %#v", result.State["diagnose"])
+	}
+}
+
+func TestRunnerPersistsEachRunningLoopIteration(t *testing.T) {
+	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect", ForbiddenPowers: []string{"write-production"}}},
+		{ID: "guidance", Kind: NodeGuidance, Role: RoleAligner, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleAligner, OutputSchema: "decision", ForbiddenPowers: []string{"modify-task"}}},
+	}, Edges: []Edge{{From: "inspect", To: "guidance"}}}
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenIterations := map[int]bool{}
+	_, err = (Runner{
+		Executor: &testExecutor{running: "guidance"},
+		OnState: func(state GraphInstance) error {
+			node := state.State["guidance"]
+			if node.Status == Running {
+				seenIterations[node.Iterations] = true
+			}
+			return nil
+		},
+	}).Run(context.Background(), instance)
+	if err == nil {
+		t.Fatal("expected bounded guidance loop to stop")
+	}
+	if !seenIterations[1] || !seenIterations[2] {
+		t.Fatalf("running iterations were not persisted independently: %#v", seenIterations)
+	}
+}
+
+type repairLoopExecutor struct {
+	builderCalls int
+	harnessCalls int
+	checkerCalls int
+}
+
+func (e *repairLoopExecutor) Execute(_ context.Context, node NodeTemplate, _ GraphInstance) (NodeReceipt, error) {
+	receipt := NodeReceipt{NodeID: node.ID, Role: node.Role, Status: Passed}
+	switch node.Kind {
+	case NodeBuilder:
+		e.builderCalls++
+	case NodeHarness:
+		e.harnessCalls++
+		if e.harnessCalls == 1 {
+			receipt.Signals = map[string]string{"repair": "true"}
+		} else {
+			receipt.Signals = map[string]string{"verified": "true"}
+		}
+	case NodeChecker:
+		e.checkerCalls++
+		receipt.Signals = map[string]string{"checker_passed": "true"}
+	}
+	return receipt, nil
+}
+
+func TestRunnerUsesMechanicalRepairLoopBeforeChecker(t *testing.T) {
+	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "builder", Kind: NodeBuilder, Role: RoleBuilder, Loop: &LoopPolicy{MaxIterations: 3}, Contract: PromptContract{Role: RoleBuilder, OutputSchema: "patch"}},
+		{ID: "harness", Kind: NodeHarness, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "receipt"}},
+		{ID: "checker", Kind: NodeChecker, Role: RoleChecker, Contract: PromptContract{Role: RoleChecker, OutputSchema: "review"}},
+	}, Edges: []Edge{
+		{From: "builder", To: "harness"},
+		{From: "harness", To: "builder", Condition: "repair", Loop: true},
+		{From: "harness", To: "checker", Condition: "verified"},
+	}}
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &repairLoopExecutor{}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.builderCalls != 2 || exec.harnessCalls != 2 || exec.checkerCalls != 1 {
+		t.Fatalf("unexpected phase calls: builder=%d harness=%d checker=%d", exec.builderCalls, exec.harnessCalls, exec.checkerCalls)
+	}
+	if result.State["builder"].Iterations != 2 || result.State["checker"].Status != Passed {
+		t.Fatalf("unexpected repair loop state: %#v", result.State)
+	}
+}
+
+func TestEvidenceAndContextIsolation(t *testing.T) {
+	g := NewEvidenceGraph()
+	if err := g.Add(Evidence{ID: "f1", Kind: EvidenceFact, Summary: "baseline", Source: "harness"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Add(Evidence{ID: "hidden", Kind: EvidenceArtifact, Summary: "secret overlay", Source: "critic"}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := BuildContext(RoleBuilder, Guided, testTask(), g, PromptContract{Role: RoleBuilder, VisibleEvidence: []string{"f1"}, HiddenEvidenceIDs: []string{"hidden"}, OutputSchema: "patch", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Evidence) != 1 || view.Evidence[0].ID != "f1" {
+		t.Fatalf("hidden evidence leaked: %#v", view.Evidence)
+	}
+	if err := ValidateCapability(CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "https://github.com/example/x", Commit: "abc", SHA256: "def", License: "MIT", Policy: AutoReadOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if got := AcquirePolicy(CapabilityCandidate{ID: "x", Source: SourceMCP, Repository: "r", Commit: "c", SHA256: "h", License: "MIT", Permissions: []string{"secret"}}); got != RequiresUser {
+		t.Fatalf("got %q", got)
+	}
+	if err := (CapabilityAcquisitionGraph{Candidate: CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "r", Commit: "c", SHA256: "h", License: "MIT", Policy: AutoReadOnly}, Stage: CapabilityPreflight, ToolchainDir: "isolated/x"}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

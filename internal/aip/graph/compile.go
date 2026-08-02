@@ -1,0 +1,349 @@
+package graph
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+)
+
+var trustedKinds = map[NodeKind]bool{
+	NodeInspect: true, NodeUnderstand: true, NodeGuidance: true, NodeFreezeTask: true, NodeScope: true,
+	NodeBaseline: true, NodeVerifier: true, NodeCritic: true, NodeFreezeAcceptance: true,
+	NodePlan: true, NodePrecheck: true, NodeBuilder: true, NodeHarness: true, NodeChecker: true,
+	NodeDeliver: true, NodeResearch: true, NodeAskValue: true, NodeAlternative: true,
+	NodeDiagnose: true, NodeMetaCheck: true, NodeArbitrate: true,
+}
+
+var trustedRoles = map[NodeKind]Role{
+	NodeInspect: RoleAligner, NodeUnderstand: RoleAligner, NodeGuidance: RoleAligner, NodeFreezeTask: RoleAligner,
+	NodeScope: RoleAligner, NodeBaseline: RoleHarness, NodeVerifier: RoleVerifier,
+	NodeCritic: RoleCritic, NodeFreezeAcceptance: RoleHarness, NodePlan: RoleAligner,
+	NodePrecheck: RoleHarness, NodeBuilder: RoleBuilder, NodeHarness: RoleHarness, NodeChecker: RoleChecker,
+	NodeDeliver: RoleHarness, NodeResearch: RoleAligner, NodeAskValue: RoleAligner,
+	NodeAlternative: RoleAligner, NodeDiagnose: RoleAligner, NodeMetaCheck: RoleCritic,
+	NodeArbitrate: RoleAligner,
+}
+
+func Compile(template GraphTemplate, task FrozenTask) (GraphInstance, error) {
+	instance, err := Start(template, GraphSeed{})
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	return Seal(instance, task)
+}
+
+func Start(template GraphTemplate, seed GraphSeed) (GraphInstance, error) {
+	if err := ValidateTemplate(template); err != nil {
+		return GraphInstance{}, err
+	}
+	normalizedTemplate := normalizeTemplate(template)
+	templateHash, err := HashJSON(normalizedTemplate)
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	requestHash, err := HashJSON(seed)
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	state := make(map[string]GraphState, len(template.Nodes))
+	for _, node := range template.Nodes {
+		state[node.ID] = GraphState{Status: Pending}
+	}
+	instance := GraphInstance{Template: normalizedTemplate, RequestHash: requestHash, TemplateHash: templateHash, State: state}
+	if err := refreshInstanceHash(&instance); err != nil {
+		return GraphInstance{}, err
+	}
+	return instance, nil
+}
+
+// FreezeTask freezes user-visible semantics before scope and acceptance work.
+// It deliberately does not authorize execution.
+func FreezeTask(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
+	if err := task.ValidateSemantics(); err != nil {
+		return GraphInstance{}, fmt.Errorf("task: %w", err)
+	}
+	if err := ValidateTemplate(instance.Template); err != nil {
+		return GraphInstance{}, err
+	}
+	templateHash, err := HashJSON(normalizeTemplate(instance.Template))
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	if instance.TemplateHash != "" && instance.TemplateHash != templateHash {
+		return GraphInstance{}, errors.New("graph template changed before task freeze")
+	}
+	taskSemanticHash := HashTaskSemantics(task)
+	if taskSemanticHash == "" {
+		return GraphInstance{}, errors.New("could not hash task semantics")
+	}
+	if instance.TaskFrozen && instance.TaskSemanticHash != taskSemanticHash {
+		return GraphInstance{}, errors.New("task semantics changed after freeze")
+	}
+	instance.Template = normalizeTemplate(instance.Template)
+	instance.TemplateHash = templateHash
+	instance.TaskSemanticHash = taskSemanticHash
+	instance.RevisionHash = task.RevisionHash
+	instance.TaskFrozen = true
+	if err := refreshInstanceHash(&instance); err != nil {
+		return GraphInstance{}, err
+	}
+	return instance, nil
+}
+
+// FreezeAcceptance binds scope, commands, acceptance, and the graph template
+// into the execution identity. Work nodes remain blocked until this succeeds.
+func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
+	if !instance.TaskFrozen || instance.TaskSemanticHash == "" {
+		return GraphInstance{}, errors.New("task must be frozen before acceptance")
+	}
+	if err := task.Validate(); err != nil {
+		return GraphInstance{}, fmt.Errorf("task: %w", err)
+	}
+	if err := ValidateTemplate(instance.Template); err != nil {
+		return GraphInstance{}, err
+	}
+	templateHash, err := HashJSON(normalizeTemplate(instance.Template))
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	if instance.TemplateHash != templateHash {
+		return GraphInstance{}, errors.New("graph template changed before acceptance freeze")
+	}
+	taskSemanticHash := HashTaskSemantics(task)
+	if taskSemanticHash != instance.TaskSemanticHash || task.RevisionHash != instance.RevisionHash {
+		return GraphInstance{}, errors.New("task semantics changed before acceptance freeze")
+	}
+	scopeHash := hashTaskScope(task)
+	acceptanceHash := hashTaskAcceptance(task)
+	h, err := task.Hash()
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	executionHash, err := HashJSON(struct {
+		TemplateHash     string `json:"template_hash"`
+		TaskSemanticHash string `json:"task_semantic_hash"`
+		ScopeHash        string `json:"scope_hash"`
+		AcceptanceHash   string `json:"acceptance_hash"`
+	}{
+		TemplateHash: templateHash, TaskSemanticHash: taskSemanticHash,
+		ScopeHash: scopeHash, AcceptanceHash: acceptanceHash,
+	})
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	instance.Template = normalizeTemplate(instance.Template)
+	instance.TemplateHash = templateHash
+	instance.TaskSemanticHash = taskSemanticHash
+	instance.ScopeHash = scopeHash
+	instance.AcceptanceHash = acceptanceHash
+	instance.TaskHash = h
+	instance.FrozenTaskHash = h
+	instance.ExecutionHash = executionHash
+	instance.RevisionHash = task.RevisionHash
+	instance.TaskFrozen = true
+	instance.AcceptanceFrozen = true
+	instance.Sealed = true
+	if err := refreshInstanceHash(&instance); err != nil {
+		return GraphInstance{}, err
+	}
+	return instance, nil
+}
+
+// Seal is the compatibility helper used by callers that already hold a fully
+// frozen task.
+func Seal(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
+	var err error
+	if !instance.TaskFrozen {
+		instance, err = FreezeTask(instance, task)
+		if err != nil {
+			return GraphInstance{}, err
+		}
+	}
+	return FreezeAcceptance(instance, task)
+}
+
+// ValidateResume prevents a persisted graph from continuing after the
+// frozen task or its revision changed. The caller separately validates the
+// workspace baseline and acceptance snapshot.
+func ValidateResume(instance GraphInstance, task FrozenTask) error {
+	if !instance.AcceptanceFrozen || !instance.Sealed {
+		return errors.New("revision-invalidated: acceptance is not frozen")
+	}
+	if err := task.Validate(); err != nil {
+		return fmt.Errorf("task: %w", err)
+	}
+	if instance.TaskSemanticHash != HashTaskSemantics(task) {
+		return fmt.Errorf("revision-invalidated: task semantics changed")
+	}
+	if instance.ScopeHash != hashTaskScope(task) {
+		return fmt.Errorf("revision-invalidated: scope changed")
+	}
+	if instance.AcceptanceHash != hashTaskAcceptance(task) {
+		return fmt.Errorf("revision-invalidated: acceptance changed")
+	}
+	h, err := task.Hash()
+	if err != nil {
+		return err
+	}
+	if instance.FrozenTaskHash != h && instance.TaskHash != h {
+		return fmt.Errorf("revision-invalidated: frozen task hash changed")
+	}
+	if instance.RevisionHash != task.RevisionHash {
+		return fmt.Errorf("revision-invalidated: revision changed")
+	}
+	return nil
+}
+
+func ValidateTemplate(template GraphTemplate) error {
+	if template.Version == "" {
+		return errors.New("graph template version is required")
+	}
+	if len(template.Nodes) == 0 {
+		return errors.New("graph template requires nodes")
+	}
+	nodes := make(map[string]NodeTemplate, len(template.Nodes))
+	for _, node := range template.Nodes {
+		if node.ID == "" {
+			return errors.New("graph node id is required")
+		}
+		if _, exists := nodes[node.ID]; exists {
+			return fmt.Errorf("duplicate graph node %q", node.ID)
+		}
+		if !trustedKinds[node.Kind] {
+			return fmt.Errorf("node %q has untrusted kind %q", node.ID, node.Kind)
+		}
+		if trustedRoles[node.Kind] != node.Role {
+			return fmt.Errorf("node %q role %q is not allowed for %q", node.ID, node.Role, node.Kind)
+		}
+		if node.Loop != nil && node.Loop.MaxIterations < 1 {
+			return fmt.Errorf("node %q has invalid loop limit", node.ID)
+		}
+		nodes[node.ID] = node
+	}
+	for _, edge := range template.Edges {
+		if _, ok := nodes[edge.From]; !ok {
+			return fmt.Errorf("edge references unknown source %q", edge.From)
+		}
+		if _, ok := nodes[edge.To]; !ok {
+			return fmt.Errorf("edge references unknown target %q", edge.To)
+		}
+		if edge.Loop && nodes[edge.To].Loop == nil {
+			return fmt.Errorf("loop edge to %q requires a loop policy", edge.To)
+		}
+		if edge.From == edge.To && !edge.Loop {
+			return fmt.Errorf("self edge %q must be bounded loop", edge.From)
+		}
+	}
+	if err := validateCycles(nodes, template.Edges); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ApplyDelta(template GraphTemplate, delta GraphDelta) (GraphTemplate, error) {
+	if delta.RequestedBy != RoleAligner && delta.RequestedBy != RoleCritic {
+		return GraphTemplate{}, errors.New("only aligner or critic may propose graph deltas")
+	}
+	if delta.Reason == "" {
+		return GraphTemplate{}, errors.New("graph delta reason is required")
+	}
+	for _, node := range delta.AddNodes {
+		switch node.Kind {
+		case NodeResearch, NodeAskValue, NodeAlternative, NodeDiagnose, NodeMetaCheck, NodeArbitrate:
+		default:
+			return GraphTemplate{}, fmt.Errorf("delta cannot add authority or work node %q", node.Kind)
+		}
+	}
+	added := make(map[string]struct{}, len(delta.AddNodes))
+	for _, node := range delta.AddNodes {
+		if node.ID == "" {
+			return GraphTemplate{}, errors.New("delta node id is required")
+		}
+		added[node.ID] = struct{}{}
+	}
+	// A model may add a reflection step, but it may not splice that step
+	// around host-owned acceptance, execution, checking, or delivery nodes.
+	// Those edges are part of the trusted graph and remain under Harness
+	// control.
+	for _, edge := range delta.AddEdges {
+		if _, fromAdded := added[edge.From]; fromAdded {
+			switch edge.To {
+			case "freeze-acceptance", "precheck", "builder", "harness", "checker", "deliver":
+				return GraphTemplate{}, fmt.Errorf("delta cannot connect reflection node %q to host-owned node %q", edge.From, edge.To)
+			}
+		}
+		if _, toAdded := added[edge.To]; toAdded {
+			switch edge.From {
+			case "freeze-acceptance", "precheck", "builder", "harness", "checker", "deliver":
+				return GraphTemplate{}, fmt.Errorf("delta cannot connect host-owned node %q to reflection node %q", edge.From, edge.To)
+			}
+		}
+	}
+	copy := normalizeTemplate(template)
+	copy.Nodes = append(copy.Nodes, delta.AddNodes...)
+	copy.Edges = append(copy.Edges, delta.AddEdges...)
+	if err := ValidateTemplate(copy); err != nil {
+		return GraphTemplate{}, err
+	}
+	return normalizeTemplate(copy), nil
+}
+
+func validateCycles(nodes map[string]NodeTemplate, edges []Edge) error {
+	adj := make(map[string][]string)
+	for _, edge := range edges {
+		if !edge.Loop {
+			adj[edge.From] = append(adj[edge.From], edge.To)
+		}
+	}
+	state := make(map[string]uint8)
+	var visit func(string) error
+	visit = func(id string) error {
+		if state[id] == 1 {
+			return fmt.Errorf("unbounded graph cycle at %q", id)
+		}
+		if state[id] == 2 {
+			return nil
+		}
+		state[id] = 1
+		for _, next := range adj[id] {
+			if err := visit(next); err != nil {
+				return err
+			}
+		}
+		state[id] = 2
+		return nil
+	}
+	for id := range nodes {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeTemplate(template GraphTemplate) GraphTemplate {
+	template.Nodes = append([]NodeTemplate(nil), template.Nodes...)
+	template.Edges = append([]Edge(nil), template.Edges...)
+	sort.Slice(template.Nodes, func(i, j int) bool { return template.Nodes[i].ID < template.Nodes[j].ID })
+	sort.Slice(template.Edges, func(i, j int) bool {
+		if template.Edges[i].From != template.Edges[j].From {
+			return template.Edges[i].From < template.Edges[j].From
+		}
+		if template.Edges[i].To != template.Edges[j].To {
+			return template.Edges[i].To < template.Edges[j].To
+		}
+		return template.Edges[i].Condition < template.Edges[j].Condition
+	})
+	return template
+}
+
+func refreshInstanceHash(instance *GraphInstance) error {
+	copy := *instance
+	copy.Hash = ""
+	hash, err := HashJSON(copy)
+	if err != nil {
+		return err
+	}
+	instance.Hash = hash
+	return nil
+}

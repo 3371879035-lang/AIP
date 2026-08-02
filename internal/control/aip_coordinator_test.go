@@ -1,0 +1,158 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"reasonix/internal/aip/contract"
+)
+
+type aipTestRunner struct {
+	calls atomic.Int32
+	input string
+}
+
+func (r *aipTestRunner) Run(_ context.Context, input string) error {
+	r.calls.Add(1)
+	r.input = input
+	return nil
+}
+
+type aipTestCoordinator struct {
+	calls   atomic.Int32
+	status  contract.AIPRunStatus
+	request AIPRunRequest
+	run     func(context.Context) error
+}
+
+func (c *aipTestCoordinator) ShouldHandle(input string) bool {
+	return input == "fix the parser"
+}
+
+func (c *aipTestCoordinator) Run(ctx context.Context, req AIPRunRequest) error {
+	c.calls.Add(1)
+	c.request = req
+	if c.run != nil {
+		return c.run(ctx)
+	}
+	return nil
+}
+
+func (c *aipTestCoordinator) Status() contract.AIPRunStatus { return c.status }
+
+func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
+	runner := &aipTestRunner{}
+	coord := &aipTestCoordinator{status: contract.AIPRunStatus{RunID: "run-1", State: contract.StateAligning}}
+	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
+
+	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if got := coord.calls.Load(); got != 1 {
+		t.Fatalf("coordinator calls = %d, want 1", got)
+	}
+	if got := runner.calls.Load(); got != 0 {
+		t.Fatalf("ordinary runner calls = %d, want 0", got)
+	}
+	if !coord.request.Interactive || coord.request.WorkspaceRoot == "" || coord.request.Ask == nil {
+		t.Fatalf("incomplete AIP request: %+v", coord.request)
+	}
+	if got := c.AIPStatus(); got.RunID != "run-1" || got.State != contract.StateAligning {
+		t.Fatalf("AIPStatus() = %+v", got)
+	}
+}
+
+func TestControllerLeavesOrdinaryChatOnOriginalRunner(t *testing.T) {
+	runner := &aipTestRunner{}
+	coord := &aipTestCoordinator{}
+	c := New(Options{Runner: runner, AIPCoordinator: coord})
+
+	if err := c.RunTurn(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.calls.Load(); got != 1 {
+		t.Fatalf("runner calls = %d, want 1", got)
+	}
+	if got := coord.calls.Load(); got != 0 {
+		t.Fatalf("coordinator calls = %d, want 0", got)
+	}
+}
+
+func TestControllerInternalAIPRoleCannotReenterAIP(t *testing.T) {
+	runner := &aipTestRunner{}
+	coord := &aipTestCoordinator{}
+	c := New(Options{Runner: runner, AIPCoordinator: coord, AIPRole: AIPRoleBuilder})
+
+	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.calls.Load(); got != 1 {
+		t.Fatalf("runner calls = %d, want 1", got)
+	}
+	if got := coord.calls.Load(); got != 0 {
+		t.Fatalf("coordinator calls = %d, want 0", got)
+	}
+}
+
+func TestControllerSpecCheckerCannotReenterAIP(t *testing.T) {
+	runner := &aipTestRunner{}
+	coord := &aipTestCoordinator{}
+	c := New(Options{Runner: runner, AIPCoordinator: coord, AIPRole: AIPRoleSpecChecker})
+
+	if err := c.RunTurn(context.Background(), "修改登录按钮"); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.calls.Load(); got != 1 {
+		t.Fatalf("runner calls = %d, want 1", got)
+	}
+	if got := coord.calls.Load(); got != 0 {
+		t.Fatalf("coordinator calls = %d, want 0", got)
+	}
+}
+
+func TestControllerAIPReadOnlyTurnDoesNotInjectInteractivePlanContract(t *testing.T) {
+	runner := &aipTestRunner{}
+	c := New(Options{Runner: runner, AIPRole: AIPRoleAligner})
+
+	const prompt = `Return JSON only with key "intent_summary".`
+	if err := c.RunAIPReadOnlyTurn(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(runner.input, PlanModeMarker) {
+		t.Fatalf("AIP structured turn contains interactive plan contract:\n%s", runner.input)
+	}
+	if !strings.Contains(runner.input, prompt) {
+		t.Fatalf("AIP structured prompt was lost:\n%s", runner.input)
+	}
+}
+
+func TestControllerPassesCancellationToAIP(t *testing.T) {
+	want := errors.New("cancel observed")
+	coord := &aipTestCoordinator{run: func(ctx context.Context) error {
+		<-ctx.Done()
+		return want
+	}}
+	c := New(Options{AIPCoordinator: coord})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := c.RunTurn(ctx, "fix the parser")
+	if !errors.Is(err, want) {
+		t.Fatalf("RunTurn error = %v, want %v", err, want)
+	}
+}
+
+func TestControllerHeadlessAIPRequestIsNonInteractive(t *testing.T) {
+	coord := &aipTestCoordinator{}
+	c := New(Options{AIPCoordinator: coord})
+
+	if err := c.Run(context.Background(), "fix the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if coord.request.Interactive {
+		t.Fatal("headless Run unexpectedly marked request interactive")
+	}
+}

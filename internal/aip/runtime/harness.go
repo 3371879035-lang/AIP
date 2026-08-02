@@ -1,0 +1,1437 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"reasonix/internal/aip/checker"
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/intent"
+	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/semantic"
+	"reasonix/internal/sandbox"
+	"reasonix/internal/secrets"
+	"reasonix/internal/shellparse"
+)
+
+type CommandSpec struct {
+	ID             string        `json:"id"`
+	Command        string        `json:"command"`
+	Timeout        time.Duration `json:"timeout"`
+	EnforceSandbox bool          `json:"enforce_sandbox"`
+}
+
+type CommandResult struct {
+	ID         string `json:"id"`
+	Command    string `json:"command"`
+	Executable string `json:"executable,omitempty"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+type WorkerRequest struct {
+	Program       contract.Program
+	TaskView      WorkerTaskView
+	WorkspaceRoot string
+	Attempt       int
+	Feedback      *FailureEvidence
+	Commands      []CommandSpec
+}
+
+type WorkerResult struct {
+	Patch      []byte
+	Text       string
+	SessionID  string
+	CallID     string
+	CostUSD    float64
+	Cost       contract.Money
+	Transcript string
+}
+
+type Worker interface {
+	Execute(context.Context, WorkerRequest) (WorkerResult, error)
+}
+
+type BudgetPort interface {
+	Status() contract.BudgetStatus
+}
+
+type CheckPort interface {
+	Review(context.Context, checker.Input) (contract.CheckReview, error)
+}
+
+type VerifierInput struct {
+	Intent                  contract.IntentDraft
+	Program                 contract.Program // Deprecated: pre-v1 compatibility only.
+	Scope                   contract.ScopeProposal
+	Baseline                []CommandResult
+	AllowedTestPaths        []string
+	ObservationCapabilities []ObservationCapability
+}
+
+// ObservationCapability is the only runtime observation authority exposed to
+// the Verifier. Executables, arguments, URLs, and environment values remain
+// Harness-owned and never enter model output.
+type ObservationCapability struct {
+	Target         contract.ObservationTarget `json:"target"`
+	StartCommandID string                     `json:"start_command_id"`
+	Required       bool                       `json:"required"`
+}
+
+type VerifierResult struct {
+	Plan            contract.AcceptancePlan `json:"plan"`
+	SessionID       string                  `json:"session_id"`
+	Transcript      string                  `json:"transcript,omitempty"`
+	PublicPatch     []byte                  `json:"-"`
+	PublicTestPaths []string                `json:"public_test_paths"`
+}
+
+type VerifierPort interface {
+	Prepare(context.Context, VerifierInput) (VerifierResult, error)
+}
+
+type CriticInput struct {
+	Intent           contract.IntentDraft
+	Program          contract.Program // Deprecated: pre-v1 compatibility only.
+	Scope            contract.ScopeProposal
+	Acceptance       contract.AcceptanceBundle
+	AcceptancePlan   contract.AcceptancePlan
+	AllowedTestPaths []string
+}
+
+type CriticResult struct {
+	OverlayHash      string                     `json:"overlay_hash"`
+	Cases            []contract.BehaviorCase    `json:"cases"`
+	InteractionCases []contract.InteractionCase `json:"interaction_cases,omitempty"`
+	HiddenPatch      []byte                     `json:"-"`
+	HiddenPaths      []string                   `json:"hidden_paths"`
+	SessionID        string                     `json:"session_id"`
+	Transcript       string                     `json:"transcript,omitempty"`
+	Findings         []string                   `json:"findings,omitempty"` // v0.9 compatibility
+	Reproducible     bool                       `json:"reproducible"`       // Harness-owned after execution.
+}
+
+type CriticPort interface {
+	Review(context.Context, CriticInput) (CriticResult, error)
+}
+
+type FailureEvidence struct {
+	Fingerprint  string                `json:"fingerprint"`
+	StopReason   string                `json:"stop_reason"`
+	Commands     []CommandResult       `json:"commands"`
+	Findings     []string              `json:"findings"`
+	Observations []observation.Receipt `json:"observations,omitempty"`
+}
+
+type FrozenHiddenOverlay struct {
+	SHA256                    string                     `json:"sha256"`
+	Cases                     []contract.BehaviorCase    `json:"cases"`
+	InteractionCases          []contract.InteractionCase `json:"interaction_cases,omitempty"`
+	ObservationBaselineSHA256 string                     `json:"observation_baseline_sha256,omitempty"`
+	Patch                     []byte                     `json:"-"`
+	Paths                     []string                   `json:"paths"`
+	SessionID                 string                     `json:"session_id,omitempty"`
+}
+
+type AttemptResult struct {
+	Attempt            int                   `json:"attempt"`
+	WorkerSession      string                `json:"worker_session"`
+	WorkerCall         string                `json:"worker_call"`
+	PatchSHA256        string                `json:"patch_sha256"`
+	ChangedPaths       []string              `json:"changed_paths"`
+	AcceptancePaths    []string              `json:"acceptance_paths,omitempty"`
+	DeliveryPaths      []string              `json:"delivery_paths,omitempty"`
+	ScopeValid         bool                  `json:"scope_valid"`
+	ScopeFindings      []string              `json:"scope_findings"`
+	Commands           []CommandResult       `json:"commands"`
+	HiddenCommands     []CommandResult       `json:"hidden_commands,omitempty"`
+	HiddenObservations []observation.Receipt `json:"hidden_observations,omitempty"`
+	HiddenPassed       bool                  `json:"hidden_passed"`
+	Observations       []observation.Receipt `json:"observations,omitempty"`
+	Checker            contract.CheckResult  `json:"checker"`
+	CheckerReview      contract.CheckReview  `json:"checker_review"`
+	TechnicalPass      bool                  `json:"technical_pass"`
+	CostUSD            float64               `json:"cost_usd"`
+	Cost               contract.Money        `json:"cost"`
+	WorkerTranscript   string                `json:"worker_transcript,omitempty"`
+	PatchArtifact      string                `json:"patch_artifact,omitempty"`
+	CommandArtifact    string                `json:"command_artifact,omitempty"`
+	CheckerArtifact    string                `json:"checker_artifact,omitempty"`
+}
+
+type NodeResult struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Status    string   `json:"status"`
+	Attempt   int      `json:"attempt"`
+	Artifacts []string `json:"artifacts"`
+}
+
+type ExecutionRequest struct {
+	Brief             contract.IdeaBrief
+	Intent            contract.IntentDraft
+	Acceptance        contract.AcceptanceBundle
+	AcceptancePlan    *contract.AcceptancePlan
+	FrozenPublicPatch []byte
+	FrozenBaseline    []CommandResult
+	FrozenTestPaths   []string
+	Program           contract.Program
+	TaskView          WorkerTaskView
+	Scope             contract.ScopeProposal // Delivery scope, including runtime-owned public tests.
+	AuthorityScope    contract.ScopeProposal // Canonical worker authority before verifier-owned tests.
+	Workspace         Workspace
+	Commands          []CommandSpec
+	Worker            Worker
+	Checker           CheckPort
+	Verifier          VerifierPort
+	VerifierTestPaths []string
+	Critic            CriticPort
+	HiddenOverlay     FrozenHiddenOverlay
+	Complexity        contract.ComplexityLevel
+	CheckerSessionID  string
+	BudgetUSD         float64
+	Budget            BudgetPort
+	ArtifactsDir      string
+	OnNode            func(NodeResult)
+	ObservationStarts map[string]observation.StartSpec
+	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
+	ObserveLive       bool
+	phaseGate         *executionPhaseGate
+}
+
+type ExecutionResult struct {
+	State                contract.State        `json:"state"`
+	StopReason           string                `json:"stop_reason"`
+	Precheck             contract.CheckResult  `json:"precheck"`
+	PrecheckReview       contract.CheckReview  `json:"precheck_review"`
+	Attempts             []AttemptResult       `json:"attempts"`
+	FinalDiff            []byte                `json:"-"`
+	FinalSHA256          string                `json:"final_patch_sha256"`
+	SpentUSD             float64               `json:"spent_usd"`
+	Spent                contract.Money        `json:"spent"`
+	NodeResults          []NodeResult          `json:"node_results"`
+	CurrentNode          string                `json:"current_node"`
+	NodeStopReason       string                `json:"node_stop_reason"`
+	LoopState            LoopState             `json:"loop_state"`
+	BaselineObservations []observation.Receipt `json:"baseline_observations,omitempty"`
+	Receipt              VerificationReceipt   `json:"verification_receipt"`
+	onNode               func(NodeResult)
+}
+
+func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionResult, err error) {
+	defer func() {
+		result.Receipt = BuildVerificationReceipt(request, result)
+		if request.ArtifactsDir != "" {
+			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verification-receipt.json"), result.Receipt)
+		}
+	}()
+	if request.Worker == nil {
+		return ExecutionResult{}, errors.New("worker is required")
+	}
+	if err := ValidateProgram(request.Program); err != nil {
+		return ExecutionResult{}, err
+	}
+	if err := validateTaskView(request.TaskView, request.Program); err != nil {
+		return ExecutionResult{}, err
+	}
+	if err := validateFrozenHiddenOverlay(request.HiddenOverlay); err != nil {
+		return ExecutionResult{}, err
+	}
+	if err := validateHiddenInteractionContract(request); err != nil {
+		return ExecutionResult{}, err
+	}
+	if request.AcceptancePlan != nil {
+		if err := intent.ValidateAcceptancePlan(request.Program.Requirements, *request.AcceptancePlan); err != nil {
+			return ExecutionResult{}, fmt.Errorf("acceptance plan invalid: %w", err)
+		}
+	}
+	authorityScope := request.AuthorityScope
+	if strings.TrimSpace(authorityScope.ID) == "" {
+		authorityScope = request.Scope
+	}
+	if err := ValidateExecutionCommands(request.Program, authorityScope, request.Commands, request.ObservationStarts); err != nil {
+		return ExecutionResult{}, err
+	}
+	if err := validateObservationContract(request, authorityScope); err != nil {
+		return ExecutionResult{}, err
+	}
+	if request.BudgetUSD <= 0 {
+		request.BudgetUSD = 0.10
+	}
+	assertions, err := checker.Freeze(request.Program, authorityScope, "")
+	if err != nil {
+		return ExecutionResult{}, err
+	}
+	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), LoopState: NewLoopState(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256)}
+	result.onNode = func(node NodeResult) {
+		_ = result.LoopState.Advance(node.Kind, node.Attempt)
+		result.LoopState.Status = node.Status
+		if request.ArtifactsDir != "" {
+			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "loop-state.json"), result.LoopState)
+		}
+		if request.OnNode != nil {
+			request.OnNode(node)
+		}
+	}
+	setNode(&result, "inspect", "running", 0)
+	if err := restoreFrozenWorkspace(request.Workspace, request.FrozenPublicPatch); err != nil {
+		return ExecutionResult{}, fmt.Errorf("restore frozen acceptance: %w", err)
+	}
+	frozenTestHashes, err := hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
+	if err != nil {
+		return ExecutionResult{}, fmt.Errorf("freeze acceptance files: %w", err)
+	}
+	baseline, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
+	if err != nil {
+		return ExecutionResult{}, err
+	}
+	if request.ArtifactsDir != "" {
+		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-commands.json"), baseline); err != nil {
+			return ExecutionResult{}, err
+		}
+		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "assertion-bundle.json"), assertions); err != nil {
+			return ExecutionResult{}, err
+		}
+		setNodeArtifact(&result, "inspect", "precheck-commands.json")
+		setNodeArtifact(&result, "inspect", "assertion-bundle.json")
+	}
+	if stop := commandInfrastructureStop(baseline); stop != "" {
+		setNode(&result, "inspect", "blocked", 0)
+		result.State, result.StopReason = contract.StateNeedsHumanReview, stop
+		return result, nil
+	}
+	if request.Verifier != nil {
+		verified, verifyErr := request.Verifier.Prepare(ctx, VerifierInput{Intent: request.Intent, Program: request.Program, Scope: request.Scope, Baseline: baseline})
+		if verifyErr != nil {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-error"
+			return result, nil
+		}
+		if err := intent.ValidateAcceptancePlan(request.Program.Requirements, verified.Plan); err != nil {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "acceptance-not-frozen"
+			return result, nil
+		}
+		request.AcceptancePlan = &verified.Plan
+		if len(verified.PublicPatch) > 0 {
+			paths, pathErr := patchPaths(verified.PublicPatch)
+			if pathErr != nil || len(paths) == 0 || len(request.VerifierTestPaths) == 0 || !allPathsWithin(paths, request.VerifierTestPaths) {
+				setNode(&result, "decide", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-scope-invalid"
+				return result, nil
+			}
+			if err := request.Workspace.ApplyPatch(verified.PublicPatch); err != nil {
+				setNode(&result, "decide", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-patch-invalid"
+				return result, nil
+			}
+			request.Scope.WritePaths = contract.NormalizeStrings(append(request.Scope.WritePaths, request.VerifierTestPaths...))
+			frozenBaseline, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
+			if err != nil || !anyCommandFailed(frozenBaseline) {
+				setNode(&result, "decide", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-did-not-fail"
+				return result, nil
+			}
+			request.FrozenPublicPatch = append([]byte(nil), verified.PublicPatch...)
+			request.FrozenTestPaths = append([]string(nil), paths...)
+			frozenTestHashes, err = hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
+			if err != nil {
+				return result, err
+			}
+			baseline = frozenBaseline
+			if request.ArtifactsDir != "" {
+				if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "frozen-test-baseline.json"), frozenBaseline); err != nil {
+					return result, err
+				}
+			}
+		}
+		if request.ArtifactsDir != "" {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verifier-plan.json"), verified.Plan); err != nil {
+				return result, err
+			}
+			setNodeArtifact(&result, "decide", "verifier-plan.json")
+		}
+	}
+	acceptanceFailureFingerprint := ""
+	if request.AcceptancePlan != nil {
+		if request.AcceptancePlan.Mode == contract.VerificationExistingFailure && len(request.FrozenBaseline) == 0 && request.Verifier != nil {
+			request.FrozenBaseline = append([]CommandResult(nil), baseline...)
+		}
+		acceptanceFailureFingerprint, err = validateFrozenAcceptanceBaseline(
+			*request.AcceptancePlan,
+			request.FrozenBaseline,
+			baseline,
+			len(bytes.TrimSpace(request.FrozenPublicPatch)) > 0,
+		)
+		if err != nil {
+			setNode(&result, "inspect", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "acceptance-baseline-drift"
+			return result, nil
+		}
+	}
+	if (request.Complexity == contract.ComplexityStandard || request.Complexity == contract.ComplexityComplex) && request.Verifier == nil && request.AcceptancePlan == nil {
+		setNode(&result, "decide", "blocked", 0)
+		result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-required"
+		return result, nil
+	}
+	if request.Complexity == contract.ComplexityComplex {
+		if request.Critic == nil && request.HiddenOverlay.SessionID == "" {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-required"
+			return result, nil
+		}
+		if request.Critic != nil {
+			criticResult, criticErr := request.Critic.Review(ctx, CriticInput{Intent: request.Intent, Program: request.Program, Scope: authorityScope, Acceptance: request.Acceptance})
+			if criticErr != nil || !criticResult.Reproducible {
+				setNode(&result, "decide", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-not-reproducible"
+				return result, nil
+			}
+		}
+	}
+	if len(request.TaskView.ObservationPlans) > 0 {
+		if preflightErr := preflightRuntimeObservers(ctx, request); preflightErr != nil {
+			setNode(&result, "observe", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, preflightErr.Error()
+			return result, nil
+		}
+		baselineObservations, baselinePass, manualReview, observationStop := runRuntimeObservations(ctx, request, 0)
+		result.BaselineObservations = baselineObservations
+		if request.ArtifactsDir != "" {
+			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "baseline-observations.json"), baselineObservations)
+			setNodeArtifact(&result, "observe", "baseline-observations.json")
+		}
+		if manualReview || observationStop != "" {
+			setNode(&result, "observe", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, firstNonEmpty(observationStop, "manual-observation-required")
+			return result, nil
+		}
+		baselineHash, hashErr := observationOutcomeSHA256(baselineObservations)
+		if hashErr != nil || baselineHash != request.AcceptancePlan.ObservationBaselineSHA256 {
+			setNode(&result, "observe", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "observation-baseline-drift"
+			return result, nil
+		}
+		switch request.AcceptancePlan.Mode {
+		case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure:
+			if baselinePass {
+				setNode(&result, "observe", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-observation-did-not-fail"
+				return result, nil
+			}
+		case contract.VerificationRegressionOnly:
+			if !baselinePass {
+				setNode(&result, "observe", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "regression-observation-baseline-failed"
+				return result, nil
+			}
+		}
+	}
+	setNode(&result, "inspect", "passed", 0)
+	setNode(&result, "decide", "running", 0)
+	// Canonical v1 separates the checking system into a pre-implementation
+	// Verifier and a post-implementation Checker. The legacy Program-only path
+	// retains its historical Checker precheck for read-only compatibility.
+	if request.Checker != nil && strings.TrimSpace(request.TaskView.Version) == "" {
+		precheckInput := checker.Input{
+			CheckerSessionID: request.CheckerSessionID,
+			CallID:           "precheck-1",
+			Phase:            "precheck",
+			Brief:            request.Brief,
+			Intent:           request.Intent,
+			Acceptance:       request.Acceptance,
+			Program:          request.Program,
+			Scope:            authorityScope,
+			Assertions:       assertions,
+			BaselineOutput:   formatCommandEvidence(baseline),
+		}
+		if err := checker.ValidateInput(precheckInput, ""); err != nil {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-precheck-boundary-invalid"
+			return result, nil
+		}
+		precheckReview, checkErr := request.Checker.Review(ctx, precheckInput)
+		if checkErr != nil {
+			result.PrecheckReview = precheckReview
+			if request.ArtifactsDir != "" && hasCheckReviewEvidence(precheckReview) {
+				_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker-error.json"), precheckReview)
+			}
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("checker-precheck-error", request.Budget)
+			return result, nil
+		}
+		if err := validateCheckReview(precheckInput, precheckReview, ""); err != nil {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-response-boundary-invalid"
+			return result, nil
+		}
+		result.PrecheckReview = precheckReview
+		result.Precheck = precheckReview.Result
+		if request.ArtifactsDir != "" {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker.json"), precheckReview); err != nil {
+				return result, err
+			}
+			setNodeArtifact(&result, "decide", "precheck-checker.json")
+		}
+		if precheckReview.Result.Verdict != "pass" {
+			setNode(&result, "decide", "blocked", 0)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-precheck-"+precheckReview.Result.Verdict
+			return result, nil
+		}
+	}
+	setNode(&result, "decide", "passed", 0)
+	result.State = contract.StateExecuting
+	if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhasePrecheck, Passed: true}); err != nil {
+		return result, err
+	}
+	var feedback *FailureEvidence
+	lastFingerprint := ""
+	maxAttempts := 1 + request.Program.FailurePolicy.MaxRepairRounds
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := result.LoopState.Validate(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256); err != nil {
+			result.State, result.StopReason = contract.StateNeedsHumanReview, err.Error()
+			return result, nil
+		}
+		if err := restoreFrozenWorkspace(request.Workspace, request.FrozenPublicPatch); err != nil {
+			return result, err
+		}
+		setNode(&result, "synthesize", "running", attempt)
+		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
+			Program: request.Program, TaskView: request.TaskView, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
+		})
+		result.SpentUSD += workerResult.CostUSD
+		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}
+		updateBudgetEvidence(&result, request.Budget)
+		if request.ArtifactsDir != "" && workerResult.Transcript != "" {
+			name := fmt.Sprintf("attempt-%d-worker.jsonl", attempt)
+			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), []byte(workerResult.Transcript)); err != nil {
+				return result, err
+			}
+			attemptResult.WorkerTranscript = name
+			setNodeArtifact(&result, "synthesize", name)
+		}
+		if workerErr != nil {
+			setNode(&result, "synthesize", "failed", attempt)
+			attemptResult.ScopeFindings = []string{"worker_error:" + workerErr.Error()}
+			result.Attempts = append(result.Attempts, attemptResult)
+			result.State = contract.StateNeedsHumanReview
+			result.StopReason = budgetOr("worker-error", request.Budget)
+			return result, nil
+		}
+		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseBuilder, Attempt: attempt, Passed: true}); err != nil {
+			return result, err
+		}
+		if err := validateFrozenFiles(request.Workspace.Root, frozenTestHashes); err != nil {
+			setNode(&result, "patch", "failed", attempt)
+			attemptResult.ScopeFindings = []string{err.Error()}
+			result.Attempts = append(result.Attempts, attemptResult)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "frozen-test-modified"
+			return result, nil
+		}
+		setNode(&result, "synthesize", "passed", attempt)
+		setNode(&result, "patch", "running", attempt)
+		if len(workerResult.Patch) > 0 {
+			if err := request.Workspace.ApplyPatch(workerResult.Patch); err != nil {
+				setNode(&result, "patch", "failed", attempt)
+				attemptResult.ScopeFindings = []string{"invalid_patch:" + err.Error()}
+				result.Attempts = append(result.Attempts, attemptResult)
+				feedback = failureEvidence("invalid-patch", nil, attemptResult.ScopeFindings)
+				if repeated(lastFingerprint, feedback.Fingerprint) {
+					result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
+					return result, nil
+				}
+				lastFingerprint = feedback.Fingerprint
+				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true}); err != nil {
+					return result, err
+				}
+				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true}); err != nil {
+					return result, err
+				}
+				continue
+			}
+		}
+		changes, err := request.Workspace.Changes()
+		if err != nil {
+			return result, err
+		}
+		paths, findings := ValidateChanges(changes, request.Scope)
+		attemptResult.ChangedPaths, attemptResult.AcceptancePaths = partitionWorkerAndAcceptancePaths(paths, request.FrozenTestPaths)
+		attemptResult.DeliveryPaths = paths
+		attemptResult.ScopeFindings = findings
+		attemptResult.ScopeValid = len(findings) == 0
+		if !attemptResult.ScopeValid {
+			setNode(&result, "patch", "failed", attempt)
+			result.Attempts = append(result.Attempts, attemptResult)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "scope-violation"
+			return result, nil
+		}
+		diff, diffHash, err := request.Workspace.CanonicalDiff()
+		if err != nil {
+			setNode(&result, "patch", "failed", attempt)
+			attemptResult.ScopeFindings = []string{err.Error()}
+			result.Attempts = append(result.Attempts, attemptResult)
+			feedback = failureEvidence("no-valid-change", nil, attemptResult.ScopeFindings)
+			if repeated(lastFingerprint, feedback.Fingerprint) {
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
+				return result, nil
+			}
+			lastFingerprint = feedback.Fingerprint
+			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true}); err != nil {
+				return result, err
+			}
+			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true}); err != nil {
+				return result, err
+			}
+			continue
+		}
+		attemptResult.PatchSHA256 = diffHash
+		if request.ArtifactsDir != "" {
+			name := fmt.Sprintf("attempt-%d.diff", attempt)
+			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), diff); err != nil {
+				return result, err
+			}
+			attemptResult.PatchArtifact = name
+			setNodeArtifact(&result, "patch", name)
+		}
+		setNode(&result, "patch", "passed", attempt)
+		setNode(&result, "run", "running", attempt)
+		commands, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
+		if err != nil {
+			return result, err
+		}
+		attemptResult.Commands = commands
+		if request.ArtifactsDir != "" {
+			name := fmt.Sprintf("attempt-%d-commands.json", attempt)
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), commands); err != nil {
+				return result, err
+			}
+			attemptResult.CommandArtifact = name
+			setNodeArtifact(&result, "run", name)
+		}
+		if stop := commandInfrastructureStop(commands); stop != "" {
+			setNode(&result, "run", "blocked", attempt)
+			result.Attempts = append(result.Attempts, attemptResult)
+			result.State, result.StopReason = contract.StateNeedsHumanReview, stop
+			return result, nil
+		}
+		setNode(&result, "run", "passed", attempt)
+		technical := commandsPass(commands, baseline)
+		attemptResult.HiddenPassed = len(request.HiddenOverlay.Patch) == 0
+		if technical && len(request.HiddenOverlay.Patch) > 0 {
+			hiddenCommands, hiddenPass, hiddenErr := runHiddenOverlay(ctx, request, diff, attempt)
+			if hiddenErr != nil {
+				setNode(&result, "assert", "blocked", attempt)
+				attemptResult.ScopeFindings = append(attemptResult.ScopeFindings, "hidden-overlay-error:"+hiddenErr.Error())
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "hidden-overlay-invalid"
+				return result, nil
+			}
+			productionPaths := append(append([]string(nil), authorityScope.WritePaths...), authorityScope.CreatePaths...)
+			if hiddenExecutionErr := hiddenOverlayExecutionError(hiddenCommands, request.HiddenOverlay.Paths, productionPaths); hiddenExecutionErr != "" {
+				setNode(&result, "assert", "blocked", attempt)
+				attemptResult.HiddenCommands = hiddenCommands
+				attemptResult.ScopeFindings = append(attemptResult.ScopeFindings, "hidden-overlay-error:"+hiddenExecutionErr)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "hidden-overlay-invalid"
+				return result, nil
+			}
+			attemptResult.HiddenCommands = hiddenCommands
+			attemptResult.HiddenPassed = hiddenPass
+			technical = hiddenPass
+		}
+		if len(request.TaskView.ObservationPlans) == 0 {
+			setNode(&result, "observe", "skipped", attempt)
+		} else if technical {
+			setNode(&result, "observe", "running", attempt)
+			receipts, observationPass, manualReview, observationStop := runRuntimeObservations(ctx, request, attempt)
+			attemptResult.Observations = receipts
+			if manualReview {
+				setNode(&result, "observe", "blocked", attempt)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "manual-observation-required"
+				return result, nil
+			}
+			if observationStop != "" {
+				setNode(&result, "observe", "blocked", attempt)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, observationStop
+				return result, nil
+			}
+			technical = observationPass
+			if technical {
+				setNode(&result, "observe", "passed", attempt)
+			} else {
+				setNode(&result, "observe", "failed", attempt)
+			}
+		} else {
+			setNode(&result, "observe", "skipped", attempt)
+		}
+		if technical && len(request.HiddenOverlay.InteractionCases) > 0 {
+			hiddenReceipts, hiddenPass, manualReview, observationStop, hiddenErr := runHiddenObservationOverlay(ctx, request, diff, attempt)
+			if hiddenErr != nil || manualReview || observationStop != "" {
+				setNode(&result, "observe", "blocked", attempt)
+				attemptResult.HiddenObservations = hiddenReceipts
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, firstNonEmpty(observationStop, "hidden-observation-invalid")
+				return result, nil
+			}
+			attemptResult.HiddenObservations = hiddenReceipts
+			attemptResult.HiddenPassed = attemptResult.HiddenPassed && hiddenPass
+			technical = hiddenPass
+		}
+		if technical && request.AcceptancePlan != nil {
+			technical = intent.ValidateAcceptanceEvidence(*request.AcceptancePlan, intent.AcceptanceEvidence{
+				Baseline: commandEvidence(baseline), After: commandEvidence(commands),
+				BaselineObservations: result.BaselineObservations, AfterObservations: attemptResult.Observations,
+				FailureFingerprint: acceptanceFailureFingerprint,
+			}) == nil
+		}
+		setNode(&result, "assert", "running", attempt)
+		if technical {
+			setNode(&result, "assert", "passed", attempt)
+		} else {
+			setNode(&result, "assert", "failed", attempt)
+		}
+		mechanicalPass := technical
+		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
+			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical,
+		}); err != nil {
+			return result, err
+		}
+		if mechanicalPass && request.Checker != nil {
+			setNode(&result, "review", "running", attempt)
+			checkInput := checker.Input{
+				CheckerSessionID: request.CheckerSessionID,
+				CallID:           fmt.Sprintf("postcheck-%d", attempt),
+				Phase:            "postcheck",
+				Brief:            request.Brief,
+				Intent:           request.Intent,
+				Acceptance:       request.Acceptance,
+				Program:          request.Program,
+				Scope:            authorityScope,
+				Assertions:       assertions,
+				CanonicalDiff:    string(diff),
+				TestOutput:       formatCommandEvidence(commands),
+				Observations:     append(append([]observation.Receipt(nil), attemptResult.Observations...), attemptResult.HiddenObservations...),
+			}
+			if err := checker.ValidateInput(checkInput, workerResult.SessionID); err != nil {
+				setNode(&result, "review", "blocked", attempt)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-boundary-invalid"
+				return result, nil
+			}
+			checkReview, checkErr := request.Checker.Review(ctx, checkInput)
+			updateBudgetEvidence(&result, request.Budget)
+			if checkErr != nil {
+				attemptResult.CheckerReview = checkReview
+				if request.ArtifactsDir != "" && hasCheckReviewEvidence(checkReview) {
+					name := fmt.Sprintf("attempt-%d-checker-error.json", attempt)
+					_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview)
+					attemptResult.CheckerArtifact = name
+				}
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("checker-error", request.Budget)
+				return result, nil
+			}
+			if err := validateCheckReview(checkInput, checkReview, workerResult.SessionID); err != nil {
+				setNode(&result, "review", "blocked", attempt)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-response-boundary-invalid"
+				return result, nil
+			}
+			checkResult := checkReview.Result
+			attemptResult.Checker = checkResult
+			attemptResult.CheckerReview = checkReview
+			if request.ArtifactsDir != "" {
+				name := fmt.Sprintf("attempt-%d-checker.json", attempt)
+				if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview); err != nil {
+					return result, err
+				}
+				attemptResult.CheckerArtifact = name
+				setNodeArtifact(&result, "review", name)
+			}
+			switch checkResult.Verdict {
+			case "repair":
+				technical = false
+			case "needs_human_review", "blocked":
+				setNode(&result, "review", "blocked", attempt)
+				result.Attempts = append(result.Attempts, attemptResult)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, checkResult.Verdict
+				return result, nil
+			}
+			setNode(&result, "review", "passed", attempt)
+		}
+		if mechanicalPass {
+			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
+				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical,
+			}); err != nil {
+				return result, err
+			}
+		}
+		attemptResult.TechnicalPass = technical
+		result.Attempts = append(result.Attempts, attemptResult)
+		if technical {
+			setNode(&result, "deliver", "passed", attempt)
+			result.State = contract.StateReady
+			result.StopReason = "verified"
+			result.FinalDiff = diff
+			result.FinalSHA256 = diffHash
+			return result, nil
+		}
+		if (len(request.HiddenOverlay.Patch) > 0 || len(request.HiddenOverlay.InteractionCases) > 0) && !attemptResult.HiddenPassed {
+			feedback = failureEvidence("hidden-verification-failed", nil, hiddenFailureFindings(request.HiddenOverlay))
+		} else if len(attemptResult.Observations) > 0 && !observationsPass(attemptResult.Observations) {
+			feedback = failureEvidence("runtime-observation-failed", commands, observationFailureFindings(attemptResult.Observations))
+			feedback.Observations = append([]observation.Receipt(nil), attemptResult.Observations...)
+		} else {
+			feedback = failureEvidence("verification-failed", commands, findingsFromChecker(attemptResult.Checker))
+		}
+		if request.ArtifactsDir != "" {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-feedback.json", attempt)), feedback); err != nil {
+				return result, err
+			}
+		}
+		if repeated(lastFingerprint, feedback.Fingerprint) {
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
+			return result, nil
+		}
+		lastFingerprint = feedback.Fingerprint
+		result.LoopState.LastFailureFingerprint = feedback.Fingerprint
+		if budgetStopped(request.Budget) || request.Budget == nil && result.SpentUSD >= request.BudgetUSD {
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "budget-exhausted"
+			if status := budgetStatus(request.Budget); status.StopReason != "" {
+				result.StopReason = status.StopReason
+			}
+			return result, nil
+		}
+		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
+			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true,
+		}); err != nil {
+			return result, err
+		}
+	}
+	result.State, result.StopReason = contract.StateNeedsHumanReview, "repair-limit"
+	result.NodeStopReason = result.StopReason
+	result.LoopState.Status = "stopped"
+	result.LoopState.StopReason = result.StopReason
+	return result, nil
+}
+
+func partitionWorkerAndAcceptancePaths(paths, frozenTestPaths []string) ([]string, []string) {
+	frozen := make(map[string]struct{}, len(frozenTestPaths))
+	for _, path := range contract.NormalizeStrings(frozenTestPaths) {
+		frozen[path] = struct{}{}
+	}
+	worker := []string{}
+	acceptance := []string{}
+	for _, path := range contract.NormalizeStrings(paths) {
+		if _, ok := frozen[path]; ok {
+			acceptance = append(acceptance, path)
+		} else {
+			worker = append(worker, path)
+		}
+	}
+	return worker, acceptance
+}
+
+// ValidateExecutionCommands binds the runtime verifier list to the approved
+// scope and compiled Program. Command text remains runtime-owned, while IDs are
+// the stable references used by capabilities and assertions.
+func ValidateExecutionCommands(program contract.Program, scope contract.ScopeProposal, commands []CommandSpec, observationStarts ...map[string]observation.StartSpec) error {
+	expected := contract.NormalizeStrings(scope.CommandIDs)
+	actual := make([]string, 0, len(commands))
+	seen := make(map[string]struct{}, len(commands))
+	for _, command := range commands {
+		id := strings.TrimSpace(command.ID)
+		if id == "" || strings.TrimSpace(command.Command) == "" {
+			return errors.New("command contract drift: runtime command requires id and command")
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("command contract drift: duplicate runtime command %q", id)
+		}
+		seen[id] = struct{}{}
+		actual = append(actual, id)
+	}
+	if len(observationStarts) > 0 {
+		for id, start := range observationStarts[0] {
+			id = strings.TrimSpace(id)
+			if id == "" || strings.TrimSpace(start.CommandID) != id || strings.TrimSpace(start.Executable) == "" {
+				return errors.New("command contract drift: observation start requires matching id and trusted executable")
+			}
+			if _, duplicate := seen[id]; duplicate {
+				return fmt.Errorf("command contract drift: duplicate runtime command %q", id)
+			}
+			seen[id] = struct{}{}
+			actual = append(actual, id)
+		}
+	}
+	actual = contract.NormalizeStrings(actual)
+	if strings.Join(actual, "\x00") != strings.Join(expected, "\x00") {
+		return fmt.Errorf("command contract drift: runtime=%v scope=%v", actual, expected)
+	}
+	capabilityCommands := make([]string, 0)
+	for _, capability := range program.Capabilities {
+		capabilityCommands = append(capabilityCommands, capability.CommandIDs...)
+	}
+	capabilityCommands = contract.NormalizeStrings(capabilityCommands)
+	if strings.Join(capabilityCommands, "\x00") != strings.Join(expected, "\x00") {
+		return fmt.Errorf("command contract drift: program=%v scope=%v", capabilityCommands, expected)
+	}
+	for _, assertion := range program.Assertions {
+		if assertion.Kind != "command" {
+			continue
+		}
+		if _, ok := seen[assertion.CommandID]; !ok {
+			return fmt.Errorf("command contract drift: assertion %q references unavailable command %q", assertion.ID, assertion.CommandID)
+		}
+	}
+	return nil
+}
+
+func validateCheckReview(input checker.Input, review contract.CheckReview, workerSessionID string) error {
+	if strings.TrimSpace(review.ActualSessionID) == "" {
+		return errors.New("checker review is missing the actual session id")
+	}
+	if review.ActualSessionID == workerSessionID {
+		return errors.New("checker review reused the worker session")
+	}
+	return checker.ValidateResult(input, review.Result, workerSessionID)
+}
+
+func hasCheckReviewEvidence(review contract.CheckReview) bool {
+	return review.ActualSessionID != "" || review.RawResponse != "" || review.Transcript != "" || review.Result.SessionID != ""
+}
+
+func budgetStatus(budget BudgetPort) contract.BudgetStatus {
+	if budget == nil {
+		return contract.BudgetStatus{}
+	}
+	return budget.Status()
+}
+
+func budgetStopped(budget BudgetPort) bool {
+	return budgetStatus(budget).StopReason != ""
+}
+
+func budgetOr(fallback string, budget BudgetPort) string {
+	if reason := budgetStatus(budget).StopReason; reason != "" {
+		return reason
+	}
+	return fallback
+}
+
+func updateBudgetEvidence(result *ExecutionResult, budget BudgetPort) {
+	status := budgetStatus(budget)
+	result.Spent = status.Spent
+	if status.Spent.Currency == "USD" {
+		result.SpentUSD = status.Spent.Amount
+	} else {
+		result.SpentUSD = 0
+	}
+}
+
+func newNodeResults() []NodeResult {
+	kinds := []string{"inspect", "decide", "synthesize", "patch", "run", "observe", "assert", "review", "deliver"}
+	results := make([]NodeResult, 0, len(kinds))
+	for i, kind := range kinds {
+		results = append(results, NodeResult{ID: fmt.Sprintf("node-%02d-%s", i+1, kind), Kind: kind, Status: "pending"})
+	}
+	return results
+}
+
+func setNode(result *ExecutionResult, kind, status string, attempt int) {
+	result.CurrentNode = kind
+	for i := range result.NodeResults {
+		if result.NodeResults[i].Kind == kind {
+			result.NodeResults[i].Status = status
+			result.NodeResults[i].Attempt = attempt
+			if result.onNode != nil {
+				result.onNode(result.NodeResults[i])
+			}
+			return
+		}
+	}
+}
+
+func setNodeArtifact(result *ExecutionResult, kind, artifact string) {
+	for i := range result.NodeResults {
+		if result.NodeResults[i].Kind == kind {
+			result.NodeResults[i].Artifacts = append(result.NodeResults[i].Artifacts, artifact)
+			return
+		}
+	}
+}
+
+func writeJSONArtifact(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteArtifact(path, append(data, '\n'))
+}
+
+func restoreFrozenWorkspace(workspace Workspace, publicPatch []byte) error {
+	if err := workspace.Reset(); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(publicPatch)) == 0 {
+		return nil
+	}
+	return workspace.ApplyPatch(publicPatch)
+}
+
+func hashFrozenFiles(root string, paths []string) (map[string]string, error) {
+	hashes := make(map[string]string, len(paths))
+	for _, path := range contract.NormalizeStrings(paths) {
+		full, err := resolveInside(root, path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, fmt.Errorf("frozen acceptance file %q: %w", path, err)
+		}
+		sum := sha256.Sum256(data)
+		hashes[filepath.ToSlash(filepath.Clean(path))] = hex.EncodeToString(sum[:])
+	}
+	return hashes, nil
+}
+
+func validateFrozenFiles(root string, expected map[string]string) error {
+	paths := make([]string, 0, len(expected))
+	for path := range expected {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		actual, err := hashFrozenFiles(root, []string{path})
+		if err != nil {
+			return fmt.Errorf("frozen acceptance changed: %w", err)
+		}
+		if actual[path] != expected[path] {
+			return fmt.Errorf("frozen acceptance changed: %s", path)
+		}
+	}
+	return nil
+}
+
+func commandEvidence(results []CommandResult) []intent.CommandEvidence {
+	evidence := make([]intent.CommandEvidence, 0, len(results))
+	for _, result := range results {
+		evidence = append(evidence, intent.CommandEvidence{ID: result.ID, ExitCode: result.ExitCode, Output: result.Stdout + result.Stderr})
+	}
+	return evidence
+}
+
+func ValidateChanges(changes []WorkspaceChange, approved contract.ScopeProposal) ([]string, []string) {
+	writes := make(map[string]struct{}, len(approved.WritePaths))
+	creates := make(map[string]struct{}, len(approved.CreatePaths))
+	for _, path := range approved.WritePaths {
+		writes[filepath.ToSlash(filepath.Clean(path))] = struct{}{}
+	}
+	for _, path := range approved.CreatePaths {
+		creates[filepath.ToSlash(filepath.Clean(path))] = struct{}{}
+	}
+	var paths []string
+	var findings []string
+	for _, change := range changes {
+		path := filepath.ToSlash(filepath.Clean(change.Path))
+		paths = append(paths, path)
+		status := strings.TrimSpace(change.Status)
+		if strings.Contains(status, "D") || strings.Contains(status, "R") || strings.Contains(status, "C") {
+			findings = append(findings, "forbidden_operation:"+status+":"+path)
+			continue
+		}
+		if status == "??" || strings.Contains(status, "A") {
+			if _, ok := creates[path]; !ok {
+				findings = append(findings, "unauthorized_create:"+path)
+			}
+			continue
+		}
+		if _, ok := writes[path]; !ok {
+			findings = append(findings, "unauthorized_write:"+path)
+		}
+	}
+	sort.Strings(paths)
+	return paths, contract.NormalizeStrings(findings)
+}
+
+func RunCommands(ctx context.Context, workspaceRoot string, commands []CommandSpec) ([]CommandResult, error) {
+	results := make([]CommandResult, 0, len(commands))
+	for _, command := range commands {
+		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
+			return nil, errors.New("trusted command requires id and command")
+		}
+		result, err := runCommand(ctx, workspaceRoot, command)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// PreflightCommands proves that trusted verification has a usable confinement
+// boundary and that each declared verifier can start before any paid model
+// call. A non-zero verifier exit is allowed because it may be the bug baseline;
+// launch failures, timeouts, and sandbox failures are not.
+func PreflightCommands(ctx context.Context, workspaceRoot string, commands []CommandSpec) error {
+	if len(commands) == 0 {
+		return errors.New("verification-unavailable")
+	}
+	requiresSandbox := false
+	for _, command := range commands {
+		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
+			return errors.New("verification-unavailable")
+		}
+		requiresSandbox = requiresSandbox || command.EnforceSandbox
+	}
+	if !requiresSandbox {
+		return nil
+	}
+	probe, err := runCommand(ctx, workspaceRoot, CommandSpec{
+		ID: "aip-sandbox-preflight", Command: "echo aip-sandbox-preflight",
+		Timeout: 15 * time.Second, EnforceSandbox: true,
+	})
+	if err != nil {
+		return fmt.Errorf("sandbox-unavailable: %w", err)
+	}
+	if probe.ExitCode != 0 || probe.TimedOut || !strings.Contains(probe.Stdout, "aip-sandbox-preflight") {
+		detail := strings.TrimSpace(probe.Stderr)
+		if len(detail) > 512 {
+			detail = detail[:512]
+		}
+		return fmt.Errorf("sandbox-unavailable: exit=%d timed_out=%t stderr=%q", probe.ExitCode, probe.TimedOut, detail)
+	}
+	for _, command := range commands {
+		result, err := runCommand(ctx, workspaceRoot, command)
+		if err != nil {
+			return fmt.Errorf("verification-unavailable: command %q: %w", command.ID, err)
+		}
+		if result.TimedOut {
+			return fmt.Errorf("verification-unavailable: command %q timed out during preflight", command.ID)
+		}
+		if stop := commandInfrastructureStop([]CommandResult{result}); stop != "" {
+			return formatCommandInfrastructureError(stop, command, result)
+		}
+	}
+	return nil
+}
+
+func formatCommandInfrastructureError(stop string, command CommandSpec, result CommandResult) error {
+	executable := strings.TrimSpace(result.Executable)
+	if executable == "" {
+		executable = strings.Fields(command.Command)[0]
+	}
+	message := fmt.Sprintf("%s: command %q executable \"%s\" could not start in the sandbox", stop, command.ID, executable)
+	base := strings.ToLower(filepath.Base(executable))
+	if base == "python" || base == "python.exe" || base == "python3" || base == "python3.exe" {
+		message += "; select an AppContainer-compatible interpreter with AIP_PYTHON"
+	}
+	detail := strings.TrimSpace(result.Stderr)
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	if detail != "" {
+		message += "; stderr=" + fmt.Sprintf("%q", detail)
+	}
+	return errors.New(message)
+}
+
+func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResult, error) {
+	timeout := spec.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	preferShell := "auto"
+	if runtime.GOOS == "windows" {
+		preferShell = "powershell"
+	}
+	sh := sandbox.ResolveShell(preferShell, "", nil)
+	var argv []string
+	resolvedExecutable := ""
+	if spec.EnforceSandbox {
+		commandArgv, err := verificationCommandArgs(sh, spec.Command)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		resolvedExecutable = commandArgv[0]
+		if target := trustedCommandTarget(spec.Command); target != "" {
+			resolvedExecutable = target
+		}
+		wrapped, ok := sandbox.CommandArgs(
+			sandbox.Spec{Mode: "enforce", WriteRoots: []string{root}, Network: false, Shell: sh},
+			commandArgv,
+		)
+		if !ok {
+			return CommandResult{}, errors.New(sandbox.UnavailableMessage())
+		}
+		argv = wrapped
+	} else {
+		argv = directCommandArgs(sh, spec.Command)
+		if len(argv) > 0 {
+			resolvedExecutable = argv[0]
+		}
+	}
+	if len(argv) == 0 {
+		return CommandResult{}, errors.New("trusted command produced no argv")
+	}
+	cmd := exec.CommandContext(commandCtx, argv[0], argv[1:]...)
+	cmd.Dir = root
+	cmd.Env = secrets.ProcessEnv()
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(cmd.Env, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "PYTHONDONTWRITEBYTECODE=1")
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	start := time.Now()
+	err := cmd.Run()
+	duration := time.Since(start)
+	result := CommandResult{ID: spec.ID, Command: spec.Command, Executable: resolvedExecutable, Stdout: stdout.String(), Stderr: stderr.String(), DurationMS: duration.Milliseconds()}
+	if commandCtx.Err() == context.DeadlineExceeded {
+		result.ExitCode = -1
+		result.TimedOut = true
+		return result, nil
+	}
+	if err == nil {
+		return result, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		result.ExitCode = exitErr.ExitCode()
+		return result, nil
+	}
+	return CommandResult{}, err
+}
+
+func directCommandArgs(sh sandbox.Shell, command string) []string {
+	if sh.Kind == sandbox.ShellPowerShell {
+		const utf8Prologue = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+		return []string{sh.Path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", utf8Prologue + command}
+	}
+	return []string{sh.Path, "-c", command}
+}
+
+func verificationCommandArgs(sh sandbox.Shell, command string) ([]string, error) {
+	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
+	if err == nil && len(static.Argv) > 0 {
+		executable, found, resolveErr := resolveTrustedExecutable(static.Argv[0])
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if found {
+			ext := strings.ToLower(filepath.Ext(executable))
+			static.Argv[0] = executable
+			if runtime.GOOS != "windows" || ext == "" || ext == ".exe" || ext == ".com" {
+				return static.Argv, nil
+			}
+			if sh.Kind == sandbox.ShellPowerShell && (ext == ".cmd" || ext == ".bat" || ext == ".ps1") {
+				return powershellStaticCommandArgs(sh, static.Argv), nil
+			}
+		}
+	}
+	return directCommandArgs(sh, command), nil
+}
+
+func powershellStaticCommandArgs(sh sandbox.Shell, argv []string) []string {
+	const utf8Prologue = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+	quoted := make([]string, 0, len(argv))
+	for _, arg := range argv {
+		quoted = append(quoted, "'"+strings.ReplaceAll(arg, "'", "''")+"'")
+	}
+	return []string{sh.Path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", utf8Prologue + "& " + strings.Join(quoted, " ")}
+}
+
+func trustedCommandTarget(command string) string {
+	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
+	if err != nil || len(static.Argv) == 0 {
+		return ""
+	}
+	executable, found, err := resolveTrustedExecutable(static.Argv[0])
+	if err != nil || !found {
+		return ""
+	}
+	return executable
+}
+
+func resolveTrustedExecutable(name string) (string, bool, error) {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
+	base = strings.TrimSuffix(strings.TrimSuffix(base, ".exe"), ".com")
+	if base == "python" || base == "python3" {
+		if override, ok := os.LookupEnv("AIP_PYTHON"); ok {
+			override = strings.TrimSpace(override)
+			if override == "" || !filepath.IsAbs(override) {
+				return "", false, errors.New("AIP_PYTHON must be an absolute executable path")
+			}
+			info, err := os.Stat(override)
+			if err != nil {
+				return "", false, fmt.Errorf("AIP_PYTHON is unavailable: %w", err)
+			}
+			if info.IsDir() {
+				return "", false, errors.New("AIP_PYTHON must point to a file")
+			}
+			return filepath.Clean(override), true, nil
+		}
+	}
+	executable, err := exec.LookPath(name)
+	if err != nil {
+		return "", false, nil
+	}
+	return executable, true, nil
+}
+
+func commandsPass(after, baseline []CommandResult) bool {
+	if len(after) == 0 {
+		return false
+	}
+	baselineByID := make(map[string]CommandResult, len(baseline))
+	for _, result := range baseline {
+		baselineByID[result.ID] = result
+	}
+	for _, result := range after {
+		if result.TimedOut || result.ExitCode != 0 {
+			return false
+		}
+		if before, ok := baselineByID[result.ID]; ok && before.ExitCode == 0 && result.ExitCode != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validateFrozenAcceptanceBaseline(plan contract.AcceptancePlan, frozen, live []CommandResult, hasPublicPatch bool) (string, error) {
+	switch plan.Mode {
+	case contract.VerificationExistingFailure:
+		if len(frozen) == 0 {
+			return "", errors.New("existing failure has no frozen command evidence")
+		}
+		fingerprint, err := contract.SHA256(commandEvidence(frozen))
+		if err != nil {
+			return "", err
+		}
+		if fingerprint != strings.TrimSpace(plan.BaselineFingerprint) {
+			return "", errors.New("existing failure fingerprint changed after freeze")
+		}
+		if !commandFailed(live, plan.CommandID) {
+			return "", errors.New("existing failure is no longer reproducible")
+		}
+		return fingerprint, nil
+	case contract.VerificationGeneratedFailure:
+		if hasPublicPatch && !commandFailed(live, plan.CommandID) {
+			return "", errors.New("generated failure test is no longer red on the frozen baseline")
+		}
+	case contract.VerificationRegressionOnly:
+		if commandFailed(live, plan.CommandID) {
+			return "", errors.New("regression baseline is no longer green")
+		}
+	}
+	return "", nil
+}
+
+func commandInfrastructureStop(results []CommandResult) string {
+	for _, result := range results {
+		if sandbox.IsWindowsSandboxFailureOutput(result.Stderr) {
+			return "sandbox-unavailable"
+		}
+		if strings.Contains(strings.ToLower(result.Stderr), "commandnotfoundexception") {
+			return "verification-unavailable"
+		}
+		if runtime.GOOS == "windows" && isWindowsInfrastructureExitCode(result.ExitCode) {
+			return "sandbox-unavailable"
+		}
+	}
+	return ""
+}
+
+func isWindowsInfrastructureExitCode(code int) bool {
+	switch uint32(code) {
+	case 0xC0000022, // STATUS_ACCESS_DENIED
+		0xC000007B, // STATUS_INVALID_IMAGE_FORMAT
+		0xC0000135, // STATUS_DLL_NOT_FOUND
+		0xC0000142: // STATUS_DLL_INIT_FAILED
+		return true
+	default:
+		return false
+	}
+}
+
+func anyCommandFailed(results []CommandResult) bool {
+	for _, result := range results {
+		if result.TimedOut || result.ExitCode != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func allPathsWithin(paths, allowed []string) bool {
+	set := make(map[string]struct{}, len(allowed))
+	for _, path := range allowed {
+		set[filepath.ToSlash(filepath.Clean(path))] = struct{}{}
+	}
+	for _, path := range paths {
+		if _, ok := set[filepath.ToSlash(filepath.Clean(path))]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func failureEvidence(reason string, commands []CommandResult, findings []string) *FailureEvidence {
+	body := struct {
+		Reason   string          `json:"reason"`
+		Commands []CommandResult `json:"commands"`
+		Findings []string        `json:"findings"`
+	}{reason, commands, contract.NormalizeStrings(findings)}
+	fingerprint, _ := contract.SHA256(body)
+	return &FailureEvidence{Fingerprint: fingerprint, StopReason: reason, Commands: commands, Findings: body.Findings}
+}
+
+func repeated(previous, current string) bool { return previous != "" && previous == current }
+
+func findingsFromChecker(result contract.CheckResult) []string {
+	findings := make([]string, 0, len(result.Findings))
+	for _, finding := range result.Findings {
+		if finding.Reproducible {
+			findings = append(findings, finding.Summary)
+		}
+	}
+	return findings
+}
+
+func formatCommandEvidence(results []CommandResult) string {
+	var out strings.Builder
+	for _, result := range results {
+		fmt.Fprintf(&out, "[%s] exit=%d timed_out=%t\n%s\n%s\n", result.ID, result.ExitCode, result.TimedOut, result.Stdout, result.Stderr)
+	}
+	return out.String()
+}
+
+func WriteArtifact(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(temp, path)
+}

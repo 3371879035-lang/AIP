@@ -35,6 +35,7 @@ import type {
   TokenMode,
   ToolApprovalMode,
   WireApproval,
+  WireAIPState,
   WireAsk,
   WireEvent,
   WireFinalReadiness,
@@ -138,6 +139,7 @@ interface State {
   approval?: WireApproval;
   ask?: WireAsk;
   usage?: WireUsage;
+  aip?: WireAIPState;
   context: ContextInfo;
   meta?: Meta;
   balance?: BalanceInfo;
@@ -843,6 +845,12 @@ function applyEvent(s: State, e: WireEvent): State {
     // Background-only events must not confirm an optimistic user bubble.
     return s;
   }
+  if (e.kind === "aip_state_changed") {
+    // AIP status can be restored or replayed independently of the current
+    // submit. It updates chrome state but is not proof that an optimistic user
+    // bubble reached the active controller.
+    return e.aip ? { ...s, aip: e.aip } : s;
+  }
   if (s.pendingUser !== undefined && e.kind !== "turn_done") {
     s = flushPendingUser(s);
   }
@@ -1233,6 +1241,7 @@ export function reducer(s: State, a: Action): State {
         promptArrivedAt: undefined,
         promptArrivedId: undefined,
         pendingUser: a.text,
+        aip: undefined,
         deliveryRecoveryActive: Boolean(a.deliveryRecovery),
         discardTurn: false,
       };
@@ -2261,6 +2270,16 @@ export function useController() {
     // Computed on pre-dispatch state so we can schedule an authoritative
     // refetch when a stale idle snapshot is ignored.
     const rejectedStaleIdle = !tab.pendingPrompt && runtimeSnapshotPredatesPrompt(statesRef.current.get(tabId), snapshotAt);
+    // A newer authoritative snapshot supersedes any delayed reconciliation
+    // scheduled for an earlier prompt window. Leaving that timer armed lets it
+    // race with a later, unrelated prompt on the same tab.
+    if (!rejectedStaleIdle) {
+      const pendingReconcile = stalePromptReconcileTimers.current.get(tabId);
+      if (pendingReconcile !== undefined) {
+        window.clearTimeout(pendingReconcile);
+        stalePromptReconcileTimers.current.delete(tabId);
+      }
+    }
     dispatchTo(tabId, {
       type: "backend_status",
       running: foregroundRunning,

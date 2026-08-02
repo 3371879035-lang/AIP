@@ -1,0 +1,220 @@
+// Package native contains the in-process AIP integration used by the main
+// Reasonix controller. It shares the provider and stable system prompt, while
+// creating fresh sessions and workspace-bound tools for every internal role.
+package native
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"reasonix/internal/agent"
+	"reasonix/internal/aip/adapter"
+	"reasonix/internal/control"
+	"reasonix/internal/event"
+	"reasonix/internal/netclient"
+	"reasonix/internal/provider"
+	"reasonix/internal/sandbox"
+	"reasonix/internal/tool"
+	"reasonix/internal/tool/builtin"
+)
+
+type Factory struct {
+	Provider      provider.Provider
+	Pricing       *provider.Pricing
+	ContextWindow int
+	SystemPrompt  string
+	ToolNames     []string
+	MaxSteps      int
+	ProxySpec     netclient.ProxySpec
+}
+
+var _ adapter.ControllerFactory = (*Factory)(nil)
+
+// internalAIPSystemPrompt is intentionally role- and task-independent. The
+// frozen role contract is supplied as the user message so the cache prefix
+// stays stable and an internal role does not inherit the interactive host
+// agent's planning and completion workflow.
+const internalAIPSystemPrompt = `You are an internal AIP role executing one bounded operation.
+The caller's frozen role contract is the sole authority for the task, evidence, scope, and output format.
+Use only the tools exposed to you. Work directly and return a single final result.
+Do not ask the user questions, delegate, create planning artifacts, or perform host workflow actions.
+Do not claim verification, success, or permission from your own reasoning; only the AIP harness may establish those facts.
+If the evidence or authority is insufficient, stop with a precise structured failure.`
+
+// InternalSystemPrompt exposes the byte-stable prompt used by both the native
+// factory and the standalone boot compatibility path.
+func InternalSystemPrompt() string { return internalAIPSystemPrompt }
+
+var aipReadToolNames = []string{
+	"read_file",
+	"grep",
+	"glob",
+	"ls",
+	"code_index",
+}
+
+var aipBuilderToolNames = []string{
+	"read_file",
+	"grep",
+	"glob",
+	"ls",
+	"code_index",
+	"edit_file",
+	"multi_edit",
+	"write_file",
+}
+
+var aipResearchToolNames = []string{
+	"read_file",
+	"grep",
+	"glob",
+	"ls",
+	"code_index",
+	"web_search",
+	"web_fetch",
+}
+
+func (f *Factory) NewAIPController(_ context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
+	if f == nil || f.Provider == nil {
+		return nil, errors.New("native AIP factory has no provider")
+	}
+	if !isInternalAIPRole(role) {
+		return nil, errors.New("native AIP factory requires an internal role")
+	}
+	if root == "" {
+		return nil, errors.New("native AIP factory requires a workspace root")
+	}
+	if err := validateFactoryPolicy(root, role, policy); err != nil {
+		return nil, err
+	}
+	reg := f.workspaceRegistry(root, policy, role)
+	maxSteps := RoleMaxSteps(role, options.MaxSteps, f.MaxSteps)
+	ag := agent.New(f.Provider, reg, agent.NewSession(internalAIPSystemPrompt), agent.Options{
+		MaxSteps: maxSteps, Pricing: f.Pricing, ContextWindow: f.ContextWindow,
+		Gate: control.NewAIPPermissionGate(root, policy),
+	}, sink)
+	ctrl := control.New(control.Options{
+		Runner: ag, Executor: ag, Sink: sink, WorkspaceRoot: root,
+		SessionDir: options.SessionDir, AIPRole: role,
+	})
+	ctrl.EnsureSessionPath()
+	return ctrl, nil
+}
+
+func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, role control.AIPRole) *tool.Registry {
+	writeRoots := rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...))
+	ws := builtin.Workspace{
+		Dir:        root,
+		WriteRoots: writeRoots,
+		Bash:       sandbox.Spec{Mode: "enforce", WriteRoots: writeRoots, Network: false},
+		ProxySpec:  f.ProxySpec,
+	}
+	all := ws.Tools(f.ToolNames...)
+	base := tool.NewRegistry()
+	for _, item := range all {
+		base.Add(item)
+	}
+	if role == control.AIPRoleReflector && !policy.AllowResearch {
+		exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write")
+		focused := agent.FilterRegistry(base, aipReadToolNames, exclude...)
+		return agent.FilterReadOnlyRegistry(focused)
+	}
+	return FilterRoleRegistry(base, role)
+}
+
+// FilterRoleRegistry reduces a normal Reasonix registry to the tools required
+// by one internal AIP role. It is shared with boot.Build so diagnostics and the
+// user-facing native path exercise the same capability boundary.
+func FilterRoleRegistry(base *tool.Registry, role control.AIPRole) *tool.Registry {
+	if role == control.AIPRoleReflector {
+		focused := agent.FilterRegistry(base, aipResearchToolNames, append(agent.SubagentMetaTools(), "install_source", "connect_tool_source", "config_write")...)
+		return agent.FilterReadOnlyRegistry(focused)
+	}
+	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write")
+	if role == control.AIPRoleChecker || role == control.AIPRoleAligner || role == control.AIPRoleSpecChecker || role == control.AIPRoleVerifier || role == control.AIPRoleCritic {
+		focused := agent.FilterRegistry(base, aipReadToolNames, exclude...)
+		return agent.FilterReadOnlyRegistry(focused)
+	}
+	return agent.FilterRegistry(base, aipBuilderToolNames, exclude...)
+}
+
+// RoleMaxSteps keeps structured roles terse while giving the Builder enough
+// bounded editing rounds for exact multi-site changes.
+func RoleMaxSteps(role control.AIPRole, configured, fallback int) int {
+	steps := configured
+	if steps <= 0 {
+		steps = fallback
+	}
+	if steps <= 0 {
+		steps = 12
+	}
+	if role == control.AIPRoleBuilder && steps < 32 {
+		return 32
+	}
+	return steps
+}
+
+func aipRoleMaxSteps(role control.AIPRole, configured, fallback int) int {
+	return RoleMaxSteps(role, configured, fallback)
+}
+
+func isInternalAIPRole(role control.AIPRole) bool {
+	switch role {
+	case control.AIPRoleAligner, control.AIPRoleSpecChecker, control.AIPRoleVerifier,
+		control.AIPRoleBuilder, control.AIPRoleChecker, control.AIPRoleCritic, control.AIPRoleReflector:
+		return true
+	default:
+		return false
+	}
+}
+
+func validateFactoryPolicy(root string, role control.AIPRole, policy control.AIPPolicySpec) error {
+	if policy.AllowResearch && role != control.AIPRoleReflector {
+		return errors.New("native AIP research authority is reserved for the reflector")
+	}
+	if role == control.AIPRoleReflector && !policy.ReadOnly {
+		return errors.New("native AIP reflector requires a read-only policy")
+	}
+	if role == control.AIPRoleBuilder {
+		if policy.ReadOnly {
+			return errors.New("native AIP builder cannot use a read-only policy")
+		}
+		if len(policy.WritePaths)+len(policy.CreatePaths) == 0 {
+			return errors.New("native AIP builder requires an exact write or create scope")
+		}
+	} else if !policy.ReadOnly {
+		return errors.New("native AIP aligner/checker requires a read-only policy")
+	}
+	paths := append(append(append([]string{}, policy.ReadPaths...), policy.WritePaths...), policy.CreatePaths...)
+	if len(rootedPolicyPaths(root, paths)) != len(paths) {
+		return errors.New("native AIP policy contains an invalid or out-of-workspace path")
+	}
+	return nil
+}
+
+func rootedPolicyPaths(root string, paths []string) []string {
+	root = filepath.Clean(root)
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if filepath.IsAbs(strings.TrimSpace(path)) {
+			continue
+		}
+		path = filepath.Clean(path)
+		if path == "." || path == "" {
+			continue
+		}
+		candidate := filepath.Join(root, path)
+		rel, err := filepath.Rel(root, candidate)
+		if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		out = append(out, filepath.Clean(candidate))
+	}
+	return out
+}
+
+func SessionDir(root, role string) string {
+	return filepath.Join(root, "aip", "agents", role)
+}

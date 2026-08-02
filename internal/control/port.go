@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/autoresearch"
 	"reasonix/internal/billing"
 	"reasonix/internal/checkpoint"
@@ -216,6 +217,12 @@ type Settings interface {
 	SetDisplayRecorder(fn func(content, display string))
 }
 
+// AIPRuntime exposes the read-only native programming state to every frontend
+// without exposing coordinator internals or worker authority.
+type AIPRuntime interface {
+	AIPStatus() contract.AIPRunStatus
+}
+
 // SessionAPI is the full driving port — the composition of every sub-port. A
 // rich frontend (the HTTP server, the desktop app, the TUI) depends on this;
 // leaner frontends (bot, acp) depend on just the sub-ports they use.
@@ -231,6 +238,7 @@ type SessionAPI interface {
 	SessionPersistence
 	Input
 	Settings
+	AIPRuntime
 }
 
 // Compile-time proof that the concrete controller satisfies each sub-port and
@@ -248,5 +256,6 @@ var (
 	_ SessionPersistence = (*Controller)(nil)
 	_ Input              = (*Controller)(nil)
 	_ Settings           = (*Controller)(nil)
+	_ AIPRuntime         = (*Controller)(nil)
 	_ SessionAPI         = (*Controller)(nil)
 )

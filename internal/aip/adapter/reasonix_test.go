@@ -1,0 +1,435 @@
+package adapter
+
+import (
+	"strings"
+	"testing"
+
+	"reasonix/internal/aip/checker"
+	"reasonix/internal/aip/contract"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/semantic"
+)
+
+func TestParseIdeaBriefAcceptsFencedJSONButRequiresIntent(t *testing.T) {
+	brief, err := parseIdeaBrief("```json\n{\"intent_summary\":\"Fix parser\",\"requirements\":[\"suffixes work\"],\"non_goals\":[],\"unknowns\":[],\"evidence_refs\":[]}\n```", "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief.IntentSummary != "Fix parser" || brief.RawRequest != "raw" {
+		t.Fatalf("brief = %+v", brief)
+	}
+	if _, err := parseIdeaBrief(`{"intent_summary":"","requirements":[],"non_goals":[],"unknowns":[],"evidence_refs":[]}`, "raw"); err == nil {
+		t.Fatal("empty intent was accepted")
+	}
+}
+
+func TestIdeaBriefEvidenceCannotExpandBeyondProvidedProjectContext(t *testing.T) {
+	brief := contract.IdeaBrief{EvidenceRefs: []string{"approved.py"}}
+	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err != nil {
+		t.Fatal(err)
+	}
+	brief.EvidenceRefs = append(brief.EvidenceRefs, "unseen-secret.py")
+	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err == nil {
+		t.Fatal("aligner expanded evidence beyond its supplied read context")
+	}
+}
+
+func TestIdeaBriefEvidenceAcceptsLocationsWithinApprovedPathOnly(t *testing.T) {
+	brief := contract.IdeaBrief{EvidenceRefs: []string{
+		"approved.py:L10-L20",
+		"approved.py passim",
+		"test_approved.py#L8",
+	}}
+	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err != nil {
+		t.Fatalf("approved location annotations were rejected: %v", err)
+	}
+
+	brief.EvidenceRefs = []string{"approved.py.secret:L1"}
+	if err := validateIdeaBriefEvidence(brief, []string{"approved.py"}); err == nil {
+		t.Fatal("path-prefix impersonation was accepted as approved evidence")
+	}
+}
+
+func TestParseSpecCheckBindsRuntimeIdentityAndRejectsInventedRefs(t *testing.T) {
+	frame := semantic.NormalizeMeaningFrame(semantic.MeaningFrame{
+		ID: "meaning-1", RawRequest: "fix parser", Goal: "fix parser",
+		Requirements: []semantic.MeaningRequirement{{
+			ID: "req-1", Semantics: contract.RequirementSemantics{ObservableResult: "parser returns the expected value"},
+			SourceRefs: []string{"source:user-request"},
+		}},
+	})
+	result, err := parseSpecCheckResult(`{"verdict":"pass","findings":[],"evidence_refs":["source:user-request"]}`, frame, "spec-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SessionID != "spec-session" || result.CallID == "" || result.MeaningFrameSHA256 == "" {
+		t.Fatalf("spec check identity = %#v", result)
+	}
+	_, err = parseSpecCheckResult(`{"verdict":"needs_input","findings":[{"id":"f","kind":"invention","summary":"invented","claim_ref":"missing","source_ref":"source:user-request"}]}`, frame, "spec-session")
+	if err == nil {
+		t.Fatal("spec checker invented an unknown claim reference")
+	}
+}
+
+func TestSpecCheckerPromptCannotRewriteAuthority(t *testing.T) {
+	frame := semantic.MeaningFrame{ID: "meaning-1", RawRequest: "fix parser", Goal: "fix parser"}
+	prompt, err := specCheckerPrompt(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"read-only", "cannot rewrite", "cannot", "Return JSON only"} {
+		if !strings.Contains(prompt, required) {
+			t.Fatalf("spec checker prompt missing %q", required)
+		}
+	}
+}
+
+func TestDecodeModelJSONPrefersFinalJSONFenceAfterProseBraces(t *testing.T) {
+	var value struct {
+		Cases []contract.BehaviorCase `json:"cases"`
+	}
+	text := "Analysis mentions {not JSON} first.\n```json\n{\"cases\":[{\"id\":\"gap\",\"requirement_ids\":[\"req-1\"],\"kind\":\"boundary\",\"given\":\"x\",\"when\":\"run\",\"then\":\"y\"}]}\n```"
+	if err := decodeModelJSON(text, &value); err != nil {
+		t.Fatal(err)
+	}
+	if len(value.Cases) != 1 || value.Cases[0].ID != "gap" {
+		t.Fatalf("decoded value = %#v", value)
+	}
+}
+
+func TestBudgetMeterUsesNativeCurrencyAndSharedCallLimit(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 2)
+	if err := meter.BeginCall(); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddMoney(contract.Money{Amount: 0.03, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.BeginCall(); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddMoney(contract.Money{Amount: 0.02, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.BeginCall(); err == nil {
+		t.Fatal("third model call exceeded the shared call limit")
+	}
+	status := meter.Status()
+	if status.Calls != 2 || status.Spent.Amount != 0.05 || status.Spent.Currency != "CNY" || status.StopReason != "model-call-limit" {
+		t.Fatalf("budget status = %+v", status)
+	}
+}
+
+func TestBudgetMeterProducesHonestRoleCallManifest(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3)
+	if err := meter.BeginRoleCall("verifier", "session-verifier"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddMoney(contract.Money{Amount: 0.01, Currency: "￥"}); err != nil {
+		t.Fatal(err)
+	}
+	meter.CompleteCall("session-verifier", "{中文验收}")
+	manifest := meter.CallManifest()
+	if !manifest.Honest || !manifest.HasRealCalls || manifest.Budget.Calls != 1 || len(manifest.Calls) != 1 {
+		t.Fatalf("call manifest = %+v", manifest)
+	}
+	record := manifest.Calls[0]
+	if record.Role != "verifier" || record.SessionID != "session-verifier" || !record.OutputRecorded || record.TranscriptSHA256 == "" || record.Cost.Currency != "CNY" {
+		t.Fatalf("call record = %+v", record)
+	}
+	zero := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3).CallManifest()
+	if !zero.Honest || zero.HasRealCalls || zero.Budget.Calls != 0 {
+		t.Fatalf("zero-call manifest pretended to be an experiment: %+v", zero)
+	}
+	synthetic := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3)
+	synthetic.MarkSynthetic("scripted-provider")
+	if err := synthetic.BeginRoleCall("builder", "synthetic-session"); err != nil {
+		t.Fatal(err)
+	}
+	synthetic.CompleteCall("synthetic-session", "deterministic output")
+	syntheticManifest := synthetic.CallManifest()
+	if !syntheticManifest.Synthetic || syntheticManifest.Provider != "scripted-provider" || syntheticManifest.HasRealCalls || !syntheticManifest.Honest {
+		t.Fatalf("synthetic calls were presented as real model evidence: %+v", syntheticManifest)
+	}
+}
+
+func TestBudgetMeterRejectsCurrencyMismatch(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 8)
+	if err := meter.BeginCall(); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddMoney(contract.Money{Amount: 0.01, Currency: "USD"}); err == nil {
+		t.Fatal("provider currency mismatch was accepted")
+	}
+	if meter.Status().StopReason != "currency-mismatch" {
+		t.Fatalf("status = %+v", meter.Status())
+	}
+}
+
+func TestLegacyUSDCostOnlyReportsActualUSD(t *testing.T) {
+	if got := legacyUSDCost(contract.Money{Amount: 0.04, Currency: "CNY"}); got != 0 {
+		t.Fatalf("CNY cost was mislabeled as USD: %f", got)
+	}
+	if got := legacyUSDCost(contract.Money{Amount: 0.01, Currency: "USD"}); got != 0.01 {
+		t.Fatalf("USD cost = %f, want 0.01", got)
+	}
+}
+
+func TestNormalizeCurrencyAcceptsRenminbiSymbolsAndCodes(t *testing.T) {
+	for _, value := range []string{"¥", "￥", "RMB", "CNY", " cny "} {
+		if got := normalizeCurrency(value); got != "CNY" {
+			t.Fatalf("normalizeCurrency(%q) = %q, want CNY", value, got)
+		}
+	}
+	for _, value := range []string{"$", "USD", " usd "} {
+		if got := normalizeCurrency(value); got != "USD" {
+			t.Fatalf("normalizeCurrency(%q) = %q, want USD", value, got)
+		}
+	}
+}
+
+func TestParseCheckerFailsClosed(t *testing.T) {
+	result, err := parseCheckResult(`{"verdict":"repair","findings":[{"id":"f","severity":"error","summary":"failed edge","evidence_ref":"pytest","reproducible":true}]}`, "checker", "call")
+	if err != nil || result.Verdict != "repair" || len(result.Findings) != 1 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if _, err := parseCheckResult(`{"verdict":"looks-good","findings":[]}`, "checker", "call"); err == nil {
+		t.Fatal("unsupported verdict was accepted")
+	}
+	result, err = parseCheckResult(`{"verdict":"pass","findings":[],"evidence_ref":"three harness tests passed"}`, "checker", "call")
+	if err != nil || len(result.EvidenceRefs) != 1 || result.EvidenceRefs[0] != "three harness tests passed" {
+		t.Fatalf("top-level checker evidence was not preserved: result=%+v err=%v", result, err)
+	}
+	if _, err := parseCheckResult(`{"verdict":"pass","findings":[],"approved_scope":["secret.txt"]}`, "checker", "call"); err == nil {
+		t.Fatal("authority-bearing unknown checker field was accepted")
+	}
+}
+
+func TestWorkerPromptKeepsVerificationOwnedByHarness(t *testing.T) {
+	prompt, err := workerPrompt(minimalWorkerRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"isolated workspace", "Do not claim tests passed", "harness"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+}
+
+func TestRolePoliciesAreDerivedFromFrozenRuntimeEvidence(t *testing.T) {
+	request := minimalWorkerRequest()
+	request.Commands = []aipruntime.CommandSpec{{ID: "test", Command: "go test ./..."}}
+	worker, err := workerPolicy(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.ReadOnly || len(worker.WritePaths) != 1 || worker.WritePaths[0] != "a.go" || len(worker.Commands) != 1 {
+		t.Fatalf("worker policy = %+v", worker)
+	}
+
+	check := checkerPolicy(checker.Input{Scope: contract.ScopeProposal{
+		ReadPaths: []string{"a_test.go"}, WritePaths: []string{"a.go"}, CreatePaths: []string{"new_test.go"},
+	}})
+	if !check.ReadOnly || len(check.WritePaths) != 0 || len(check.Commands) != 0 || len(check.ReadPaths) != 3 {
+		t.Fatalf("checker policy = %+v", check)
+	}
+
+	align := alignmentPolicy([]string{"README.md"})
+	if !align.ReadOnly || len(align.ReadPaths) != 1 || align.ReadPaths[0] != "README.md" {
+		t.Fatalf("alignment policy = %+v", align)
+	}
+}
+
+func TestVerifierCandidatePreservesMechanicallyRelevantMode(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"mode":"existing_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"45s","when":"parsed","then":"45"}],"public_test_patch":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.Mode != contract.VerificationExistingFailure || len(candidate.Cases) != 1 || candidate.PublicTestPatch != "" {
+		t.Fatalf("verifier candidate = %+v", candidate)
+	}
+}
+
+func TestVerifierCandidateUsesLatestParsableAssistantMessage(t *testing.T) {
+	messages := []string{
+		"Now producing the final output.\n```json\n" +
+			`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"old code","when":"checked","then":"new function exists"}],"interaction_cases":[],"observation_plans":[],"public_test_patch":"--- a/test_app.py\n+++ b/test_app.py\n"}` +
+			"\n```",
+		"Verification complete. The new tests cover the requested behavior.",
+	}
+	candidate, raw, err := parseVerifierCandidateMessages(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.Mode != contract.VerificationGeneratedFailure || candidate.PublicTestPatch == "" {
+		t.Fatalf("candidate = %+v", candidate)
+	}
+	if raw != messages[0] {
+		t.Fatalf("selected candidate source = %q", raw)
+	}
+}
+
+func TestVerifierCandidatePreservesPublicInteractionContract(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"login form","when":"submitted","then":"feedback"}],"interaction_cases":[{"id":"login","requirement_ids":["req-1"],"behavior_ids":["positive"],"plan_id":"web","actions":[{"id":"open","kind":"navigate","path":"/"}],"assertions":[{"id":"feedback","kind":"exists","selector":{"role":"status"}}]}],"observation_plans":[{"id":"web","target":"web","start_command_id":"serve","case_ids":["login"],"manual_fallback":true}],"public_test_patch":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidate.InteractionCases) != 1 || len(candidate.ObservationPlans) != 1 || candidate.ObservationPlans[0].StartCommandID != "serve" {
+		t.Fatalf("interaction candidate = %+v", candidate)
+	}
+}
+
+func TestVerifierCandidateRejectsObservationPlanWithoutCases(t *testing.T) {
+	_, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"login form","when":"submitted","then":"welcome"}],"interaction_cases":[],"observation_plans":[{"id":"web","target":"web","start_command_id":"serve","case_ids":[],"manual_fallback":true}],"public_test_patch":"--- a/test.ps1\n+++ b/test.ps1\n"}`)
+	if err == nil || !strings.Contains(err.Error(), "observation plan") {
+		t.Fatalf("candidate accepted an observation plan with no cases: %v", err)
+	}
+}
+
+func TestVerifierCandidateCannotReplaceRequiredObservationWithSourceTest(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"login form","when":"submitted","then":"welcome"},{"id":"boundary","requirement_ids":["req-1"],"kind":"boundary","given":"missing input","when":"submitted","then":"validation"}],"interaction_cases":[],"observation_plans":[],"public_test_patch":"--- a/test.ps1\n+++ b/test.ps1\n"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = validateVerifierCandidate(aipruntime.VerifierInput{
+		Intent:                  contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "the page displays the result"}}},
+		Baseline:                []aipruntime.CommandResult{{ID: "test", ExitCode: 0}},
+		ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWeb, StartCommandID: "serve", Required: true}},
+	}, candidate)
+	if err == nil || !strings.Contains(err.Error(), "observation-required") {
+		t.Fatalf("required runtime observation was replaced by a source test: %v", err)
+	}
+}
+
+func TestNormalizeVerifierCandidateDropsRedundantPatchForRequiredObservation(t *testing.T) {
+	input := aipruntime.VerifierInput{ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWeb, StartCommandID: "serve", Required: true}}}
+	candidate := verifierCandidate{
+		ObservationPlans: []contract.ObservationPlan{{ID: "web", Target: contract.ObservationWeb, StartCommandID: "serve", CaseIDs: []string{"login"}}},
+		PublicTestPatch:  "diff --git a/test.ps1 b/test.ps1\n",
+	}
+	normalized := normalizeVerifierCandidate(input, candidate)
+	if normalized.PublicTestPatch != "" {
+		t.Fatalf("required runtime observation retained a redundant model-authored oracle: %q", normalized.PublicTestPatch)
+	}
+	input.ObservationCapabilities[0].Required = false
+	if got := normalizeVerifierCandidate(input, candidate).PublicTestPatch; got != candidate.PublicTestPatch {
+		t.Fatalf("optional observation changed a valid source-test proposal: %q", got)
+	}
+}
+
+func TestNormalizeVerifierCandidateCanonicalizesAccessibleNameAlias(t *testing.T) {
+	input := aipruntime.VerifierInput{ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWindows, StartCommandID: "start", Required: true}}}
+	candidate := verifierCandidate{
+		InteractionCases: []contract.InteractionCase{{
+			ID: "counter", PlanID: "windows", Assertions: []contract.InteractionAssertion{{
+				ID: "display", Kind: contract.InteractionEquals,
+				Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"},
+				Property: "accessible_name", Expected: "Count: 1",
+			}},
+		}},
+		ObservationPlans: []contract.ObservationPlan{{ID: "windows", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"counter"}}},
+	}
+	normalized := normalizeVerifierCandidate(input, candidate)
+	if got := normalized.InteractionCases[0].Assertions[0].Property; got != "name" {
+		t.Fatalf("accessible-name alias was not canonicalized: %q", got)
+	}
+}
+
+func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent:                  contract.IntentDraft{ID: "intent-1", RawRequest: "fix parser", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "parse suffixes"}}},
+		Scope:                   contract.ScopeProposal{ReadPaths: []string{"parser.py", "test_parser.py"}},
+		AllowedTestPaths:        []string{"test_parser.py"},
+		ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWeb, StartCommandID: "serve"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "Canonical Program:") || !strings.Contains(prompt, "parse suffixes") || !strings.Contains(prompt, "test_parser.py") || !strings.Contains(prompt, `"start_command_id":"serve"`) {
+		t.Fatalf("pre-compile verifier prompt used the wrong authority:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "127.0.0.1") || strings.Contains(prompt, "executable") {
+		t.Fatalf("verifier prompt leaked runtime start details:\n%s", prompt)
+	}
+	for _, exactField := range []string{`"behavior_ids"`, `"plan_id"`, `"case_ids"`, `"start_command_id"`, `"kind":"navigate"`} {
+		if !strings.Contains(prompt, exactField) {
+			t.Fatalf("verifier prompt omitted interaction schema field %s:\n%s", exactField, prompt)
+		}
+	}
+	if !strings.Contains(prompt, "must not contain kind, given, when, then") {
+		t.Fatalf("verifier prompt did not forbid behavior fields on interaction cases:\n%s", prompt)
+	}
+	for _, rule := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence"} {
+		if !strings.Contains(prompt, rule) {
+			t.Fatalf("verifier prompt omitted exact-preservation oracle rule %q:\n%s", rule, prompt)
+		}
+	}
+	if !strings.Contains(prompt, "every behavior case must reference at least one confirmed requirement ID") || !strings.Contains(prompt, "empty requirement_ids") {
+		t.Fatalf("verifier prompt did not forbid unanchored behavior cases:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "failure directly proves the requested new or changed behavior is absent") || !strings.Contains(prompt, "artificial baseline failure") {
+		t.Fatalf("verifier prompt did not separate fail-to-pass behavior from pass-to-pass regression evidence:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "Actions execute in array order") || !strings.Contains(prompt, "begin with navigate") || !strings.Contains(prompt, "Windows case that only checks the state") || !strings.Contains(prompt, "presence-only assertions") || !strings.Contains(prompt, "not accessible_name") || !strings.Contains(prompt, "Do not guess selectors") {
+		t.Fatalf("verifier prompt omitted executable ordering or selector evidence rules:\n%s", prompt)
+	}
+}
+
+func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
+	prompt := criticPrompt(aipruntime.CriticInput{})
+	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence"} {
+		if !strings.Contains(prompt, required) {
+			t.Fatalf("critic prompt omitted oracle discipline %q", required)
+		}
+	}
+}
+
+func TestVerifierFormatRepairPromptIsSinglePurposeAndSchemaBound(t *testing.T) {
+	prompt, err := verifierRepairPrompt(aipruntime.VerifierInput{
+		Intent:                  contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "login works"}}},
+		ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWeb, StartCommandID: "serve"}},
+	}, `{"interaction_cases":[{"kind":"positive"}]}`, `json: unknown field "kind"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"format repair", "Do not call tools", `unknown field \"kind\"`, `"behavior_ids"`, `"case_ids"`, `"public_test_patch":""`, "Windows launch-state assertion", "presence-only", "accessible_name to name"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
+func TestVerifierRepairMayCompleteCoverageWithoutChangingBehavior(t *testing.T) {
+	original := verifierCandidate{Mode: contract.VerificationGeneratedFailure, PublicTestPatch: "same patch", Cases: []contract.BehaviorCase{{
+		ID: "case-1", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive,
+		Given: "a record", When: "the function runs", Then: "it returns advice",
+	}}}
+	repaired := original
+	repaired.Cases = append([]contract.BehaviorCase(nil), original.Cases...)
+	repaired.Cases[0].RequirementIDs = []string{"req-1", "req-2"}
+	if err := validateVerifierRepairPreservesAuthority(original, repaired); err != nil {
+		t.Fatalf("coverage-only repair was rejected: %v", err)
+	}
+	repaired.Cases[0].Then = "it returns a different result"
+	if err := validateVerifierRepairPreservesAuthority(original, repaired); err == nil {
+		t.Fatal("repair changed the frozen expected behavior")
+	}
+}
+
+func TestCriticCandidateIsStructuredAndFailsClosed(t *testing.T) {
+	candidate, err := parseCriticCandidate(`{"cases":[{"id":"edge","requirement_ids":["req-1"],"kind":"boundary","given":"edge","when":"run","then":"safe"}],"hidden_test_patch":"diff --git a/test.py b/test.py\n","no_gap_reason":""}`)
+	if err != nil || len(candidate.Cases) != 1 || candidate.HiddenTestPatch == "" || candidate.NoGapReason != "" {
+		t.Fatalf("critic candidate=%+v err=%v", candidate, err)
+	}
+	if _, err := parseCriticCandidate(`{"cases":[],"hidden_test_patch":"","no_gap_reason":""}`); err == nil {
+		t.Fatal("empty critic output was accepted")
+	}
+}
+
+func TestCriticCandidateCanProposeHiddenInteractionWithoutNewPlan(t *testing.T) {
+	candidate, err := parseCriticCandidate(`{"cases":[],"interaction_cases":[{"id":"hidden-empty","requirement_ids":["req-1"],"behavior_ids":["boundary"],"plan_id":"web","actions":[{"id":"open","kind":"navigate","path":"/empty"}],"assertions":[{"id":"status","kind":"contains","selector":{"role":"status"},"expected":"Empty"}]}],"hidden_test_patch":"","no_gap_reason":""}`)
+	if err != nil || len(candidate.InteractionCases) != 1 || candidate.InteractionCases[0].PlanID != "web" {
+		t.Fatalf("hidden interaction candidate=%+v err=%v", candidate, err)
+	}
+}

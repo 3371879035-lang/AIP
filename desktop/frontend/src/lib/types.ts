@@ -22,7 +22,8 @@ export type EventKind =
   | "mcp_surface_ready"
   | "retrying"
   | "steer"
-  | "guardian_assessment";
+  | "guardian_assessment"
+  | "aip_state_changed";
 
 export interface WireCompaction {
   trigger?: string; // "auto" | "manual"
@@ -127,6 +128,16 @@ export interface WireGuardian {
   usage?: WireUsage;
 }
 
+export interface WireAIPState {
+  runId: string;
+  stage: string;
+  state: string;
+  role?: string;
+  risk?: string;
+  stopReason?: string;
+  needsInput?: boolean;
+}
+
 export interface WireAskOption {
   label: string;
   description?: string;
@@ -175,6 +186,7 @@ export interface WireEvent {
   ask?: WireAsk;
   compaction?: WireCompaction;
   guardian?: WireGuardian;
+  aip?: WireAIPState;
   err?: string;
   outcome?: "final_readiness" | "recovery_paused";
   readiness?: WireFinalReadiness;

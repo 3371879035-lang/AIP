@@ -15,7 +15,10 @@
 package sandbox
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"runtime"
+	"time"
 )
 
 // Spec describes how to confine one command. The zero value (Mode == "") does
@@ -57,6 +60,13 @@ type Spec struct {
 	// Path) means the tool resolves one itself; the composition root sets it from
 	// [tools.shell] so the configured choice rides along with the spec.
 	Shell Shell
+	// WindowsLockWait bounds the wait for the per-workspace Windows helper lock.
+	WindowsLockWait time.Duration
+}
+
+func WindowsSandboxFailureMarker(payload string) string {
+	sum := sha256.Sum256([]byte(payload))
+	return aipWindowsSandboxFailureMarker + hex.EncodeToString(sum[:])
 }
 
 // Enforce reports whether the spec asks for confinement.

@@ -1,0 +1,67 @@
+{
+  "version": "aip.prior-art/v1",
+  "id": "semantic-runtime-v1.3",
+  "retrieved_on": "2026-07-16",
+  "sources": [
+    {
+      "repository": "https://github.com/github/spec-kit",
+      "tag": "v0.8.3",
+      "commit": "f0d00d83c0dfc7ee2fe7388b5f300ef152050f99",
+      "license": "MIT",
+      "absorbed": ["specification before implementation", "bounded clarification", "machine-readable workflow metadata"],
+      "rejected": ["template files as execution authority", "product integrations", "extension marketplace"]
+    },
+    {
+      "repository": "https://github.com/Fission-AI/OpenSpec",
+      "tag": "v1.3.1",
+      "commit": "c95caf063c834b9c1d3bfb59bd94911d7c44c92b",
+      "license": "MIT",
+      "absorbed": ["current specification separated from proposed change", "explicit spec delta", "brownfield-first workflow"],
+      "rejected": ["Markdown as canonical executable source", "slash-command product surface", "agent-authored success state"]
+    },
+    {
+      "repository": "https://github.com/OpenAutoCoder/Agentless",
+      "commit": "5ce5888b9f149beaace393957a55ea8ee46c9f71",
+      "license": "MIT",
+      "absorbed": ["localize then repair", "small approved context", "patch validation"],
+      "rejected": ["benchmark-specific dependency stack", "model-owned localization authority", "unbounded context expansion"]
+    },
+    {
+      "repository": "https://github.com/Aider-AI/aider",
+      "tag": "v0.86.0",
+      "commit": "a4be6ccd87ebaa59b361f3f028d116ce1761b626",
+      "license": "Apache-2.0",
+      "absorbed": ["repository map", "minimal file view", "automatic test feedback", "second Worker harness"],
+      "rejected": ["automatic commits", "interactive browser", "update checks", "silent model fallback"]
+    },
+    {
+      "repository": "https://github.com/Aider-AI/refactor-benchmark",
+      "commit": "c90dfb67d829f4da2759955a69111fc5f3b0e0fd",
+      "license": "Apache-2.0 with upstream source notices",
+      "absorbed": ["AST-preserving refactor cases", "method extraction checks", "external fixed corpus"],
+      "rejected": ["test counts as quality", "unfrozen upstream state", "full benchmark dependency installation"]
+    },
+    {
+      "repository": "https://github.com/snarktank/ralph",
+      "commit": "6c53cb0b831ebe8739c6a003e22af14902d8b0b5",
+      "license": "MIT",
+      "absorbed": ["fresh context per iteration", "state outside model context", "append-only progress evidence"],
+      "rejected": ["loop until self-declared completion", "unbounded retries", "model-owned task status"]
+    },
+    {
+      "repository": "https://github.com/finyorko/longcli-bench",
+      "commit": "e20364ba3eb4c083f582843cdd4e2d5fe3b5a729",
+      "license": "Apache-2.0 with per-task licenses",
+      "absorbed": ["fail-to-pass plus pass-to-pass evidence", "task-level verified success", "step-level failure attribution"],
+      "rejected": ["heavy benchmark platform", "Docker as AIP runtime requirement", "pass percentage without artifact audit"]
+    },
+    {
+      "repository": "https://github.com/BoundaryML/baml",
+      "tag": "v0.217.0",
+      "commit": "89c0bac44485e0f7bb4b10d1b1367b2557b6c12e",
+      "license": "Apache-2.0",
+      "absorbed": ["schema-aligned parsing", "strict typed result plus one repair attempt"],
+      "rejected": ["BAML runtime dependency", "new prompt language", "provider replacement"]
+    }
+  ]
+}

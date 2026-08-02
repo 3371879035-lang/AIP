@@ -149,6 +149,14 @@ console.log("\nstatus bar workspace");
 }
 
 {
+  const html = renderStatusBar({
+    items: ["model"],
+    aip: { runId: "aip-1", stage: "harness", state: "verifying", role: "harness", risk: "medium" },
+  });
+  ok(html.includes("AIP · harness"), "status bar shows the current native AIP graph stage");
+}
+
+{
   const defaultItems = DEFAULT_STATUS_BAR_ITEMS as readonly string[];
   ok(!defaultItems.includes("autoresearch"), "autoresearch is not a configurable status bar UI item");
 }

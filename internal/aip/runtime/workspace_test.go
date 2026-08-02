@@ -1,0 +1,681 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"reasonix/internal/aip/checker"
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/sandbox"
+)
+
+func makeSourceRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "app.txt"), []byte("bad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "test.ps1"), []byte("if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "init", "-q")
+	gitTest(t, root, "config", "user.email", "test@invalid")
+	gitTest(t, root, "config", "user.name", "Test")
+	gitTest(t, root, "add", ".")
+	gitTest(t, root, "commit", "-qm", "baseline")
+	return root
+}
+
+func TestWindowsInfrastructureExitCodeClassification(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+		want bool
+	}{
+		{name: "access denied ntstatus", code: 3221225506, want: true},
+		{name: "signed access denied ntstatus", code: -1073741790, want: true},
+		{name: "ordinary test failure", code: 1, want: false},
+		{name: "success", code: 0, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isWindowsInfrastructureExitCode(tt.code); got != tt.want {
+				t.Fatalf("isWindowsInfrastructureExitCode(%d) = %t, want %t", tt.code, got, tt.want)
+			}
+		})
+	}
+}
+
+func gitTest(t *testing.T, root string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
+	}
+}
+
+func TestPrepareWorkspaceCopiesDirtyStateWithoutMovingSource(t *testing.T) {
+	source := makeSourceRepo(t)
+	if err := os.WriteFile(filepath.Join(source, "untracked.txt"), []byte("kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "isolated")
+	workspace, err := PrepareIsolatedWorkspace(source, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspace.SourceSnapshot.SHA256 == "" || workspace.BaselineCommit == "" {
+		t.Fatalf("workspace evidence missing: %+v", workspace)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "untracked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "untracked.txt")); err != nil {
+		t.Fatal("source untracked file was moved or removed")
+	}
+}
+
+func TestWorkspaceApplyPatchRecountsHunkHeaderWithoutChangingContent(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte("--- a/app.txt\n+++ b/app.txt\n@@ -1,1 +1,9 @@\n-bad\n+good")
+	if err := workspace.ApplyPatch(patch); err != nil {
+		t.Fatalf("mechanically recountable patch was rejected: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace.Root, "app.txt"))
+	if err != nil || strings.TrimSpace(string(data)) != "good" {
+		t.Fatalf("recount changed patch meaning: data=%q err=%v", data, err)
+	}
+}
+
+type editingWorker struct {
+	path    string
+	content string
+}
+
+func (w editingWorker) Execute(_ context.Context, request WorkerRequest) (WorkerResult, error) {
+	err := os.WriteFile(filepath.Join(request.WorkspaceRoot, w.path), []byte(w.content), 0o644)
+	return WorkerResult{SessionID: "worker", CallID: "call"}, err
+}
+
+type frozenAwareWorker struct{ mutateTest bool }
+
+func (w frozenAwareWorker) Execute(_ context.Context, request WorkerRequest) (WorkerResult, error) {
+	testPath := filepath.Join(request.WorkspaceRoot, "test.ps1")
+	data, err := os.ReadFile(testPath)
+	if err != nil {
+		return WorkerResult{}, err
+	}
+	if !strings.Contains(string(data), "AIP-FROZEN-ACCEPTANCE") {
+		return WorkerResult{}, errors.New("frozen acceptance test was not restored before worker execution")
+	}
+	if w.mutateTest {
+		err = os.WriteFile(testPath, []byte("# worker changed the oracle\nexit 0\n"), 0o644)
+	} else {
+		err = os.WriteFile(filepath.Join(request.WorkspaceRoot, "app.txt"), []byte("good\n"), 0o644)
+	}
+	return WorkerResult{SessionID: "worker", CallID: "call"}, err
+}
+
+type passChecker struct{}
+
+func (passChecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
+	result := contract.CheckResult{Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID, Phase: input.Phase, Verdict: "pass"}
+	return contract.CheckReview{Result: result, ActualSessionID: input.CheckerSessionID}, nil
+}
+
+type recordingChecker struct{ inputs []checker.Input }
+
+func (c *recordingChecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
+	c.inputs = append(c.inputs, input)
+	result := contract.CheckResult{Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID, Phase: input.Phase, Verdict: "pass"}
+	return contract.CheckReview{Result: result, ActualSessionID: input.CheckerSessionID}, nil
+}
+
+type fixedBudget struct{ status contract.BudgetStatus }
+
+func (b fixedBudget) Status() contract.BudgetStatus { return b.status }
+
+func TestUpdateBudgetEvidenceDoesNotLabelCNYAsUSD(t *testing.T) {
+	result := ExecutionResult{SpentUSD: 9.99}
+	updateBudgetEvidence(&result, fixedBudget{status: contract.BudgetStatus{Spent: contract.Money{Amount: 0.04, Currency: "CNY"}}})
+	if result.SpentUSD != 0 || result.Spent.Amount != 0.04 || result.Spent.Currency != "CNY" {
+		t.Fatalf("native budget evidence mislabeled currency: %+v", result)
+	}
+}
+
+type blockingPrecheck struct{}
+
+type invalidVerifier struct{}
+
+func (invalidVerifier) Prepare(context.Context, VerifierInput) (VerifierResult, error) {
+	return VerifierResult{Plan: contract.AcceptancePlan{IntentID: "intent-1", Mode: contract.VerificationGeneratedFailure}}, nil
+}
+
+type validVerifier struct{}
+
+func (validVerifier) Prepare(context.Context, VerifierInput) (VerifierResult, error) {
+	return VerifierResult{Plan: contract.AcceptancePlan{IntentID: "intent-1", Mode: contract.VerificationGeneratedFailure, CommandID: "test", Frozen: true, Cases: []contract.BehaviorCase{{ID: "positive", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive, Given: "input", When: "call", Then: "output"}, {ID: "boundary", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "call", Then: "safe"}}}}, nil
+}
+
+func TestExecuteStopsBeforeWorkerWhenVerifierDoesNotFreezeAcceptance(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := contract.Program{Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change app", Requirements: []contract.Requirement{{ID: "req-001", Description: "app changes"}}, Capabilities: []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}}, Tasks: deterministicTasks([]string{"req-001"}, "cap"), Assertions: []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test"}}, FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 1, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true}}
+	result, err := Execute(context.Background(), ExecutionRequest{Program: program, Scope: scope, Workspace: workspace, Commands: []CommandSpec{{ID: "test", Command: "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"exit 0\"", EnforceSandbox: false}}, Worker: editingWorker{path: "app.txt", content: "must-not-run\n"}, Verifier: invalidVerifier{}, BudgetUSD: 0.10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "acceptance-not-frozen" || len(result.Attempts) != 0 {
+		t.Fatalf("verifier boundary result = %+v", result)
+	}
+}
+
+func TestExecuteRequiresCriticForComplexTasks(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := contract.Program{Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change app", Requirements: []contract.Requirement{{ID: "req-001", Description: "app changes"}}, Capabilities: []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}}, Tasks: deterministicTasks([]string{"req-001"}, "cap"), Assertions: []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test"}}, FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 1, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true}}
+	result, err := Execute(context.Background(), ExecutionRequest{Program: program, Scope: scope, Workspace: workspace, Commands: []CommandSpec{{ID: "test", Command: "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"exit 0\""}}, Worker: editingWorker{path: "app.txt", content: "must-not-run\n"}, Verifier: validVerifier{}, Complexity: contract.ComplexityComplex, BudgetUSD: 0.10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "critic-required" || len(result.Attempts) != 0 {
+		t.Fatalf("critic boundary result = %+v", result)
+	}
+}
+
+func TestVerifierTestPatchIsRestrictedToTrustedPaths(t *testing.T) {
+	paths, err := patchPaths([]byte("--- a/tests/test_app.py\n+++ b/tests/test_app.py\n@@\n+assert True\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || !allPathsWithin(paths, []string{"tests/test_app.py"}) {
+		t.Fatalf("trusted test patch paths = %v", paths)
+	}
+	if allPathsWithin(paths, []string{"app.py"}) {
+		t.Fatal("test patch escaped trusted paths")
+	}
+}
+
+func (blockingPrecheck) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
+	var result contract.CheckResult
+	if input.Phase == "precheck" {
+		result = contract.CheckResult{Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID, Phase: input.Phase, Verdict: "needs_human_review", StopReason: "acceptance-incomplete"}
+	} else {
+		result = contract.CheckResult{Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID, Phase: input.Phase, Verdict: "pass"}
+	}
+	return contract.CheckReview{Result: result, ActualSessionID: input.CheckerSessionID}, nil
+}
+
+type mismatchedChecker struct{}
+
+func (mismatchedChecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
+	result := contract.CheckResult{
+		Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID,
+		Phase: "postcheck", Verdict: "pass",
+	}
+	return contract.CheckReview{Result: result, ActualSessionID: "checker-actual"}, nil
+}
+
+func TestExecuteRunsCheckerPrecheckBeforeWorker(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, Risk: contract.ScopeLow}
+	program := contract.Program{Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change app"}
+	program.Requirements = []contract.Requirement{{ID: "req-001", Description: "app changes"}}
+	program.Capabilities = []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}}}
+	program.Tasks = deterministicTasks([]string{"req-001"}, "cap")
+	program.Assertions = []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "manual", Description: "change is reviewed"}}
+	program.FailurePolicy = contract.FailurePolicy{MaxRepairRounds: 1, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true}
+	result, err := Execute(context.Background(), ExecutionRequest{Program: program, Scope: scope, Workspace: workspace, Worker: editingWorker{path: "app.txt", content: "should-not-run\n"}, Checker: blockingPrecheck{}, CheckerSessionID: "checker", BudgetUSD: 0.10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "checker-precheck-needs_human_review" || len(result.Attempts) != 0 {
+		t.Fatalf("precheck result = %+v", result)
+	}
+	if result.NodeResults[1].Status != "blocked" {
+		t.Fatalf("decide node = %+v", result.NodeResults[1])
+	}
+}
+
+func TestExecuteStopsOnMismatchedCheckerResponseBoundary(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, Risk: contract.ScopeLow}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change app",
+		Requirements:  []contract.Requirement{{ID: "req-001", Description: "app changes"}},
+		Capabilities:  []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}}},
+		Tasks:         deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "manual", Description: "change is reviewed"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 1},
+	}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: program, Scope: scope, Workspace: workspace,
+		Worker:  editingWorker{path: "app.txt", content: "should-not-run\n"},
+		Checker: mismatchedChecker{}, CheckerSessionID: "checker-logical",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "checker-response-boundary-invalid" || len(result.Attempts) != 0 {
+		t.Fatalf("mismatched checker response was not stopped: %+v", result)
+	}
+}
+
+func testCommand() string {
+	if runtime.GOOS == "windows" {
+		return "powershell -NoProfile -File test.ps1"
+	}
+	return "test \"$(tr -d '\\r\\n' < app.txt)\" = good"
+}
+
+func TestPowerShellChildUsesProcessScopedExecutionPolicy(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("PowerShell execution policy is Windows-specific")
+	}
+	sh := sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}
+	argv := directCommandArgs(sh, "Write-Output ok")
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command") {
+		t.Fatalf("PowerShell child argv does not contain process-scoped bypass: %q", joined)
+	}
+	if !strings.Contains(joined, "OutputEncoding") {
+		t.Fatalf("PowerShell child argv does not force UTF-8 output: %q", joined)
+	}
+}
+
+func TestInfrastructureLaunchErrorExplainsPythonOverride(t *testing.T) {
+	err := formatCommandInfrastructureError(
+		"sandbox-unavailable",
+		CommandSpec{ID: "python-unittest", Command: "python -m unittest"},
+		CommandResult{Executable: `D:\python\python.exe`, ExitCode: 3221225506},
+	)
+	for _, want := range []string{"python-unittest", `D:\python\python.exe`, "AIP_PYTHON"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("infrastructure error %q does not contain %q", err, want)
+		}
+	}
+}
+
+func TestVerificationStaticCommandAvoidsShell(t *testing.T) {
+	sh := sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}
+	argv, err := verificationCommandArgs(sh, "go version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) != 2 || filepath.Base(argv[0]) != executableName("go") || argv[1] != "version" {
+		t.Fatalf("static verification argv = %q, want direct go invocation", argv)
+	}
+	wrapped, err := verificationCommandArgs(sh, "go version | Select-Object -First 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wrapped) < 2 || !strings.Contains(strings.ToLower(filepath.Base(wrapped[0])), "powershell") {
+		t.Fatalf("shell verification argv = %q, want PowerShell fallback", wrapped)
+	}
+}
+
+func TestVerificationCommandUsesExplicitAIPPython(t *testing.T) {
+	python := filepath.Join(t.TempDir(), executableName("python"))
+	if err := os.WriteFile(python, []byte("test runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIP_PYTHON", python)
+
+	argv, err := verificationCommandArgs(sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}, "python -B -m unittest discover -v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Clean(argv[0]); got != filepath.Clean(python) {
+		t.Fatalf("resolved python = %q, want %q", got, python)
+	}
+}
+
+func TestVerificationCommandRejectsInvalidExplicitAIPPython(t *testing.T) {
+	t.Setenv("AIP_PYTHON", filepath.Join(t.TempDir(), "missing", executableName("python")))
+
+	_, err := verificationCommandArgs(sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}, "python -B -m unittest discover -v")
+	if err == nil || !strings.Contains(err.Error(), "AIP_PYTHON") {
+		t.Fatalf("invalid AIP_PYTHON error = %v", err)
+	}
+}
+
+func TestVerificationCommandPinsWindowsBatchExecutable(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows batch invocation")
+	}
+	dir := t.TempDir()
+	npm := filepath.Join(dir, "npm.cmd")
+	if err := os.WriteFile(npm, []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	argv, err := verificationCommandArgs(sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}, "npm test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(strings.ToLower(filepath.Base(argv[0])), "powershell") || !strings.Contains(joined, npm) || !strings.Contains(joined, "& '") {
+		t.Fatalf("batch verification argv = %q, want pinned PowerShell invocation of %q", argv, npm)
+	}
+}
+
+func TestInfrastructureStopRecognizesLocalizedCommandNotFound(t *testing.T) {
+	results := []CommandResult{{
+		ID: "npm-test", ExitCode: 1,
+		Stderr: "无法将 npm 识别为 cmdlet\r\nFullyQualifiedErrorId : CommandNotFoundException\r\n",
+	}}
+	if got := commandInfrastructureStop(results); got != "verification-unavailable" {
+		t.Fatalf("localized command-not-found stop = %q", got)
+	}
+}
+
+func TestValidateExecutionCommandsRejectsContractDrift(t *testing.T) {
+	program := contract.Program{
+		Capabilities: []contract.Capability{{ID: "cap", CommandIDs: []string{"python-pytest"}}},
+		Assertions:   []contract.Assertion{{ID: "assert", Kind: "command", CommandID: "python-pytest"}},
+	}
+	scope := contract.ScopeProposal{CommandIDs: []string{"python-pytest"}}
+	err := ValidateExecutionCommands(program, scope, []CommandSpec{{ID: "python-unittest", Command: "python -m unittest"}})
+	if err == nil || !strings.Contains(err.Error(), "command contract drift") {
+		t.Fatalf("contract drift error = %v", err)
+	}
+}
+
+func TestValidateExecutionCommandsAcceptsExactContract(t *testing.T) {
+	program := contract.Program{
+		Capabilities: []contract.Capability{{ID: "cap", CommandIDs: []string{"python-unittest"}}},
+		Assertions:   []contract.Assertion{{ID: "assert", Kind: "command", CommandID: "python-unittest"}},
+	}
+	scope := contract.ScopeProposal{CommandIDs: []string{"python-unittest"}}
+	if err := ValidateExecutionCommands(program, scope, []CommandSpec{{ID: "python-unittest", Command: "python -m unittest"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func executableName(base string) string {
+	if runtime.GOOS == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
+func TestExecuteCanonicalTaskCapturesDiffAndChecksOnlyAfterVerification(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "make app good",
+		Requirements:  []contract.Requirement{{ID: "req-001", Description: "app is good"}},
+		Capabilities:  []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}},
+		Tasks:         deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test passes"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 2, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true},
+	}
+	taskView := WorkerTaskView{
+		Version: "aip.worker-task-view/v1", ProgramID: program.ID,
+		SemanticSHA256: "semantic-hash", GraphSHA256: "graph-hash",
+	}
+	viewForHash := taskView
+	viewForHash.SHA256 = ""
+	taskView.SHA256, _ = contract.SHA256(viewForHash)
+	reviewer := &recordingChecker{}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"}, Checker: reviewer, CheckerSessionID: "checker", BudgetUSD: 0.10,
+		ArtifactsDir: filepath.Join(t.TempDir(), "artifacts"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || result.StopReason != "verified" || result.FinalSHA256 == "" || len(result.Attempts) != 1 || len(result.NodeResults) != 9 {
+		t.Fatalf("execution result = %+v", result)
+	}
+	if result.NodeResults[5].Kind != "observe" || result.NodeResults[5].Status != "skipped" || result.NodeResults[8].Status != "passed" || result.Attempts[0].PatchArtifact == "" || result.Attempts[0].CommandArtifact == "" {
+		t.Fatalf("node/artifact evidence missing: %+v", result)
+	}
+	if len(reviewer.inputs) != 1 || reviewer.inputs[0].Phase != "postcheck" {
+		t.Fatalf("canonical checker calls = %#v, want one postcheck after harness verification", reviewer.inputs)
+	}
+	for _, input := range reviewer.inputs {
+		if input.Brief.IntentSummary != "make app good" {
+			t.Fatalf("checker %s intent = %q, want frozen brief", input.Phase, input.Brief.IntentSummary)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(source, "app.txt"))
+	if err != nil || string(data) != "bad\n" {
+		t.Fatalf("source project was modified before acceptance: %q %v", data, err)
+	}
+}
+
+func TestExecuteAcceptsFrozenExistingFailureAfterWorkerFixesIt(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	program := frozenTestProgram()
+	commands := []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}}
+	baseline, err := RunCommands(context.Background(), workspace.Root, commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineFingerprint, err := contract.SHA256(commandEvidence(baseline))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := contract.AcceptancePlan{
+		IntentID: "intent-1", Mode: contract.VerificationExistingFailure,
+		CommandID: "test", BaselineFingerprint: baselineFingerprint, Frozen: true,
+		Cases: []contract.BehaviorCase{{
+			ID: "existing-failure", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive,
+			Given: "the existing failing behavior", When: "the trusted command runs", Then: "the failure is fixed",
+		}},
+	}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: program, Scope: scope, Workspace: workspace, Commands: commands,
+		Worker: editingWorker{path: "app.txt", content: "good\n"}, AcceptancePlan: &plan,
+		FrozenBaseline: baseline,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || result.StopReason != "verified" {
+		t.Fatalf("existing failure did not become verified after a real red-to-green transition: %+v", result)
+	}
+}
+
+func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "make app good",
+		Requirements:  []contract.Requirement{{ID: "req-001", Description: "app is good"}},
+		Capabilities:  []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}},
+		Tasks:         deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test passes"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 2, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true},
+	}
+	taskView := WorkerTaskView{
+		Version: "aip.worker-task-view/v1", ProgramID: program.ID,
+		SemanticSHA256: "semantic-hash", GraphSHA256: "graph-hash",
+	}
+	viewForHash := taskView
+	viewForHash.SHA256 = ""
+	taskView.SHA256, _ = contract.SHA256(viewForHash)
+	session := NewExecutionSession(ExecutionRequest{
+		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"},
+		Checker: &recordingChecker{}, CheckerSessionID: "checker", BudgetUSD: 0.10,
+	})
+	defer session.Close()
+
+	if _, err := session.RunBuilderAttempt(context.Background()); err == nil || !strings.Contains(err.Error(), "precheck required") {
+		t.Fatalf("builder ran before precheck: %v", err)
+	}
+	if outcome, err := session.RunPrecheck(context.Background()); err != nil || !outcome.Passed {
+		t.Fatalf("precheck outcome=%+v err=%v", outcome, err)
+	}
+	if outcome, err := session.RunBuilderAttempt(context.Background()); err != nil || !outcome.Passed || outcome.Attempt != 1 {
+		t.Fatalf("builder outcome=%+v err=%v", outcome, err)
+	}
+	if outcome, err := session.VerifyAttempt(context.Background()); err != nil || !outcome.Passed || outcome.NeedsRepair {
+		t.Fatalf("verify outcome=%+v err=%v", outcome, err)
+	}
+	if outcome, err := session.RunPostcheck(context.Background()); err != nil || !outcome.Passed || outcome.NeedsRepair {
+		t.Fatalf("postcheck outcome=%+v err=%v", outcome, err)
+	}
+	result, err := session.PrepareDelivery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || !result.Receipt.HarnessVerified {
+		t.Fatalf("delivery result=%+v", result)
+	}
+}
+
+func TestExecuteStopsOnUnauthorizedWrite(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, Risk: contract.ScopeLow}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change",
+		Requirements: []contract.Requirement{{ID: "req-001", Description: "change"}},
+		Capabilities: []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}}}, Tasks: deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "manual", Description: "review"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 2},
+	}
+	result, err := Execute(context.Background(), ExecutionRequest{Program: program, Scope: scope, Workspace: workspace, Worker: editingWorker{path: "other.txt", content: "bad"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "scope-violation" || result.State != contract.StateNeedsHumanReview {
+		t.Fatalf("scope violation result = %+v", result)
+	}
+}
+
+func TestExecuteRestoresFrozenAcceptanceBeforeEveryWorkerAttempt(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,2 @@\n+# AIP-FROZEN-ACCEPTANCE\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n")
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt", "test.ps1"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := frozenTestProgram()
+	plan := frozenTestPlan()
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: program, Scope: scope, Workspace: workspace,
+		Commands:          []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		Worker:            frozenAwareWorker{},
+		AcceptancePlan:    &plan,
+		FrozenPublicPatch: patch,
+		FrozenTestPaths:   []string{"test.ps1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || result.StopReason != "verified" {
+		t.Fatalf("frozen acceptance execution = %+v", result)
+	}
+	if len(result.Attempts) != 1 || !slices.Equal(result.Attempts[0].ChangedPaths, []string{"app.txt"}) {
+		t.Fatalf("worker changes were mixed with verifier-owned acceptance paths: %+v", result.Attempts)
+	}
+}
+
+func TestExecuteRejectsWorkerMutationOfFrozenAcceptance(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,2 @@\n+# AIP-FROZEN-ACCEPTANCE\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n")
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt", "test.ps1"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := frozenTestProgram()
+	plan := frozenTestPlan()
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: program, Scope: scope, Workspace: workspace,
+		Commands:          []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		Worker:            frozenAwareWorker{mutateTest: true},
+		AcceptancePlan:    &plan,
+		FrozenPublicPatch: patch,
+		FrozenTestPaths:   []string{"test.ps1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason != "frozen-test-modified" || len(result.Attempts) != 1 {
+		t.Fatalf("frozen test mutation result = %+v", result)
+	}
+}
+
+func frozenTestProgram() contract.Program {
+	return contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "make app good",
+		Requirements:  []contract.Requirement{{ID: "req-001", Description: "app is good"}},
+		Capabilities:  []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}},
+		Tasks:         deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test passes"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 2, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true},
+	}
+}
+
+func frozenTestPlan() contract.AcceptancePlan {
+	return contract.AcceptancePlan{
+		IntentID: "intent-1", Mode: contract.VerificationGeneratedFailure, CommandID: "test", Frozen: true,
+		Cases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive, Given: "bad", When: "worker runs", Then: "good"},
+			{ID: "boundary", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "already normalized", When: "worker runs", Then: "remains good"},
+		},
+	}
+}

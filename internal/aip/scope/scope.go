@@ -1,0 +1,308 @@
+// Package scope derives a bounded write authority from trusted project evidence.
+package scope
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+)
+
+var ErrScopeExpansionRequired = errors.New("scope expansion required")
+
+type TrustedCommand struct {
+	ID      string
+	Command string
+}
+
+type TrustedContract struct {
+	ProjectRoot    string
+	SnapshotSHA256 string
+	ReadPaths      []string
+	WritePaths     []string
+	CreatePaths    []string
+	Commands       []TrustedCommand
+	ProtectedPaths []string
+}
+
+type Candidate struct {
+	ID             string
+	ReadPaths      []string
+	WritePaths     []string
+	CreatePaths    []string
+	CommandIDs     []string
+	EvidenceRefs   []string
+	DeletesOrMoves bool
+	NetworkPublish bool
+	Migration      bool
+	TouchesSecrets bool
+}
+
+func Propose(trusted TrustedContract, candidate Candidate) (contract.ScopeProposal, error) {
+	root, err := filepath.Abs(strings.TrimSpace(trusted.ProjectRoot))
+	if err != nil || root == "" {
+		return contract.ScopeProposal{}, fmt.Errorf("invalid project root: %w", err)
+	}
+	proposal := contract.ScopeProposal{
+		Version:        contract.Version,
+		ID:             strings.TrimSpace(candidate.ID),
+		ProjectRoot:    filepath.Clean(root),
+		SnapshotSHA256: strings.TrimSpace(trusted.SnapshotSHA256),
+		EvidenceRefs:   contract.NormalizeStrings(candidate.EvidenceRefs),
+	}
+	proposal.ReadPaths, err = authorizedPaths(root, candidate.ReadPaths, trusted.ReadPaths)
+	if err != nil {
+		return contract.ScopeProposal{}, err
+	}
+	proposal.WritePaths, err = authorizedPaths(root, candidate.WritePaths, trusted.WritePaths)
+	if err != nil {
+		return contract.ScopeProposal{}, err
+	}
+	proposal.CreatePaths, err = authorizedPaths(root, candidate.CreatePaths, trusted.CreatePaths)
+	if err != nil {
+		return contract.ScopeProposal{}, err
+	}
+	proposal.CommandIDs, err = authorizedCommands(candidate.CommandIDs, trusted.Commands)
+	if err != nil {
+		return contract.ScopeProposal{}, err
+	}
+	proposal.Risk, proposal.BlockedReasons = classifyRisk(proposal, trusted, candidate)
+	return contract.NormalizeScope(proposal), nil
+}
+
+func Approve(proposal contract.ScopeProposal, approvedBy, nonce string) (contract.ScopeApproval, error) {
+	if proposal.Risk == contract.ScopeHigh || len(proposal.BlockedReasons) > 0 {
+		return contract.ScopeApproval{}, fmt.Errorf("high-risk scope is blocked: %s", strings.Join(proposal.BlockedReasons, "; "))
+	}
+	hash, err := contract.SHA256(contract.NormalizeScope(proposal))
+	if err != nil {
+		return contract.ScopeApproval{}, err
+	}
+	return contract.ScopeApproval{
+		Version:        contract.Version,
+		ProposalSHA256: hash,
+		SnapshotSHA256: proposal.SnapshotSHA256,
+		Approved:       true,
+		ApprovedBy:     strings.TrimSpace(approvedBy),
+		ApprovalNonce:  strings.TrimSpace(nonce),
+	}, nil
+}
+
+func ValidateApproval(proposal contract.ScopeProposal, approval contract.ScopeApproval, currentSnapshot string) error {
+	hash, err := contract.SHA256(contract.NormalizeScope(proposal))
+	if err != nil {
+		return err
+	}
+	if !approval.Approved || hash != approval.ProposalSHA256 {
+		return errors.New("scope approval does not match proposal")
+	}
+	if proposal.SnapshotSHA256 != currentSnapshot || approval.SnapshotSHA256 != currentSnapshot {
+		return errors.New("scope approval is stale because the project snapshot changed")
+	}
+	return nil
+}
+
+type RouteKind string
+
+const (
+	RouteChat                 RouteKind = "chat"
+	RouteProgramming          RouteKind = "programming"
+	RouteAmbiguousProgramming RouteKind = "ambiguous_programming"
+)
+
+type RouteDecision struct {
+	Kind   RouteKind `json:"kind"`
+	Reason string    `json:"reason"`
+}
+
+// legacyIsCodeAction is retained only to keep the previous vocabulary visible
+// while v0.8 moves routing to ClassifyRoute.
+func legacyIsCodeAction(request string) bool {
+	lower := strings.ToLower(strings.TrimSpace(request))
+	if lower == "" || strings.HasPrefix(lower, "/") {
+		return false
+	}
+	actions := []string{"implement", "fix", "change", "modify", "refactor", "add test", "write code", "edit file", "实现", "修复", "修改", "改代码", "重构", "加测试", "写代码"}
+	targets := []string{"code", "file", "function", "class", "module", "test", "bug", "project", "代码", "文件", "函数", "类", "模块", "测试", "项目", "问题"}
+	return containsAny(lower, actions) && containsAny(lower, targets)
+}
+
+// ClassifyRoute separates direct code changes from broad software ideas. The
+// latter must enter intent alignment, but cannot start Builder until outcomes
+// and acceptance criteria are concrete.
+func ClassifyRoute(request string) RouteDecision {
+	lower := strings.ToLower(strings.TrimSpace(request))
+	if lower == "" || strings.HasPrefix(lower, "/") {
+		return RouteDecision{Kind: RouteChat, Reason: "empty-or-command"}
+	}
+	explanation := []string{"explain", "summarize", "what does", "why does", "解释", "总结", "为什么", "什么意思", "怎么理解"}
+	if startsWithAny(lower, explanation) {
+		return RouteDecision{Kind: RouteChat, Reason: "explanation-only"}
+	}
+	if isExplicitAgentDelegation(lower) {
+		return RouteDecision{Kind: RouteChat, Reason: "explicit-agent-delegation"}
+	}
+	mutation := []string{"fix", "change", "modify", "refactor", "optimize", "add", "implement", "write", "repair", "修复", "修改", "重构", "优化", "添加", "加", "实现", "编写", "写代码", "处理", "调整"}
+	technical := []string{"code", "file", "function", "class", "module", "implementation", "test", "bug", "error", "page", "button", "api", "parser", "save", "speed", "src/", "internal/", ".go", ".py", ".js", ".ts", "代码", "文件", "函数", "类", "模块", "测试", "报错", "页面", "按钮", "接口", "登录", "保存", "速度", "项目"}
+	if containsAny(lower, explanation) && !containsAny(lower, mutation) && !containsAny(lower, []string{"build me", "create an", "create a", "make me", "develop a", "i want to build"}) {
+		return RouteDecision{Kind: RouteChat, Reason: "explanation-only"}
+	}
+	implicitChineseMutation := strings.Contains(lower, "改成") || strings.Contains(lower, "变成") || (strings.Contains(lower, "把") && strings.Contains(lower, "改"))
+	if (containsAny(lower, mutation) || strings.Contains(lower, "update") || implicitChineseMutation) && (containsAny(lower, technical) || strings.Contains(lower, "_")) {
+		return RouteDecision{Kind: RouteProgramming, Reason: "explicit-code-action"}
+	}
+	broadAction := []string{"build me", "create an", "create a", "make me", "develop a", "i want to build", "做一个", "帮我做", "开发一个", "搭建一个", "我想做", "给我做"}
+	product := []string{"app", "assistant", "system", "software", "website", "organizer", "platform", "service", "tool", "助手", "系统", "软件", "应用", "网站", "客服", "管理", "平台", "工具", "东西"}
+	concreteFile := []string{".go", ".py", ".js", ".ts", ".tsx", ".java", ".cs", ".rs", "src/", "src\\"}
+	behaviorAuthority := []string{" must ", " must.", "must never", "do not", "only ", "不得", "必须", "只能", "不要"}
+	if containsAny(lower, broadAction) && containsAny(lower, concreteFile) && containsAny(" "+lower, behaviorAuthority) {
+		return RouteDecision{Kind: RouteProgramming, Reason: "concrete-file-and-behavior-contract"}
+	}
+	if containsAny(lower, broadAction) && (containsAny(lower, product) || strings.Contains(lower, "helper")) {
+		return RouteDecision{Kind: RouteAmbiguousProgramming, Reason: "broad-software-request"}
+	}
+	return RouteDecision{Kind: RouteChat, Reason: "no-programming-action"}
+}
+
+func isExplicitAgentDelegation(request string) bool {
+	agents := []string{"task subagent", "task sub-agent", "task agent", "subagent", "sub-agent", "子代理", "子智能体"}
+	delegation := []string{"use ", "ask ", "delegate ", "hand this to", "have ", "let ", "run ", "使用", "交给", "让"}
+	return containsAny(request, agents) && containsAny(request, delegation)
+}
+
+func startsWithAny(value string, candidates []string) bool {
+	value = strings.TrimSpace(value)
+	for _, candidate := range candidates {
+		if strings.HasPrefix(value, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsCodeAction(request string) bool {
+	return ClassifyRoute(request).Kind != RouteChat
+}
+
+func authorizedPaths(root string, requested, allowed []string) ([]string, error) {
+	allow := make(map[string]struct{}, len(allowed))
+	for _, value := range allowed {
+		path, err := normalizeRelative(root, value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted path %q: %w", value, err)
+		}
+		allow[path] = struct{}{}
+	}
+	result := make([]string, 0, len(requested))
+	for _, value := range requested {
+		path, err := normalizeRelative(root, value)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := allow[path]; !ok {
+			return nil, fmt.Errorf("%w: path %q is not in the trusted scope", ErrScopeExpansionRequired, path)
+		}
+		result = append(result, path)
+	}
+	return contract.NormalizeStrings(result), nil
+}
+
+func normalizeRelative(root, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || filepath.IsAbs(value) {
+		return "", fmt.Errorf("path must be a non-empty project-relative path: %q", value)
+	}
+	clean := filepath.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes project root: %q", value)
+	}
+	abs := filepath.Join(root, clean)
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes project root: %q", value)
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func authorizedCommands(requested []string, allowed []TrustedCommand) ([]string, error) {
+	allow := make(map[string]struct{}, len(allowed))
+	for _, command := range allowed {
+		allow[strings.TrimSpace(command.ID)] = struct{}{}
+	}
+	for _, id := range requested {
+		if _, ok := allow[strings.TrimSpace(id)]; !ok {
+			return nil, fmt.Errorf("%w: command %q is not trusted", ErrScopeExpansionRequired, id)
+		}
+	}
+	return contract.NormalizeStrings(requested), nil
+}
+
+func classifyRisk(proposal contract.ScopeProposal, trusted TrustedContract, candidate Candidate) (contract.ScopeRisk, []string) {
+	var blocked []string
+	changed := append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...)
+	if candidate.DeletesOrMoves {
+		blocked = append(blocked, "delete_or_move")
+	}
+	if candidate.NetworkPublish {
+		blocked = append(blocked, "network_publish")
+	}
+	if candidate.Migration {
+		blocked = append(blocked, "migration")
+	}
+	if candidate.TouchesSecrets {
+		blocked = append(blocked, "secrets")
+	}
+	for _, path := range changed {
+		lower := strings.ToLower(filepath.Base(path))
+		if isDependencyManifest(lower) {
+			blocked = append(blocked, "dependency_manifest:"+path)
+		}
+		for _, protected := range trusted.ProtectedPaths {
+			p := filepath.ToSlash(filepath.Clean(protected))
+			if path == p || strings.HasPrefix(path, strings.TrimSuffix(p, "/")+"/") {
+				blocked = append(blocked, "protected_path:"+path)
+			}
+		}
+	}
+	if len(changed) > 8 {
+		blocked = append(blocked, "more_than_8_write_paths")
+	}
+	blocked = contract.NormalizeStrings(blocked)
+	if len(blocked) > 0 {
+		return contract.ScopeHigh, blocked
+	}
+	if len(changed) > 3 || len(proposal.CreatePaths) > 0 {
+		return contract.ScopeMedium, nil
+	}
+	return contract.ScopeLow, nil
+}
+
+func isDependencyManifest(base string) bool {
+	switch base {
+	case "go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml", "cargo.toml", "cargo.lock":
+		return true
+	default:
+		return false
+	}
+}
+
+func containsAny(value string, needles []string) bool {
+	for _, needle := range needles {
+		if strings.Contains(value, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func SortedCommandIDs(commands []TrustedCommand) []string {
+	ids := make([]string, 0, len(commands))
+	for _, command := range commands {
+		ids = append(ids, strings.TrimSpace(command.ID))
+	}
+	sort.Strings(ids)
+	return ids
+}

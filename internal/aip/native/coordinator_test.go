@@ -1,0 +1,348 @@
+package native
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"reasonix/internal/aip/contract"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
+)
+
+func TestSmallRepositoryEvidenceSupportsNonTechnicalScopeWithoutGrantingIt(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"file_advisor.py":      "def advise(record):\n    raise NotImplementedError\n",
+		"test_file_advisor.py": "from file_advisor import advise\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, relative), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspection, err := aipruntime.InspectProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := alignmentEvidence(inspection, "build me a file helper")
+	if !slices.Contains(evidence, "file_advisor.py") || !slices.Contains(evidence, "test_file_advisor.py") {
+		t.Fatalf("small repository evidence = %v", evidence)
+	}
+	draft := contract.IntentDraft{RawRequest: "build me a file helper", Goal: "return advice", EvidenceRefs: []string{"file_advisor.py"}}
+	if query := intentScopeQuery(draft); !strings.Contains(query, "file_advisor.py") {
+		t.Fatalf("trusted selected evidence was not projected into scope query: %q", query)
+	}
+}
+
+func TestPostReflectionFailureCannotDowngradeHarnessState(t *testing.T) {
+	disposition := decidePostReflectionFailure(contract.StateReady, errors.New("invalid advisory evidence reference"))
+	if disposition.State != contract.StateReady || !disposition.Advisory || disposition.Warning == "" {
+		t.Fatalf("post-reflection gained success authority: %#v", disposition)
+	}
+	disposition = decidePostReflectionFailure(contract.StateNeedsHumanReview, errors.New("invalid advisory output"))
+	if disposition.State != contract.StateNeedsHumanReview {
+		t.Fatalf("post-reflection changed an existing execution failure: %#v", disposition)
+	}
+}
+
+func TestMalformedAlignmentFallbackPreservesFailureAsHighImpactUnknown(t *testing.T) {
+	brief := fallbackBrief("build a file helper", nil, errors.New("truncated JSON"))
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, true)
+	if len(draft.Unknowns) == 0 || draft.Unknowns[0].Impact != contract.ImpactHigh {
+		t.Fatalf("fallback intent lost alignment failure: %+v", draft)
+	}
+	if draft.Unknowns[0].Reason == "" {
+		t.Fatal("alignment failure unknown has no reason")
+	}
+}
+
+func TestMalformedAlignmentDoesNotOverrideExplicitProgrammingRequest(t *testing.T) {
+	request := "In app.js return Welcome, student for the valid login."
+	brief := fallbackBrief(request, []string{"app.js", "app.test.js"}, errors.New("requirements used object items"))
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, true)
+
+	if draft.Goal != request || len(draft.Requirements) != 1 || draft.Requirements[0].Description != request {
+		t.Fatalf("explicit user request was not preserved as authority: %+v", draft)
+	}
+	if len(draft.Unknowns) != 0 {
+		t.Fatalf("model format failure blocked an explicit request: %+v", draft.Unknowns)
+	}
+	if len(brief.Unknowns) == 0 {
+		t.Fatal("alignment failure was lost from the audit brief")
+	}
+}
+
+func TestExplicitProgrammingMeaningFrameUsesCheckedSemanticDecomposition(t *testing.T) {
+	brief := contract.IdeaBrief{
+		ID: "refactor", RawRequest: "Refactor parse_value into a top-level function.",
+		IntentSummary: "Refactor parse_value", Requirements: []string{
+			"Create a top-level parse_value function.",
+			"Remove parse_value from Parser.",
+			"Update all call sites.",
+			"Preserve the complete implementation.",
+		},
+	}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(frame.Requirements) != 4 || frame.Requirements[0].ID != "req-001" || frame.Requirements[3].ID != "req-004" {
+		t.Fatalf("explicit task was not decomposed into stable meaning units: %#v", frame.Requirements)
+	}
+	if frame.Goal != brief.RawRequest || len(frame.Unknowns) != 0 {
+		t.Fatalf("explicit task lost user authority or gained a blocking question: %#v", frame)
+	}
+}
+
+func TestEquivalentExplicitAndGuidedMeaningConvergesBeforeExecution(t *testing.T) {
+	requirements := []string{
+		"Classify supplied metadata without reading a real file.",
+		"Return deterministic keep, archive, or review advice.",
+	}
+	boundary := "Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement."
+	explicitBrief := contract.IdeaBrief{
+		ID: "explicit", RawRequest: "Implement a metadata advisor. " + boundary,
+		Requirements: requirements, NonGoals: []string{boundary},
+	}
+	explicit := meaningFrameFromBrief(explicitBrief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(explicit.NonGoals) != 1 || explicit.NonGoals[0] != boundary {
+		t.Fatalf("explicit user boundary was not preserved: %#v", explicit.NonGoals)
+	}
+
+	guidedBrief := contract.IdeaBrief{ID: "guided", RawRequest: "Build me a file helper", Requirements: requirements}
+	guided := meaningFrameFromBrief(guidedBrief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	for len(guided.Unknowns) > 0 {
+		unknown := guided.Unknowns[0]
+		selected := "confirmed without changing executable semantics"
+		if unknown.ID == "unknown-boundary" {
+			selected = boundary
+		}
+		var err error
+		guided, _, err = applyMeaningGuidanceSelection(guided, unknown, selected, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for index := range explicit.Requirements {
+		if !reflect.DeepEqual(explicit.Requirements[index].Semantics, guided.Requirements[index].Semantics) {
+			t.Fatalf("route leaked into behavior semantics: explicit=%#v guided=%#v", explicit.Requirements[index], guided.Requirements[index])
+		}
+	}
+	if !slices.Equal(explicit.NonGoals, guided.NonGoals) {
+		t.Fatalf("equivalent boundaries diverged: explicit=%#v guided=%#v", explicit.NonGoals, guided.NonGoals)
+	}
+}
+
+func TestAmbiguousRequestCannotReachBuilderWithoutGuidance(t *testing.T) {
+	brief := fallbackBrief("帮我做一个电脑文件管理的东西", nil, nil)
+	brief.IntentSummary = "模型猜测：用户要清理运行内存"
+	brief.Requirements = []string{"模型猜测：这是运行内存清理工具"}
+	brief.NonGoals = []string{"模型猜测：不是磁盘文件管理"}
+	brief.Unknowns = []string{"是否使用GPU和CUDA", "用户偏好Python还是Rust"}
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	if len(draft.Unknowns) != 1 || draft.Unknowns[0].ID != "unknown-visible-outcome" || draft.Unknowns[0].Impact != contract.ImpactHigh {
+		t.Fatalf("ambiguous request did not create one blocking value question: %+v", draft.Unknowns)
+	}
+	if len(draft.Requirements) != 0 || len(draft.NonGoals) != 0 || len(draft.ObservableOutcomes) != 0 {
+		t.Fatalf("model hypotheses leaked into confirmed ambiguous intent: %+v", draft)
+	}
+	if draft.Goal != brief.RawRequest {
+		t.Fatalf("ambiguous draft goal = %q, want original user request %q", draft.Goal, brief.RawRequest)
+	}
+	answer := "先把我的文件按内容分类，并告诉我多久没打开、是否该保留；暂时只读，不删除"
+	updated, decision, err := applyGuidanceSelection(draft, draft.Unknowns[0], answer, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Unknowns) != 0 || len(updated.Decisions) != 1 || decision.Selected != answer {
+		t.Fatalf("guidance was not recorded semantically: draft=%+v decision=%+v", updated, decision)
+	}
+	if decision.Outcome == "" || decision.Tradeoff == "" || decision.Risk == "" || decision.Reversibility == "" {
+		t.Fatalf("guidance decision lacks consequences: %+v", decision)
+	}
+	if updated.Goal != answer || len(updated.Requirements) != 1 || updated.Requirements[0].Description != answer {
+		t.Fatalf("free-text visible outcome did not replace the model hypothesis: %+v", updated)
+	}
+}
+
+func TestMeaningFrameGuidancePreservesStructuredRequirements(t *testing.T) {
+	brief := fallbackBrief("帮我做一个电脑文件管理的东西", nil, nil)
+	brief.Requirements = []string{"给出文件分类和保留建议"}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	agenda, err := semantic.BuildDecisionAgenda(frame, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, ok := semantic.NextDecisionQuestion(agenda)
+	if !ok || unknown.ID != "unknown-visible-outcome" {
+		t.Fatalf("first value question = %#v", unknown)
+	}
+	before := len(frame.Requirements)
+	updated, decision, err := applyMeaningGuidanceSelection(frame, unknown, "只读输出文件分类、内容摘要、存放位置和保留建议", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Requirements) != before || len(updated.Decisions) != 1 {
+		t.Fatalf("guidance changed requirement cardinality: frame=%#v decision=%#v", updated, decision)
+	}
+	if updated.Requirements[0].Semantics.ObservableResult != decision.Selected || len(updated.Requirements[0].DecisionIDs) != 1 {
+		t.Fatalf("guidance was not compiled into structured semantics: %#v", updated.Requirements[0])
+	}
+}
+
+func TestFileMeaningFrameBuildsOrderedValueAgenda(t *testing.T) {
+	brief := fallbackBrief("帮我做一个文件清理和分类工具", nil, nil)
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	agenda, err := semantic.BuildDecisionAgenda(frame, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"unknown-visible-outcome", "unknown-boundary", "unknown-privacy", "unknown-reversibility", "unknown-acceptance"}
+	if len(agenda.Questions) != len(want) {
+		t.Fatalf("questions = %#v", agenda.Questions)
+	}
+	for index, id := range want {
+		if agenda.Questions[index].ID != id {
+			t.Fatalf("question %d = %q, want %q", index, agenda.Questions[index].ID, id)
+		}
+	}
+}
+
+func TestIntentExplanationLevelAdaptsWithoutChangingRequirements(t *testing.T) {
+	clearBrief := contract.IdeaBrief{ID: "clear", RawRequest: "fix parser bug", IntentSummary: "fix parser bug", Requirements: []string{"parser returns the expected value"}}
+	clear := intentDraftFromBrief(clearBrief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if clear.ExplanationLevel != contract.ExplanationConcise {
+		t.Fatalf("clear task level = %q", clear.ExplanationLevel)
+	}
+	guidedBrief := clearBrief
+	guidedBrief.RawRequest = "帮我做一个文件管理的东西"
+	guided := intentDraftFromBrief(guidedBrief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	if guided.ExplanationLevel != contract.ExplanationGuided {
+		t.Fatalf("ambiguous task level = %q", guided.ExplanationLevel)
+	}
+	noviceBrief := guidedBrief
+	noviceBrief.RawRequest = "我完全不懂编程，帮我做一个文件管理的东西"
+	novice := intentDraftFromBrief(noviceBrief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	if novice.ExplanationLevel != contract.ExplanationFoundational {
+		t.Fatalf("novice task level = %q", novice.ExplanationLevel)
+	}
+}
+
+func TestTechnicalModelUnknownsDoNotBecomeUserValueQuestions(t *testing.T) {
+	brief := fallbackBrief("修复 parse_retry_after", nil, nil)
+	brief.Unknowns = []string{"Python具体版本", "是否使用GPU"}
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(draft.Unknowns) != 0 {
+		t.Fatalf("technical model unknowns became user questions: %+v", draft.Unknowns)
+	}
+}
+
+func TestProjectTestProcessDoesNotBecomeUserBehaviorRequirement(t *testing.T) {
+	frame := semantic.MeaningFrame{
+		RawRequest: "Build a deterministic file advice function using only supplied metadata.",
+		Requirements: []semantic.MeaningRequirement{
+			{ID: "req-1", Description: "Return deterministic file advice."},
+			{ID: "req-2", Description: "Preserve and extend test_file_advisor.py using Python unittest."},
+		},
+	}
+	filtered, technical := separateVerificationProcessRequirements(frame)
+	if len(filtered.Requirements) != 1 || filtered.Requirements[0].ID != "req-1" || len(technical) != 1 || technical[0].ID != "req-2" {
+		t.Fatalf("verification process was not separated: frame=%#v technical=%#v", filtered, technical)
+	}
+
+	frame.RawRequest = "Add unittest coverage for deterministic file advice."
+	filtered, technical = separateVerificationProcessRequirements(frame)
+	if len(filtered.Requirements) != 2 || len(technical) != 0 {
+		t.Fatalf("an explicit user test requirement was removed: frame=%#v technical=%#v", filtered, technical)
+	}
+}
+
+func TestClearProgrammingIntentDoesNotPromoteModelInventionsToRequirements(t *testing.T) {
+	brief := contract.IdeaBrief{
+		ID: "clear", RawRequest: "In app.js return Welcome, student for the valid login.",
+		IntentSummary: "Generalize the welcome branch",
+		Requirements:  []string{"Use the username parameter dynamically", "Add localization support"},
+		NonGoals:      []string{"Do not support hardcoded messages"},
+	}
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if draft.Goal != brief.RawRequest || len(draft.Requirements) != 1 || draft.Requirements[0].Description != brief.RawRequest {
+		t.Fatalf("model inventions became frozen semantics: %+v", draft)
+	}
+	if len(draft.NonGoals) != 0 {
+		t.Fatalf("unconfirmed model non-goals became authority: %+v", draft.NonGoals)
+	}
+}
+
+func TestBroadRequestsShareOneUserVisibleAlignmentGate(t *testing.T) {
+	requests := []string{
+		"帮我做一个电脑内存管理的东西",
+		"给网约车司机做一个乘客助手",
+		"做一个电商客服系统",
+		"Build me a personal file organizer",
+		"帮我搭建一个校园二手交易平台",
+	}
+	for _, request := range requests {
+		t.Run(request, func(t *testing.T) {
+			route := scope.ClassifyRoute(request)
+			if route.Kind != scope.RouteAmbiguousProgramming {
+				t.Fatalf("route = %s, want ambiguous programming", route.Kind)
+			}
+			brief := fallbackBrief(request, nil, nil)
+			brief.IntentSummary = "unconfirmed model hypothesis"
+			brief.Requirements = []string{"unconfirmed technical choice"}
+			brief.Unknowns = []string{"which framework"}
+			draft := intentDraftFromBrief(brief, route, false)
+			if draft.Goal != request || len(draft.Requirements) != 0 || len(draft.Unknowns) != 1 || draft.Unknowns[0].ID != "unknown-visible-outcome" {
+				t.Fatalf("ambiguous gate leaked model semantics: %+v", draft)
+			}
+		})
+	}
+}
+
+func TestVerificationPreflightStopsBeforeWorkerWithoutTrustedCommand(t *testing.T) {
+	if err := verificationPreflight(nil, true); err == nil || err.Error() != "verification-unavailable" {
+		t.Fatalf("preflight error = %v", err)
+	}
+}
+
+func TestCompileCanonicalExecutionRefusesLegacyFallbackWithoutBehaviorCases(t *testing.T) {
+	draft := contract.IntentDraft{
+		ID: "intent-1", Goal: "normalize a title", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "normalize a title"}},
+	}
+	scopeProposal := contract.ScopeProposal{ID: "scope-1", ReadPaths: []string{"app.py", "test_app.py"}, WritePaths: []string{"app.py"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	acceptance := contract.AcceptanceBundle{
+		IntentID: draft.ID, Frozen: true,
+		Criteria: []contract.AcceptanceCriterion{{ID: "assert-1", RequirementIDs: []string{"req-1"}, Kind: "command", CommandID: "test", Description: "behavior passes", Expected: "exit 0"}},
+	}
+	if _, _, _, err := compileCanonicalExecution(draft, acceptance, scopeProposal); err == nil {
+		t.Fatal("canonical compile silently fell back without behavior cases")
+	}
+}
+
+func TestCompileCanonicalExecutionProjectsFrozenProgram(t *testing.T) {
+	draft := contract.IntentDraft{
+		ID: "intent-1", Goal: "normalize a title", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "normalize a title"}},
+	}
+	scopeProposal := contract.ScopeProposal{ID: "scope-1", ReadPaths: []string{"app.py", "test_app.py"}, WritePaths: []string{"app.py"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	acceptance := contract.AcceptanceBundle{
+		IntentID: draft.ID, Frozen: true,
+		BehaviorCases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "Hello", When: "normalize", Then: "hello"},
+			{ID: "boundary", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "empty", When: "normalize", Then: "empty"},
+		},
+		Criteria: []contract.AcceptanceCriterion{{ID: "assert-1", RequirementIDs: []string{"req-1"}, Kind: "command", CommandID: "test", Description: "behavior passes", Expected: "exit 0"}},
+	}
+	canonical, execution, manifest, err := compileCanonicalExecution(draft, acceptance, scopeProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonical.SemanticSHA256 == "" || manifest.SemanticSHA256 != canonical.SemanticSHA256 || execution.ID != canonical.Program.ID {
+		t.Fatalf("canonical authority was not preserved: canonical=%#v manifest=%#v execution=%#v", canonical, manifest, execution)
+	}
+	if err := aipruntime.ValidateProgram(execution); err != nil {
+		t.Fatal(err)
+	}
+}

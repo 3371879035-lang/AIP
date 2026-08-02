@@ -154,6 +154,9 @@ func TestSSHConfigAliasesSkipWildcards(t *testing.T) {
 }
 
 func TestSSHConfigAliasesIncludeImportedFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("OpenSSH rejects inherited temporary-directory ACLs on Windows")
+	}
 	dir := t.TempDir()
 	included := filepath.Join(dir, "hosts.conf")
 	if err := os.WriteFile(included, []byte("Host included-box\n  HostName 192.0.2.10\n"), 0o600); err != nil {

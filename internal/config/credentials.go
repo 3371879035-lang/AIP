@@ -261,6 +261,13 @@ func loadCredentialStoreForRoot(root string) {
 	}
 }
 
+// LoadProviderCredentialsForRoot loads only credentials named by the trusted
+// provider configuration. Native AIP workers use this before preflight so
+// secrets stay in process state and never enter task or evidence artifacts.
+func LoadProviderCredentialsForRoot(root string) {
+	loadCredentialStoreForRoot(root)
+}
+
 // StoreCredentialLines stores KEY=value assignments in Reasonix's global .env
 // and pins them into the current process environment.
 func StoreCredentialLines(lines []string) (string, error) {

@@ -23,6 +23,7 @@ const projectTreeSource = readFileSync(resolve(here, "../components/ProjectTree.
 const settingsEntrySource = readFileSync(resolve(here, "../components/SettingsPanelEntry.tsx"), "utf8");
 const settingsSource = readFileSync(resolve(here, "../components/SettingsPanel.tsx"), "utf8");
 const markdownSource = readFileSync(resolve(here, "../components/Markdown.tsx"), "utf8");
+const markdownStylesSource = readFileSync(resolve(here, "../components/MarkdownRendererWithStyles.tsx"), "utf8");
 const i18nSource = readFileSync(resolve(here, "../lib/i18n.tsx"), "utf8");
 const mainSource = readFileSync(resolve(here, "../main.tsx"), "utf8");
 const stylesSource = readFileSync(resolve(here, "../styles.css"), "utf8");
@@ -103,8 +104,10 @@ ok(
   "Markdown wrapper keeps markdown/math vendor code out of the initial chunk",
 );
 ok(
-  markdownSource.includes('import("./MarkdownRenderer")'),
-  "Markdown wrapper loads markdown renderer on demand",
+  markdownSource.includes('import("./MarkdownRenderer")') &&
+    markdownSource.includes('import("./MarkdownRendererWithStyles")') &&
+    markdownStylesSource.includes('import "katex/dist/katex.min.css"'),
+  "Markdown wrapper loads the renderer and KaTeX styles on demand",
 );
 ok(
   !/import\s+\{\s*zh\s*\}\s+from\s+["']\.\.\/locales\/zh["']/.test(i18nSource) &&

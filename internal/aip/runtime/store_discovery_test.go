@@ -8,7 +8,49 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 )
+
+func TestExperienceStoreIsStablePerProjectAndDoesNotExposeProjectPath(t *testing.T) {
+	home := t.TempDir()
+	projectRoot := filepath.Join(t.TempDir(), "private-project")
+	first, err := NewSessionStore(home, "first request", projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewSessionStore(home, "second request", projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstStore, firstKey, err := first.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStore, secondKey, err := second.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey != secondKey || filepath.Clean(firstStore.Dir) != filepath.Clean(secondStore.Dir) {
+		t.Fatalf("experience stores do not share project scope: first=%q/%q second=%q/%q", firstKey, firstStore.Dir, secondKey, secondStore.Dir)
+	}
+	if filepath.Base(firstStore.Dir) != firstKey[:16] || filepath.Clean(firstStore.Dir) == filepath.Clean(projectRoot) {
+		t.Fatalf("experience store exposes project path: %q", firstStore.Dir)
+	}
+	if _, err := firstStore.AppendEpisode(experience.MemoryEpisode{
+		ID: "episode-1", ProjectKey: firstKey, TaskRevision: "task-a", RepositoryHash: "repo-a", Goal: "fix parser",
+		Facts:   []experience.MemoryFact{{ID: "fact-1", Statement: "baseline failed", EvidenceIDs: []string{"baseline"}}},
+		Outcome: experience.Outcome{Summary: "verified", HarnessVerified: true, EvidenceIDs: []string{"verification"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := secondStore.Episodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "episode-1" {
+		t.Fatalf("second session did not recover shared experience: %+v", got)
+	}
+}
 
 func TestSessionStoreJSONRoundTripsChinesePathWithoutBOM(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "AI编程证据")

@@ -851,6 +851,15 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	_ = store.UpdateBudget(budget.Status())
 	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
+	if episode, episodeErr := recordExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); episodeErr != nil {
+		_, _ = store.WriteJSON("memory-episode-error.json", struct {
+			Error string `json:"error"`
+		}{Error: episodeErr.Error()})
+		_ = store.Record("memory.episode.failed", "memory-episode-error.json", episodeErr.Error())
+	} else {
+		_, _ = store.WriteJSON("memory-episode.json", episode)
+		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
+	}
 	if result.State != contract.StateReady {
 		c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, deliveryOutcome{})
 		stage := result.CurrentNode

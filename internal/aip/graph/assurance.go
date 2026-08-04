@@ -1,0 +1,144 @@
+package graph
+
+import (
+	"errors"
+	"fmt"
+)
+
+// AssuranceLevel selects the minimum independent checks required for a task.
+// It is computed from observable task characteristics; a model may raise it
+// but cannot lower it.
+type AssuranceLevel string
+
+const (
+	AssuranceA0 AssuranceLevel = "A0"
+	AssuranceA1 AssuranceLevel = "A1"
+	AssuranceA2 AssuranceLevel = "A2"
+	AssuranceA3 AssuranceLevel = "A3"
+	AssuranceA4 AssuranceLevel = "A4"
+)
+
+// TaskVector is deliberately small and mechanical. Each dimension is an
+// integer from zero to three, where higher values require more independent
+// evidence before a task can be delivered.
+type TaskVector struct {
+	Ambiguity            int `json:"ambiguity"`
+	Scope                int `json:"scope"`
+	IrreversibilityRisk  int `json:"irreversibility_risk"`
+	VerificationGap      int `json:"verification_gap"`
+	Novelty              int `json:"novelty"`
+	ExternalDependency   int `json:"external_dependency"`
+	ExecutionInstability int `json:"execution_instability"`
+}
+
+func (v TaskVector) Validate() error {
+	for name, value := range map[string]int{
+		"ambiguity": v.Ambiguity, "scope": v.Scope, "irreversibility_risk": v.IrreversibilityRisk,
+		"verification_gap": v.VerificationGap, "novelty": v.Novelty, "external_dependency": v.ExternalDependency,
+		"execution_instability": v.ExecutionInstability,
+	} {
+		if value < 0 || value > 3 {
+			return fmt.Errorf("task vector %s must be between 0 and 3", name)
+		}
+	}
+	return nil
+}
+
+func (v TaskVector) MinimumAssurance() (AssuranceLevel, error) {
+	if err := v.Validate(); err != nil {
+		return "", err
+	}
+	if v.IrreversibilityRisk >= 2 || v.VerificationGap >= 3 {
+		return AssuranceA4, nil
+	}
+	if v.Novelty >= 2 || v.ExternalDependency >= 2 || v.ExecutionInstability >= 2 {
+		return AssuranceA3, nil
+	}
+	if v.Ambiguity >= 2 || v.Scope >= 2 || v.VerificationGap >= 2 {
+		return AssuranceA2, nil
+	}
+	if v.Ambiguity >= 1 || v.Scope >= 1 || v.VerificationGap >= 1 || v.Novelty >= 1 || v.ExternalDependency >= 1 || v.ExecutionInstability >= 1 {
+		return AssuranceA1, nil
+	}
+	return AssuranceA0, nil
+}
+
+func (v TaskVector) ResolveAssurance(requested AssuranceLevel) (AssuranceLevel, error) {
+	floor, err := v.MinimumAssurance()
+	if err != nil {
+		return "", err
+	}
+	if requested == "" {
+		return floor, nil
+	}
+	if assuranceRank(requested) < 0 {
+		return "", fmt.Errorf("unknown assurance level %q", requested)
+	}
+	if assuranceRank(requested) < assuranceRank(floor) {
+		return "", fmt.Errorf("requested assurance %s is below deterministic floor %s", requested, floor)
+	}
+	return requested, nil
+}
+
+func assuranceRank(level AssuranceLevel) int {
+	switch level {
+	case AssuranceA0:
+		return 0
+	case AssuranceA1:
+		return 1
+	case AssuranceA2:
+		return 2
+	case AssuranceA3:
+		return 3
+	case AssuranceA4:
+		return 4
+	default:
+		return -1
+	}
+}
+
+type Responsibility string
+
+const (
+	ResponsibilityL1 Responsibility = "L1"
+	ResponsibilityL2 Responsibility = "L2"
+	ResponsibilityL3 Responsibility = "L3"
+)
+
+// ResponsibilityContext gives the same model different task-scoped rights.
+// It is an auditable capability boundary, not a claim that three models exist.
+type ResponsibilityContext struct {
+	Responsibility Responsibility `json:"responsibility"`
+	Profile        UserProfile    `json:"profile"`
+	TaskHash       string         `json:"task_hash"`
+	EvidenceIDs    []string       `json:"evidence_ids"`
+}
+
+func (c ResponsibilityContext) Validate() error {
+	if c.Responsibility != ResponsibilityL1 && c.Responsibility != ResponsibilityL2 && c.Responsibility != ResponsibilityL3 {
+		return errors.New("responsibility context requires L1, L2 or L3")
+	}
+	if c.TaskHash == "" {
+		return errors.New("responsibility context requires frozen task hash")
+	}
+	return nil
+}
+
+// MethodGraphProposal is the bounded part of a task graph a model may shape.
+// The fixed governance shell remains host-owned and ApplyDelta enforces it.
+type MethodGraphProposal struct {
+	Vector       TaskVector     `json:"task_vector"`
+	Assurance    AssuranceLevel `json:"assurance"`
+	Alternatives int            `json:"alternatives"`
+	Delta        GraphDelta     `json:"delta"`
+}
+
+func (p MethodGraphProposal) Apply(template GraphTemplate) (GraphTemplate, error) {
+	if _, err := p.Vector.ResolveAssurance(p.Assurance); err != nil {
+		return GraphTemplate{}, err
+	}
+	if p.Alternatives < 0 || p.Alternatives > 5 {
+		return GraphTemplate{}, errors.New("alternative count must be between 0 and 5")
+	}
+	return ApplyDelta(template, p.Delta)
+}

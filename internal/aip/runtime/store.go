@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 )
 
 type SessionStatus struct {
@@ -39,6 +40,25 @@ type SessionStore struct {
 	Dir      string
 	Status   SessionStatus
 	sequence int64
+}
+
+// ExperienceStore returns the project-scoped, cross-session AIP experience
+// store. The project path itself is never used as a directory name: a stable
+// canonical hash keeps the on-disk layout safe while allowing later sessions
+// in the same repository to reconstruct prior evidence-backed experience.
+func (s *SessionStore) ExperienceStore() (experience.Store, string, error) {
+	s.mu.Lock()
+	projectRoot := filepath.Clean(s.Status.ProjectRoot)
+	home := s.Home
+	s.mu.Unlock()
+
+	projectKey, err := contract.SHA256(struct {
+		ProjectRoot string `json:"project_root"`
+	}{ProjectRoot: projectRoot})
+	if err != nil {
+		return experience.Store{}, "", err
+	}
+	return experience.NewStore(filepath.Join(home, "aip-experience", projectKey[:16])), projectKey, nil
 }
 
 func DefaultHome() (string, error) {

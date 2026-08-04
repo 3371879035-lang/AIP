@@ -46,6 +46,7 @@ const (
 	NodeAskValue         NodeKind = "ask-value-question"
 	NodeAlternative      NodeKind = "generate-alternative"
 	NodeDiagnose         NodeKind = "diagnose-failure"
+	NodeMemoryRecall     NodeKind = "memory-recall"
 	NodeMetaCheck        NodeKind = "meta-check"
 	NodeArbitrate        NodeKind = "arbitrate"
 )

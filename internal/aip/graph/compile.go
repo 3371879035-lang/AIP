@@ -11,7 +11,7 @@ var trustedKinds = map[NodeKind]bool{
 	NodeBaseline: true, NodeVerifier: true, NodeCritic: true, NodeFreezeAcceptance: true,
 	NodePlan: true, NodePrecheck: true, NodeBuilder: true, NodeHarness: true, NodeChecker: true,
 	NodeDeliver: true, NodeResearch: true, NodeAskValue: true, NodeAlternative: true,
-	NodeDiagnose: true, NodeMetaCheck: true, NodeArbitrate: true,
+	NodeDiagnose: true, NodeMemoryRecall: true, NodeMetaCheck: true, NodeArbitrate: true,
 }
 
 var trustedRoles = map[NodeKind]Role{
@@ -21,7 +21,7 @@ var trustedRoles = map[NodeKind]Role{
 	NodePrecheck: RoleHarness, NodeBuilder: RoleBuilder, NodeHarness: RoleHarness, NodeChecker: RoleChecker,
 	NodeDeliver: RoleHarness, NodeResearch: RoleAligner, NodeAskValue: RoleAligner,
 	NodeAlternative: RoleAligner, NodeDiagnose: RoleAligner, NodeMetaCheck: RoleCritic,
-	NodeArbitrate: RoleAligner,
+	NodeMemoryRecall: RoleAligner, NodeArbitrate: RoleAligner,
 }
 
 func Compile(template GraphTemplate, task FrozenTask) (GraphInstance, error) {
@@ -249,7 +249,7 @@ func ApplyDelta(template GraphTemplate, delta GraphDelta) (GraphTemplate, error)
 	}
 	for _, node := range delta.AddNodes {
 		switch node.Kind {
-		case NodeResearch, NodeAskValue, NodeAlternative, NodeDiagnose, NodeMetaCheck, NodeArbitrate:
+		case NodeResearch, NodeAskValue, NodeAlternative, NodeDiagnose, NodeMemoryRecall, NodeMetaCheck, NodeArbitrate:
 		default:
 			return GraphTemplate{}, fmt.Errorf("delta cannot add authority or work node %q", node.Kind)
 		}

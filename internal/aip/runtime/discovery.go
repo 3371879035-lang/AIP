@@ -135,6 +135,24 @@ func DeriveScope(inspection ProjectInspection, request string) (Discovery, error
 	return Discovery{Snapshot: snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: reads}, nil
 }
 
+// SingleWritableCodePath returns an implementation target only when project
+// facts leave exactly one writable code file. It never selects between two or
+// more plausible files, so callers can preserve the normal needs-scope stop.
+func SingleWritableCodePath(inspection ProjectInspection) (string, bool) {
+	var candidates []string
+	for _, file := range inspection.Snapshot.Files {
+		if isProtectedPath(file.Path) || isLikelyTest(file.Path) || !isCodeFile(file.Path) {
+			continue
+		}
+		candidates = append(candidates, filepath.ToSlash(file.Path))
+	}
+	candidates = contract.NormalizeStrings(candidates)
+	if len(candidates) != 1 {
+		return "", false
+	}
+	return candidates[0], true
+}
+
 func meaningfulIdentifiers(request string) []string {
 	common := map[string]struct{}{
 		"please": {}, "change": {}, "modify": {}, "update": {}, "function": {}, "code": {}, "file": {},

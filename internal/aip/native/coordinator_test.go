@@ -39,6 +39,46 @@ func TestSmallRepositoryEvidenceSupportsNonTechnicalScopeWithoutGrantingIt(t *te
 	}
 }
 
+func TestFrozenIntentUsesOnlyOneProvenImplementationFileAsScopeFallback(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"file_advisor.py":      "def advise(record):\n    raise NotImplementedError\n",
+		"test_file_advisor.py": "from file_advisor import advise\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, relative), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspection, err := aipruntime.InspectProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := contract.IntentDraft{
+		RawRequest:   "Build a small metadata helper with the frozen behavior.",
+		Goal:         "Return deterministic classification from supplied metadata.",
+		Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "Return deterministic classification."}},
+		EvidenceRefs: []string{"reflection:pre:only"},
+	}
+	discovery, err := deriveScopeForFrozenIntent(inspection, draft)
+	if err != nil {
+		t.Fatalf("unique source fallback must derive an exact scope: %v", err)
+	}
+	if !slices.Equal(discovery.Candidate.WritePaths, []string{"file_advisor.py"}) {
+		t.Fatalf("fallback write scope = %#v", discovery.Candidate.WritePaths)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "another.py"), []byte("def formatter():\n    return None\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err = aipruntime.InspectProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deriveScopeForFrozenIntent(inspection, draft); !errors.Is(err, aipruntime.ErrNeedsScope) {
+		t.Fatalf("multiple implementation candidates must require scope input: %v", err)
+	}
+}
+
 func TestPostReflectionFailureCannotDowngradeHarnessState(t *testing.T) {
 	disposition := decidePostReflectionFailure(contract.StateReady, errors.New("invalid advisory evidence reference"))
 	if disposition.State != contract.StateReady || !disposition.Advisory || disposition.Warning == "" {

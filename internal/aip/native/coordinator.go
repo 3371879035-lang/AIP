@@ -463,7 +463,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	scopeNeedsInput := false
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "scope", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var scopeErr error
-		discovery, scopeErr = aipruntime.DeriveScope(inspection, intentScopeQuery(draft))
+		discovery, scopeErr = deriveScopeForFrozenIntent(inspection, draft)
 		if scopeErr != nil {
 			scopeStopState = contract.StateNeedsInput
 			scopeStopReason = "needs-scope"
@@ -1202,6 +1202,24 @@ func intentScopeQuery(draft contract.IntentDraft) string {
 	parts = append(parts, intentRequirementText(draft)...)
 	parts = append(parts, draft.EvidenceRefs...)
 	return strings.Join(contract.NormalizeStrings(parts), "\n")
+}
+
+// deriveScopeForFrozenIntent normally relies only on the frozen task and its
+// recorded evidence. A zero-codebase user can legitimately describe behavior
+// without naming the single stub file that the inspected project exposes. In
+// that narrow case, project facts identify one exact implementation target;
+// otherwise the existing needs-scope stop remains in force.
+func deriveScopeForFrozenIntent(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (aipruntime.Discovery, error) {
+	query := intentScopeQuery(draft)
+	discovery, err := aipruntime.DeriveScope(inspection, query)
+	if err == nil || !errors.Is(err, aipruntime.ErrNeedsScope) {
+		return discovery, err
+	}
+	path, ok := aipruntime.SingleWritableCodePath(inspection)
+	if !ok {
+		return aipruntime.Discovery{}, err
+	}
+	return aipruntime.DeriveScope(inspection, query+"\n"+path)
 }
 
 func intentRequirementText(draft contract.IntentDraft) []string {

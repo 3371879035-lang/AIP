@@ -30,3 +30,20 @@ func TestExplicitProjectVerificationOverridesHeuristicCommands(t *testing.T) {
 		t.Fatalf("explicit verification did not replace heuristic commands: %#v", inspection.Commands)
 	}
 }
+
+func TestSingleWritableCodePathRequiresExactlyOneImplementationCandidate(t *testing.T) {
+	inspection := ProjectInspection{Snapshot: ProjectSnapshot{Files: []FileSnapshot{
+		{Path: "file_advisor.py"},
+		{Path: "test_file_advisor.py"},
+		{Path: ".aip/verify.json"},
+	}}}
+	path, ok := SingleWritableCodePath(inspection)
+	if !ok || path != "file_advisor.py" {
+		t.Fatalf("single source candidate = %q, %t", path, ok)
+	}
+
+	inspection.Snapshot.Files = append(inspection.Snapshot.Files, FileSnapshot{Path: "format_advisor.py"})
+	if path, ok := SingleWritableCodePath(inspection); ok || path != "" {
+		t.Fatalf("multiple source candidates must remain unresolved: %q, %t", path, ok)
+	}
+}

@@ -196,7 +196,7 @@ func executePreparationGraphNodePersisted(ctx context.Context, instance graph.Gr
 	runner := graph.Runner{Executor: graph.NodeExecutorFunc(func(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 		return action(ctx, node)
 	}), OnReceipt: onReceipt, OnState: onState}
-	return runner.RunNode(ctx, instance, id)
+	return runner.RunUntil(ctx, instance, id)
 }
 
 func advancePreparedGraphNodePersisted(ctx context.Context, instance graph.GraphInstance, id string, status graph.NodeStatus, reason string, onReceipt func(graph.NodeReceipt), onState func(graph.GraphInstance) error, artifacts ...string) (graph.GraphInstance, error) {

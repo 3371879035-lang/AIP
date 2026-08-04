@@ -1087,7 +1087,7 @@ func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *ada
 	return nil
 }
 
-func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
+func (c *Coordinator) awaitDeliveryLegacy(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
 	if !req.Interactive || req.Ask == nil {
 		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
 	}
@@ -1127,7 +1127,7 @@ func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunReque
 	}
 }
 
-func askGuidance(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), unknown contract.IntentUnknown) (string, error) {
+func askGuidanceLegacy(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), unknown contract.IntentUnknown) (string, error) {
 	options := make([]event.AskOption, 0, len(unknown.Options))
 	for _, option := range unknown.Options {
 		description := option.Outcome + " 代价：" + option.Tradeoff
@@ -1143,7 +1143,7 @@ func askGuidance(ctx context.Context, ask func(context.Context, []event.AskQuest
 	return answers[0].Selected[0], nil
 }
 
-func askScope(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), proposal contract.ScopeProposal) error {
+func askScopeLegacy(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), proposal contract.ScopeProposal) error {
 	prompt := fmt.Sprintf("是否批准修改 %s，并运行验证命令 %s？", strings.Join(proposal.WritePaths, ", "), strings.Join(proposal.CommandIDs, ", "))
 	answers, err := ask(ctx, []event.AskQuestion{{
 		ID: "aip-scope", Header: "AIP 范围", Prompt: prompt,

@@ -170,6 +170,30 @@ func TestRunnerBlocksWorkBeforeAcceptanceFreeze(t *testing.T) {
 	}
 }
 
+func TestRunUntilSchedulesDependenciesRatherThanHostSelectingThem(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &testExecutor{}
+	result, err := (Runner{Executor: exec}).RunUntil(context.Background(), instance, "harness")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"inspect", "builder", "harness"}
+	if len(exec.seen) != len(want) {
+		t.Fatalf("RunUntil scheduled %v, want %v", exec.seen, want)
+	}
+	for index := range want {
+		if exec.seen[index] != want[index] {
+			t.Fatalf("RunUntil scheduled %v, want %v", exec.seen, want)
+		}
+	}
+	if result.State["checker"].Status != Pending {
+		t.Fatalf("RunUntil advanced beyond checkpoint: %#v", result.State["checker"])
+	}
+}
+
 func TestRejectsUnboundedCycleAndInvalidAuthority(t *testing.T) {
 	tpl := testTemplate()
 	tpl.Edges = append(tpl.Edges, Edge{From: "checker", To: "inspect"})

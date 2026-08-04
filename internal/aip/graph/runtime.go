@@ -61,6 +61,56 @@ func (r Runner) RunNode(ctx context.Context, instance GraphInstance, nodeID stri
 	return instance, nil
 }
 
+// RunUntil lets a host wait for a graph checkpoint without selecting or
+// manually advancing every dependency. GraphRunner continues to own runnable
+// node selection, conditional skips, loop bounds, receipts, and state saves.
+func (r Runner) RunUntil(ctx context.Context, instance GraphInstance, nodeID string) (GraphInstance, error) {
+	if r.Executor == nil {
+		return instance, errors.New("graph executor is required")
+	}
+	if err := ValidateTemplate(instance.Template); err != nil {
+		return instance, err
+	}
+	if _, ok := templateNode(instance.Template, nodeID); !ok {
+		return instance, fmt.Errorf("graph node %q does not exist", nodeID)
+	}
+	for {
+		state := instance.State[nodeID]
+		switch state.Status {
+		case Passed, Skipped:
+			return instance, nil
+		case Failed, Blocked:
+			return instance, fmt.Errorf("graph checkpoint %q stopped: %s", nodeID, state.Reason)
+		}
+		if skipInactive(instance) {
+			if err := r.notifyState(&instance); err != nil {
+				return instance, err
+			}
+			continue
+		}
+		ready := runnable(instance)
+		if len(ready) == 0 {
+			return instance, errors.New("graph is blocked by unmet dependencies")
+		}
+		parallel := make([]NodeTemplate, 0, len(ready))
+		for _, node := range ready {
+			if node.ParallelKey != "" {
+				parallel = append(parallel, node)
+				continue
+			}
+			if err := r.runOne(ctx, &instance, node); err != nil {
+				return instance, err
+			}
+			break
+		}
+		if len(parallel) > 0 {
+			if err := r.runParallel(ctx, &instance, parallel); err != nil {
+				return instance, err
+			}
+		}
+	}
+}
+
 func (r Runner) Run(ctx context.Context, instance GraphInstance) (GraphInstance, error) {
 	if r.Executor == nil {
 		return instance, errors.New("graph executor is required")

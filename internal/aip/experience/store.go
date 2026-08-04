@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Store struct{ Dir string }
@@ -126,6 +127,9 @@ func (s Store) RecordUse(receipt MemoryUseReceipt) (MemoryUseReceipt, error) {
 	receipt.ID = strings.TrimSpace(receipt.ID)
 	receipt.EpisodeID = strings.TrimSpace(receipt.EpisodeID)
 	receipt.Reason = strings.TrimSpace(receipt.Reason)
+	receipt.CurrentDifferences = normalizeStrings(receipt.CurrentDifferences)
+	receipt.ProjectedActionIDs = normalizeStrings(receipt.ProjectedActionIDs)
+	receipt.OutcomeEvidenceIDs = normalizeStrings(receipt.OutcomeEvidenceIDs)
 	if receipt.ID == "" || receipt.EpisodeID == "" || receipt.Reason == "" || !validUseDecision(receipt.Decision) || !validHelpfulness(receipt.Helpfulness) {
 		return MemoryUseReceipt{}, errors.New("memory use receipt requires id, episode id, decision, reason and helpfulness")
 	}
@@ -369,15 +373,51 @@ func sourceDifferences(episode MemoryEpisode, current SourceState) []string {
 }
 
 func relevance(goal string, episode MemoryEpisode) int {
-	goalTerms := strings.Fields(strings.ToLower(goal))
+	goalTerms := searchTerms(goal)
 	text := strings.ToLower(strings.Join([]string{episode.Goal, strings.Join(episode.Applicability, " ")}, " "))
 	count := 0
 	for _, term := range goalTerms {
-		if len(term) > 2 && strings.Contains(text, term) {
+		if strings.Contains(text, term) {
 			count++
 		}
 	}
 	return count
+}
+
+// searchTerms preserves ordinary words and adds overlapping Han bigrams, so
+// a Chinese task can recall related project experience without pretending a
+// whitespace-only tokenizer understands Chinese.
+func searchTerms(text string) []string {
+	terms := map[string]bool{}
+	for _, word := range strings.Fields(strings.ToLower(text)) {
+		if len([]rune(word)) > 2 {
+			terms[word] = true
+		}
+	}
+	runes := []rune(strings.ToLower(text))
+	for start := 0; start < len(runes); {
+		if !unicode.Is(unicode.Han, runes[start]) {
+			start++
+			continue
+		}
+		end := start
+		for end < len(runes) && unicode.Is(unicode.Han, runes[end]) {
+			end++
+		}
+		for index := start; index+1 < end; index++ {
+			terms[string(runes[index:index+2])] = true
+		}
+		if end-start == 1 {
+			terms[string(runes[start:end])] = true
+		}
+		start = end
+	}
+	result := make([]string, 0, len(terms))
+	for term := range terms {
+		result = append(result, term)
+	}
+	sort.Strings(result)
+	return result
 }
 
 func promotionOutcome(request PromotionRequest, episodes []MemoryEpisode) (PromotionStatus, string) {

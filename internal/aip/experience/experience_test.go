@@ -162,3 +162,42 @@ func TestProjectContextExcludesRejectedMemoryAndKeepsFactsSeparate(t *testing.T)
 		t.Fatalf("projection did not preserve the bounded fact/attribution split: %+v", context)
 	}
 }
+
+func TestReconstructFindsRelatedChineseExperience(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "experience"))
+	episode := fixedEpisode("episode-zh", "revision-1", "repo-1", true)
+	episode.Goal = "修复登录重试策略"
+	episode.Applicability = []string{"登录重试", "Go 项目"}
+	if _, err := store.AppendEpisode(episode); err != nil {
+		t.Fatal(err)
+	}
+	review, err := store.Reconstruct(MemoryQuery{
+		ProjectKey: "example-project", Goal: "调整登录重试次数",
+		Current: SourceState{TaskRevision: "revision-1", RepositoryHash: "repo-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Candidates) != 1 || review.Candidates[0].SuggestedUse != UseAdopt {
+		t.Fatalf("Chinese reconstruction = %#v", review)
+	}
+}
+
+func TestMemoryUseReceiptRecordsComparisonAndObservedOutcome(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "experience"))
+	episode := fixedEpisode("episode-use", "revision-1", "repo-1", true)
+	if _, err := store.AppendEpisode(episode); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.RecordUse(MemoryUseReceipt{
+		ID: "use-detail", EpisodeID: episode.ID, Decision: UseAdapt, Reason: "scope changed",
+		CurrentDifferences: []string{"repository_hash_changed"}, ProjectedActionIDs: []string{"action-episode-use"},
+		OutcomeEvidenceIDs: []string{"verification-receipt"}, Helpfulness: Unknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipt.CurrentDifferences) != 1 || len(receipt.ProjectedActionIDs) != 1 || len(receipt.OutcomeEvidenceIDs) != 1 {
+		t.Fatalf("detailed use receipt = %#v", receipt)
+	}
+}

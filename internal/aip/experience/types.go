@@ -126,13 +126,16 @@ const (
 )
 
 type MemoryUseReceipt struct {
-	Version     string      `json:"version"`
-	ID          string      `json:"id"`
-	EpisodeID   string      `json:"episode_id"`
-	Decision    UseDecision `json:"decision"`
-	Reason      string      `json:"reason"`
-	Helpfulness Helpfulness `json:"helpfulness"`
-	CreatedAt   time.Time   `json:"created_at"`
+	Version            string      `json:"version"`
+	ID                 string      `json:"id"`
+	EpisodeID          string      `json:"episode_id"`
+	Decision           UseDecision `json:"decision"`
+	Reason             string      `json:"reason"`
+	CurrentDifferences []string    `json:"current_differences,omitempty"`
+	ProjectedActionIDs []string    `json:"projected_action_ids,omitempty"`
+	OutcomeEvidenceIDs []string    `json:"outcome_evidence_ids,omitempty"`
+	Helpfulness        Helpfulness `json:"helpfulness"`
+	CreatedAt          time.Time   `json:"created_at"`
 }
 
 type PromotionKind string

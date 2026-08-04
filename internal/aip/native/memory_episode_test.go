@@ -78,14 +78,14 @@ func TestReconstructExperienceUsesCurrentStateAndRecordsOnlyAdvisoryUse(t *testi
 	if len(review.Candidates) != 1 || review.Candidates[0].SuggestedUse != experience.UseAdapt || len(projection.Records) != 1 {
 		t.Fatalf("reconstruction did not compare source state: review=%+v projection=%+v", review, projection)
 	}
-	if err := recordExperienceUse(store, projection); err != nil {
+	if err := recordExperienceUse(store, projection, aipruntime.ExecutionResult{Receipt: aipruntime.VerificationReceipt{HarnessVerified: true}}); err != nil {
 		t.Fatal(err)
 	}
 	uses, err := memoryStore.UseReceipts()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(uses) != 1 || uses[0].Helpfulness != experience.Unknown || uses[0].Decision != experience.UseAdapt {
+	if len(uses) != 1 || uses[0].Helpfulness != experience.Unknown || uses[0].Decision != experience.UseAdapt || len(uses[0].CurrentDifferences) != 2 || len(uses[0].OutcomeEvidenceIDs) != 1 {
 		t.Fatalf("memory use receipt overclaimed or missing: %+v", uses)
 	}
 }

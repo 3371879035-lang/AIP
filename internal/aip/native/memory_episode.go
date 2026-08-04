@@ -78,7 +78,7 @@ func reconstructExperience(store *aipruntime.SessionStore, task graph.FrozenTask
 	return review, experience.ProjectContext(review, 3), nil
 }
 
-func recordExperienceUse(store *aipruntime.SessionStore, context experience.ContextProjection) error {
+func recordExperienceUse(store *aipruntime.SessionStore, context experience.ContextProjection, result aipruntime.ExecutionResult) error {
 	if len(context.Records) == 0 {
 		return nil
 	}
@@ -87,18 +87,35 @@ func recordExperienceUse(store *aipruntime.SessionStore, context experience.Cont
 		return err
 	}
 	for index, record := range context.Records {
+		actionIDs := make([]string, 0, len(record.Actions))
+		for _, action := range record.Actions {
+			actionIDs = append(actionIDs, action.ID)
+		}
 		_, err := memoryStore.RecordUse(experience.MemoryUseReceipt{
-			ID:          fmt.Sprintf("use-%s-%02d", store.Status.SessionID, index+1),
-			EpisodeID:   record.EpisodeID,
-			Decision:    record.SuggestedUse,
-			Reason:      "projected as advisory Builder context; Harness outcome does not prove causal helpfulness",
-			Helpfulness: experience.Unknown,
+			ID:                 fmt.Sprintf("use-%s-%02d", store.Status.SessionID, index+1),
+			EpisodeID:          record.EpisodeID,
+			Decision:           record.SuggestedUse,
+			Reason:             "projected as advisory Builder context; Harness outcome does not prove causal helpfulness",
+			CurrentDifferences: record.Differences,
+			ProjectedActionIDs: actionIDs,
+			OutcomeEvidenceIDs: memoryOutcomeEvidence(result),
+			Helpfulness:        experience.Unknown,
 		})
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func memoryOutcomeEvidence(result aipruntime.ExecutionResult) []string {
+	if result.Receipt.HarnessVerified {
+		return []string{"verification-receipt"}
+	}
+	if strings.TrimSpace(result.StopReason) != "" {
+		return []string{"run-stop-reason"}
+	}
+	return []string{"execution-result"}
 }
 
 func outcomeSummary(result aipruntime.ExecutionResult) string {

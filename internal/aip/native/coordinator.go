@@ -903,7 +903,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		_, _ = store.WriteJSON("memory-episode.json", episode)
 		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
 	}
-	if useErr := recordExperienceUse(store, experienceContext); useErr != nil {
+	if useErr := recordExperienceUse(store, experienceContext, result); useErr != nil {
 		_, _ = store.WriteJSON("memory-use-error.json", struct {
 			Error string `json:"error"`
 		}{Error: useErr.Error()})

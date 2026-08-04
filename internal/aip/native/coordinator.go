@@ -12,6 +12,7 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/forecast"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
@@ -549,6 +550,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, err := store.WriteJSON("complexity-assessment.json", complexity); err != nil {
 		return err
 	}
+	taskVector := assessTaskVector(draft, proposal, discovery.Commands)
+	assurance, assuranceErr := taskVector.ResolveAssurance("")
+	if assuranceErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "assurance", assuranceErr.Error(), false)
+	}
+	if _, err := store.WriteJSON("task-vector.json", taskVector); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("assurance-level.json", struct {
+		Level graph.AssuranceLevel `json:"level"`
+	}{Level: assurance}); err != nil {
+		return err
+	}
+	requiresReflection := graph.AtLeast(assurance, graph.AssuranceA3)
 	verifierTestPaths := trustedVerifierTestPaths(discovery.Trusted.ReadPaths)
 	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
@@ -608,7 +623,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	acceptance.PublicTestSHA256 = preparedAcceptance.Plan.PublicTestPatchSHA256
 	acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	hiddenOverlay := aipruntime.FrozenHiddenOverlay{}
-	if complexity.Level == contract.ComplexityComplex {
+	if requiresReflection {
 		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),
 			Budget: budget, Factory: c.Factory,
@@ -647,7 +662,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	// Compile the host-owned graph only after the task, scope and acceptance are
 	// frozen. This becomes the authority for the execution projection; the
 	// worker still receives only its role-specific task view.
-	frozenTask, graphTemplate, graphErr := buildGraphArtifacts(draft, acceptance, proposal, complexity.Level == contract.ComplexityComplex)
+	frozenTask, graphTemplate, graphErr := buildGraphArtifacts(draft, acceptance, proposal, requiresReflection)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)
 	}
@@ -670,6 +685,32 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	if _, err := store.WriteJSON("graph-instance.json", graphInstance); err != nil {
 		return err
+	}
+	var experienceContext experience.ContextProjection
+	if requiresReflection {
+		graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "memory-recall", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			review, projection, recallErr := reconstructExperience(store, frozenTask, inspection.Snapshot.SHA256)
+			if recallErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
+			}
+			experienceContext = projection
+			if _, writeErr := store.WriteJSON("memory-review.json", review); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			if _, writeErr := store.WriteJSON("memory-context.json", projection); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "experience-reconstructed",
+				Artifacts: []string{"memory-review.json", "memory-context.json"},
+				Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(review.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(projection.Records))},
+			}, nil
+		}, recordPreparationReceipt, persistPreparationState)
+	} else {
+		graphInstance, graphErr = advancePreparedGraphNodePersisted(ctx, graphInstance, "memory-recall", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState)
+	}
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
 	}
 	evidenceGraph := graph.NewEvidenceGraph()
 	_ = evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true})
@@ -763,8 +804,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		FrozenTestPaths:   preparedAcceptance.PublicTestPaths,
 		HiddenOverlay:     hiddenOverlay,
 		ObservationStarts: observationStarts, Observers: observers, ObserveLive: c.ObserveLive,
-		ArtifactsDir: filepath.Join(store.Dir, "evidence"),
+		ArtifactsDir:          filepath.Join(store.Dir, "evidence"),
+		RequireManualDelivery: assurance == graph.AssuranceA4,
 	}
+	executionRequest.Experience = experienceContext
 	graphExecutor := newGraphExecutionAdapter(executionRequest)
 	defer graphExecutor.Close()
 	workerStarted := time.Now().UTC()
@@ -859,6 +902,12 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	} else {
 		_, _ = store.WriteJSON("memory-episode.json", episode)
 		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
+	}
+	if useErr := recordExperienceUse(store, experienceContext); useErr != nil {
+		_, _ = store.WriteJSON("memory-use-error.json", struct {
+			Error string `json:"error"`
+		}{Error: useErr.Error()})
+		_ = store.Record("memory.use.failed", "memory-use-error.json", useErr.Error())
 	}
 	if result.State != contract.StateReady {
 		c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, deliveryOutcome{})

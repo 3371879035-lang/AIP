@@ -90,6 +90,23 @@ type MemoryReview struct {
 	Candidates []MemoryCandidate `json:"candidates"`
 }
 
+// ContextProjection is the only history Builder may receive. It is advisory,
+// never the authoritative FrozenTask, scope, or acceptance contract. Raw role
+// transcripts and hidden validation are excluded by type.
+type ContextProjection struct {
+	Version string                    `json:"version"`
+	Records []ContextProjectionRecord `json:"records,omitempty"`
+}
+
+type ContextProjectionRecord struct {
+	EpisodeID    string        `json:"episode_id"`
+	SuggestedUse UseDecision   `json:"suggested_use"`
+	Differences  []string      `json:"differences,omitempty"`
+	Facts        []MemoryFact  `json:"facts"`
+	Attributions []Attribution `json:"attributions,omitempty"`
+	Actions      []Action      `json:"actions,omitempty"`
+}
+
 type Invalidation struct {
 	Version     string    `json:"version"`
 	ID          string    `json:"id"`

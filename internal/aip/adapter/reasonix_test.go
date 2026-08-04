@@ -6,6 +6,7 @@ import (
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
 )
@@ -211,6 +212,24 @@ func TestWorkerPromptKeepsVerificationOwnedByHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"isolated workspace", "Do not claim tests passed", "harness"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+}
+
+func TestWorkerPromptTreatsExperienceAsAdvisoryRatherThanAuthority(t *testing.T) {
+	request := minimalWorkerRequest()
+	request.Experience = experience.ContextProjection{Version: experience.Version, Records: []experience.ContextProjectionRecord{{
+		EpisodeID: "old-run", SuggestedUse: experience.UseAdapt,
+		Facts:        []experience.MemoryFact{{ID: "fact", Statement: "old test failed", EvidenceIDs: []string{"evidence"}}},
+		Attributions: []experience.Attribution{{ID: "guess", Statement: "old explanation", EvidenceIDs: []string{"evidence"}}},
+	}}}
+	prompt, err := workerPrompt(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Relevant project experience", "advisory only", "old explanation"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
 		}

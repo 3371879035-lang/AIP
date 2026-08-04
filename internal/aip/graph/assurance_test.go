@@ -41,6 +41,12 @@ func TestTaskVectorRefusesModelDowngrade(t *testing.T) {
 	}
 }
 
+func TestAtLeastUsesTheDeclaredAssuranceOrder(t *testing.T) {
+	if !AtLeast(AssuranceA3, AssuranceA2) || AtLeast(AssuranceA1, AssuranceA2) || AtLeast("unknown", AssuranceA0) {
+		t.Fatal("assurance ordering is not closed over known levels")
+	}
+}
+
 func TestMethodGraphProposalAllowsOnlyBoundedReflectionNodes(t *testing.T) {
 	template := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{{
 		ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect"},

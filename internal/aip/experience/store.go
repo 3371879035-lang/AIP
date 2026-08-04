@@ -212,6 +212,29 @@ func (s Store) Reconstruct(query MemoryQuery) (MemoryReview, error) {
 	return review, nil
 }
 
+// ProjectContext turns a reconstructed review into the small, task-specific
+// advisory view that may be shown to Builder. Rejected episodes stay out of
+// the view; accepted facts and revisable attributions remain visibly distinct.
+func ProjectContext(review MemoryReview, limit int) ContextProjection {
+	if limit <= 0 {
+		limit = 3
+	}
+	projection := ContextProjection{Version: Version}
+	for _, candidate := range review.Candidates {
+		if len(projection.Records) >= limit || candidate.SuggestedUse == UseReject {
+			continue
+		}
+		projection.Records = append(projection.Records, ContextProjectionRecord{
+			EpisodeID: candidate.Episode.ID, SuggestedUse: candidate.SuggestedUse,
+			Differences:  append([]string(nil), candidate.Differences...),
+			Facts:        append([]MemoryFact(nil), candidate.Episode.Facts...),
+			Attributions: append([]Attribution(nil), candidate.Episode.Attributions...),
+			Actions:      append([]Action(nil), candidate.Episode.Actions...),
+		})
+	}
+	return projection
+}
+
 func (s Store) ensure() error {
 	if strings.TrimSpace(s.Dir) == "" {
 		return errors.New("experience store directory is required")

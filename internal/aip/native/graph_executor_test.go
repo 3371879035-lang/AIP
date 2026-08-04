@@ -136,6 +136,19 @@ func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
 	}
 }
 
+func TestGraphExecutionAdapterRequiresManualAcceptanceForA4(t *testing.T) {
+	phases := &fakeExecutionPhases{result: aipruntime.ExecutionResult{
+		State:    contract.StateReady,
+		Receipt:  aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
+	}}
+	adapter := &graphExecutionAdapter{session: phases, requireManualDelivery: true}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err == nil || receipt.StopReason != "assurance-a4-manual-acceptance-required" || receipt.Status != graph.Blocked {
+		t.Fatalf("A4 delivery was allowed automatically: receipt=%+v err=%v", receipt, err)
+	}
+}
+
 func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	intent := graphFixtureIntent()
 	acceptance := graphFixtureAcceptance()
@@ -171,11 +184,19 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"freeze-acceptance", "plan"} {
+	for _, id := range []string{"freeze-acceptance"} {
 		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "plan", graph.Passed, "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 	phases := &repairingExecutionPhases{result: aipruntime.ExecutionResult{
 		State:   contract.StateReady,
@@ -213,7 +234,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "baseline", "verifier", "critic", "freeze-acceptance", "plan", "precheck", "builder", "harness", "checker", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}

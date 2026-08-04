@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 )
@@ -51,5 +52,40 @@ func TestRecordExperienceUsesOnlyHostEvidenceWhenNoFactsWereAdded(t *testing.T) 
 	}
 	if len(episode.Facts) != 1 || episode.Facts[0].ID != "frozen-task" || !episode.Outcome.HarnessVerified {
 		t.Fatalf("fallback evidence = %+v", episode)
+	}
+}
+
+func TestReconstructExperienceUsesCurrentStateAndRecordsOnlyAdvisoryUse(t *testing.T) {
+	store, err := aipruntime.NewSessionStore(t.TempDir(), "fix parser", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryStore, projectKey, err := store.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
+		ID: "prior", ProjectKey: projectKey, TaskRevision: "old-revision", RepositoryHash: "old-repo", Goal: "fix parser",
+		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "old baseline failed", EvidenceIDs: []string{"baseline"}}},
+		Outcome: experience.Outcome{Summary: "verified", HarnessVerified: true, EvidenceIDs: []string{"receipt"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	review, projection, err := reconstructExperience(store, graph.FrozenTask{Goal: "fix parser", RevisionHash: "new-revision"}, "new-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Candidates) != 1 || review.Candidates[0].SuggestedUse != experience.UseAdapt || len(projection.Records) != 1 {
+		t.Fatalf("reconstruction did not compare source state: review=%+v projection=%+v", review, projection)
+	}
+	if err := recordExperienceUse(store, projection); err != nil {
+		t.Fatal(err)
+	}
+	uses, err := memoryStore.UseReceipts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 1 || uses[0].Helpfulness != experience.Unknown || uses[0].Decision != experience.UseAdapt {
+		t.Fatalf("memory use receipt overclaimed or missing: %+v", uses)
 	}
 }

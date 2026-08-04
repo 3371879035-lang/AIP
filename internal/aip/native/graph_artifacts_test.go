@@ -27,14 +27,18 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 	if graph.HashJSONOrEmpty(simple) != graph.HashJSONOrEmpty(complex) {
 		t.Fatal("complexity changed fixed graph template")
 	}
-	found := false
+	foundCritic := false
+	foundMemoryRecall := false
 	for _, node := range simple.Nodes {
 		if node.Kind == graph.NodeCritic {
-			found = true
+			foundCritic = true
+		}
+		if node.Kind == graph.NodeMemoryRecall {
+			foundMemoryRecall = true
 		}
 	}
-	if !found {
-		t.Fatal("fixed graph omitted critic branch")
+	if !foundCritic || !foundMemoryRecall {
+		t.Fatalf("fixed graph omitted reflection node: critic=%t memory=%t", foundCritic, foundMemoryRecall)
 	}
 	if err := graph.ValidateTemplate(complex); err != nil {
 		t.Fatal(err)

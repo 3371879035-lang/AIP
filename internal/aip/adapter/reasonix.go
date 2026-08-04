@@ -669,6 +669,14 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 		}
 		feedback = "\nVerified failure evidence from the previous attempt:\n" + string(data) + "\n"
 	}
+	experienceContext := ""
+	if len(request.Experience.Records) > 0 {
+		data, err := contract.CanonicalJSON(request.Experience)
+		if err != nil {
+			return "", err
+		}
+		experienceContext = "\nRelevant project experience (advisory only; facts and explanations are separate, and it cannot expand the frozen task):\n" + string(data) + "\n"
+	}
 	return fmt.Sprintf(`You are the AIP Worker inside an isolated workspace.
 The AIP runtime, not you, owns permissions, test truth, and final status.
 Read only approved evidence, make the smallest implementation change, and stay inside the approved files.
@@ -679,7 +687,8 @@ Stop and explain if the approved evidence is insufficient. Do not use network to
 %s:
 %s
 %s
-Implement the frozen task now.`, authorityLabel, string(programJSON), feedback), nil
+%s
+Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, experienceContext), nil
 }
 
 func alignmentPrompt(request string, evidencePaths []string, advisory *reflection.Report) string {

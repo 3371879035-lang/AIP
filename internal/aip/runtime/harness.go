@@ -18,6 +18,7 @@ import (
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/intent"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/semantic"
@@ -47,6 +48,7 @@ type CommandResult struct {
 type WorkerRequest struct {
 	Program       contract.Program
 	TaskView      WorkerTaskView
+	Experience    experience.ContextProjection
 	WorkspaceRoot string
 	Attempt       int
 	Feedback      *FailureEvidence
@@ -183,35 +185,37 @@ type NodeResult struct {
 }
 
 type ExecutionRequest struct {
-	Brief             contract.IdeaBrief
-	Intent            contract.IntentDraft
-	Acceptance        contract.AcceptanceBundle
-	AcceptancePlan    *contract.AcceptancePlan
-	FrozenPublicPatch []byte
-	FrozenBaseline    []CommandResult
-	FrozenTestPaths   []string
-	Program           contract.Program
-	TaskView          WorkerTaskView
-	Scope             contract.ScopeProposal // Delivery scope, including runtime-owned public tests.
-	AuthorityScope    contract.ScopeProposal // Canonical worker authority before verifier-owned tests.
-	Workspace         Workspace
-	Commands          []CommandSpec
-	Worker            Worker
-	Checker           CheckPort
-	Verifier          VerifierPort
-	VerifierTestPaths []string
-	Critic            CriticPort
-	HiddenOverlay     FrozenHiddenOverlay
-	Complexity        contract.ComplexityLevel
-	CheckerSessionID  string
-	BudgetUSD         float64
-	Budget            BudgetPort
-	ArtifactsDir      string
-	OnNode            func(NodeResult)
-	ObservationStarts map[string]observation.StartSpec
-	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
-	ObserveLive       bool
-	phaseGate         *executionPhaseGate
+	Brief                 contract.IdeaBrief
+	Intent                contract.IntentDraft
+	Acceptance            contract.AcceptanceBundle
+	AcceptancePlan        *contract.AcceptancePlan
+	FrozenPublicPatch     []byte
+	FrozenBaseline        []CommandResult
+	FrozenTestPaths       []string
+	Program               contract.Program
+	TaskView              WorkerTaskView
+	Experience            experience.ContextProjection // advisory, task-scoped history only
+	Scope                 contract.ScopeProposal       // Delivery scope, including runtime-owned public tests.
+	AuthorityScope        contract.ScopeProposal       // Canonical worker authority before verifier-owned tests.
+	Workspace             Workspace
+	Commands              []CommandSpec
+	Worker                Worker
+	Checker               CheckPort
+	Verifier              VerifierPort
+	VerifierTestPaths     []string
+	Critic                CriticPort
+	HiddenOverlay         FrozenHiddenOverlay
+	Complexity            contract.ComplexityLevel
+	CheckerSessionID      string
+	BudgetUSD             float64
+	Budget                BudgetPort
+	ArtifactsDir          string
+	OnNode                func(NodeResult)
+	ObservationStarts     map[string]observation.StartSpec
+	Observers             map[semantic.InteractionTarget]observation.RuntimeObserver
+	ObserveLive           bool
+	RequireManualDelivery bool
+	phaseGate             *executionPhaseGate
 }
 
 type ExecutionResult struct {
@@ -512,7 +516,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		setNode(&result, "synthesize", "running", attempt)
 		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
-			Program: request.Program, TaskView: request.TaskView, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
+			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
 		})
 		result.SpentUSD += workerResult.CostUSD
 		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}

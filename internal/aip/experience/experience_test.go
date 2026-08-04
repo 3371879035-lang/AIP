@@ -150,3 +150,15 @@ func TestMemoryUseReceiptsAreAppendOnlyAndRecordHelpfulness(t *testing.T) {
 		t.Fatalf("use receipts = %#v", receipts)
 	}
 }
+
+func TestProjectContextExcludesRejectedMemoryAndKeepsFactsSeparate(t *testing.T) {
+	accepted := fixedEpisode("accepted", "rev-a", "repo-a", true)
+	rejected := fixedEpisode("rejected", "rev-b", "repo-b", true)
+	context := ProjectContext(MemoryReview{Candidates: []MemoryCandidate{
+		{Episode: accepted, SuggestedUse: UseAdapt, Differences: []string{"repository_hash_changed"}},
+		{Episode: rejected, SuggestedUse: UseReject},
+	}}, 3)
+	if len(context.Records) != 1 || context.Records[0].EpisodeID != "accepted" || len(context.Records[0].Facts) == 0 || len(context.Records[0].Attributions) != 1 {
+		t.Fatalf("projection did not preserve the bounded fact/attribution split: %+v", context)
+	}
+}

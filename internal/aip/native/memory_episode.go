@@ -59,6 +59,48 @@ func recordExperience(store *aipruntime.SessionStore, task graph.FrozenTask, rep
 	return memoryStore.AppendEpisode(episode)
 }
 
+func reconstructExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string) (experience.MemoryReview, experience.ContextProjection, error) {
+	memoryStore, projectKey, err := store.ExperienceStore()
+	if err != nil {
+		return experience.MemoryReview{}, experience.ContextProjection{}, err
+	}
+	revision := strings.TrimSpace(task.RevisionHash)
+	if revision == "" || strings.TrimSpace(repositoryHash) == "" {
+		return experience.MemoryReview{}, experience.ContextProjection{}, fmt.Errorf("experience reconstruction requires frozen revision and repository hash")
+	}
+	review, err := memoryStore.Reconstruct(experience.MemoryQuery{
+		ProjectKey: projectKey, Goal: task.Goal,
+		Current: experience.SourceState{TaskRevision: revision, RepositoryHash: repositoryHash},
+	})
+	if err != nil {
+		return experience.MemoryReview{}, experience.ContextProjection{}, err
+	}
+	return review, experience.ProjectContext(review, 3), nil
+}
+
+func recordExperienceUse(store *aipruntime.SessionStore, context experience.ContextProjection) error {
+	if len(context.Records) == 0 {
+		return nil
+	}
+	memoryStore, _, err := store.ExperienceStore()
+	if err != nil {
+		return err
+	}
+	for index, record := range context.Records {
+		_, err := memoryStore.RecordUse(experience.MemoryUseReceipt{
+			ID:          fmt.Sprintf("use-%s-%02d", store.Status.SessionID, index+1),
+			EpisodeID:   record.EpisodeID,
+			Decision:    record.SuggestedUse,
+			Reason:      "projected as advisory Builder context; Harness outcome does not prove causal helpfulness",
+			Helpfulness: experience.Unknown,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func outcomeSummary(result aipruntime.ExecutionResult) string {
 	if result.Receipt.HarnessVerified {
 		return "harness verified the frozen acceptance contract"

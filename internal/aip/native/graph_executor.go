@@ -24,8 +24,9 @@ type executionPhases interface {
 // no longer advance to the next phase without GraphRunner scheduling that
 // node.
 type graphExecutionAdapter struct {
-	session executionPhases
-	result  aipruntime.ExecutionResult
+	session               executionPhases
+	result                aipruntime.ExecutionResult
+	requireManualDelivery bool
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest) *graphExecutionAdapter {
@@ -34,7 +35,7 @@ func newGraphExecutionAdapter(request aipruntime.ExecutionRequest) *graphExecuti
 	request.Verifier = nil
 	request.Critic = nil
 	request.OnNode = nil
-	return &graphExecutionAdapter{session: aipruntime.NewExecutionSession(request)}
+	return &graphExecutionAdapter{session: aipruntime.NewExecutionSession(request), requireManualDelivery: request.RequireManualDelivery}
 }
 
 func (e *graphExecutionAdapter) Close() {
@@ -126,6 +127,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		}
 		if result.State != contract.StateReady || !result.Receipt.HarnessVerified || !checkerPassed(result) {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "delivery-requires-harness-and-checker"}, fmt.Errorf("delivery requires harness and checker evidence")
+		}
+		if e.requireManualDelivery {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "assurance-a4-manual-acceptance-required"}, fmt.Errorf("delivery requires manual acceptance for assurance A4")
 		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,

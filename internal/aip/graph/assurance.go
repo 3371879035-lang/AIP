@@ -97,6 +97,12 @@ func assuranceRank(level AssuranceLevel) int {
 	}
 }
 
+// AtLeast reports whether an assurance level meets a minimum without letting
+// callers reinterpret the ordering themselves.
+func AtLeast(level, minimum AssuranceLevel) bool {
+	return assuranceRank(level) >= assuranceRank(minimum) && assuranceRank(minimum) >= 0
+}
+
 type Responsibility string
 
 const (

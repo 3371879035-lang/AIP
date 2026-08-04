@@ -29,10 +29,14 @@ func frozenTaskSemantics(intent contract.IntentDraft) graph.FrozenTask {
 	for _, requirement := range intent.Requirements {
 		requirements = append(requirements, requirement.Description)
 	}
-	return graph.FrozenTask{
+	task := graph.FrozenTask{
 		TaskID: intent.ID, Goal: intent.Goal, ObservableOutcomes: intent.ObservableOutcomes,
 		Requirements: requirements, NonGoals: intent.NonGoals,
 	}
+	// Revision identity is derived from the frozen user-visible semantics before
+	// scope and acceptance work. It is intentionally not supplied by a model.
+	task.RevisionHash = graph.HashTaskSemantics(task)
+	return task
 }
 
 func graphAcceptanceItems(intent contract.IntentDraft, acceptance contract.AcceptanceBundle) []graph.AcceptanceItem {
@@ -69,6 +73,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		{ID: "baseline", Kind: graph.NodeBaseline, Role: graph.RoleHarness, Contract: harness},
 		{ID: "verifier", Kind: graph.NodeVerifier, Role: graph.RoleVerifier, Contract: verifier},
 		{ID: "freeze-acceptance", Kind: graph.NodeFreezeAcceptance, Role: graph.RoleHarness, Contract: harness},
+		{ID: "memory-recall", Kind: graph.NodeMemoryRecall, Role: graph.RoleAligner, Contract: read},
 		{ID: "plan", Kind: graph.NodePlan, Role: graph.RoleAligner, Contract: read},
 		{ID: "precheck", Kind: graph.NodePrecheck, Role: graph.RoleHarness, Contract: harness},
 		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Contract: builder, Loop: &graph.LoopPolicy{MaxIterations: 3}},

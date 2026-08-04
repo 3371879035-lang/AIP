@@ -1,6 +1,9 @@
 package adapter
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -395,6 +398,30 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	}
 }
 
+func TestVerifierPromptIncludesOnlyApprovedPublicTestSource(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "test_parser.py"), []byte("def test_parser():\n    assert parse('x') == 'x'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.py"), []byte("do_not_expose = True\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent:           contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "parser keeps suffix"}}},
+		Scope:            contract.ScopeProposal{ProjectRoot: root},
+		AllowedTestPaths: []string{"test_parser.py"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "def test_parser") || !strings.Contains(prompt, "parse('x')") {
+		t.Fatalf("approved test source was missing from verifier context:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "do_not_expose") {
+		t.Fatalf("unapproved file leaked into verifier context:\n%s", prompt)
+	}
+}
+
 func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
 	prompt := criticPrompt(aipruntime.CriticInput{})
 	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence"} {
@@ -433,6 +460,46 @@ func TestVerifierRepairMayCompleteCoverageWithoutChangingBehavior(t *testing.T) 
 	repaired.Cases[0].Then = "it returns a different result"
 	if err := validateVerifierRepairPreservesAuthority(original, repaired); err == nil {
 		t.Fatal("repair changed the frozen expected behavior")
+	}
+}
+
+func TestVerifierRepairCanReplaceOnlyAnUnapplicablePublicPatch(t *testing.T) {
+	original := verifierCandidate{Mode: contract.VerificationGeneratedFailure, PublicTestPatch: "invalid patch", Cases: []contract.BehaviorCase{{
+		ID: "case-1", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive,
+		Given: "a record", When: "the function runs", Then: "it returns advice",
+	}}}
+	repaired := original
+	repaired.PublicTestPatch = "diff --git a/test.py b/test.py\n"
+	if err := validateVerifierRepairPreservesAuthority(original, repaired, true); err != nil {
+		t.Fatalf("mechanical patch repair was rejected: %v", err)
+	}
+	if err := validateVerifierRepairPreservesAuthority(original, repaired); err == nil {
+		t.Fatal("repair replaced a patch without a mechanical preflight failure")
+	}
+	repaired.Cases = append([]contract.BehaviorCase(nil), original.Cases...)
+	repaired.Cases[0].Then = "it returns a different result"
+	if err := validateVerifierRepairPreservesAuthority(original, repaired, true); err == nil {
+		t.Fatal("mechanical patch repair changed the frozen expected behavior")
+	}
+}
+
+func TestVerifierPublicTestPatchPreflightRejectsUnapplicableDiff(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "test.py"), []byte("value = 'baseline'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arguments := range [][]string{{"init"}, {"add", "test.py"}, {"-c", "user.name=AIP", "-c", "user.email=aip@example.invalid", "commit", "-m", "baseline"}} {
+		command := exec.Command("git", arguments...)
+		command.Dir = root
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v: %s", arguments, err, output)
+		}
+	}
+	input := aipruntime.VerifierInput{Scope: contract.ScopeProposal{ProjectRoot: root}}
+	candidate := verifierCandidate{PublicTestPatch: "diff --git a/test.py b/test.py\n--- a/test.py\n+++ b/test.py\n@@ -1 +1 @@\n-value = 'missing'\n+value = 'changed'\n"}
+	err := preflightVerifierPublicTestPatch(input, candidate)
+	if err == nil || !isVerifierPatchPreflightError(err) || !strings.Contains(err.Error(), "patch does not apply") {
+		t.Fatalf("unapplicable patch preflight = %v", err)
 	}
 }
 

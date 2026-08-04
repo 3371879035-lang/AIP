@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -371,21 +373,28 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	if candidateErr == nil {
 		candidate = normalizeVerifierCandidate(input, candidate)
 		candidateErr = validateVerifierCandidate(input, candidate)
+		if candidateErr == nil {
+			candidateErr = preflightVerifierPublicTestPatch(input, candidate)
+		}
 	}
 	if candidateErr != nil {
 		original := candidate
-		repaired, repairSession, repairTranscript, repairErr := v.repairCandidate(ctx, input, policy, candidateText, candidateErr)
+		allowPublicPatchReplacement := isVerifierPatchPreflightError(candidateErr)
+		repaired, repairSession, repairTranscript, repairErr := v.repairCandidate(ctx, input, policy, candidateText, candidateErr, allowPublicPatchReplacement)
 		transcript += repairTranscript
 		if repairErr != nil {
 			return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair failed after %v: %w", candidateErr, repairErr)
 		}
 		if parsedCandidate {
-			if err := validateVerifierRepairPreservesAuthority(original, repaired); err != nil {
+			if err := validateVerifierRepairPreservesAuthority(original, repaired, allowPublicPatchReplacement); err != nil {
 				return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair changed frozen authority: %w", err)
 			}
 		}
 		if err := validateVerifierCandidate(input, repaired); err != nil {
 			return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair remained invalid: %w", err)
+		}
+		if err := preflightVerifierPublicTestPatch(input, repaired); err != nil {
+			return aipruntime.VerifierResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("verifier contract repair produced an unappliable public test patch: %w", err)
 		}
 		candidate = repaired
 		sessionID = repairSession
@@ -402,7 +411,7 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	}, SessionID: sessionID, Transcript: transcript, PublicPatch: []byte(candidate.PublicTestPatch)}, nil
 }
 
-func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime.VerifierInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (verifierCandidate, string, string, error) {
+func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime.VerifierInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error, allowPublicPatchReplacement bool) (verifierCandidate, string, string, error) {
 	if v.Options.Budget != nil && !v.Options.Budget.CanStart() {
 		return verifierCandidate{}, "", "", errors.New("AIP budget exhausted before verifier format repair")
 	}
@@ -417,7 +426,7 @@ func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime
 		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
 	defer func() { v.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	prompt, err := verifierRepairPrompt(input, invalidOutput, parseErr.Error())
+	prompt, err := verifierRepairPrompt(input, invalidOutput, parseErr.Error(), allowPublicPatchReplacement)
 	if err != nil {
 		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
@@ -783,8 +792,9 @@ func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
 		Intent                  contract.IntentDraft               `json:"intent"`
 		Scope                   contract.ScopeProposal             `json:"scope"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
-	}{Intent: input.Intent, Scope: input.Scope, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), ObservationCapabilities: input.ObservationCapabilities})
+	}{Intent: input.Intent, Scope: input.Scope, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities})
 	if err != nil {
 		return "", err
 	}
@@ -805,6 +815,7 @@ Choose exactly one verification mode:
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
 In generated_failure mode, public_test_patch may add only tests whose failure directly proves the requested new or changed behavior is absent. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
+When allowed_test_sources is present, it is the exact baseline text for those files. Generate a standard unified diff against that exact text. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged context.
 Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.
 When observation_capabilities is non-empty, you may also define public interaction_cases and observation_plans. You may reference only the listed target and start_command_id. Actions are limited to navigate, invoke, click, fill, set_value, press, and wait. Assertions are limited to exists, not_exists, equals, contains, and property. Use only role/name/test_id/automation_id selectors, loopback-relative navigation paths, and no shell, JavaScript, coordinates, or URLs.
 Actions execute in array order. Every web interaction must begin with navigate and contain it exactly once, before fill, click, press, or invoke. Windows interactions must never use navigate; a Windows case that only checks the state created by launching the trusted start command may have an empty actions array. exists and not_exists are presence-only assertions: omit property and expected. To reject an unwanted value, assert the exact desired value with equals or contains; never combine not_exists with a value assertion for the same selector. Assertion property, when present, must be one of text, value, name, role, enabled, checked, selected, visible, url, or count. For a Windows AccessibleName use the canonical property name, not accessible_name. Do not guess selectors: use runtime observation only when approved evidence supports the exact accessible role/name, test_id, or automation_id. Otherwise provide a public test patch and return empty interaction_cases and observation_plans.
@@ -821,26 +832,32 @@ Baseline:
 
 const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"status"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_patch":""}`
 
-func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseError string) (string, error) {
+func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseError string, allowPublicPatchReplacement ...bool) (string, error) {
+	mayReplacePublicPatch := len(allowPublicPatchReplacement) > 0 && allowPublicPatchReplacement[0]
 	payload, err := contract.CanonicalJSON(struct {
 		ParseError              string                             `json:"parse_error"`
 		InvalidOutput           string                             `json:"invalid_output"`
 		Intent                  contract.IntentDraft               `json:"confirmed_intent"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
-	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), ObservationCapabilities: input.ObservationCapabilities})
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities})
 	if err != nil {
 		return "", err
 	}
+	publicPatchRule := "Preserve public_test_patch exactly."
+	if mayReplacePublicPatch {
+		publicPatchRule = "The public_test_patch failed a mechanical git apply --check. You may replace only that patch with an equivalent standard unified diff against allowed_test_sources. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text."
+	}
 	return fmt.Sprintf(`You are performing one constrained AIP Verifier contract/format repair.
 Do not call tools, inspect files, add requirements, change permissions, alter confirmed expected outcomes, or explain your reasoning. Return one JSON object only.
-Preserve every valid behavior case and preserve public_test_patch exactly. You may add a missing positive, boundary, negative, or regression case only when it directly restates an existing confirmed requirement.
+Preserve every valid behavior case. %s You may add a missing positive, boundary, negative, or regression case only when it directly restates an existing confirmed requirement.
 When an observation capability is marked required, the repaired output must include a matching interaction case and observation plan; a public test patch alone is invalid.
 Every observation plan must contain at least one case_id, every case_id must name an interaction case, and every interaction case must name an existing behavior case and observation plan. If no interaction case is needed because public_test_patch already proves the behavior, return both interaction_cases and observation_plans as empty arrays. Never leave an empty observation plan.
 Actions execute in array order. Every web interaction must begin with navigate exactly once. Windows interactions must not use navigate, and a Windows launch-state assertion may have an empty actions array. exists and not_exists are presence-only: remove property and expected, and never combine not_exists with another assertion for the same selector. Use equals or contains with the desired value instead of trying to express not-equals. Allowed property names are text, value, name, role, enabled, checked, selected, visible, url, and count; canonicalize AccessibleName or accessible_name to name. Do not guess selectors; remove runtime interaction proposals that lack approved selector evidence and preserve the exact public_test_patch instead.
 Reshape interaction_cases and observation_plans to the exact schema below and remove every unknown field. Never introduce a new runtime dependency in this repair.
 Exact schema: %s
-Repair input: %s`, verifierOutputSchema, string(payload)), nil
+Repair input: %s`, publicPatchRule, verifierOutputSchema, string(payload)), nil
 }
 
 func criticPrompt(input aipruntime.CriticInput) string {
@@ -1030,11 +1047,12 @@ func verifierObservationRequired(capabilities []aipruntime.ObservationCapability
 	return false
 }
 
-func validateVerifierRepairPreservesAuthority(original, repaired verifierCandidate) error {
+func validateVerifierRepairPreservesAuthority(original, repaired verifierCandidate, allowPublicPatchReplacement ...bool) error {
+	mayReplacePublicPatch := len(allowPublicPatchReplacement) > 0 && allowPublicPatchReplacement[0]
 	if repaired.Mode != original.Mode {
 		return errors.New("verification mode changed")
 	}
-	if repaired.PublicTestPatch != original.PublicTestPatch {
+	if !mayReplacePublicPatch && repaired.PublicTestPatch != original.PublicTestPatch {
 		return errors.New("public test patch changed")
 	}
 	repairedCases := make(map[string]contract.BehaviorCase, len(repaired.Cases))
@@ -1060,6 +1078,79 @@ func validateVerifierRepairPreservesAuthority(original, repaired verifierCandida
 		}
 	}
 	return nil
+}
+
+type verifierPatchPreflightError struct{ err error }
+
+func (e *verifierPatchPreflightError) Error() string {
+	return "public_test_patch does not apply to the frozen workspace: " + e.err.Error()
+}
+
+func (e *verifierPatchPreflightError) Unwrap() error { return e.err }
+
+func isVerifierPatchPreflightError(err error) bool {
+	var target *verifierPatchPreflightError
+	return errors.As(err, &target)
+}
+
+func preflightVerifierPublicTestPatch(input aipruntime.VerifierInput, candidate verifierCandidate) error {
+	patch := strings.TrimSpace(candidate.PublicTestPatch)
+	root := strings.TrimSpace(input.Scope.ProjectRoot)
+	if patch == "" || root == "" {
+		return nil
+	}
+	command := exec.Command("git", "apply", "--check", "--recount", "--whitespace=nowarn", "-")
+	command.Dir = root
+	command.Stdin = strings.NewReader(patch + "\n")
+	if output, err := command.CombinedOutput(); err != nil {
+		return &verifierPatchPreflightError{err: fmt.Errorf("git apply --check: %w: %s", err, strings.TrimSpace(string(output)))}
+	}
+	return nil
+}
+
+type verifierTestSource struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+const maxVerifierTestSourceBytes = 64 * 1024
+
+// verifierPublicTestSources exposes only existing, approved public test files.
+// The Verifier needs their exact baseline text to produce an applicable diff,
+// but it never receives production files, hidden overlays, or wider workspace data.
+func verifierPublicTestSources(input aipruntime.VerifierInput) []verifierTestSource {
+	root := strings.TrimSpace(input.Scope.ProjectRoot)
+	if root == "" {
+		return nil
+	}
+	sources := make([]verifierTestSource, 0, len(input.AllowedTestPaths))
+	for _, path := range contract.NormalizeStrings(input.AllowedTestPaths) {
+		if filepath.IsAbs(path) {
+			continue
+		}
+		clean := filepath.Clean(path)
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			continue
+		}
+		absolute := filepath.Join(root, clean)
+		relative, err := filepath.Rel(root, absolute)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			continue
+		}
+		content, err := os.ReadFile(absolute)
+		if err != nil {
+			continue
+		}
+		truncated := len(content) > maxVerifierTestSourceBytes
+		if truncated {
+			content = content[:maxVerifierTestSourceBytes]
+		}
+		hash, _ := contract.SHA256(content)
+		sources = append(sources, verifierTestSource{Path: filepath.ToSlash(clean), SHA256: hash, Content: string(content), Truncated: truncated})
+	}
+	return sources
 }
 
 func containsAllStrings(values, required []string) bool {

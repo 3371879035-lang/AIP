@@ -209,6 +209,31 @@ func TestParseCheckerFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCheckerFormatRepairPreservesRecognizedSemantics(t *testing.T) {
+	invalid := `{"verdict":"pass","findings":[],"evidence_refs":["harness passed"],"evidence_refs_note":"extra prose"}`
+	if _, err := parseCheckResult(invalid, "checker", "call"); err == nil {
+		t.Fatal("strict checker parser accepted an unknown field")
+	}
+	original, err := parseCheckResultLenient(invalid, "checker", "call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := parseCheckResult(`{"verdict":"pass","findings":[],"evidence_refs":["harness passed"]}`, "checker", "call")
+	if err != nil || !sameCheckerSemantics(original, repaired) {
+		t.Fatalf("checker repair did not preserve recognized semantics: repaired=%+v err=%v", repaired, err)
+	}
+	repaired.Verdict = "needs_human_review"
+	if sameCheckerSemantics(original, repaired) {
+		t.Fatal("checker repair was allowed to change the recognized verdict")
+	}
+	prompt := checkerRepairPrompt(checker.Input{Phase: "postcheck", CallID: "postcheck-1"}, invalid, `json: unknown field "evidence_refs_note"`)
+	for _, want := range []string{"Checker format repair", "Do not call tools", "add findings", "Exact schema", "evidence_refs_note"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("checker repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestWorkerPromptKeepsVerificationOwnedByHarness(t *testing.T) {
 	prompt, err := workerPrompt(minimalWorkerRequest())
 	if err != nil {

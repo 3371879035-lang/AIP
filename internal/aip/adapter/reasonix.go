@@ -327,18 +327,61 @@ func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (cont
 			ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(), Transcript: sink.JSONL(), Cost: sink.Money(),
 		}, err
 	}
-	result, err := parseCheckResult(sink.LastMessage(), input.CheckerSessionID, input.CallID, input.Phase)
+	rawResponse := sink.LastMessage()
+	transcript := sink.JSONL()
+	money := sink.Money()
+	actualSessionID := ctrl.SessionPath()
+	result, err := parseCheckResult(rawResponse, input.CheckerSessionID, input.CallID, input.Phase)
 	if err != nil {
-		result = contract.CheckResult{
-			Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID,
-			Phase: input.Phase, Verdict: "needs_human_review", StopReason: "checker-invalid-output",
-			Findings: []contract.CheckFinding{{ID: "checker-output", Severity: "warning", Summary: err.Error(), Reproducible: false}},
+		original, originalErr := parseCheckResultLenient(rawResponse, input.CheckerSessionID, input.CallID, input.Phase)
+		repaired, repairSession, repairTranscript, repairMoney, repairErr := c.repairResult(ctx, input, policy, rawResponse, err)
+		transcript += repairTranscript
+		money = addMoney(money, repairMoney)
+		if repairErr == nil && originalErr == nil && !sameCheckerSemantics(original, repaired) {
+			repairErr = errors.New("checker format repair changed a recognized verdict, finding, or evidence reference")
+		}
+		if repairErr != nil {
+			result = contract.CheckResult{
+				Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID,
+				Phase: input.Phase, Verdict: "needs_human_review", StopReason: "checker-invalid-output",
+				Findings: []contract.CheckFinding{{ID: "checker-output", Severity: "warning", Summary: repairErr.Error(), Reproducible: false}},
+			}
+		} else {
+			result = repaired
+			actualSessionID = repairSession
 		}
 	}
 	return contract.CheckReview{
-		Result: result, ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(),
-		Transcript: sink.JSONL(), Cost: sink.Money(),
+		Result: result, ActualSessionID: actualSessionID, RawResponse: rawResponse,
+		Transcript: transcript, Cost: money,
 	}, nil
+}
+
+func (c *ReasonixChecker) repairResult(ctx context.Context, input checker.Input, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (contract.CheckResult, string, string, contract.Money, error) {
+	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
+		return contract.CheckResult{}, "", "", contract.Money{}, errors.New("AIP budget exhausted before checker format repair")
+	}
+	sink := &captureSink{}
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, c.Options, control.AIPRoleChecker, policy, sink)
+	if err != nil {
+		return contract.CheckResult{}, "", "", contract.Money{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := c.Options.Budget.BeginRoleCall("checker-format-repair", ctrl.SessionPath()); err != nil {
+		return contract.CheckResult{}, ctrl.SessionPath(), sink.JSONL(), sink.Money(), err
+	}
+	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	prompt := checkerRepairPrompt(input, invalidOutput, parseErr.Error())
+	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+		_ = c.Options.Budget.AddMoney(sink.Money())
+		return contract.CheckResult{}, ctrl.SessionPath(), sink.JSONL(), sink.Money(), err
+	}
+	if err := c.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return contract.CheckResult{}, ctrl.SessionPath(), sink.JSONL(), sink.Money(), err
+	}
+	result, err := parseCheckResult(sink.LastMessage(), input.CheckerSessionID, input.CallID, input.Phase)
+	return result, ctrl.SessionPath(), sink.JSONL(), sink.Money(), err
 }
 
 func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.VerifierInput) (aipruntime.VerifierResult, error) {
@@ -1179,6 +1222,73 @@ Return JSON only:
 Do not add other top-level fields.
 Use repair only for findings backed by reproducible harness evidence. Otherwise use needs_human_review.`
 
+func checkerRepairPrompt(input checker.Input, invalidOutput, parseError string) string {
+	payload, _ := contract.CanonicalJSON(struct {
+		ParseError    string `json:"parse_error"`
+		InvalidOutput string `json:"invalid_output"`
+		Phase         string `json:"phase"`
+		CallID        string `json:"call_id"`
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Phase: input.Phase, CallID: input.CallID})
+	return fmt.Sprintf(`You are performing one constrained AIP Checker format repair.
+Do not call tools, inspect files, add findings, remove findings, change a recognized verdict, alter evidence references, add requirements, modify code, or explain reasoning. Return one JSON object only.
+The invalid output below may contain extra fields or formatting mistakes. Keep every recognized verdict, finding, and evidence reference exactly equivalent; remove unknown fields and reshape only to the exact schema.
+Exact schema: %s
+Repair input: %s`, strings.TrimSpace(checkerOutputContract), string(payload))
+}
+
+func parseCheckResultLenient(text, sessionID, callID string, phases ...string) (contract.CheckResult, error) {
+	phase := "postcheck"
+	if len(phases) > 0 && strings.TrimSpace(phases[0]) != "" {
+		phase = phases[0]
+	}
+	var value struct {
+		Verdict      string                  `json:"verdict"`
+		Findings     []contract.CheckFinding `json:"findings"`
+		EvidenceRef  string                  `json:"evidence_ref"`
+		EvidenceRefs []string                `json:"evidence_refs"`
+	}
+	if err := decodeModelJSONLenient(text, &value); err != nil {
+		return contract.CheckResult{}, err
+	}
+	switch value.Verdict {
+	case "pass", "repair", "needs_human_review", "blocked":
+	default:
+		return contract.CheckResult{}, fmt.Errorf("unsupported checker verdict %q", value.Verdict)
+	}
+	evidenceRefs := append([]string{}, value.EvidenceRefs...)
+	if strings.TrimSpace(value.EvidenceRef) != "" {
+		evidenceRefs = append(evidenceRefs, value.EvidenceRef)
+	}
+	return contract.CheckResult{Version: contract.Version, SessionID: sessionID, CallID: callID, Phase: phase, Verdict: value.Verdict, Findings: value.Findings, EvidenceRefs: contract.NormalizeStrings(evidenceRefs)}, nil
+}
+
+func sameCheckerSemantics(left, right contract.CheckResult) bool {
+	leftPayload, leftErr := contract.CanonicalJSON(struct {
+		Verdict      string                  `json:"verdict"`
+		Findings     []contract.CheckFinding `json:"findings"`
+		EvidenceRefs []string                `json:"evidence_refs"`
+	}{left.Verdict, left.Findings, contract.NormalizeStrings(left.EvidenceRefs)})
+	rightPayload, rightErr := contract.CanonicalJSON(struct {
+		Verdict      string                  `json:"verdict"`
+		Findings     []contract.CheckFinding `json:"findings"`
+		EvidenceRefs []string                `json:"evidence_refs"`
+	}{right.Verdict, right.Findings, contract.NormalizeStrings(right.EvidenceRefs)})
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftPayload, rightPayload)
+}
+
+func addMoney(left, right contract.Money) contract.Money {
+	if left.Amount == 0 {
+		return right
+	}
+	if right.Amount == 0 {
+		return left
+	}
+	if strings.EqualFold(left.Currency, right.Currency) {
+		return contract.Money{Amount: left.Amount + right.Amount, Currency: left.Currency}
+	}
+	return left
+}
+
 func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	var value struct {
 		IntentSummary string   `json:"intent_summary"`
@@ -1289,6 +1399,26 @@ func decodeModelJSON(text string, target any) error {
 		return errors.New("response contains no JSON object")
 	}
 	return decodeStrictJSONObject(text[start:end+1], target)
+}
+
+// decodeModelJSONLenient exists only to preserve the already-recognized
+// Checker semantics while a one-shot formatter removes an unknown field. The
+// result is never used as authority unless the repaired response passes the
+// strict decoder as well.
+func decodeModelJSONLenient(text string, target any) error {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "```") {
+		if newline := strings.IndexByte(text, '\n'); newline >= 0 {
+			text = text[newline+1:]
+		}
+		text = strings.TrimSuffix(strings.TrimSpace(text), "```")
+	}
+	start := strings.IndexByte(text, '{')
+	end := strings.LastIndexByte(text, '}')
+	if start < 0 || end < start {
+		return errors.New("response contains no JSON object")
+	}
+	return json.Unmarshal([]byte(text[start:end+1]), target)
 }
 
 func decodeStrictJSONObject(text string, target any) error {

@@ -2,7 +2,7 @@
 
 export const REMOTE_SCHEMA_FORMAT = "reasonix.remote.schema.v1" as const;
 export const REMOTE_PROTOCOL_VERSION = "1" as const;
-export const REMOTE_SCHEMA_HASH = "sha256:9e6946d39d1d4d0ee4a2ffd6bc0456707c1966b8284f9fc8ec0d16ce9f5bc1a0" as const;
+export const REMOTE_SCHEMA_HASH = "sha256:fea0753dc52cf3cb5dce2ec23f047bb7c783f640eb2144797eff7251d88d33f2" as const;
 
 export const REMOTE_FIXED_RESOURCES = {
   "protocol": {
@@ -133,10 +133,19 @@ export type RemoteCapabilitiesHydrated = {
   };
 };
 
-export const REMOTE_EVENT_KINDS = ["approval_request", "ask_request", "compaction_done", "compaction_started", "guardian_assessment", "mcp_surface_ready", "message", "notice", "phase", "reasoning", "retrying", "steer", "text", "tool_dispatch", "tool_progress", "tool_result", "turn_done", "turn_started", "usage"] as const;
+export const REMOTE_EVENT_KINDS = ["aip_state_changed", "approval_request", "ask_request", "compaction_done", "compaction_started", "guardian_assessment", "mcp_surface_ready", "message", "notice", "phase", "reasoning", "retrying", "steer", "text", "tool_dispatch", "tool_progress", "tool_result", "turn_done", "turn_started", "usage"] as const;
 export const REMOTE_EVENT_EXTERNALIZABLE_JSON_POINTERS = ["/approval/reason", "/approval/subject", "/ask/questions/*/options/*/description", "/ask/questions/*/prompt", "/compaction/archive", "/compaction/summary", "/detail", "/err", "/guardian/rationale", "/reasoning", "/text", "/tool/args", "/tool/diff", "/tool/err", "/tool/output"] as const;
 export type RemoteEventKind = (typeof REMOTE_EVENT_KINDS)[number];
 export type RemoteEventRaw = {
+  "aip"?: {
+    "needsInput"?: boolean;
+    "risk"?: string;
+    "role"?: string;
+    "runId": string;
+    "stage": string;
+    "state": string;
+    "stopReason"?: string;
+  };
   "approval"?: {
     "fresh"?: boolean;
     "id": string;
@@ -218,7 +227,7 @@ export type RemoteEventRaw = {
     };
     "user_authorization"?: string;
   };
-  "kind": "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
+  "kind": "aip_state_changed" | "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
   "level"?: string;
   "memoryCitations"?: Array<{
     "id"?: string;
@@ -288,6 +297,15 @@ export type RemoteEventRaw = {
   };
 };
 export type RemoteEventHydrated = {
+  "aip"?: {
+    "needsInput"?: boolean;
+    "risk"?: string;
+    "role"?: string;
+    "runId": string;
+    "stage": string;
+    "state": string;
+    "stopReason"?: string;
+  };
   "approval"?: {
     "fresh"?: boolean;
     "id": string;
@@ -369,7 +387,7 @@ export type RemoteEventHydrated = {
     };
     "user_authorization"?: string;
   };
-  "kind": "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
+  "kind": "aip_state_changed" | "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
   "level"?: string;
   "memoryCitations"?: Array<{
     "id"?: string;
@@ -3062,6 +3080,15 @@ export type SessionCreateResultHydrated = {
 
 export type SessionEventRaw = {
   "event": {
+    "aip"?: {
+      "needsInput"?: boolean;
+      "risk"?: string;
+      "role"?: string;
+      "runId": string;
+      "stage": string;
+      "state": string;
+      "stopReason"?: string;
+    };
     "approval"?: {
       "fresh"?: boolean;
       "id": string;
@@ -3234,6 +3261,15 @@ export type SessionEventRaw = {
 };
 export type SessionEventHydrated = {
   "event": {
+    "aip"?: {
+      "needsInput"?: boolean;
+      "risk"?: string;
+      "role"?: string;
+      "runId": string;
+      "stage": string;
+      "state": string;
+      "stopReason"?: string;
+    };
     "approval"?: {
       "fresh"?: boolean;
       "id": string;
@@ -4314,6 +4350,15 @@ export type SessionSubscribeResultRaw = {
       "lastError"?: string | null;
       "lastOutcome"?: "cancelled" | "completed" | "failed" | "interrupted";
       "liveEvents": Array<{
+        "aip"?: {
+          "needsInput"?: boolean;
+          "risk"?: string;
+          "role"?: string;
+          "runId": string;
+          "stage": string;
+          "state": string;
+          "stopReason"?: string;
+        };
         "approval"?: {
           "fresh"?: boolean;
           "id": string;
@@ -4737,6 +4782,15 @@ export type SessionSubscribeResultHydrated = {
       "lastError"?: string;
       "lastOutcome"?: "cancelled" | "completed" | "failed" | "interrupted";
       "liveEvents": Array<{
+        "aip"?: {
+          "needsInput"?: boolean;
+          "risk"?: string;
+          "role"?: string;
+          "runId": string;
+          "stage": string;
+          "state": string;
+          "stopReason"?: string;
+        };
         "approval"?: {
           "fresh"?: boolean;
           "id": string;

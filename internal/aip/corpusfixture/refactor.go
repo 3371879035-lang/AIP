@@ -67,7 +67,10 @@ func Definition(id CaseID) (RefactorCase, error) {
 	if err != nil {
 		return RefactorCase{}, err
 	}
-	if rawSHA256(sourceBytes) != metadata.SourceSHA256 || rawSHA256(testBytes) != metadata.UpstreamTestSHA256 || rawSHA256(licenseBytes) != metadata.LicenseSHA256 {
+	// Git may materialize text fixtures with platform-specific line endings.
+	// Provenance is therefore checked against the canonical LF representation
+	// from the pinned upstream commit, rather than the checkout byte layout.
+	if textSHA256(sourceBytes) != metadata.SourceSHA256 || textSHA256(testBytes) != metadata.UpstreamTestSHA256 || textSHA256(licenseBytes) != metadata.LicenseSHA256 {
 		return RefactorCase{}, errors.New("vendored refactor corpus hash mismatch")
 	}
 	metadata.OriginalSource = normalizeNewlines(string(sourceBytes))
@@ -143,7 +146,7 @@ func metadataFor(id CaseID) (RefactorCase, error) {
 		ID: id, UpstreamCommit: UpstreamCommit,
 		UpstreamRepository: "https://github.com/Aider-AI/refactor-benchmark",
 		License:            "Apache-2.0 benchmark repository; source retains upstream project notices",
-		LicenseSHA256:      "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
+		LicenseSHA256:      "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
 	}
 	switch id {
 	case CSRF:
@@ -151,15 +154,15 @@ func metadataFor(id CaseID) (RefactorCase, error) {
 		base.SourcePath, base.ClassName, base.MethodName = "csrf.py", "CsrfViewMiddleware", "_set_csrf_cookie"
 		base.DirectCallSite = "            _set_csrf_cookie(request, response)"
 		base.MethodChildren, base.ClassChildren = 101, 1120
-		base.SourceSHA256 = "9fa03ee33b966973cd149b1913f82d6ce331acc2c8bcd58cd889ecb9b1cd335b"
-		base.UpstreamTestSHA256 = "d7745e2d5406ecee814b29ef2652c2d33c1818fb63a838fd9da8f41094469890"
+		base.SourceSHA256 = "ba8b1352d1c08fa3fb3ee6a6ed5b587d1c6a282586584394727ba7be2c2c3a55"
+		base.UpstreamTestSHA256 = "11fe2ba6e72c45785aa02db52ae3e12dbb6b5e7be68b6b3ea550ebcaeb6654cc"
 	case Quiver:
 		base.Request = "In quiver.py, refactor the _make_barbs method out of Barbs into a complete top-level function with the same name. Remove the class method, remove the self parameter, update every self._make_barbs call, preserve the full implementation, and do not change unrelated behavior or add dependencies."
 		base.SourcePath, base.ClassName, base.MethodName = "quiver.py", "Barbs", "_make_barbs"
 		base.DirectCallSite = "        plot_barbs = _make_barbs("
 		base.MethodChildren, base.ClassChildren = 530, 1408
-		base.SourceSHA256 = "f36d2b5f5f14ea56eba9471753e4aa396353a5e767c3315731152ed8f4a97d45"
-		base.UpstreamTestSHA256 = "e0f8caa8f80c895fbde12a782cbf540c5fada94c275535a94b7bb23f08fdc2d6"
+		base.SourceSHA256 = "897887c45cea44de7d846d3788f49cdb1c64244a2e5d263ba7101ce6f184d7e9"
+		base.UpstreamTestSHA256 = "8afc1bd6e4e986095acc35596808ca76f8ad7d4a627e65da9010d9702ff5a334"
 	default:
 		return RefactorCase{}, fmt.Errorf("unknown refactor corpus case %q", id)
 	}
@@ -286,8 +289,8 @@ func normalizeNewlines(value string) string {
 	return strings.ReplaceAll(value, "\r\n", "\n")
 }
 
-func rawSHA256(data []byte) string {
-	sum := sha256.Sum256(data)
+func textSHA256(data []byte) string {
+	sum := sha256.Sum256([]byte(normalizeNewlines(string(data))))
 	return hex.EncodeToString(sum[:])
 }
 

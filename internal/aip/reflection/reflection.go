@@ -176,10 +176,15 @@ func ValidateReport(report Report, trigger ResearchTrigger) error {
 
 func validateDecision(value DecisionExplanation) error {
 	if strings.TrimSpace(value.ID) == "" || strings.TrimSpace(value.Choice) == "" || strings.TrimSpace(value.Why) == "" ||
-		len(value.Basis) == 0 || len(value.Benefits) == 0 || len(value.Drawbacks) == 0 || len(value.Risks) == 0 ||
-		len(value.Mitigations) == 0 || strings.TrimSpace(value.Reversibility) == "" || len(value.CanDo) == 0 ||
-		len(value.CannotDo) == 0 || len(value.Unknowns) == 0 {
+		len(value.Basis) == 0 || len(value.Benefits) == 0 || len(value.Drawbacks) == 0 ||
+		len(value.Mitigations) == 0 || strings.TrimSpace(value.Reversibility) == "" {
 		return fmt.Errorf("decision %q is missing rationale, tradeoffs, boundaries, or mitigation", value.ID)
+	}
+	// A bounded decision may honestly have no additional prohibition, risk, or
+	// unknown beyond the frozen task. Require at least one open risk signal,
+	// but do not force the model to manufacture entries in every list.
+	if len(value.Risks) == 0 && len(value.Unknowns) == 0 {
+		return fmt.Errorf("decision %q must record a risk or an unknown", value.ID)
 	}
 	return nil
 }

@@ -22,6 +22,17 @@ func TestValidatePreReportRequiresDecisionTradeoffsAndResearch(t *testing.T) {
 		t.Fatal("decision without risk mitigation was accepted")
 	}
 	report = validPreReport()
+	report.Decisions[0].CannotDo = nil
+	if err := ValidateReport(report, trigger); err != nil {
+		t.Fatalf("bounded decision with no additional prohibition was rejected: %v", err)
+	}
+	report = validPreReport()
+	report.Decisions[0].Risks = nil
+	report.Decisions[0].Unknowns = nil
+	if err := ValidateReport(report, trigger); err == nil {
+		t.Fatal("decision without either risk or unknown was accepted")
+	}
+	report = validPreReport()
 	report.Research[0].Sources[0].License = ""
 	if err := ValidateReport(report, trigger); err == nil {
 		t.Fatal("research source without license status was accepted")

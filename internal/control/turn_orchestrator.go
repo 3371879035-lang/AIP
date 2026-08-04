@@ -49,6 +49,13 @@ func (o *turnOrchestrator) runSyntheticTurnWithRawDisplay(ctx context.Context, i
 	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: raw, display: display, synthetic: true})
 }
 
+// runAIPReadOnlyTurn keeps an internal AIP role in the normal foreground-turn
+// lifecycle, but marks it synthetic so it cannot open a user-facing planning
+// or approval flow. The transient AIP permission gate remains authoritative.
+func (o *turnOrchestrator) runAIPReadOnlyTurn(ctx context.Context, input string) error {
+	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: input, synthetic: true})
+}
+
 func (o *turnOrchestrator) runGoalContinuationTurnWithRawDisplay(
 	ctx context.Context,
 	input, raw, display string,

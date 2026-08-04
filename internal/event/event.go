@@ -14,6 +14,7 @@ package event
 import (
 	"encoding/json"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/evidence"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
@@ -93,6 +94,8 @@ const (
 	// GuardianAssessment reports the outcome of a guardian sub-agent safety review.
 	// Carries GuardianResult payload (Outcome, RiskLevel, Rationale, etc.).
 	GuardianAssessment
+	// AIPStateChanged carries the frontend-safe state of a native AIP run.
+	AIPStateChanged
 	// KindCount is a sentinel one past the last real Kind. New event kinds must
 	// be inserted above it so completeness tests cover them automatically.
 	KindCount
@@ -117,6 +120,18 @@ const (
 type Profile struct {
 	Model  string
 	Effort string
+}
+
+// AIPState excludes model prompts, private role transcripts, hidden tests and
+// source data. It is the only native programming state projected into UI events.
+type AIPState struct {
+	RunID      string
+	Stage      string
+	State      contract.State
+	Role       string
+	Risk       contract.ScopeRisk
+	StopReason string
+	NeedsInput bool
 }
 
 // Tool describes a tool call for ToolDispatch / ToolResult events. On dispatch
@@ -343,6 +358,7 @@ type Event struct {
 	Readiness    *FinalReadiness // TurnDone: structured final-readiness recovery state
 	Compaction   Compaction      // Compaction
 	Guardian     GuardianResult
+	AIP          *AIPState
 	RetryAttempt int // Retrying: 1-based attempt about to be made
 	RetryMax     int // Retrying: total attempts before giving up
 }

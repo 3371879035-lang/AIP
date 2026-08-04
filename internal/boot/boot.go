@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
+	aipnative "reasonix/internal/aip/native"
 	"reasonix/internal/capability"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -165,6 +167,9 @@ type Options struct {
 	// catalog. Remote Workbench injects a Broker resolver so no credential or
 	// provider endpoint has to exist on the Host. Nil preserves local behavior.
 	ProviderResolver provider.Resolver
+	// AIPRole marks an isolated internal role. The zero value is the
+	// user-facing controller and enables the native AIP programming router.
+	AIPRole control.AIPRole
 	// DisablePlanner is a process-local hard override used by supervised ACP
 	// workers. It wins over user/project planner_model configuration without
 	// mutating config or changing the provider-visible prompt/tool surface.
@@ -1701,6 +1706,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		Shell:                  shell,
 		ApprovalTimeout:        opts.ApprovalTimeout,
 		RuntimeProfile:         runtimeProfile,
+		AIPRole:                opts.AIPRole,
 		OnRemember: func(rule string) control.RememberResult {
 			return rememberPermissionRule(root, rule)
 		},
@@ -1709,6 +1715,17 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		},
 		SessionRecoveryMeta: opts.SessionRecoveryMeta,
 		OnSessionRecovered:  opts.OnSessionRecovered,
+	}
+	if opts.AIPRole == control.AIPRoleUser {
+		factory := &aipnative.Factory{
+			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
+			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
+		}
+		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
+			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
+			Budget: contract.Money{Amount: 0.10, Currency: "CNY"}, MaxModelCalls: 12,
+			MaxSteps: maxSteps, Sink: sink,
+		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer
 	// that can auto-allow safe Ask decisions and annotate risky ones before

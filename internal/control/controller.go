@@ -78,10 +78,12 @@ var errNoSessionPath = errors.New("session has content but no session path; conv
 // Controller drives one chat session. Construct with New; drive with the command
 // methods; observe through the Sink passed in Options.
 type Controller struct {
-	runner       agent.Runner
-	executor     *agent.Agent
-	guardianSess *guardian.Session // nil when guardian is disabled
-	guardianPath string            // persisted guardian session file ("" when disabled)
+	runner         agent.Runner
+	executor       *agent.Agent
+	aipCoordinator AIPCoordinator
+	aipRole        AIPRole
+	guardianSess   *guardian.Session // nil when guardian is disabled
+	guardianPath   string            // persisted guardian session file ("" when disabled)
 	// recoveryGate is the shared Auto Guard state for this controller.
 	// nil when the feature is not wired for this controller.
 	recoveryGate *recovery.Gate
@@ -363,6 +365,12 @@ type Options struct {
 	Runner   agent.Runner
 	Executor *agent.Agent
 	Guardian *guardian.Session
+	// AIPCoordinator owns the native programming path. A nil coordinator keeps
+	// the normal Reasonix conversation path unchanged.
+	AIPCoordinator AIPCoordinator
+	// AIPRole marks isolated internal roles so they cannot recursively route
+	// their own prompts back into the user-facing AIP graph.
+	AIPRole AIPRole
 	// RecoveryReviewer is the optional independent recovery reviewer (nil =
 	// rule-only path with fail-closed human confirmation for ambiguous cases).
 	RecoveryReviewer recovery.Reviewer
@@ -486,6 +494,8 @@ func New(opts Options) *Controller {
 	c := &Controller{
 		runner:                            opts.Runner,
 		executor:                          opts.Executor,
+		aipCoordinator:                    opts.AIPCoordinator,
+		aipRole:                           opts.AIPRole,
 		guardianSess:                      opts.Guardian,
 		guardianPath:                      guardian.PathFor(opts.SessionPath),
 		sink:                              sink,
@@ -915,6 +925,9 @@ func (c *Controller) RunTurn(ctx context.Context, input string) error {
 		c.mu.Unlock()
 		cancel()
 	}()
+	if c.shouldRouteAIP(input) {
+		return c.runAIPOr(ctx, input, input, "", true, func() error { return nil })
+	}
 	return c.runTurn(ctx, input)
 }
 
@@ -1633,6 +1646,9 @@ func (c *Controller) noticeDetail(text, detail string) {
 // just needs the exit status — no TurnDone event, no cancel bookkeeping.
 func (c *Controller) Run(ctx context.Context, input string) (err error) {
 	defer event.RecordTurnCompletion(c.sink)
+	if c.shouldRouteAIP(input) {
+		return c.runAIPOr(ctx, input, input, "", false, func() error { return nil })
+	}
 	c.maybeSessionStart(ctx)
 	parentSession := c.parentSessionID()
 	ctx = agent.WithParentSession(ctx, parentSession)

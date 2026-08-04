@@ -74,14 +74,7 @@ func Run(args []string, version string, streams IO) int {
 		if code != 0 {
 			return code
 		}
-		project, request, err := prepareSmokeSource(home, options.smokeCase)
-		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
-			return 1
-		}
-		options.projectDir = project
-		options.request = request
-		return runAIP(context.Background(), home, options, streams)
+		return runNativeSmoke(context.Background(), home, options, streams)
 	case "behavior-smoke":
 		options, code := parseBehaviorSmokeOptions(args[1:], streams.Err)
 		if code != 0 {
@@ -527,20 +520,73 @@ func resolveSession(home string, args []string) (*aipruntime.SessionStore, error
 	if len(args) > 1 {
 		return nil, errors.New("expected zero or one session id")
 	}
-	id := ""
 	if len(args) == 1 {
-		id = args[0]
-	} else {
-		var err error
-		id, err = aipruntime.LatestSessionID(home)
+		return openSessionAnyLayout(home, args[0])
+	}
+	if store, err := latestSessionAnyLayout(home); err != nil || store != nil {
+		return store, err
+	}
+	return nil, errors.New("no AIP sessions found")
+}
+
+// openSessionAnyLayout supports both the original flat CLI store and the
+// GraphRunner store nested under the Reasonix parent session. The status ID is
+// still a single path component and every discovered store is reopened through
+// the runtime's normal validation path.
+func openSessionAnyLayout(home, id string) (*aipruntime.SessionStore, error) {
+	store, err := aipruntime.OpenSessionStore(home, id)
+	if err == nil {
+		return store, nil
+	}
+	dir := findSessionDir(home, id)
+	if dir == "" {
+		return nil, err
+	}
+	return aipruntime.OpenSessionStore(filepath.Dir(filepath.Dir(dir)), id)
+}
+
+func latestSessionAnyLayout(home string) (*aipruntime.SessionStore, error) {
+	if id, err := aipruntime.LatestSessionID(home); err != nil {
+		return nil, err
+	} else if id != "" {
+		return aipruntime.OpenSessionStore(home, id)
+	}
+	var latest *aipruntime.SessionStore
+	var latestTime time.Time
+	walkErr := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
 		}
+		if entry.IsDir() || entry.Name() != "status.json" || filepath.Base(filepath.Dir(path)) == "" {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		var status aipruntime.SessionStatus
+		if json.Unmarshal(data, &status) != nil || strings.TrimSpace(status.SessionID) == "" || filepath.Base(status.SessionID) != status.SessionID {
+			return nil
+		}
+		store, openErr := aipruntime.OpenSessionStore(filepath.Dir(filepath.Dir(filepath.Dir(path))), status.SessionID)
+		if openErr != nil {
+			return nil
+		}
+		updated, parseErr := time.Parse(time.RFC3339Nano, status.UpdatedAt)
+		if parseErr != nil {
+			if info, infoErr := entry.Info(); infoErr == nil {
+				updated = info.ModTime()
+			}
+		}
+		if latest == nil || updated.After(latestTime) {
+			latest, latestTime = store, updated
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, walkErr
 	}
-	if id == "" {
-		return nil, errors.New("no AIP sessions found")
-	}
-	return aipruntime.OpenSessionStore(home, id)
+	return latest, nil
 }
 
 func printScope(out io.Writer, proposal contract.ScopeProposal) {

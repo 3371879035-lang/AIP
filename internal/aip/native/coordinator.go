@@ -26,9 +26,13 @@ import (
 )
 
 type Coordinator struct {
-	Factory           adapter.ControllerFactory
-	ProjectRoot       string
-	SessionDir        string
+	Factory     adapter.ControllerFactory
+	ProjectRoot string
+	SessionDir  string
+	// StoreHome optionally pins the durable AIP session layout. It is used by
+	// headless diagnostics that must remain addressable by the CLI delivery
+	// commands and avoid deeply nested Windows workspace paths.
+	StoreHome         string
 	Budget            contract.Money
 	BudgetUSD         float64 // Deprecated compatibility field.
 	MaxModelCalls     int
@@ -41,6 +45,10 @@ type Coordinator struct {
 	ObservationStarts map[string]observation.StartSpec
 	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
 	ObserveLive       bool
+	// Checker is an optional diagnostic override. Production runs leave it nil
+	// and receive an isolated Reasonix checker; bounded fixtures may inject a
+	// deterministic checker without changing GraphRunner ownership.
+	Checker           aipruntime.CheckPort
 	SyntheticProvider string
 	Sink              event.Sink
 
@@ -731,10 +739,13 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		return err
 	}
 
-	checkerAgent := &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
-		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "checker"),
-		Budget: budget, Factory: c.Factory,
-	}}
+	var checkerAgent aipruntime.CheckPort = c.Checker
+	if checkerAgent == nil {
+		checkerAgent = &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "checker"),
+			Budget: budget, Factory: c.Factory,
+		}}
+	}
 	executionScope, err := scopeWithPublicTests(proposal, workspace.SourceRoot, preparedAcceptance.PublicTestPaths)
 	if err != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", err.Error(), false)
@@ -1007,6 +1018,9 @@ func (c *Coordinator) modelCallLimit() int {
 }
 
 func (c *Coordinator) linkedRunHome(parentSession string) string {
+	if root := strings.TrimSpace(c.StoreHome); root != "" {
+		return root
+	}
 	base := strings.TrimSuffix(filepath.Base(strings.TrimSpace(parentSession)), filepath.Ext(parentSession))
 	if base == "" || base == "." {
 		base = "headless"

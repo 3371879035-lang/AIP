@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -120,6 +121,12 @@ func TestSmokeMockRunsNativePipelineWithoutWritingSource(t *testing.T) {
 	}
 	if store.Status.State != contract.StateReady || store.Status.PatchSHA256 == "" {
 		t.Fatalf("status = %+v", store.Status)
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir, "graph-state.json")); err != nil {
+		t.Fatalf("smoke did not persist GraphRunner state: %v", err)
+	}
+	if manifest := readModelCallManifest(store.Dir); len(manifest.Calls) == 0 || !manifest.Synthetic {
+		t.Fatalf("smoke model manifest = %+v", manifest)
 	}
 	if _, err := os.Stat(store.Status.ProjectRoot); err != nil {
 		t.Fatal(err)

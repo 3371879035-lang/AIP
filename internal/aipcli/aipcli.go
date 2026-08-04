@@ -52,7 +52,7 @@ func Run(args []string, version string, streams IO) int {
 	streams = normalizeIO(streams)
 	sandbox.RegisterHelperDispatch()
 	if len(args) > 0 && args[0] == sandbox.WindowsHelperCommand {
-		return cli.Run(args, version)
+		return sandbox.RunWindowsSandboxHelper(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
 	home, err := aipruntime.ConfigureProcessHome()
 	if err != nil {

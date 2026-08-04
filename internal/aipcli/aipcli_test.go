@@ -57,6 +57,17 @@ func TestRunRegistersWindowsSandboxHelperBeforeEarlyReturn(t *testing.T) {
 	}
 }
 
+func TestRunDispatchesWindowsSandboxHelperInsteadOfNormalCLI(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{sandbox.WindowsHelperCommand, "invalid-payload", "--", "echo", "ok"}, "test", IO{Out: &stdout, Err: &stderr})
+	if code == 0 {
+		t.Fatal("sandbox helper returned success for an invalid payload")
+	}
+	if strings.Contains(stderr.String(), "unknown command") {
+		t.Fatalf("sandbox helper was routed through the normal CLI: %s", stderr.String())
+	}
+}
+
 func TestPersistRunEvidenceKeepsFailedAlignmentCostAndTranscript(t *testing.T) {
 	home := t.TempDir()
 	store, err := aipruntime.NewSessionStore(home, "request", t.TempDir())

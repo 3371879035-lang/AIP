@@ -56,3 +56,26 @@ func TestAssessTaskAssuranceDoesNotElevateForbiddenOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestAssessTaskAssuranceClassifiesObservableBehaviorAsA1(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "test"}}
+	newBehavior := assessTaskAssurance("add a visible retry status", contract.IntentDraft{
+		RawRequest:         "add a visible retry status",
+		Requirements:       []contract.IntentRequirement{{ID: "req-1", Description: "show retry status"}},
+		ObservableOutcomes: []string{"a retry state is visible"},
+	}, contract.ScopeProposal{WritePaths: []string{"status.go"}}, commands)
+	if level, err := newBehavior.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA1 || newBehavior.Vector.Novelty != 1 {
+		t.Fatalf("new observable behavior = %+v level=%s err=%v, want A1", newBehavior, level, err)
+	}
+	if len(newBehavior.Signals) != 1 || newBehavior.Signals[0] != "new-or-changed-observable-behavior" {
+		t.Fatalf("new behavior signal = %v", newBehavior.Signals)
+	}
+
+	mechanical := assessTaskAssurance("refactor only; no behavior change", contract.IntentDraft{
+		RawRequest:   "refactor only; no behavior change",
+		Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "preserve behavior while moving a helper"}},
+	}, contract.ScopeProposal{WritePaths: []string{"helper.go"}}, commands)
+	if level, err := mechanical.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA0 || mechanical.Vector.Novelty != 0 {
+		t.Fatalf("behavior-preserving task = %+v level=%s err=%v, want A0", mechanical, level, err)
+	}
+}

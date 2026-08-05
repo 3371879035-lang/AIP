@@ -69,6 +69,27 @@ func TestHiddenInteractionCatchesPublicFalseGreenWithoutLeakingOverlaySource(t *
 	}
 }
 
+func TestHiddenInteractionCanProvideActualPassingEvidence(t *testing.T) {
+	request := interactionExecutionRequest(t, &transitionHarnessObserver{})
+	hidden := []contract.InteractionCase{{
+		ID: "hidden-status", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"boundary"}, PlanID: "web",
+		Actions:    []contract.InteractionAction{{ID: "secret-open", Kind: contract.InteractionNavigate, Path: "/hidden-edge"}},
+		Assertions: []contract.InteractionAssertion{{ID: "secret-status", Kind: contract.InteractionExists, Selector: contract.InteractionSelector{Role: "status"}}},
+	}}
+	hash, err := hiddenOverlaySHA256(nil, hidden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.HiddenOverlay = FrozenHiddenOverlay{SHA256: hash, InteractionCases: hidden, ObservationBaselineSHA256: "frozen-hidden-baseline"}
+	result, err := Execute(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || len(result.Attempts) != 1 || !result.Attempts[0].HiddenPassed || result.Attempts[0].HiddenVerification != HiddenVerificationPassed || result.Receipt.HiddenVerification != HiddenVerificationPassed || !result.Receipt.HarnessVerified {
+		t.Fatalf("passing hidden interaction did not become real evidence: %+v", result)
+	}
+}
+
 func TestHiddenInteractionCannotInjectExternalNavigation(t *testing.T) {
 	request := interactionExecutionRequest(t, &transitionHarnessObserver{})
 	hidden := []contract.InteractionCase{{

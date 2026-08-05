@@ -28,15 +28,50 @@ type taskAssuranceAssessment struct {
 // stronger runtime path even when the initial source scope happens to be small.
 func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal contract.ScopeProposal, commands []aipruntime.CommandSpec) taskAssuranceAssessment {
 	writeCount := len(proposal.WritePaths) + len(proposal.CreatePaths)
+	behaviorRisk := behaviorChangeRisk(rawInput, draft)
+	createRisk := createPathRisk(len(proposal.CreatePaths))
 	assessment := taskAssuranceAssessment{Vector: graph.TaskVector{
 		Ambiguity:            countRisk(len(draft.Unknowns)),
 		Scope:                scopeRisk(writeCount),
 		VerificationGap:      verificationRisk(len(commands)),
-		Novelty:              createPathRisk(len(proposal.CreatePaths)),
+		Novelty:              maxRisk(behaviorRisk, createRisk),
 		ExecutionInstability: crossFileRisk(writeCount),
 	}}
 	assessment.Vector.IrreversibilityRisk, assessment.Vector.ExternalDependency, assessment.Signals = requestRiskSignals(rawInput)
+	if behaviorRisk > 0 {
+		assessment.Signals = append(assessment.Signals, "new-or-changed-observable-behavior")
+	}
+	if createRisk > 0 {
+		assessment.Signals = append(assessment.Signals, "new-file-in-scope")
+	}
 	return assessment
+}
+
+// behaviorChangeRisk keeps A0 for mechanical, behavior-preserving work. A
+// frozen task that asks for an observable result is at least A1: it requires
+// independent pre-change failure evidence rather than a worker's assertion
+// that the requested behavior was implemented.
+func behaviorChangeRisk(rawInput string, draft contract.IntentDraft) int {
+	if len(draft.Requirements) == 0 && len(draft.ObservableOutcomes) == 0 {
+		return 0
+	}
+	input := strings.ToLower(strings.TrimSpace(rawInput + "\n" + draft.RawRequest))
+	for _, marker := range []string{
+		"behavior-preserving", "no behavior change", "do not change behavior", "refactor only", "format only", "rename only",
+		"\u4ec5\u91cd\u6784", "\u4ec5\u683c\u5f0f\u5316", "\u4ec5\u91cd\u547d\u540d", "\u4fdd\u6301\u884c\u4e3a\u4e0d\u53d8", "\u4e0d\u6539\u53d8\u884c\u4e3a",
+	} {
+		if strings.Contains(input, marker) {
+			return 0
+		}
+	}
+	return 1
+}
+
+func maxRisk(left, right int) int {
+	if right > left {
+		return right
+	}
+	return left
 }
 
 func requestRiskSignals(rawInput string) (irreversibility, externalDependency int, signals []string) {

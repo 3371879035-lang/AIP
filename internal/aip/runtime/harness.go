@@ -150,30 +150,47 @@ type FrozenHiddenOverlay struct {
 	SessionID                 string                     `json:"session_id,omitempty"`
 }
 
+// HiddenVerificationStatus distinguishes an unavailable hidden check from one
+// that genuinely ran. A missing overlay is not evidence that a hidden check
+// passed.
+type HiddenVerificationStatus string
+
+const (
+	HiddenVerificationNotApplicable HiddenVerificationStatus = "not_applicable"
+	HiddenVerificationNotRun        HiddenVerificationStatus = "not_run"
+	HiddenVerificationPassed        HiddenVerificationStatus = "passed"
+	HiddenVerificationFailed        HiddenVerificationStatus = "failed"
+)
+
+func requiresHiddenVerification(overlay FrozenHiddenOverlay) bool {
+	return len(overlay.Patch) > 0 || len(overlay.InteractionCases) > 0
+}
+
 type AttemptResult struct {
-	Attempt            int                   `json:"attempt"`
-	WorkerSession      string                `json:"worker_session"`
-	WorkerCall         string                `json:"worker_call"`
-	PatchSHA256        string                `json:"patch_sha256"`
-	ChangedPaths       []string              `json:"changed_paths"`
-	AcceptancePaths    []string              `json:"acceptance_paths,omitempty"`
-	DeliveryPaths      []string              `json:"delivery_paths,omitempty"`
-	ScopeValid         bool                  `json:"scope_valid"`
-	ScopeFindings      []string              `json:"scope_findings"`
-	Commands           []CommandResult       `json:"commands"`
-	HiddenCommands     []CommandResult       `json:"hidden_commands,omitempty"`
-	HiddenObservations []observation.Receipt `json:"hidden_observations,omitempty"`
-	HiddenPassed       bool                  `json:"hidden_passed"`
-	Observations       []observation.Receipt `json:"observations,omitempty"`
-	Checker            contract.CheckResult  `json:"checker"`
-	CheckerReview      contract.CheckReview  `json:"checker_review"`
-	TechnicalPass      bool                  `json:"technical_pass"`
-	CostUSD            float64               `json:"cost_usd"`
-	Cost               contract.Money        `json:"cost"`
-	WorkerTranscript   string                `json:"worker_transcript,omitempty"`
-	PatchArtifact      string                `json:"patch_artifact,omitempty"`
-	CommandArtifact    string                `json:"command_artifact,omitempty"`
-	CheckerArtifact    string                `json:"checker_artifact,omitempty"`
+	Attempt            int                      `json:"attempt"`
+	WorkerSession      string                   `json:"worker_session"`
+	WorkerCall         string                   `json:"worker_call"`
+	PatchSHA256        string                   `json:"patch_sha256"`
+	ChangedPaths       []string                 `json:"changed_paths"`
+	AcceptancePaths    []string                 `json:"acceptance_paths,omitempty"`
+	DeliveryPaths      []string                 `json:"delivery_paths,omitempty"`
+	ScopeValid         bool                     `json:"scope_valid"`
+	ScopeFindings      []string                 `json:"scope_findings"`
+	Commands           []CommandResult          `json:"commands"`
+	HiddenCommands     []CommandResult          `json:"hidden_commands,omitempty"`
+	HiddenObservations []observation.Receipt    `json:"hidden_observations,omitempty"`
+	HiddenVerification HiddenVerificationStatus `json:"hidden_verification"`
+	HiddenPassed       bool                     `json:"hidden_passed,omitempty"`
+	Observations       []observation.Receipt    `json:"observations,omitempty"`
+	Checker            contract.CheckResult     `json:"checker"`
+	CheckerReview      contract.CheckReview     `json:"checker_review"`
+	TechnicalPass      bool                     `json:"technical_pass"`
+	CostUSD            float64                  `json:"cost_usd"`
+	Cost               contract.Money           `json:"cost"`
+	WorkerTranscript   string                   `json:"worker_transcript,omitempty"`
+	PatchArtifact      string                   `json:"patch_artifact,omitempty"`
+	CommandArtifact    string                   `json:"command_artifact,omitempty"`
+	CheckerArtifact    string                   `json:"checker_artifact,omitempty"`
 }
 
 type NodeResult struct {
@@ -635,7 +652,17 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		setNode(&result, "run", "passed", attempt)
 		technical := commandsPass(commands, baseline)
-		attemptResult.HiddenPassed = len(request.HiddenOverlay.Patch) == 0
+		hiddenPatchRequired := len(request.HiddenOverlay.Patch) > 0
+		hiddenInteractionRequired := len(request.HiddenOverlay.InteractionCases) > 0
+		hiddenRequired := hiddenPatchRequired || hiddenInteractionRequired
+		hiddenPatchRan := false
+		hiddenInteractionRan := false
+		hiddenPatchPassed := !hiddenPatchRequired
+		hiddenInteractionPassed := !hiddenInteractionRequired
+		attemptResult.HiddenVerification = HiddenVerificationNotApplicable
+		if hiddenRequired {
+			attemptResult.HiddenVerification = HiddenVerificationNotRun
+		}
 		if technical && len(request.HiddenOverlay.Patch) > 0 {
 			hiddenCommands, hiddenPass, hiddenErr := runHiddenOverlay(ctx, request, diff, attempt)
 			if hiddenErr != nil {
@@ -655,7 +682,8 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				return result, nil
 			}
 			attemptResult.HiddenCommands = hiddenCommands
-			attemptResult.HiddenPassed = hiddenPass
+			hiddenPatchRan = true
+			hiddenPatchPassed = hiddenPass
 			technical = hiddenPass
 		}
 		if len(request.TaskView.ObservationPlans) == 0 {
@@ -695,8 +723,22 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				return result, nil
 			}
 			attemptResult.HiddenObservations = hiddenReceipts
-			attemptResult.HiddenPassed = attemptResult.HiddenPassed && hiddenPass
+			hiddenInteractionRan = true
+			hiddenInteractionPassed = hiddenPass
 			technical = hiddenPass
+		}
+		hiddenRan := (!hiddenPatchRequired || hiddenPatchRan) && (!hiddenInteractionRequired || hiddenInteractionRan)
+		hiddenPassed := hiddenRequired && hiddenRan && hiddenPatchPassed && hiddenInteractionPassed
+		attemptResult.HiddenPassed = hiddenPassed
+		if hiddenRequired {
+			switch {
+			case hiddenPassed:
+				attemptResult.HiddenVerification = HiddenVerificationPassed
+			case !hiddenRan:
+				attemptResult.HiddenVerification = HiddenVerificationNotRun
+			default:
+				attemptResult.HiddenVerification = HiddenVerificationFailed
+			}
 		}
 		if technical && request.AcceptancePlan != nil {
 			technical = intent.ValidateAcceptanceEvidence(*request.AcceptancePlan, intent.AcceptanceEvidence{
@@ -797,7 +839,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			result.FinalSHA256 = diffHash
 			return result, nil
 		}
-		if (len(request.HiddenOverlay.Patch) > 0 || len(request.HiddenOverlay.InteractionCases) > 0) && !attemptResult.HiddenPassed {
+		if hiddenRequired && !attemptResult.HiddenPassed {
 			feedback = failureEvidence("hidden-verification-failed", nil, hiddenFailureFindings(request.HiddenOverlay))
 		} else if len(attemptResult.Observations) > 0 && !observationsPass(attemptResult.Observations) {
 			feedback = failureEvidence("runtime-observation-failed", commands, observationFailureFindings(attemptResult.Observations))

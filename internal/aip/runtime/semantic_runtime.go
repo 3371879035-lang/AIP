@@ -161,27 +161,28 @@ func (s *LoopState) Validate(semanticHash, graphHash string) error {
 }
 
 type VerificationReceipt struct {
-	Version                   string                `json:"version"`
-	ProgramID                 string                `json:"program_id"`
-	SemanticSHA256            string                `json:"semantic_sha256"`
-	AuditSHA256               string                `json:"audit_sha256"`
-	GraphSHA256               string                `json:"graph_sha256"`
-	RequirementRevisionSHA256 string                `json:"requirement_revision_sha256"`
-	AcceptanceRevisionSHA256  string                `json:"acceptance_revision_sha256"`
-	PublicTestPatchSHA256     string                `json:"public_test_patch_sha256,omitempty"`
-	HiddenOverlaySHA256       string                `json:"hidden_overlay_sha256,omitempty"`
-	WorkerSessions            []string              `json:"worker_sessions"`
-	WorkerCalls               []string              `json:"worker_calls"`
-	DiffSHA256                string                `json:"diff_sha256,omitempty"`
-	CommandResults            []CommandResult       `json:"command_results"`
-	CheckerVerdicts           []string              `json:"checker_verdicts"`
-	Observations              []observation.Receipt `json:"observations,omitempty"`
-	HiddenObservations        []observation.Receipt `json:"hidden_observations,omitempty"`
-	BaselineObservations      []observation.Receipt `json:"baseline_observations,omitempty"`
-	State                     contract.State        `json:"state"`
-	StopReason                string                `json:"stop_reason"`
-	HarnessVerified           bool                  `json:"harness_verified"`
-	ReceiptSHA256             string                `json:"receipt_sha256"`
+	Version                   string                   `json:"version"`
+	ProgramID                 string                   `json:"program_id"`
+	SemanticSHA256            string                   `json:"semantic_sha256"`
+	AuditSHA256               string                   `json:"audit_sha256"`
+	GraphSHA256               string                   `json:"graph_sha256"`
+	RequirementRevisionSHA256 string                   `json:"requirement_revision_sha256"`
+	AcceptanceRevisionSHA256  string                   `json:"acceptance_revision_sha256"`
+	PublicTestPatchSHA256     string                   `json:"public_test_patch_sha256,omitempty"`
+	HiddenOverlaySHA256       string                   `json:"hidden_overlay_sha256,omitempty"`
+	HiddenVerification        HiddenVerificationStatus `json:"hidden_verification"`
+	WorkerSessions            []string                 `json:"worker_sessions"`
+	WorkerCalls               []string                 `json:"worker_calls"`
+	DiffSHA256                string                   `json:"diff_sha256,omitempty"`
+	CommandResults            []CommandResult          `json:"command_results"`
+	CheckerVerdicts           []string                 `json:"checker_verdicts"`
+	Observations              []observation.Receipt    `json:"observations,omitempty"`
+	HiddenObservations        []observation.Receipt    `json:"hidden_observations,omitempty"`
+	BaselineObservations      []observation.Receipt    `json:"baseline_observations,omitempty"`
+	State                     contract.State           `json:"state"`
+	StopReason                string                   `json:"stop_reason"`
+	HarnessVerified           bool                     `json:"harness_verified"`
+	ReceiptSHA256             string                   `json:"receipt_sha256"`
 }
 
 func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) VerificationReceipt {
@@ -215,9 +216,17 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 	}
 	if len(result.Attempts) > 0 {
 		last := result.Attempts[len(result.Attempts)-1]
-		hiddenVerified := len(request.HiddenOverlay.Patch) == 0 && len(request.HiddenOverlay.InteractionCases) == 0 || last.HiddenPassed
+		receipt.HiddenVerification = last.HiddenVerification
+		hiddenVerified := !requiresHiddenVerification(request.HiddenOverlay) || last.HiddenVerification == HiddenVerificationPassed
 		observationVerified := len(request.TaskView.ObservationPlans) == 0 || observationsPass(last.Observations)
 		receipt.HarnessVerified = result.State == contract.StateReady && result.FinalSHA256 != "" && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
+	}
+	if receipt.HiddenVerification == "" {
+		if requiresHiddenVerification(request.HiddenOverlay) {
+			receipt.HiddenVerification = HiddenVerificationNotRun
+		} else {
+			receipt.HiddenVerification = HiddenVerificationNotApplicable
+		}
 	}
 	receipt.WorkerSessions = contract.NormalizeStrings(receipt.WorkerSessions)
 	receipt.WorkerCalls = contract.NormalizeStrings(receipt.WorkerCalls)

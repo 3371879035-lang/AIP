@@ -66,8 +66,31 @@ func TestVerificationReceiptCannotClaimVerifiedWithoutHarnessEvidence(t *testing
 		State: contract.StateReady, StopReason: "verified", FinalSHA256: "diff-hash",
 		Attempts: []AttemptResult{{ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "test", ExitCode: 0}}}},
 	})
-	if !passed.HarnessVerified || passed.SemanticSHA256 != compiled.SemanticSHA256 || passed.PublicTestPatchSHA256 != plan.PublicTestPatchSHA256 {
+	if !passed.HarnessVerified || passed.HiddenVerification != HiddenVerificationNotApplicable || passed.SemanticSHA256 != compiled.SemanticSHA256 || passed.PublicTestPatchSHA256 != plan.PublicTestPatchSHA256 {
 		t.Fatalf("verified receipt = %+v", passed)
+	}
+}
+
+func TestVerificationReceiptDoesNotMisstateAbsentHiddenChecks(t *testing.T) {
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	view, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ExecutionRequest{TaskView: view, AcceptancePlan: &plan}
+	receipt := BuildVerificationReceipt(request, ExecutionResult{State: contract.StateReady, StopReason: "verified", FinalSHA256: "diff-hash",
+		Attempts: []AttemptResult{{ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "test", ExitCode: 0}}, HiddenVerification: HiddenVerificationNotApplicable}},
+	})
+	if receipt.HiddenVerification != HiddenVerificationNotApplicable || !receipt.HarnessVerified {
+		t.Fatalf("absent hidden verification must be not-applicable, receipt = %+v", receipt)
+	}
+
+	request.HiddenOverlay = FrozenHiddenOverlay{Patch: []byte("hidden test")}
+	receipt = BuildVerificationReceipt(request, ExecutionResult{State: contract.StateReady, StopReason: "verified", FinalSHA256: "diff-hash",
+		Attempts: []AttemptResult{{ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "test", ExitCode: 0}}, HiddenVerification: HiddenVerificationNotRun}},
+	})
+	if receipt.HiddenVerification != HiddenVerificationNotRun || receipt.HarnessVerified {
+		t.Fatalf("unrun hidden verification cannot support ready, receipt = %+v", receipt)
 	}
 }
 

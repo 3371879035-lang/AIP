@@ -49,7 +49,7 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 		"delete", "remove", "truncate", "overwrite", "production deploy", "deploy to production",
 		"密钥", "凭据", "私人数据", "个人数据", "secret", "credential", "private data",
 	} {
-		if strings.Contains(input, phrase) {
+		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
 			irreversibility = 2
 			signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
 			break
@@ -59,13 +59,48 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 		"安装", "新增依赖", "添加依赖", "npm install", "pip install", "go get", "mcp", "第三方服务",
 		"外部服务", "外部 api", "external api", "third-party", "install dependency", "add dependency",
 	} {
-		if strings.Contains(input, phrase) {
+		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
 			externalDependency = 2
 			signals = append(signals, "requested-external-capability:"+phrase)
 			break
 		}
 	}
 	return irreversibility, externalDependency, signals
+}
+
+// operationIsRequested distinguishes an action the user asks for from the
+// same action named as a boundary. The task vector is a safety floor, so a
+// broad keyword match must not turn "do not delete" into a request to delete.
+func operationIsRequested(input, phrase string) bool {
+	for offset := 0; ; {
+		index := strings.Index(input[offset:], phrase)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		if !clauseProhibitsOperation(input, index, index+len(phrase)) {
+			return true
+		}
+		offset = index + len(phrase)
+	}
+}
+
+func clauseProhibitsOperation(input string, actionStart, actionEnd int) bool {
+	start := strings.LastIndexAny(input[:actionStart], ".;\n\r\u3002") + 1
+	end := len(input)
+	if next := strings.IndexAny(input[actionEnd:], ".;\n\r\u3002"); next >= 0 {
+		end = actionEnd + next
+	}
+	clause := input[start:end]
+	for _, marker := range []string{
+		"do not", "don't", "must not", "should not", "never", "without", "no ",
+		"\u4e0d\u8981", "\u7981\u6b62", "\u4e0d\u5f97", "\u4e0d\u5e94", "\u65e0\u9700",
+	} {
+		if strings.Contains(clause, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func countRisk(count int) int {

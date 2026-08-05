@@ -40,3 +40,19 @@ func TestAssessTaskAssuranceRaisesExternalAndIrreversibleRequests(t *testing.T) 
 		t.Fatalf("irreversible request level=%s err=%v, want A4", level, err)
 	}
 }
+
+func TestAssessTaskAssuranceDoesNotElevateForbiddenOperations(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "test"}}
+	for _, request := range []string{
+		"Give advice only. Do not scan, move, or delete anything. Do not run npm install.",
+		"\u8bf7\u4e0d\u8981\u5220\u9664\u6587\u4ef6\uff0c\u4e0d\u8981\u5b89\u88c5\u4efb\u4f55\u4f9d\u8d56\u3002",
+	} {
+		assessment := assessTaskAssurance(request, contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"one.go"}}, commands)
+		if assessment.Vector.IrreversibilityRisk != 0 || assessment.Vector.ExternalDependency != 0 {
+			t.Fatalf("forbidden action request %q raised task vector %+v", request, assessment.Vector)
+		}
+		if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA0 {
+			t.Fatalf("forbidden action request %q level=%s err=%v, want A0", request, level, err)
+		}
+	}
+}

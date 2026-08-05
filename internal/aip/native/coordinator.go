@@ -603,6 +603,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	verifierAgent := &adapter.ReasonixVerifier{Options: adapter.ReasonixOptions{
 		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "verifier"),
 		Budget: budget, Factory: c.Factory,
+		// A Verifier must produce a structured, mechanically applicable patch;
+		// allow a little more than the short read-only roles, but keep it bounded.
+		ModelCallTimeout: 3 * time.Minute,
 	}}
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "baseline", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		if resetErr := workspace.Reset(); resetErr != nil {

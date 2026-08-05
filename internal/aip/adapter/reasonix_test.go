@@ -412,6 +412,11 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 			t.Fatalf("verifier prompt omitted exact-preservation oracle rule %q:\n%s", rule, prompt)
 		}
 	}
+	for _, rule := range []string{"Do not call tools", "Return one JSON object immediately", "smallest practical public test", "Do not build a complete test suite"} {
+		if !strings.Contains(prompt, rule) {
+			t.Fatalf("verifier prompt omitted bounded-output rule %q:\n%s", rule, prompt)
+		}
+	}
 	if !strings.Contains(prompt, "every behavior case must reference at least one confirmed requirement ID") || !strings.Contains(prompt, "empty requirement_ids") {
 		t.Fatalf("verifier prompt did not forbid unanchored behavior cases:\n%s", prompt)
 	}

@@ -67,6 +67,9 @@ func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, a
 
 func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) semantic.MeaningFrame {
 	brief = contract.NormalizeBrief(brief)
+	if outline, ok := parseExplicitTaskOutline(brief.RawRequest); ok {
+		return explicitMeaningFrame(brief, outline)
+	}
 	ambiguous := route.Kind == scope.RouteAmbiguousProgramming
 	frame := semantic.MeaningFrame{
 		ID: brief.ID, RawRequest: brief.RawRequest, Goal: brief.RawRequest,

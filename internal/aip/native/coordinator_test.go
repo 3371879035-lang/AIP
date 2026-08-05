@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
@@ -275,6 +276,99 @@ func TestIntentExplanationLevelAdaptsWithoutChangingRequirements(t *testing.T) {
 	if novice.ExplanationLevel != contract.ExplanationFoundational {
 		t.Fatalf("novice task level = %q", novice.ExplanationLevel)
 	}
+}
+
+func TestExplicitTaskOutlineFreezesUserAuthoredValueChoices(t *testing.T) {
+	request := `AIP task:
+outcome: Return deterministic advice for one supplied JSON metadata record.
+boundary: Only use the supplied record; do not scan, move, delete, or write files.
+privacy: Persist nothing and make no external access.
+reversibility: Return advice only; never execute file changes.
+acceptance: The automated test covers archive, keep, review, and missing-date cases.`
+	brief := contract.IdeaBrief{
+		ID: "expert-outline", RawRequest: request,
+		IntentSummary: "model-authored summary must not become authority",
+		Requirements:  []string{"model-authored database requirement"},
+	}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if frame.Goal != "Return deterministic advice for one supplied JSON metadata record." {
+		t.Fatalf("goal = %q", frame.Goal)
+	}
+	if got := frame.Requirements[0].Description; got != frame.Goal {
+		t.Fatalf("requirement = %q, want user outcome %q", got, frame.Goal)
+	}
+	if len(frame.Unknowns) != 0 || len(frame.Decisions) != 5 {
+		t.Fatalf("outline must resolve its own value choices: unknowns=%#v decisions=%#v", frame.Unknowns, frame.Decisions)
+	}
+	if len(frame.NonGoals) != 1 || frame.NonGoals[0] != "Only use the supplied record; do not scan, move, delete, or write files." {
+		t.Fatalf("boundary = %#v", frame.NonGoals)
+	}
+	if frame.PrivacyBoundaries[0] != "Persist nothing and make no external access." || frame.Reversibility != "Return advice only; never execute file changes." || frame.AcceptanceMode != "The automated test covers archive, keep, review, and missing-date cases." {
+		t.Fatalf("outline lost a user value choice: %#v", frame)
+	}
+}
+
+func TestIncompleteExplicitTaskOutlineFallsBackToNormalRequest(t *testing.T) {
+	brief := contract.IdeaBrief{ID: "incomplete", RawRequest: "AIP task:\noutcome: show a result"}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if frame.Goal != brief.RawRequest || len(frame.Decisions) != 0 {
+		t.Fatalf("incomplete outline became authoritative: %#v", frame)
+	}
+}
+
+func TestExplicitTaskOutlineAndGuidedChoicesShareFrozenTaskSemantics(t *testing.T) {
+	outcome := "Return deterministic advice for one supplied JSON metadata record."
+	boundary := "Only use the supplied record; do not scan, move, delete, or write files."
+	privacy := "Persist nothing and make no external access."
+	reversibility := "Return advice only; never execute file changes."
+	acceptance := "The automated test covers archive, keep, review, and missing-date cases."
+	expert := meaningFrameFromBrief(contract.IdeaBrief{ID: "expert", RawRequest: "AIP task:\noutcome: " + outcome + "\nboundary: " + boundary + "\nprivacy: " + privacy + "\nreversibility: " + reversibility + "\nacceptance: " + acceptance}, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	guided := semantic.MeaningFrame{
+		ID: "guided", RawRequest: "Please guide me to a file helper.", Goal: "Please guide me to a file helper.",
+		Requirements: []semantic.MeaningRequirement{{ID: "req-candidate-001", Description: "Please guide me to a file helper.", Semantics: canonicalBehaviorSemantics("Please guide me to a file helper."), SourceRefs: []string{"source:user-request"}}},
+		Unknowns: []contract.IntentUnknown{
+			{ID: "unknown-visible-outcome", Impact: contract.ImpactHigh},
+			{ID: "unknown-boundary", Impact: contract.ImpactHigh},
+			{ID: "unknown-privacy", Impact: contract.ImpactHigh},
+			{ID: "unknown-reversibility", Impact: contract.ImpactHigh},
+			{ID: "unknown-acceptance", Impact: contract.ImpactHigh},
+		},
+	}
+	for _, answer := range []struct{ id, value string }{
+		{"unknown-visible-outcome", outcome}, {"unknown-boundary", boundary}, {"unknown-privacy", privacy}, {"unknown-reversibility", reversibility}, {"unknown-acceptance", acceptance},
+	} {
+		var unknown contract.IntentUnknown
+		for _, candidate := range guided.Unknowns {
+			if candidate.ID == answer.id {
+				unknown = candidate
+				break
+			}
+		}
+		var err error
+		guided, _, err = applyMeaningGuidanceSelection(guided, unknown, answer.value, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	expertTask := frozenTaskSemantics(mustCompileMeaningFrame(t, expert))
+	guidedTask := frozenTaskSemantics(mustCompileMeaningFrame(t, guided))
+	if got, want := graph.HashTaskSemantics(expertTask), graph.HashTaskSemantics(guidedTask); got != want {
+		t.Fatalf("equivalent expert and guided tasks diverged: %s != %s", got, want)
+	}
+}
+
+func mustCompileMeaningFrame(t *testing.T, frame semantic.MeaningFrame) contract.IntentDraft {
+	t.Helper()
+	frame = semantic.NormalizeMeaningFrame(frame)
+	hash, err := semantic.MeaningFrameSHA256(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := semantic.CompileIntent(frame, semantic.SpecCheckResult{Version: semantic.SpecCheckVersion, MeaningFrameSHA256: hash, Verdict: semantic.SpecCheckPass})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return draft
 }
 
 func TestTechnicalModelUnknownsDoNotBecomeUserValueQuestions(t *testing.T) {

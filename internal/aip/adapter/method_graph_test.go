@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/graph"
@@ -48,6 +49,20 @@ func TestParseMethodGraphCandidateTurnsCapabilityNeedIntoReadOnlyResearchNode(t 
 func TestParseMethodGraphCandidateRejectsMultilineCapabilityNeed(t *testing.T) {
 	if _, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"research this\nthen install it","reason":"evidence missing"}`, graph.TaskVector{Novelty: 2}); err == nil {
 		t.Fatal("multiline capability need was accepted")
+	}
+}
+
+func TestParseMethodGraphCandidateAcceptsOneFencedJSONObject(t *testing.T) {
+	result, err := parseMethodGraphCandidate("```json\n{\"assurance\":\"A2\",\"alternatives\":[],\"nodes\":[],\"capability_need\":\"\",\"reason\":\"cross-file change\"}\n```", graph.TaskVector{Scope: 2})
+	if err != nil || result.Proposal.Assurance != graph.AssuranceA2 {
+		t.Fatalf("fenced method graph = %+v err=%v", result, err)
+	}
+}
+
+func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
+	prompt, err := methodGraphPrompt(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}, graph.TaskVector{VerificationGap: 3})
+	if err != nil || !strings.Contains(prompt, "minimum assurance is A4") {
+		t.Fatalf("method graph prompt did not state assurance floor: %q err=%v", prompt, err)
 	}
 }
 

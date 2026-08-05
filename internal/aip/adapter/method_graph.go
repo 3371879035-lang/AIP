@@ -114,6 +114,10 @@ Invalid output:
 }
 
 func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector) (string, error) {
+	floor, err := vector.MinimumAssurance()
+	if err != nil {
+		return "", err
+	}
 	payload, err := contract.CanonicalJSON(struct {
 		Task       graph.FrozenTask `json:"frozen_task"`
 		TaskVector graph.TaskVector `json:"task_vector"`
@@ -135,13 +139,16 @@ worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
 Do not claim that work is verified. Return exactly one JSON object, no prose:
 {"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","reason":"evidence-based reason"}
 
+The host-computed minimum assurance is %s. Your assurance value must be %s or
+higher. This is a mechanical safety floor, not a suggestion.
+
 Frozen task and deterministic task vector:
-%s`, string(payload)), nil
+%s`, floor, floor, string(payload)), nil
 }
 
 func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraphResult, error) {
 	var candidate methodGraphCandidate
-	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &candidate); err != nil {
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
 		return MethodGraphResult{}, fmt.Errorf("invalid method graph JSON: %w", err)
 	}
 	if strings.TrimSpace(candidate.Reason) == "" {
@@ -182,4 +189,23 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason), AddNodes: nodes},
 	}
 	return MethodGraphResult{Proposal: proposal, Rationale: alternatives, CapabilityNeed: capabilityNeed}, nil
+}
+
+// normalizeJSONObject accepts only a single JSON object or a single fenced
+// JSON object. It does not search arbitrary prose for a JSON fragment, which
+// would turn an explanation into an ambiguous authority-bearing proposal.
+func normalizeJSONObject(raw string) string {
+	value := strings.TrimSpace(raw)
+	if !strings.HasPrefix(value, "```") {
+		return value
+	}
+	newline := strings.IndexByte(value, '\n')
+	if newline < 0 {
+		return value
+	}
+	inner := strings.TrimSpace(value[newline+1:])
+	if !strings.HasSuffix(inner, "```") {
+		return value
+	}
+	return strings.TrimSpace(strings.TrimSuffix(inner, "```"))
 }

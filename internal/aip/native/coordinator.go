@@ -654,13 +654,30 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 				}
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "method-proposal-governance-checked", Artifacts: []string{"method-graph-meta-check.json"}}, nil
+			case "method-capability-research":
+				if methodGraphResult == nil || strings.TrimSpace(methodGraphResult.CapabilityNeed) == "" {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "capability-need-missing"}, errors.New("capability research request is missing")
+				}
+				if _, writeErr := store.WriteJSON("capability-need.json", struct {
+					Need string `json:"need"`
+					Mode string `json:"mode"`
+				}{Need: methodGraphResult.CapabilityNeed, Mode: "read-only-research-only"}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "capability-research-request-recorded", Artifacts: []string{"capability-need.json"}}, nil
 			}
-			researchTrigger := reflection.AssessResearch(researchSignals(req.RawInput))
+			researchSignals := researchSignals(req.RawInput)
+			reflectionRequest := req.RawInput
+			if methodGraphResult != nil && strings.TrimSpace(methodGraphResult.CapabilityNeed) != "" {
+				researchSignals.UnfamiliarApproach = true
+				reflectionRequest += "\n\nL2 advisory capability research need (read-only; not authorization to install or enable): " + methodGraphResult.CapabilityNeed
+			}
+			researchTrigger := reflection.AssessResearch(researchSignals)
 			reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
 				Budget: budget, Factory: c.Factory,
 			}}
-			result, reflectErr := reflector.PreReflect(ctx, req.RawInput, root, evidencePaths, researchTrigger)
+			result, reflectErr := reflector.PreReflect(ctx, reflectionRequest, root, evidencePaths, researchTrigger)
 			if result.Transcript != "" {
 				_, _ = store.Write("pre-reflection-transcript.jsonl", []byte(result.Transcript))
 			}

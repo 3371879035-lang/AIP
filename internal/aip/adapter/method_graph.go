@@ -18,17 +18,19 @@ import (
 type ReasonixMethodPlanner struct{ Options ReasonixOptions }
 
 type MethodGraphResult struct {
-	Proposal   graph.MethodGraphProposal
-	Rationale  []string
-	SessionID  string
-	Transcript string
+	Proposal       graph.MethodGraphProposal
+	Rationale      []string
+	CapabilityNeed string
+	SessionID      string
+	Transcript     string
 }
 
 type methodGraphCandidate struct {
-	Assurance    graph.AssuranceLevel `json:"assurance"`
-	Alternatives []string             `json:"alternatives"`
-	Nodes        []graph.NodeKind     `json:"nodes"`
-	Reason       string               `json:"reason"`
+	Assurance      graph.AssuranceLevel `json:"assurance"`
+	Alternatives   []string             `json:"alternatives"`
+	Nodes          []graph.NodeKind     `json:"nodes"`
+	CapabilityNeed string               `json:"capability_need"`
+	Reason         string               `json:"reason"`
 }
 
 // Propose receives frozen semantics and project evidence only. The model may
@@ -93,10 +95,10 @@ func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoo
 	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	prompt := fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
 Convert the invalid output below into the exact JSON contract. Preserve its
-assurance level, alternatives, requested node kinds, and reason; do not add
+assurance level, alternatives, requested node kinds, capability need, and reason; do not add
 new node kinds, graph edges, permissions, task requirements, scope, tests, or
 success claims. Return JSON only.
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"reason":"string"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","reason":"string"}
 Parse error: %s
 Invalid output:
 %s`, parseErr.Error(), invalidOutput)
@@ -123,12 +125,15 @@ func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector) (string, 
 Read the frozen task and repository evidence. Decide whether this task needs
 additional bounded reflection before verification. You may only raise the
 assurance level. You may request at most five alternatives and these optional
-node kinds only: "generate-alternative" and "meta-check".
+node kinds only: "generate-alternative" and "meta-check". If factual
+research is needed to evaluate a possible Skill, MCP, or agent helper, state
+one short capability_need. This requests read-only research only, never a
+download, installation, credential, external write, or enablement.
 
 You cannot change the task, scope, permissions, acceptance, test commands,
 worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
 Do not claim that work is verified. Return exactly one JSON object, no prose:
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"reason":"evidence-based reason"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","reason":"evidence-based reason"}
 
 Frozen task and deterministic task vector:
 %s`, string(payload)), nil
@@ -165,9 +170,13 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 			return MethodGraphResult{}, fmt.Errorf("method graph requested unsupported node kind %q", kind)
 		}
 	}
+	capabilityNeed := strings.TrimSpace(candidate.CapabilityNeed)
+	if capabilityNeed != "" {
+		nodes = append(nodes, graph.NodeTemplate{ID: "method-capability-research", Kind: graph.NodeResearch, Role: graph.RoleAligner, Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "capability-research-request", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "install-capability", "declare-success"}}})
+	}
 	proposal := graph.MethodGraphProposal{
 		Vector: vector, Assurance: candidate.Assurance, Alternatives: len(alternatives),
 		Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason), AddNodes: nodes},
 	}
-	return MethodGraphResult{Proposal: proposal, Rationale: alternatives}, nil
+	return MethodGraphResult{Proposal: proposal, Rationale: alternatives, CapabilityNeed: capabilityNeed}, nil
 }

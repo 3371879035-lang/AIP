@@ -30,3 +30,26 @@ func TestParseMethodGraphCandidateRejectsDowngradeAndUnsupportedNodes(t *testing
 		t.Fatal("planner requested a work node")
 	}
 }
+
+func TestParseMethodGraphCandidateTurnsCapabilityNeedIntoReadOnlyResearchNode(t *testing.T) {
+	result, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"compare official GitHub documentation for a read-only dependency analyzer","reason":"current project evidence is insufficient"}`, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CapabilityNeed == "" || len(result.Proposal.Delta.AddNodes) != 1 {
+		t.Fatalf("capability need did not create bounded research request: %+v", result)
+	}
+	node := result.Proposal.Delta.AddNodes[0]
+	if node.Kind != graph.NodeResearch || node.Role != graph.RoleAligner || !contains(node.Contract.ForbiddenPowers, "install-capability") {
+		t.Fatalf("capability request exceeded read-only boundary: %+v", node)
+	}
+}
+
+func contains(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}

@@ -1724,7 +1724,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
 			Budget: contract.Money{Amount: 0.10, Currency: "CNY"}, MaxModelCalls: 12,
-			MaxSteps: maxSteps, Sink: sink,
+			MaxSteps: maxSteps, Model: entry.Model, Sink: sink,
 		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer

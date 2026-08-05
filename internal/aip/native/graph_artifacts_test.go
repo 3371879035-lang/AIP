@@ -29,6 +29,7 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 	}
 	foundCritic := false
 	foundMemoryRecall := false
+	foundReflector := false
 	for _, node := range simple.Nodes {
 		if node.Kind == graph.NodeCritic {
 			foundCritic = true
@@ -36,9 +37,12 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 		if node.Kind == graph.NodeMemoryRecall {
 			foundMemoryRecall = true
 		}
+		if node.ID == "reflection" && node.Kind == graph.NodeMetaCheck && node.Role == graph.RoleCritic {
+			foundReflector = true
+		}
 	}
-	if !foundCritic || !foundMemoryRecall {
-		t.Fatalf("fixed graph omitted reflection node: critic=%t memory=%t", foundCritic, foundMemoryRecall)
+	if !foundCritic || !foundMemoryRecall || !foundReflector {
+		t.Fatalf("fixed graph omitted governed nodes: critic=%t reflection=%t memory=%t", foundCritic, foundReflector, foundMemoryRecall)
 	}
 	if err := graph.ValidateTemplate(complex); err != nil {
 		t.Fatal(err)

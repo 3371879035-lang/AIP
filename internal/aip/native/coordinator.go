@@ -238,7 +238,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var evidencePaths []string
 	var brief contract.IdeaBrief
 	var draft contract.IntentDraft
-	var preReflection adapter.ReflectionResult
+	var preReflection *adapter.ReflectionResult
 	var meaningFrame semantic.MeaningFrame
 	understandStopState := contract.StateNeedsHumanReview
 	understandStopStage := "understand"
@@ -256,32 +256,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		evidencePaths = alignmentEvidence(inspection, req.RawInput)
-		researchTrigger := reflection.AssessResearch(researchSignals(req.RawInput))
-		reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
-			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
-			Budget: budget, Factory: c.Factory,
-		}}
-		var reflectErr error
-		preReflection, reflectErr = reflector.PreReflect(ctx, req.RawInput, root, evidencePaths, researchTrigger)
-		if preReflection.Transcript != "" {
-			_, _ = store.Write("pre-reflection-transcript.jsonl", []byte(preReflection.Transcript))
-		}
-		if reflectErr != nil {
-			_, _ = store.WriteJSON("pre-reflection-error.json", struct {
-				Error string `json:"error"`
-			}{Error: reflectErr.Error()})
-			reason := reflectionFailureReason(researchTrigger, reflectErr)
-			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", reason, false, reflectErr)
-		}
-		if _, writeErr := store.WriteJSON("pre-reflection.json", preReflection.Report); writeErr != nil {
-			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", writeErr.Error(), false, writeErr)
-		}
-		c.emitReflectionNotice(preReflection.Report)
-		if _, writeErr := store.WriteJSON("research-trigger.json", researchTrigger); writeErr != nil {
-			return failUnderstand(node, contract.StateNeedsHumanReview, "pre-reflection", writeErr.Error(), false, writeErr)
-		}
 		brief = fallbackBrief(req.RawInput, evidencePaths, nil)
-		candidate, alignErr := adapter.AlignIdeaBriefWithReflection(ctx, req.RawInput, root, evidencePaths, &preReflection.Report, adapter.ReasonixOptions{
+		candidate, alignErr := adapter.AlignIdeaBrief(ctx, req.RawInput, root, evidencePaths, adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner"),
 			Budget: budget, Factory: c.Factory,
 		})
@@ -299,9 +275,6 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			brief.ID = "idea-" + shortID(req.RawInput)
 			brief.RawRequest = req.RawInput
 			brief = contract.NormalizeBrief(brief)
-		}
-		if reflectionHash, hashErr := contract.SHA256(preReflection.Report); hashErr == nil {
-			brief.EvidenceRefs = contract.NormalizeStrings(append(brief.EvidenceRefs, "reflection:pre:"+reflectionHash))
 		}
 		if _, writeErr := store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
@@ -572,6 +545,43 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		return err
 	}
 	requiresReflection := graph.AtLeast(assurance, graph.AssuranceA3)
+	if requiresReflection {
+		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "reflection", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			researchTrigger := reflection.AssessResearch(researchSignals(req.RawInput))
+			reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
+				Budget: budget, Factory: c.Factory,
+			}}
+			result, reflectErr := reflector.PreReflect(ctx, req.RawInput, root, evidencePaths, researchTrigger)
+			if result.Transcript != "" {
+				_, _ = store.Write("pre-reflection-transcript.jsonl", []byte(result.Transcript))
+			}
+			if reflectErr != nil {
+				_, _ = store.WriteJSON("pre-reflection-error.json", struct {
+					Error string `json:"error"`
+				}{Error: reflectErr.Error()})
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reflectionFailureReason(researchTrigger, reflectErr)}, reflectErr
+			}
+			if _, writeErr := store.WriteJSON("pre-reflection.json", result.Report); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			if _, writeErr := store.WriteJSON("research-trigger.json", researchTrigger); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			preReflection = &result
+			c.emitReflectionNotice(result.Report)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "pre-reflection-recorded", Artifacts: []string{"pre-reflection.json", "research-trigger.json"}}, nil
+		}, recordPreparationReceipt, persistPreparationState)
+	} else {
+		_, _ = store.WriteJSON("reflection-skipped.json", struct {
+			Assurance graph.AssuranceLevel `json:"assurance"`
+			Reason    string               `json:"reason"`
+		}{Assurance: assurance, Reason: "assurance-below-a3"})
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "reflection", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState, "reflection-skipped.json")
+	}
+	if graphErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", graphErr.Error(), false)
+	}
 	verifierTestPaths := trustedVerifierTestPaths(discovery.Trusted.ReadPaths)
 	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
@@ -870,38 +880,47 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if len(result.FinalDiff) > 0 {
 		_, _ = store.Write("delivery.diff", result.FinalDiff)
 	}
-	postReflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
-		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "post-reflector"),
-		Budget: budget, Factory: c.Factory,
-	}}
-	postReflection, postReflectErr := postReflector.PostReflect(ctx, workspace.Root, canonical.Program, result.Receipt, "pre-reflection.json")
-	if postReflection.Transcript != "" {
-		_, _ = store.Write("post-reflection-transcript.jsonl", []byte(postReflection.Transcript))
-	}
-	if postReflectErr != nil {
-		_, _ = store.WriteJSON("post-reflection-error.json", struct {
-			Error string `json:"error"`
-		}{Error: postReflectErr.Error()})
-		disposition := decidePostReflectionFailure(result.State, postReflectErr)
-		result.State = disposition.State
-		_, _ = store.WriteJSON("post-reflection-advisory.json", disposition)
-	} else if _, err := store.WriteJSON("post-reflection.json", postReflection.Report); err != nil {
-		return err
+	capabilityKey := "repository-change"
+	if preReflection != nil {
+		postReflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "post-reflector"),
+			Budget: budget, Factory: c.Factory,
+		}}
+		postReflection, postReflectErr := postReflector.PostReflect(ctx, workspace.Root, canonical.Program, result.Receipt, "pre-reflection.json")
+		if postReflection.Transcript != "" {
+			_, _ = store.Write("post-reflection-transcript.jsonl", []byte(postReflection.Transcript))
+		}
+		if postReflectErr != nil {
+			_, _ = store.WriteJSON("post-reflection-error.json", struct {
+				Error string `json:"error"`
+			}{Error: postReflectErr.Error()})
+			disposition := decidePostReflectionFailure(result.State, postReflectErr)
+			result.State = disposition.State
+			_, _ = store.WriteJSON("post-reflection-advisory.json", disposition)
+		} else if _, err := store.WriteJSON("post-reflection.json", postReflection.Report); err != nil {
+			return err
+		} else {
+			c.emitReflectionNotice(postReflection.Report)
+		}
+		capabilityKey = strings.TrimSpace(preReflection.Report.Forecast.CapabilityKey)
+		if capabilityKey == "" {
+			capabilityKey = "repository-change"
+		}
+		prediction := forecast.IntervalPrediction{
+			CapabilityKey: capabilityKey, Model: preReflection.Report.Forecast.Model,
+			Low: preReflection.Report.Forecast.Low, High: preReflection.Report.Forecast.High,
+			Basis: preReflection.Report.Forecast.Basis, Assumptions: preReflection.Report.Forecast.Assumptions,
+			RecordedBeforeRun: preReflection.Report.Forecast.RecordedBeforeRun,
+		}
+		if comparison, comparisonErr := forecast.CompareInterval(prediction, result.Receipt.HarnessVerified); comparisonErr == nil {
+			_, _ = store.WriteJSON("forecast-outcome.json", comparison)
+		} else {
+			_, _ = store.WriteJSON("forecast-outcome-error.json", struct {
+				Error string `json:"error"`
+			}{Error: comparisonErr.Error()})
+		}
 	} else {
-		c.emitReflectionNotice(postReflection.Report)
-	}
-	prediction := forecast.IntervalPrediction{
-		CapabilityKey: preReflection.Report.Forecast.CapabilityKey, Model: preReflection.Report.Forecast.Model,
-		Low: preReflection.Report.Forecast.Low, High: preReflection.Report.Forecast.High,
-		Basis: preReflection.Report.Forecast.Basis, Assumptions: preReflection.Report.Forecast.Assumptions,
-		RecordedBeforeRun: preReflection.Report.Forecast.RecordedBeforeRun,
-	}
-	if comparison, comparisonErr := forecast.CompareInterval(prediction, result.Receipt.HarnessVerified); comparisonErr == nil {
-		_, _ = store.WriteJSON("forecast-outcome.json", comparison)
-	} else {
-		_, _ = store.WriteJSON("forecast-outcome-error.json", struct {
-			Error string `json:"error"`
-		}{Error: comparisonErr.Error()})
+		_, _ = store.WriteJSON("post-reflection-advisory.json", postReflectionDisposition{State: result.State, Advisory: true, Warning: "reflection skipped below assurance A3"})
 	}
 	_ = store.UpdateBudget(budget.Status())
 	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
@@ -921,7 +940,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		_ = store.Record("memory.use.failed", "memory-use-error.json", useErr.Error())
 	}
 	if result.State != contract.StateReady {
-		c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, deliveryOutcome{})
+		c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, deliveryOutcome{})
 		stage := result.CurrentNode
 		if result.StopReason == "manual-observation-required" {
 			stage = "manual-review"
@@ -937,7 +956,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
 	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
-	c.recordCapability(store, result, canonical.SemanticSHA256, preReflection.Report.Forecast.CapabilityKey, proposal, complexity, delivery)
+	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr
 }

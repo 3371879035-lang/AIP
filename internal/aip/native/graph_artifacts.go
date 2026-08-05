@@ -61,6 +61,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 	read := graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "structured-evidence", ForbiddenPowers: []string{"modify-task", "declare-success"}}
 	verifier := graph.PromptContract{Role: graph.RoleVerifier, OutputSchema: "behavior-cases-and-failure-test", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance"}}
 	critic := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "hidden-counterexamples", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}}
+	reflector := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "reflection-report", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success"}}
 	builder := graph.PromptContract{Role: graph.RoleBuilder, OutputSchema: "patch", AllowedTools: []string{"read_file", "edit_file", "multi_edit", "write_file"}, ForbiddenPowers: []string{"modify-acceptance", "declare-success", "read-hidden-overlay"}}
 	harness := graph.PromptContract{Role: graph.RoleHarness, OutputSchema: "verification-receipt", ForbiddenPowers: []string{"modify-task", "modify-acceptance"}}
 	checker := graph.PromptContract{Role: graph.RoleChecker, OutputSchema: "review", ForbiddenPowers: []string{"write-file", "modify-task", "modify-acceptance", "declare-success"}}
@@ -70,6 +71,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		{ID: "guidance", Kind: graph.NodeGuidance, Role: graph.RoleAligner, Contract: read, Loop: &graph.LoopPolicy{MaxIterations: 5}},
 		{ID: "freeze-task", Kind: graph.NodeFreezeTask, Role: graph.RoleAligner, Contract: read},
 		{ID: "scope", Kind: graph.NodeScope, Role: graph.RoleAligner, Contract: read},
+		{ID: "reflection", Kind: graph.NodeMetaCheck, Role: graph.RoleCritic, Contract: reflector},
 		{ID: "baseline", Kind: graph.NodeBaseline, Role: graph.RoleHarness, Contract: harness},
 		{ID: "verifier", Kind: graph.NodeVerifier, Role: graph.RoleVerifier, Contract: verifier},
 		{ID: "freeze-acceptance", Kind: graph.NodeFreezeAcceptance, Role: graph.RoleHarness, Contract: harness},

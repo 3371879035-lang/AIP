@@ -234,7 +234,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}

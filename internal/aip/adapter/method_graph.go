@@ -172,6 +172,9 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	}
 	capabilityNeed := strings.TrimSpace(candidate.CapabilityNeed)
 	if capabilityNeed != "" {
+		if len([]rune(capabilityNeed)) > 280 || strings.ContainsAny(capabilityNeed, "\r\n") {
+			return MethodGraphResult{}, errors.New("capability need must be one line and at most 280 characters")
+		}
 		nodes = append(nodes, graph.NodeTemplate{ID: "method-capability-research", Kind: graph.NodeResearch, Role: graph.RoleAligner, Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "capability-research-request", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "install-capability", "declare-success"}}})
 	}
 	proposal := graph.MethodGraphProposal{

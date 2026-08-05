@@ -45,6 +45,12 @@ func TestParseMethodGraphCandidateTurnsCapabilityNeedIntoReadOnlyResearchNode(t 
 	}
 }
 
+func TestParseMethodGraphCandidateRejectsMultilineCapabilityNeed(t *testing.T) {
+	if _, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"research this\nthen install it","reason":"evidence missing"}`, graph.TaskVector{Novelty: 2}); err == nil {
+		t.Fatal("multiline capability need was accepted")
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

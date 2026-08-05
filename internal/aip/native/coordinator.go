@@ -531,12 +531,16 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, err := store.WriteJSON("complexity-assessment.json", complexity); err != nil {
 		return err
 	}
-	taskVector := assessTaskVector(draft, proposal, discovery.Commands)
+	assuranceAssessment := assessTaskAssurance(req.RawInput, draft, proposal, discovery.Commands)
+	taskVector := assuranceAssessment.Vector
 	assurance, assuranceErr := taskVector.ResolveAssurance("")
 	if assuranceErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "assurance", assuranceErr.Error(), false)
 	}
 	if _, err := store.WriteJSON("task-vector.json", taskVector); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("task-assurance-assessment.json", assuranceAssessment); err != nil {
 		return err
 	}
 	if _, err := store.WriteJSON("assurance-level.json", struct {
@@ -705,28 +709,28 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		return err
 	}
 	var experienceContext experience.ContextProjection
-	if requiresReflection {
-		graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "memory-recall", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-			review, projection, recallErr := reconstructExperience(store, frozenTask, inspection.Snapshot.SHA256)
-			if recallErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
-			}
-			experienceContext = projection
-			if _, writeErr := store.WriteJSON("memory-review.json", review); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			if _, writeErr := store.WriteJSON("memory-context.json", projection); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			return graph.NodeReceipt{
-				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "experience-reconstructed",
-				Artifacts: []string{"memory-review.json", "memory-context.json"},
-				Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(review.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(projection.Records))},
-			}, nil
-		}, recordPreparationReceipt, persistPreparationState)
-	} else {
-		graphInstance, graphErr = advancePreparedGraphNodePersisted(ctx, graphInstance, "memory-recall", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState)
-	}
+	// Reconstruct project experience for every frozen task. This is a local,
+	// evidence-backed operation, not a model reflection: low-risk work should
+	// benefit from proven project facts too. Complexity still controls the
+	// additional Critic/reflection path above.
+	graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "memory-recall", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		review, projection, recallErr := reconstructExperience(store, frozenTask, inspection.Snapshot.SHA256)
+		if recallErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
+		}
+		experienceContext = projection
+		if _, writeErr := store.WriteJSON("memory-review.json", review); writeErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		if _, writeErr := store.WriteJSON("memory-context.json", projection); writeErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "experience-reconstructed",
+			Artifacts: []string{"memory-review.json", "memory-context.json"},
+			Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(review.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(projection.Records))},
+		}, nil
+	}, recordPreparationReceipt, persistPreparationState)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
 	}

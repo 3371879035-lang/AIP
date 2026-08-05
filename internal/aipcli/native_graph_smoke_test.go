@@ -76,7 +76,7 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if err := json.Unmarshal(data, &instance); err != nil {
 				t.Fatal(err)
 			}
-			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "critic", "freeze-acceptance", "plan", "precheck", "builder", "harness", "checker", "deliver"} {
+			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"} {
 				state := instance.State[nodeID]
 				if state.Status != graph.Passed && state.Status != graph.Skipped {
 					t.Fatalf("node %s ended as %s: %s", nodeID, state.Status, state.Reason)
@@ -84,6 +84,9 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			}
 			if reflection := instance.State["reflection"]; reflection.Status != graph.Skipped || reflection.Reason != "assurance-below-a3" {
 				t.Fatalf("low-risk smoke task unexpectedly ran reflection: %#v", reflection)
+			}
+			if memory := instance.State["memory-recall"]; memory.Status != graph.Passed || memory.Reason != "experience-reconstructed" {
+				t.Fatalf("low-risk smoke task did not reconstruct project experience: %#v", memory)
 			}
 			manifest := readModelCallManifest(sessionDir)
 			if len(manifest.Calls) == 0 {

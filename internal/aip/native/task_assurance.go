@@ -1,6 +1,8 @@
 package native
 
 import (
+	"strings"
+
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -10,14 +12,60 @@ import (
 // assurance level. Unknown dimensions remain zero rather than turning model
 // confidence into a claim of low risk.
 func assessTaskVector(draft contract.IntentDraft, proposal contract.ScopeProposal, commands []aipruntime.CommandSpec) graph.TaskVector {
+	return assessTaskAssurance("", draft, proposal, commands).Vector
+}
+
+// taskAssuranceAssessment preserves the mechanical signals behind the chosen
+// assurance floor. Models may propose a higher level, but neither a model nor
+// a prompt may erase an observed risk signal.
+type taskAssuranceAssessment struct {
+	Vector  graph.TaskVector `json:"task_vector"`
+	Signals []string         `json:"signals"`
+}
+
+// assessTaskAssurance includes explicit user-requested external or irreversible
+// operations in the deterministic task vector. These requests require a
+// stronger runtime path even when the initial source scope happens to be small.
+func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal contract.ScopeProposal, commands []aipruntime.CommandSpec) taskAssuranceAssessment {
 	writeCount := len(proposal.WritePaths) + len(proposal.CreatePaths)
-	return graph.TaskVector{
+	assessment := taskAssuranceAssessment{Vector: graph.TaskVector{
 		Ambiguity:            countRisk(len(draft.Unknowns)),
 		Scope:                scopeRisk(writeCount),
 		VerificationGap:      verificationRisk(len(commands)),
 		Novelty:              createPathRisk(len(proposal.CreatePaths)),
 		ExecutionInstability: crossFileRisk(writeCount),
+	}}
+	assessment.Vector.IrreversibilityRisk, assessment.Vector.ExternalDependency, assessment.Signals = requestRiskSignals(rawInput)
+	return assessment
+}
+
+func requestRiskSignals(rawInput string) (irreversibility, externalDependency int, signals []string) {
+	input := strings.ToLower(strings.TrimSpace(rawInput))
+	if input == "" {
+		return 0, 0, nil
 	}
+	for _, phrase := range []string{
+		"删除", "移除", "清空", "覆盖", "迁移数据库", "生产环境", "发布到生产", "drop database",
+		"delete", "remove", "truncate", "overwrite", "production deploy", "deploy to production",
+		"密钥", "凭据", "私人数据", "个人数据", "secret", "credential", "private data",
+	} {
+		if strings.Contains(input, phrase) {
+			irreversibility = 2
+			signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
+			break
+		}
+	}
+	for _, phrase := range []string{
+		"安装", "新增依赖", "添加依赖", "npm install", "pip install", "go get", "mcp", "第三方服务",
+		"外部服务", "外部 api", "external api", "third-party", "install dependency", "add dependency",
+	} {
+		if strings.Contains(input, phrase) {
+			externalDependency = 2
+			signals = append(signals, "requested-external-capability:"+phrase)
+			break
+		}
+	}
+	return irreversibility, externalDependency, signals
 }
 
 func countRisk(count int) int {

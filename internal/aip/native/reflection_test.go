@@ -25,6 +25,7 @@ func TestResearchSignalsDoNotTreatRejectedDependencyAsNewDependency(t *testing.T
 		"Fix the parser and do not add dependencies.",
 		"Refactor the method, preserve behavior, and do not change unrelated behavior or add dependencies.",
 		"实现文件建议器，不新增依赖，也不访问网络。",
+		"请不要安装任何依赖，只做本地调研。",
 		"Build a standard-library-only helper with no external packages.",
 	} {
 		if signals := researchSignals(request); signals.NewDependency {

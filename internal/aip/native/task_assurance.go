@@ -5,6 +5,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 )
 
@@ -38,6 +39,15 @@ func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal c
 		ExecutionInstability: crossFileRisk(writeCount),
 	}}
 	assessment.Vector.IrreversibilityRisk, assessment.Vector.ExternalDependency, assessment.Signals = requestRiskSignals(rawInput)
+	if research := reflection.AssessResearch(researchSignals(rawInput)); research.Required {
+		// Requested or unstable external knowledge needs the A3 reflection path
+		// even when the eventual code edit is small. It is not a license to add
+		// dependencies or expand scope; it only requires attributed research.
+		assessment.Vector.Novelty = maxRisk(assessment.Vector.Novelty, 2)
+		for _, reason := range research.Reasons {
+			assessment.Signals = append(assessment.Signals, "required-research:"+reason)
+		}
+	}
 	if behaviorRisk > 0 {
 		assessment.Signals = append(assessment.Signals, "new-or-changed-observable-behavior")
 	}
@@ -113,20 +123,25 @@ func operationIsRequested(input, phrase string) bool {
 			return false
 		}
 		index += offset
-		if !clauseProhibitsOperation(input, index, index+len(phrase)) {
+		if !clauseProhibitsOperation(input, phrase, index, index+len(phrase)) {
 			return true
 		}
 		offset = index + len(phrase)
 	}
 }
 
-func clauseProhibitsOperation(input string, actionStart, actionEnd int) bool {
+func clauseProhibitsOperation(input, phrase string, actionStart, actionEnd int) bool {
 	start := strings.LastIndexAny(input[:actionStart], ".;\n\r\u3002") + 1
 	end := len(input)
 	if next := strings.IndexAny(input[actionEnd:], ".;\n\r\u3002"); next >= 0 {
 		end = actionEnd + next
 	}
 	clause := input[start:end]
+	for _, prefix := range []string{"不", "不要", "禁止", "不得", "不应", "无需"} {
+		if strings.Contains(clause, prefix+phrase) {
+			return true
+		}
+	}
 	for _, marker := range []string{
 		"do not", "don't", "must not", "should not", "never", "without", "no ",
 		"\u4e0d\u8981", "\u7981\u6b62", "\u4e0d\u5f97", "\u4e0d\u5e94", "\u65e0\u9700",

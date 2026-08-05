@@ -41,6 +41,31 @@ func TestAssessTaskAssuranceRaisesExternalAndIrreversibleRequests(t *testing.T) 
 	}
 }
 
+func TestAssessTaskAssuranceElevatesExplicitResearchToA3(t *testing.T) {
+	assessment := assessTaskAssurance(
+		"请联网搜索 GitHub 上最新的安全框架，评估许可证和兼容性；只做调研，不安装依赖。",
+		contract.IntentDraft{},
+		contract.ScopeProposal{WritePaths: []string{"one.go"}},
+		[]aipruntime.CommandSpec{{ID: "test"}},
+	)
+	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA3 {
+		t.Fatalf("explicit research level=%s err=%v, want A3: %+v", level, err, assessment)
+	}
+	if assessment.Vector.ExternalDependency != 0 {
+		t.Fatalf("research boundary requested no installation, external dependency risk=%d", assessment.Vector.ExternalDependency)
+	}
+	found := false
+	for _, signal := range assessment.Signals {
+		if signal == "required-research:user-requested" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("explicit research did not preserve an auditable trigger: %+v", assessment)
+	}
+}
+
 func TestAssessTaskAssuranceDoesNotElevateForbiddenOperations(t *testing.T) {
 	commands := []aipruntime.CommandSpec{{ID: "test"}}
 	for _, request := range []string{

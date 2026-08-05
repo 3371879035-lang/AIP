@@ -8,6 +8,7 @@ import (
 )
 
 var dependencyNegationPattern = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|never)\b[^.!?\n]{0,160}\b(?:add|introduce|install)\b[^.!?\n]{0,32}\b(?:dependencies|dependency|packages?)\b`)
+var chineseDependencyNegationPattern = regexp.MustCompile(`(?:不|不要|禁止|不得|不应|无需|仅|只)[^。；，、\n]{0,24}(?:依赖|包|库)`)
 
 func researchSignals(request string) reflection.ResearchSignals {
 	lower := strings.ToLower(request)
@@ -23,7 +24,7 @@ func researchSignals(request string) reflection.ResearchSignals {
 	dependencyRejected := contains(
 		"不新增依赖", "不添加依赖", "不要添加依赖", "禁止新增依赖", "仅使用标准库", "只用标准库",
 		"do not add dependencies", "do not add a dependency", "without dependencies", "without external dependency", "no external dependency", "no external packages", "standard-library-only", "standard library only", "stdlib only",
-	) || dependencyNegationPattern.MatchString(request)
+	) || dependencyNegationPattern.MatchString(request) || chineseDependencyNegationPattern.MatchString(request)
 	return reflection.ResearchSignals{
 		UserRequested:        contains("搜索", "联网", "调研", "github", "research", "look up", "search the web"),
 		ExternalFact:         contains("最新", "当前版本", "api", "兼容", "协议", "latest", "current version", "compatibility"),

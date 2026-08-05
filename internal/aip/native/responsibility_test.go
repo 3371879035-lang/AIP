@@ -3,6 +3,7 @@ package native
 import (
 	"testing"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 )
 
@@ -38,6 +39,26 @@ func TestResponsibilityContextsShareOneFrozenTaskAndHideValidationInternals(t *t
 func TestCoordinatorDefaultsToGuidedProfile(t *testing.T) {
 	if got := (&Coordinator{}).userProfile(); got != graph.Guided {
 		t.Fatalf("profile=%q, want guided", got)
+	}
+}
+
+func TestCoordinatorDerivesRoleProfileFromFrozenExplanationLevel(t *testing.T) {
+	coordinator := &Coordinator{}
+	for _, test := range []struct {
+		level contract.ExplanationLevel
+		want  graph.UserProfile
+	}{
+		{contract.ExplanationConcise, graph.Concise},
+		{contract.ExplanationGuided, graph.Guided},
+		{contract.ExplanationFoundational, graph.Foundational},
+	} {
+		if got := coordinator.profileForIntent(contract.IntentDraft{ExplanationLevel: test.level}); got != test.want {
+			t.Fatalf("explanation level %q profile = %q, want %q", test.level, got, test.want)
+		}
+	}
+	coordinator.Profile = graph.Guided
+	if got := coordinator.profileForIntent(contract.IntentDraft{ExplanationLevel: contract.ExplanationFoundational}); got != graph.Guided {
+		t.Fatalf("explicit profile override = %q, want guided", got)
 	}
 }
 

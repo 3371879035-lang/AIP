@@ -806,7 +806,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.plan", graphErr.Error(), false)
 	}
-	responsibilities, responsibilityErr := buildResponsibilityContexts(frozenTask, c.userProfile(), requiresReflection)
+	responsibilities, responsibilityErr := buildResponsibilityContexts(frozenTask, c.profileForIntent(draft), requiresReflection)
 	if responsibilityErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "responsibility-context", responsibilityErr.Error(), false)
 	}
@@ -992,6 +992,23 @@ func (c *Coordinator) userProfile() graph.UserProfile {
 	switch c.Profile {
 	case graph.Concise, graph.Guided, graph.Foundational:
 		return c.Profile
+	default:
+		return graph.Guided
+	}
+}
+
+// profileForIntent keeps the role contexts aligned with the frozen
+// user-facing explanation level. An explicit coordinator setting is reserved
+// for controlled diagnostics; it never changes the frozen task or evidence.
+func (c *Coordinator) profileForIntent(draft contract.IntentDraft) graph.UserProfile {
+	if c.Profile == graph.Concise || c.Profile == graph.Guided || c.Profile == graph.Foundational {
+		return c.Profile
+	}
+	switch draft.ExplanationLevel {
+	case contract.ExplanationConcise:
+		return graph.Concise
+	case contract.ExplanationFoundational:
+		return graph.Foundational
 	default:
 		return graph.Guided
 	}

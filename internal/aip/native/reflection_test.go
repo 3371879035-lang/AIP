@@ -33,6 +33,16 @@ func TestResearchSignalsDoNotTreatRejectedDependencyAsNewDependency(t *testing.T
 	}
 }
 
+func TestResearchSignalsRecognizesChineseResearchAndStandardLibraryBoundary(t *testing.T) {
+	signals := researchSignals("请联网搜索 GitHub 上最新的安全框架，评估许可证和兼容性；但只用标准库，不要添加依赖。")
+	if !signals.UserRequested || !signals.ExternalFact || !signals.SecurityOrLegal {
+		t.Fatalf("Chinese research signals were not detected: %+v", signals)
+	}
+	if signals.NewDependency {
+		t.Fatalf("standard-library boundary was mistaken for a dependency request: %+v", signals)
+	}
+}
+
 func TestRequiredResearchFailureHasStableStopReason(t *testing.T) {
 	reason := reflectionFailureReason(reflection.ResearchTrigger{Required: true}, errors.New("network timeout"))
 	if !strings.HasPrefix(reason, "research-unavailable:") {

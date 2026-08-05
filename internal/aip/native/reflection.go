@@ -20,7 +20,10 @@ func researchSignals(request string) reflection.ResearchSignals {
 		return false
 	}
 	dependencyMentioned := contains("依赖", "框架", "库", "安装", "dependency", "dependencies", "framework", "library", "package")
-	dependencyRejected := contains("不新增依赖", "不添加依赖", "不要添加依赖", "禁止新增依赖", "仅使用标准库", "只用标准库", "do not add dependencies", "do not add a dependency", "without dependencies", "without external dependency", "no external dependency", "no external packages", "standard-library-only", "standard library only", "stdlib only") || dependencyNegationPattern.MatchString(request)
+	dependencyRejected := contains(
+		"不新增依赖", "不添加依赖", "不要添加依赖", "禁止新增依赖", "仅使用标准库", "只用标准库",
+		"do not add dependencies", "do not add a dependency", "without dependencies", "without external dependency", "no external dependency", "no external packages", "standard-library-only", "standard library only", "stdlib only",
+	) || dependencyNegationPattern.MatchString(request)
 	return reflection.ResearchSignals{
 		UserRequested:        contains("搜索", "联网", "调研", "github", "research", "look up", "search the web"),
 		ExternalFact:         contains("最新", "当前版本", "api", "兼容", "协议", "latest", "current version", "compatibility"),

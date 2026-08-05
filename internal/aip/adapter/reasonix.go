@@ -25,11 +25,43 @@ import (
 )
 
 type ReasonixOptions struct {
-	Model      string
-	MaxSteps   int
-	SessionDir string
-	Budget     *BudgetMeter
-	Factory    ControllerFactory
+	Model            string
+	MaxSteps         int
+	SessionDir       string
+	Budget           *BudgetMeter
+	Factory          ControllerFactory
+	ModelCallTimeout time.Duration // Optional per-role override for bounded AIP calls.
+}
+
+const (
+	defaultAIPReadOnlyCallTimeout = 2 * time.Minute
+	defaultAIPBuilderCallTimeout  = 5 * time.Minute
+)
+
+func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
+	return o.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, func(callCtx context.Context) error {
+		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
+	})
+}
+
+func (o ReasonixOptions) runAIPBuilderTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
+	return o.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
+		return ctrl.RunTurn(callCtx, prompt)
+	})
+}
+
+func (o ReasonixOptions) runModelCall(ctx context.Context, fallback time.Duration, run func(context.Context) error) error {
+	timeout := o.ModelCallTimeout
+	if timeout <= 0 {
+		timeout = fallback
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := run(callCtx)
+	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("model-call-timeout after %s: %w", timeout, callCtx.Err())
+	}
+	return err
 }
 
 // ControllerFactory is supplied by boot so AIP workers reuse the already
@@ -283,7 +315,7 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 		return aipruntime.WorkerResult{}, err
 	}
 	defer func() { w.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunTurn(ctx, prompt); err != nil {
+	if err := w.Options.runAIPBuilderTurn(ctx, ctrl, prompt); err != nil {
 		money := sink.Money()
 		_ = w.Options.Budget.AddMoney(money)
 		return aipruntime.WorkerResult{SessionID: ctrl.SessionPath(), CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL()}, err
@@ -315,7 +347,7 @@ func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (cont
 		return contract.CheckReview{}, err
 	}
 	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, checker.BuildPrompt(input)+checkerOutputContract); err != nil {
+	if err := c.Options.runAIPReadOnlyTurn(ctx, ctrl, checker.BuildPrompt(input)+checkerOutputContract); err != nil {
 		_ = c.Options.Budget.AddMoney(sink.Money())
 		return contract.CheckReview{
 			ActualSessionID: ctrl.SessionPath(), RawResponse: sink.LastMessage(), Transcript: sink.JSONL(),
@@ -373,7 +405,7 @@ func (c *ReasonixChecker) repairResult(ctx context.Context, input checker.Input,
 	}
 	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	prompt := checkerRepairPrompt(input, invalidOutput, parseErr.Error())
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := c.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		_ = c.Options.Budget.AddMoney(sink.Money())
 		return contract.CheckResult{}, ctrl.SessionPath(), sink.JSONL(), sink.Money(), err
 	}
@@ -404,7 +436,7 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	if err != nil {
 		return aipruntime.VerifierResult{}, err
 	}
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := v.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		_ = v.Options.Budget.AddMoney(sink.Money())
 		return aipruntime.VerifierResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
@@ -473,7 +505,7 @@ func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime
 	if err != nil {
 		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := v.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		_ = v.Options.Budget.AddMoney(sink.Money())
 		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
@@ -501,7 +533,7 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 		return aipruntime.CriticResult{}, err
 	}
 	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, criticPrompt(input)); err != nil {
+	if err := c.Options.runAIPReadOnlyTurn(ctx, ctrl, criticPrompt(input)); err != nil {
 		_ = c.Options.Budget.AddMoney(sink.Money())
 		return aipruntime.CriticResult{}, err
 	}
@@ -544,7 +576,7 @@ func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidence
 		return IdeaBriefCandidate{}, err
 	}
 	defer func() { options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		money := sink.Money()
 		_ = options.Budget.AddMoney(money)
 		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
@@ -612,7 +644,7 @@ func (s *ReasonixSpecChecker) Review(ctx context.Context, frame semantic.Meaning
 		return semantic.SpecCheckResult{}, "", err
 	}
 	defer func() { s.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := s.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		money := sink.Money()
 		_ = s.Options.Budget.AddMoney(money)
 		return semantic.SpecCheckResult{}, sink.JSONL(), err
@@ -652,7 +684,7 @@ func (s *ReasonixSpecChecker) repairSpecCheck(ctx context.Context, frame semanti
 		return semantic.SpecCheckResult{}, "", err
 	}
 	defer func() { s.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := s.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		_ = s.Options.Budget.AddMoney(sink.Money())
 		return semantic.SpecCheckResult{}, sink.JSONL(), err
 	}

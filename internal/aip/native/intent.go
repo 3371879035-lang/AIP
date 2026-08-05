@@ -80,39 +80,23 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 		frame.Goal = result
 		frame.ObservableOutcomes = []string{result}
 		frame.NonGoals = explicitlyConfirmedStatements(brief.RawRequest, brief.NonGoals)
-		candidates := brief.Requirements
-		if len(candidates) == 0 {
-			candidates = []string{result}
-		}
-		for index, candidate := range candidates {
-			candidate = strings.TrimSpace(candidate)
-			if candidate == "" {
-				continue
-			}
-			frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
-				ID: fmt.Sprintf("req-%03d", index+1), Description: candidate,
-				Semantics:  canonicalBehaviorSemantics(candidate),
-				SourceRefs: []string{"source:user-request"},
-			})
-		}
+		// Alignment can make useful plans, but its decomposition is not user
+		// authority. Freeze exactly what the explicit requester said; later
+		// nodes may use the alignment output only as a candidate explanation.
+		frame.Requirements = []semantic.MeaningRequirement{{
+			ID: "req-001", Description: result,
+			Semantics: canonicalBehaviorSemantics(result), SourceRefs: []string{"source:user-request"},
+		}}
 		return semantic.NormalizeMeaningFrame(frame)
 	}
 
-	candidates := brief.Requirements
-	if len(candidates) == 0 {
-		candidates = []string{brief.RawRequest}
-	}
-	for index, item := range candidates {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
-			ID: fmt.Sprintf("req-candidate-%03d", index+1), Description: item,
-			Semantics:  canonicalBehaviorSemantics(item),
-			SourceRefs: []string{"source:user-request"},
-		})
-	}
+	// A vague request starts as a single user-authored candidate. Guidance
+	// replaces it with the user's selected visible outcome; model hypotheses
+	// remain audit material and cannot silently become frozen requirements.
+	frame.Requirements = []semantic.MeaningRequirement{{
+		ID: "req-candidate-001", Description: brief.RawRequest,
+		Semantics: canonicalBehaviorSemantics(brief.RawRequest), SourceRefs: []string{"source:user-request"},
+	}}
 	frame.Unknowns = meaningUnknowns(brief.RawRequest, alignmentFailed)
 	return semantic.NormalizeMeaningFrame(frame)
 }

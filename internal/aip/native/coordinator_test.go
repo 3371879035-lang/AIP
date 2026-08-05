@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -117,7 +116,7 @@ func TestMalformedAlignmentDoesNotOverrideExplicitProgrammingRequest(t *testing.
 	}
 }
 
-func TestExplicitProgrammingMeaningFrameUsesCheckedSemanticDecomposition(t *testing.T) {
+func TestExplicitProgrammingMeaningFrameDoesNotFreezeModelDecomposition(t *testing.T) {
 	brief := contract.IdeaBrief{
 		ID: "refactor", RawRequest: "Refactor parse_value into a top-level function.",
 		IntentSummary: "Refactor parse_value", Requirements: []string{
@@ -128,34 +127,40 @@ func TestExplicitProgrammingMeaningFrameUsesCheckedSemanticDecomposition(t *test
 		},
 	}
 	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
-	if len(frame.Requirements) != 4 || frame.Requirements[0].ID != "req-001" || frame.Requirements[3].ID != "req-004" {
-		t.Fatalf("explicit task was not decomposed into stable meaning units: %#v", frame.Requirements)
+	if len(frame.Requirements) != 1 || frame.Requirements[0].ID != "req-001" || frame.Requirements[0].Description != brief.RawRequest {
+		t.Fatalf("explicit task froze model decomposition instead of the user request: %#v", frame.Requirements)
 	}
 	if frame.Goal != brief.RawRequest || len(frame.Unknowns) != 0 {
 		t.Fatalf("explicit task lost user authority or gained a blocking question: %#v", frame)
 	}
 }
 
-func TestEquivalentExplicitAndGuidedMeaningConvergesBeforeExecution(t *testing.T) {
-	requirements := []string{
-		"Classify supplied metadata without reading a real file.",
-		"Return deterministic keep, archive, or review advice.",
-	}
+func TestGuidedMeaningDoesNotFreezeModelDecompositionBeforeUserDecision(t *testing.T) {
+	selectedOutcome := "Return deterministic keep, archive, or review advice."
 	boundary := "Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement."
 	explicitBrief := contract.IdeaBrief{
-		ID: "explicit", RawRequest: "Implement a metadata advisor. " + boundary,
-		Requirements: requirements, NonGoals: []string{boundary},
+		ID: "explicit", RawRequest: selectedOutcome + " " + boundary,
+		Requirements: []string{"Invent a dashboard", "Add a database"}, NonGoals: []string{boundary},
 	}
 	explicit := meaningFrameFromBrief(explicitBrief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(explicit.Requirements) != 1 || explicit.Requirements[0].Description != explicitBrief.RawRequest {
+		t.Fatalf("explicit frame froze model requirements: %#v", explicit.Requirements)
+	}
 	if len(explicit.NonGoals) != 1 || explicit.NonGoals[0] != boundary {
 		t.Fatalf("explicit user boundary was not preserved: %#v", explicit.NonGoals)
 	}
 
-	guidedBrief := contract.IdeaBrief{ID: "guided", RawRequest: "Build me a file helper", Requirements: requirements}
+	guidedBrief := contract.IdeaBrief{ID: "guided", RawRequest: "Build me a file helper", Requirements: []string{"Invent a dashboard", "Add a database"}}
 	guided := meaningFrameFromBrief(guidedBrief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
+	if len(guided.Requirements) != 1 || guided.Requirements[0].Description != guidedBrief.RawRequest {
+		t.Fatalf("ambiguous frame froze model requirements before guidance: %#v", guided.Requirements)
+	}
 	for len(guided.Unknowns) > 0 {
 		unknown := guided.Unknowns[0]
 		selected := "confirmed without changing executable semantics"
+		if unknown.ID == "unknown-visible-outcome" {
+			selected = selectedOutcome
+		}
 		if unknown.ID == "unknown-boundary" {
 			selected = boundary
 		}
@@ -166,10 +171,8 @@ func TestEquivalentExplicitAndGuidedMeaningConvergesBeforeExecution(t *testing.T
 		}
 	}
 
-	for index := range explicit.Requirements {
-		if !reflect.DeepEqual(explicit.Requirements[index].Semantics, guided.Requirements[index].Semantics) {
-			t.Fatalf("route leaked into behavior semantics: explicit=%#v guided=%#v", explicit.Requirements[index], guided.Requirements[index])
-		}
+	if len(guided.Requirements) != 1 || guided.Requirements[0].Description != selectedOutcome {
+		t.Fatalf("guided visible outcome was not the only frozen requirement: %#v", guided.Requirements)
 	}
 	if !slices.Equal(explicit.NonGoals, guided.NonGoals) {
 		t.Fatalf("equivalent boundaries diverged: explicit=%#v guided=%#v", explicit.NonGoals, guided.NonGoals)
@@ -219,6 +222,9 @@ func TestMeaningFrameGuidancePreservesStructuredRequirements(t *testing.T) {
 	unknown, ok := semantic.NextDecisionQuestion(agenda)
 	if !ok || unknown.ID != "unknown-visible-outcome" {
 		t.Fatalf("first value question = %#v", unknown)
+	}
+	if len(frame.Requirements) != 1 || frame.Requirements[0].Description != brief.RawRequest {
+		t.Fatalf("model decomposition entered ambiguous frozen semantics: %#v", frame.Requirements)
 	}
 	before := len(frame.Requirements)
 	updated, decision, err := applyMeaningGuidanceSelection(frame, unknown, "只读输出文件分类、内容摘要、存放位置和保留建议", "user")

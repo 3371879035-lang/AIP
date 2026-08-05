@@ -58,7 +58,7 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, textChunk(p.verifierJSON(prompt)))
 	case strings.Contains(prompt, "independent AIP Critic"):
-		chunks = append(chunks, textChunk(p.criticJSON()))
+		chunks = append(chunks, textChunk(p.criticJSON(prompt)))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
 	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
@@ -97,11 +97,12 @@ func (p *ScriptedProvider) alignmentJSON() string {
 }
 
 func (p *ScriptedProvider) verifierJSON(prompt string) string {
-	prefix := "req-candidate-"
-	if strings.Contains(prompt, `"id":"req-001"`) && !strings.Contains(prompt, `"id":"req-candidate-001"`) {
-		prefix = "req-"
+	requirements := requirementIDsFromPrompt(prompt, "Frozen specification inputs:")
+	if len(requirements) == 0 {
+		// A stale fixture contract must fail through the real Verifier parser,
+		// not fabricate coverage for requirements that are no longer frozen.
+		requirements = []string{"missing-frozen-requirement"}
 	}
-	requirements := []string{prefix + "001", prefix + "002", prefix + "003", prefix + "004"}
 	return mustJSON(map[string]any{
 		"mode": contract.VerificationGeneratedFailure,
 		"cases": []contract.BehaviorCase{
@@ -123,10 +124,14 @@ func (p *ScriptedProvider) verifierJSON(prompt string) string {
 	})
 }
 
-func (p *ScriptedProvider) criticJSON() string {
+func (p *ScriptedProvider) criticJSON(prompt string) string {
+	requirements := requirementIDsFromPrompt(prompt, "Frozen specification:")
+	if len(requirements) == 0 {
+		requirements = []string{"missing-frozen-requirement"}
+	}
 	return mustJSON(map[string]any{
 		"cases": []contract.BehaviorCase{{
-			ID: "hidden-important-and-missing-date", RequirementIDs: []string{"req-candidate-002", "req-candidate-004"},
+			ID: "hidden-important-and-missing-date", RequirementIDs: requirements,
 			Kind:  contract.BehaviorBoundary,
 			Given: "an old important item or a record with no reliable last-opened date",
 			When:  "advise is called",
@@ -134,6 +139,34 @@ func (p *ScriptedProvider) criticJSON() string {
 		}},
 		"interaction_cases": []any{}, "hidden_test_patch": p.descriptor.HiddenTestPatch, "no_gap_reason": "",
 	})
+}
+
+func requirementIDsFromPrompt(prompt, marker string) []string {
+	start := strings.Index(prompt, marker)
+	if start < 0 {
+		return nil
+	}
+	payload := strings.TrimSpace(prompt[start+len(marker):])
+	if end := strings.Index(payload, "\nBaseline:"); end >= 0 {
+		payload = strings.TrimSpace(payload[:end])
+	}
+	var frozen struct {
+		Intent struct {
+			Requirements []struct {
+				ID string `json:"id"`
+			} `json:"requirements"`
+		} `json:"intent"`
+	}
+	if err := json.Unmarshal([]byte(payload), &frozen); err != nil {
+		return nil
+	}
+	ids := make([]string, 0, len(frozen.Intent.Requirements))
+	for _, requirement := range frozen.Intent.Requirements {
+		if id := strings.TrimSpace(requirement.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return contract.NormalizeStrings(ids)
 }
 
 func lastUserMessage(messages []provider.Message) string {

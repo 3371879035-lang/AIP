@@ -60,7 +60,7 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 		return ReflectionResult{}, err
 	}
 	defer func() { r.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, preReflectionPrompt(rawRequest, evidencePaths, trigger, r.Options.Model)); err != nil {
+	if err := r.Options.runAIPReadOnlyTurn(ctx, ctrl, preReflectionPrompt(rawRequest, evidencePaths, trigger, r.Options.Model)); err != nil {
 		_ = r.Options.Budget.AddMoney(sink.Money())
 		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
@@ -116,7 +116,7 @@ func (r *ReasonixReflector) PostReflect(ctx context.Context, workspaceRoot strin
 	if err != nil {
 		return ReflectionResult{}, err
 	}
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, prompt); err != nil {
+	if err := r.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
 		_ = r.Options.Budget.AddMoney(sink.Money())
 		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
@@ -165,7 +165,7 @@ func (r *ReasonixReflector) repairReport(ctx context.Context, workspaceRoot stri
 		return reflection.Report{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
 	defer func() { r.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := ctrl.RunAIPReadOnlyTurn(ctx, reflectionRepairPrompt(phase, invalidOutput, parseErr.Error())); err != nil {
+	if err := r.Options.runAIPReadOnlyTurn(ctx, ctrl, reflectionRepairPrompt(phase, invalidOutput, parseErr.Error())); err != nil {
 		_ = r.Options.Budget.AddMoney(sink.Money())
 		return reflection.Report{}, ctrl.SessionPath(), sink.JSONL(), err
 	}

@@ -58,7 +58,10 @@ func TestHashesSeparateTemplateTaskAndExecutionIdentity(t *testing.T) {
 	if a.TemplateHash != b.TemplateHash {
 		t.Fatal("task revision changed template hash")
 	}
-	if a.FrozenTaskHash == b.FrozenTaskHash || a.ExecutionHash == b.ExecutionHash {
+	if a.FrozenTaskHash != b.FrozenTaskHash {
+		t.Fatal("revision changed frozen user semantics")
+	}
+	if a.ExecutionHash == b.ExecutionHash {
 		t.Fatal("task revision did not invalidate execution identity")
 	}
 	tpl := testTemplate()
@@ -69,6 +72,42 @@ func TestHashesSeparateTemplateTaskAndExecutionIdentity(t *testing.T) {
 	}
 	if a.TemplateHash == c.TemplateHash || a.ExecutionHash == c.ExecutionHash {
 		t.Fatal("template change did not invalidate graph identity")
+	}
+}
+
+func TestFrozenTaskHashIgnoresAuditOnlyTaskAndDecisionDetails(t *testing.T) {
+	first := testTask()
+	first.TaskID = "idea-guided"
+	first.Decisions = []Decision{{
+		Question: "unknown-boundary", Choice: "advice only; do not delete files",
+		Alternatives: []string{"advice only", "stop"}, Reason: "user chose safe behavior",
+		Consequences: []string{"no filesystem changes"}, Risks: []string{"model may misunderstand"},
+		EvidenceIDs: []string{"file_advisor.py: explanatory model output"},
+	}}
+	first.RevisionHash = HashTaskSemantics(first)
+
+	second := first
+	second.TaskID = "idea-foundational"
+	second.Decisions[0].Alternatives = []string{"describe a choice", "pause"}
+	second.Decisions[0].Reason = "different explanation depth"
+	second.Decisions[0].Consequences = []string{"same safety outcome with different wording"}
+	second.Decisions[0].Risks = []string{"different model explanation"}
+	second.Decisions[0].EvidenceIDs = []string{"file_advisor.py", "test_file_advisor.py"}
+	second.RevisionHash = HashTaskSemantics(second)
+
+	if got, want := HashTaskSemantics(second), HashTaskSemantics(first); got != want {
+		t.Fatalf("audit-only detail changed frozen semantics: %s != %s", got, want)
+	}
+	compiledFirst, err := Compile(testTemplate(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiledSecond, err := Compile(testTemplate(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiledFirst.FrozenTaskHash != compiledSecond.FrozenTaskHash {
+		t.Fatal("equivalent task expressions produced different frozen task hashes")
 	}
 }
 

@@ -82,6 +82,8 @@ func FreezeTask(instance GraphInstance, task FrozenTask) (GraphInstance, error) 
 	instance.Template = normalizeTemplate(instance.Template)
 	instance.TemplateHash = templateHash
 	instance.TaskSemanticHash = taskSemanticHash
+	instance.TaskHash = taskSemanticHash
+	instance.FrozenTaskHash = taskSemanticHash
 	instance.RevisionHash = task.RevisionHash
 	instance.TaskFrozen = true
 	if err := refreshInstanceHash(&instance); err != nil {
@@ -115,18 +117,16 @@ func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, e
 	}
 	scopeHash := hashTaskScope(task)
 	acceptanceHash := hashTaskAcceptance(task)
-	h, err := task.Hash()
-	if err != nil {
-		return GraphInstance{}, err
-	}
 	executionHash, err := HashJSON(struct {
 		TemplateHash     string `json:"template_hash"`
 		TaskSemanticHash string `json:"task_semantic_hash"`
+		RevisionHash     string `json:"revision_hash"`
 		ScopeHash        string `json:"scope_hash"`
 		AcceptanceHash   string `json:"acceptance_hash"`
 	}{
 		TemplateHash: templateHash, TaskSemanticHash: taskSemanticHash,
-		ScopeHash: scopeHash, AcceptanceHash: acceptanceHash,
+		RevisionHash: task.RevisionHash,
+		ScopeHash:    scopeHash, AcceptanceHash: acceptanceHash,
 	})
 	if err != nil {
 		return GraphInstance{}, err
@@ -136,8 +136,8 @@ func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, e
 	instance.TaskSemanticHash = taskSemanticHash
 	instance.ScopeHash = scopeHash
 	instance.AcceptanceHash = acceptanceHash
-	instance.TaskHash = h
-	instance.FrozenTaskHash = h
+	instance.TaskHash = taskSemanticHash
+	instance.FrozenTaskHash = taskSemanticHash
 	instance.ExecutionHash = executionHash
 	instance.RevisionHash = task.RevisionHash
 	instance.TaskFrozen = true
@@ -181,11 +181,8 @@ func ValidateResume(instance GraphInstance, task FrozenTask) error {
 	if instance.AcceptanceHash != hashTaskAcceptance(task) {
 		return fmt.Errorf("revision-invalidated: acceptance changed")
 	}
-	h, err := task.Hash()
-	if err != nil {
-		return err
-	}
-	if instance.FrozenTaskHash != h && instance.TaskHash != h {
+	semanticHash := HashTaskSemantics(task)
+	if instance.FrozenTaskHash != semanticHash && instance.TaskHash != semanticHash {
 		return fmt.Errorf("revision-invalidated: frozen task hash changed")
 	}
 	if instance.RevisionHash != task.RevisionHash {

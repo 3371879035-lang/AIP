@@ -235,22 +235,33 @@ func (t FrozenTask) Hash() (string, error) {
 }
 
 // HashTaskSemantics is the identity frozen before scope discovery and
-// verification. Scope and acceptance are intentionally excluded so the graph
-// can distinguish a changed user task from a changed execution contract.
+// verification. It deliberately excludes task IDs, revision IDs, model
+// explanations, evidence descriptions, and offered alternatives: those are
+// audit material, not the user-visible meaning of the task. Scope and
+// acceptance are also excluded so the graph can distinguish a changed user
+// task from a changed execution contract.
 func HashTaskSemantics(t FrozenTask) string {
 	n := t.Normalize()
+	type semanticDecision struct {
+		Question string `json:"question"`
+		Choice   string `json:"choice"`
+	}
+	decisions := make([]semanticDecision, 0, len(n.Decisions))
+	for _, decision := range n.Decisions {
+		decisions = append(decisions, semanticDecision{
+			Question: strings.TrimSpace(decision.Question),
+			Choice:   strings.TrimSpace(decision.Choice),
+		})
+	}
 	return HashJSONOrEmpty(struct {
-		TaskID             string     `json:"task_id"`
-		Goal               string     `json:"goal"`
-		ObservableOutcomes []string   `json:"observable_outcomes"`
-		Requirements       []string   `json:"requirements"`
-		NonGoals           []string   `json:"non_goals"`
-		Decisions          []Decision `json:"decisions"`
-		RevisionHash       string     `json:"revision_hash"`
+		Goal               string             `json:"goal"`
+		ObservableOutcomes []string           `json:"observable_outcomes"`
+		Requirements       []string           `json:"requirements"`
+		NonGoals           []string           `json:"non_goals"`
+		Decisions          []semanticDecision `json:"decisions"`
 	}{
-		TaskID: n.TaskID, Goal: n.Goal, ObservableOutcomes: n.ObservableOutcomes,
-		Requirements: n.Requirements, NonGoals: n.NonGoals, Decisions: n.Decisions,
-		RevisionHash: n.RevisionHash,
+		Goal: n.Goal, ObservableOutcomes: n.ObservableOutcomes,
+		Requirements: n.Requirements, NonGoals: n.NonGoals, Decisions: decisions,
 	})
 }
 

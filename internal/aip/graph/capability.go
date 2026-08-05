@@ -118,3 +118,35 @@ func AcquirePolicy(c CapabilityCandidate) CapabilityPolicy {
 	}
 	return PreflightMCP
 }
+
+// PreflightCapability records the mechanical checks that must happen before a
+// third-party capability is downloaded, installed, or exposed to a worker.
+// It intentionally performs no filesystem mutation, process launch, network
+// access, or enablement. Those later stages require their own evidence.
+func PreflightCapability(candidate CapabilityCandidate, toolchainDir string) (CapabilityAcquisitionGraph, error) {
+	expected := AcquirePolicy(candidate)
+	if candidate.Policy != expected {
+		return CapabilityAcquisitionGraph{}, fmt.Errorf("capability policy %q does not match required policy %q", candidate.Policy, expected)
+	}
+	acquisition := CapabilityAcquisitionGraph{
+		Candidate: candidate, Stage: CapabilityPreflight, ToolchainDir: toolchainDir,
+	}
+	if err := acquisition.Validate(); err != nil {
+		return CapabilityAcquisitionGraph{}, err
+	}
+	receipt := &CapabilityReceipt{
+		CandidateID:   candidate.ID,
+		ToolchainPath: toolchainDir,
+		Enabled:       false,
+		Observed: []string{
+			"metadata-validated",
+			"policy-validated",
+			"no-download-or-install-performed",
+		},
+	}
+	if expected == RequiresUser {
+		receipt.Failure = "user-confirmation-required"
+	}
+	acquisition.Receipt = receipt
+	return acquisition, nil
+}

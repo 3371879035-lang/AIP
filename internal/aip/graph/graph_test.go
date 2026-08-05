@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -504,5 +505,32 @@ func TestEvidenceAndContextIsolation(t *testing.T) {
 	}
 	if err := (CapabilityAcquisitionGraph{Candidate: CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "r", Commit: "c", SHA256: "h", License: "MIT", Policy: AutoReadOnly}, Stage: CapabilityPreflight, ToolchainDir: "isolated/x"}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCapabilityPreflightIsMetadataOnlyAndRequiresPolicyMatch(t *testing.T) {
+	candidate := CapabilityCandidate{ID: "read-only-skill", Source: SourceSkill, Repository: "https://github.com/example/skill", Commit: "abc", SHA256: "def", License: "MIT", Policy: AutoReadOnly}
+	preflight, err := PreflightCapability(candidate, "D:/AIP/.toolchains/read-only-skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preflight.Stage != CapabilityPreflight || preflight.Receipt == nil || preflight.Receipt.Enabled {
+		t.Fatalf("preflight unexpectedly enabled capability: %#v", preflight)
+	}
+	if !slices.Contains(preflight.Receipt.Observed, "no-download-or-install-performed") {
+		t.Fatalf("preflight did not record non-mutation: %#v", preflight.Receipt)
+	}
+	candidate.Policy = PreflightMCP
+	if _, err := PreflightCapability(candidate, "D:/AIP/.toolchains/read-only-skill"); err == nil {
+		t.Fatal("policy mismatch was accepted")
+	}
+
+	sensitive := CapabilityCandidate{ID: "external-writer", Source: SourceMCP, Repository: "https://github.com/example/mcp", Commit: "abc", SHA256: "def", License: "MIT", Permissions: []string{"external-write"}, Policy: RequiresUser}
+	blocked, err := PreflightCapability(sensitive, "D:/AIP/.toolchains/external-writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Receipt.Failure != "user-confirmation-required" || blocked.Receipt.Enabled {
+		t.Fatalf("sensitive candidate was not held for user confirmation: %#v", blocked.Receipt)
 	}
 }

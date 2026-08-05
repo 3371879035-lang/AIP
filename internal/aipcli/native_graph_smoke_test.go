@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -98,6 +100,67 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testing.T) {
+	configureSandboxPython(t)
+	runRoot, err := os.MkdirTemp("", "ag-memory-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runRoot) })
+	sourceRoot := filepath.Join(runRoot, "src")
+	descriptor, err := smokefixture.Write(sourceRoot, "004")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(parent string) (*native.Coordinator, *smokefixture.ScriptedProvider) {
+		factory, scripted := smokefixture.NewScriptedFactory(descriptor)
+		coordinator := &native.Coordinator{
+			Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(runRoot, "s"),
+			Budget: contract.Money{Amount: 1, Currency: "CNY"}, MaxModelCalls: 8, MaxSteps: 16,
+			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
+		}
+		if err := coordinator.Run(context.Background(), control.AIPRunRequest{
+			RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+		}); err != nil {
+			t.Fatalf("native graph smoke stopped: %v (status=%+v)", err, coordinator.Status())
+		}
+		if status := coordinator.Status(); status.State != contract.StateReady {
+			t.Fatalf("state=%s stage=%s stop=%s", status.State, status.Stage, status.StopReason)
+		}
+		return coordinator, scripted
+	}
+	first, _ := run(filepath.Join(runRoot, "first.jsonl"))
+	second, scripted := run(filepath.Join(runRoot, "second.jsonl"))
+	sessionDir := findSessionDir(runRoot, second.Status().RunID)
+	if sessionDir == "" {
+		t.Fatal("second memory run did not persist a session directory")
+	}
+	data, err := os.ReadFile(filepath.Join(sessionDir, "memory-context.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection experience.ContextProjection
+	if err := json.Unmarshal(data, &projection); err != nil {
+		t.Fatal(err)
+	}
+	if len(projection.Records) != 1 || projection.Records[0].SuggestedUse != experience.UseAdopt {
+		t.Fatalf("second low-risk run did not reconstruct an adoptable episode: %#v", projection)
+	}
+	foundWorkerMemory := false
+	for _, prompt := range scripted.Prompts() {
+		if strings.Contains(prompt, "Relevant project experience (advisory only") {
+			foundWorkerMemory = true
+			break
+		}
+	}
+	if !foundWorkerMemory {
+		t.Fatal("reconstructed experience never reached the second Worker context")
+	}
+	if first.Status().State != contract.StateReady {
+		t.Fatal("first run did not produce a verified episode")
 	}
 }
 

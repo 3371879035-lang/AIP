@@ -122,6 +122,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if err != nil {
 		return err
 	}
+	if err := store.SetExperienceHome(c.experienceHome(store.Home)); err != nil {
+		return err
+	}
 	if err := store.LinkParent(req.SessionPath); err != nil {
 		return err
 	}
@@ -1080,6 +1083,19 @@ func (c *Coordinator) linkedRunHome(parentSession string) string {
 		root = filepath.Join(os.TempDir(), "reasonix-aip")
 	}
 	return filepath.Join(root, "aip", base)
+}
+
+// experienceHome is intentionally stable across Reasonix conversations. Run
+// artifacts remain grouped beneath linkedRunHome, while project experience is
+// shared only through this host-owned root and the hashed project key.
+func (c *Coordinator) experienceHome(fallback string) string {
+	if root := strings.TrimSpace(c.StoreHome); root != "" {
+		return root
+	}
+	if root := strings.TrimSpace(c.SessionDir); root != "" {
+		return root
+	}
+	return fallback
 }
 
 func (c *Coordinator) transition(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, eventType, detail string, needsInput bool) error {

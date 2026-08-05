@@ -35,11 +35,12 @@ type SessionStatus struct {
 }
 
 type SessionStore struct {
-	mu       sync.Mutex
-	Home     string
-	Dir      string
-	Status   SessionStatus
-	sequence int64
+	mu             sync.Mutex
+	Home           string
+	ExperienceHome string
+	Dir            string
+	Status         SessionStatus
+	sequence       int64
 }
 
 // ExperienceStore returns the project-scoped, cross-session AIP experience
@@ -49,7 +50,10 @@ type SessionStore struct {
 func (s *SessionStore) ExperienceStore() (experience.Store, string, error) {
 	s.mu.Lock()
 	projectRoot := filepath.Clean(s.Status.ProjectRoot)
-	home := s.Home
+	home := s.ExperienceHome
+	if strings.TrimSpace(home) == "" {
+		home = s.Home
+	}
 	s.mu.Unlock()
 
 	projectKey, err := contract.SHA256(struct {
@@ -59,6 +63,24 @@ func (s *SessionStore) ExperienceStore() (experience.Store, string, error) {
 		return experience.Store{}, "", err
 	}
 	return experience.NewStore(filepath.Join(home, "aip-experience", projectKey[:16])), projectKey, nil
+}
+
+// SetExperienceHome separates durable project experience from per-session
+// execution artifacts. A caller may point successive Reasonix sessions at one
+// stable root without exposing a project path in the memory directory name.
+func (s *SessionStore) SetExperienceHome(home string) error {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return errors.New("experience home is required")
+	}
+	abs, err := filepath.Abs(home)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ExperienceHome = abs
+	s.mu.Unlock()
+	return nil
 }
 
 func DefaultHome() (string, error) {

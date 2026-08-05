@@ -52,6 +52,39 @@ func TestExperienceStoreIsStablePerProjectAndDoesNotExposeProjectPath(t *testing
 	}
 }
 
+func TestExperienceStoreCanUseOneDurableHomeAcrossIsolatedRunHomes(t *testing.T) {
+	durableHome := t.TempDir()
+	projectRoot := filepath.Join(t.TempDir(), "private-project")
+	first, err := NewSessionStore(filepath.Join(t.TempDir(), "run-one"), "first request", projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewSessionStore(filepath.Join(t.TempDir(), "run-two"), "second request", projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SetExperienceHome(durableHome); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SetExperienceHome(durableHome); err != nil {
+		t.Fatal(err)
+	}
+	firstStore, firstKey, err := first.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStore, secondKey, err := second.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey != secondKey || filepath.Clean(firstStore.Dir) != filepath.Clean(secondStore.Dir) {
+		t.Fatalf("durable experience stores do not share project scope: first=%q/%q second=%q/%q", firstKey, firstStore.Dir, secondKey, secondStore.Dir)
+	}
+	if filepath.Dir(filepath.Dir(firstStore.Dir)) != filepath.Clean(durableHome) {
+		t.Fatalf("experience store escaped durable root: %q", firstStore.Dir)
+	}
+}
+
 func TestSessionStoreJSONRoundTripsChinesePathWithoutBOM(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "AI编程证据")
 	store, err := NewSessionStore(home, "修复中文路径", `D:\\步进电机`)

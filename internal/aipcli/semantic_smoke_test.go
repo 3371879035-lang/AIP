@@ -3,6 +3,7 @@ package aipcli
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,21 @@ func TestParseSemanticSmokeOptions(t *testing.T) {
 	}
 	if options.profile != fileadvisorfixture.Foundational || options.worker != "aider" || options.budget.Amount != 2 || options.budget.Currency != "CNY" {
 		t.Fatalf("options = %+v", options)
+	}
+}
+
+func TestReadSemanticGraphInstanceLoadsFrozenTaskIdentity(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte(`{"frozen_task_hash":"frozen-task","execution_hash":"execution"}`)
+	if err := os.WriteFile(filepath.Join(dir, "graph-state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readSemanticGraphInstance(dir)
+	if got.FrozenTaskHash != "frozen-task" || got.ExecutionHash != "execution" {
+		t.Fatalf("graph instance = %#v", got)
+	}
+	if empty := readSemanticGraphInstance(filepath.Join(dir, "missing")); empty.FrozenTaskHash != "" || empty.ExecutionHash != "" {
+		t.Fatalf("missing graph state = %#v", empty)
 	}
 }
 

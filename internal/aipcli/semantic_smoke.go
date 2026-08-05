@@ -14,6 +14,7 @@ import (
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/fileadvisorfixture"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
@@ -53,6 +54,7 @@ type semanticExperimentSummary struct {
 	AuditSHA256        string                     `json:"audit_sha256,omitempty"`
 	GraphSHA256        string                     `json:"graph_sha256,omitempty"`
 	CoverageSHA256     string                     `json:"coverage_sha256,omitempty"`
+	FrozenTaskSHA256   string                     `json:"frozen_task_sha256,omitempty"`
 	EvidenceFiles      []string                   `json:"evidence_files,omitempty"`
 	ModelCalls         adapter.ModelCallManifest  `json:"model_calls"`
 	StartedAt          string                     `json:"started_at"`
@@ -148,6 +150,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 
 	sessionDir := findSessionDir(experimentRoot, status.RunID)
 	compiled := readSemanticCompileResult(sessionDir)
+	graphInstance := readSemanticGraphInstance(sessionDir)
 	summary := semanticExperimentSummary{
 		Version: semanticExperimentVersion, CaseID: "json-file-advisor", Profile: options.profile,
 		Worker: options.worker, Model: options.model, Budget: options.budget, Request: descriptor.Request,
@@ -156,7 +159,8 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 		Stage: status.Stage, StopReason: status.StopReason, SessionDir: sessionDir,
 		SemanticSHA256: compiled.SemanticSHA256, AuditSHA256: compiled.AuditSHA256,
 		GraphSHA256: compiled.GraphSHA256, CoverageSHA256: compiled.CoverageSHA256,
-		EvidenceFiles: listEvidenceFiles(sessionDir), ModelCalls: readModelCallManifest(sessionDir),
+		FrozenTaskSHA256: graphInstance.FrozenTaskHash,
+		EvidenceFiles:    listEvidenceFiles(sessionDir), ModelCalls: readModelCallManifest(sessionDir),
 		StartedAt: started.Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		PriorArt: "controlled semantic regression; no dependency or architecture decision introduced",
 	}
@@ -169,9 +173,9 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 		return 1
 	}
 
-	fmt.Fprintf(streams.Out, "AIP semantic experiment: %s\nProfile: %s\nState: %s\nSemantic hash: %s\nAudit hash: %s\nSource project modified: %t\nArtifacts: %s\n",
-		status.RunID, options.profile, status.State, summary.SemanticSHA256, summary.AuditSHA256, summary.SourceModified, experimentRoot)
-	if runErr != nil || status.State != contract.StateReady || summary.SourceModified || summary.SemanticSHA256 == "" || summary.GraphSHA256 == "" {
+	fmt.Fprintf(streams.Out, "AIP semantic experiment: %s\nProfile: %s\nState: %s\nFrozen task hash: %s\nSemantic hash: %s\nAudit hash: %s\nSource project modified: %t\nArtifacts: %s\n",
+		status.RunID, options.profile, status.State, summary.FrozenTaskSHA256, summary.SemanticSHA256, summary.AuditSHA256, summary.SourceModified, experimentRoot)
+	if runErr != nil || status.State != contract.StateReady || summary.SourceModified || summary.FrozenTaskSHA256 == "" || summary.SemanticSHA256 == "" || summary.GraphSHA256 == "" {
 		if runErr != nil {
 			fmt.Fprintln(streams.Err, "AIP semantic experiment stopped:", runErr)
 		} else {
@@ -238,4 +242,17 @@ func readSemanticCompileResult(sessionDir string) semantic.CompileResult {
 	var result semantic.CompileResult
 	_ = json.Unmarshal(data, &result)
 	return result
+}
+
+func readSemanticGraphInstance(sessionDir string) graph.GraphInstance {
+	if strings.TrimSpace(sessionDir) == "" {
+		return graph.GraphInstance{}
+	}
+	data, err := os.ReadFile(filepath.Join(sessionDir, "graph-state.json"))
+	if err != nil {
+		return graph.GraphInstance{}
+	}
+	var instance graph.GraphInstance
+	_ = json.Unmarshal(data, &instance)
+	return instance
 }

@@ -34,6 +34,9 @@ func TestResponsibilityContextsShareOneFrozenTaskAndHideValidationInternals(t *t
 	if !containsEvidence(contexts[1].EvidenceIDs, "pre-reflection") {
 		t.Fatalf("L2 reflection evidence missing: %#v", contexts[1])
 	}
+	if !containsEvidence(contexts[1].EvidenceIDs, "method-graph-proposal") {
+		t.Fatalf("L2 method graph evidence missing: %#v", contexts[1])
+	}
 }
 
 func TestCoordinatorDefaultsToGuidedProfile(t *testing.T) {

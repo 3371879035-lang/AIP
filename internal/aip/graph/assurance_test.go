@@ -69,3 +69,73 @@ func TestMethodGraphProposalAllowsOnlyBoundedReflectionNodes(t *testing.T) {
 		t.Fatal("dynamic proposal was allowed to add a builder")
 	}
 }
+
+func TestApplyMethodProposalInsertsOnlyIntoHostReflectionLane(t *testing.T) {
+	template := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "freeze-task", Kind: NodeFreezeTask, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "task"}},
+		{ID: "method-graph", Kind: NodeMethodGraph, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "method"}},
+		{ID: "reflection", Kind: NodeMetaCheck, Role: RoleCritic, Contract: PromptContract{Role: RoleCritic, OutputSchema: "reflection"}},
+	}, Edges: []Edge{{From: "freeze-task", To: "method-graph"}, {From: "method-graph", To: "reflection"}}}
+	instance, err := Start(template, GraphSeed{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = FreezeTask(instance, FrozenTask{Goal: "g", Requirements: []string{"r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := MethodGraphProposal{
+		Vector: TaskVector{Novelty: 2}, Assurance: AssuranceA3, Alternatives: 2,
+		Delta: GraphDelta{RequestedBy: RoleAligner, Reason: "compare alternatives", AddNodes: []NodeTemplate{{
+			ID: "method-alternatives", Kind: NodeAlternative, Role: RoleAligner,
+			Contract: PromptContract{Role: RoleAligner, OutputSchema: "alternatives"},
+		}}},
+	}
+	updated, err := ApplyMethodProposal(instance, proposal, "method-graph", "reflection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.TemplateHash == instance.TemplateHash {
+		t.Fatal("method graph did not produce a new template identity")
+	}
+	if updated.FrozenTaskHash != instance.FrozenTaskHash {
+		t.Fatal("method graph changed frozen task identity")
+	}
+	if state := updated.State["method-alternatives"]; state.Status != Pending {
+		t.Fatalf("dynamic method node state = %+v, want pending", state)
+	}
+	want := map[string]bool{"method-graph->method-alternatives": true, "method-alternatives->reflection": true}
+	for _, edge := range updated.Template.Edges {
+		delete(want, edge.From+"->"+edge.To)
+		if edge.From == "method-graph" && edge.To == "reflection" {
+			t.Fatal("host reflection lane was not replaced")
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing host-owned insertion edges: %v", want)
+	}
+}
+
+func TestApplyMethodProposalRejectsModelEdgesAndPostAcceptanceMutation(t *testing.T) {
+	template := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "freeze-task", Kind: NodeFreezeTask, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "task"}},
+		{ID: "method-graph", Kind: NodeMethodGraph, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "method"}},
+		{ID: "reflection", Kind: NodeMetaCheck, Role: RoleCritic, Contract: PromptContract{Role: RoleCritic, OutputSchema: "reflection"}},
+	}, Edges: []Edge{{From: "freeze-task", To: "method-graph"}, {From: "method-graph", To: "reflection"}}}
+	instance, err := Start(template, GraphSeed{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = FreezeTask(instance, FrozenTask{Goal: "g", Requirements: []string{"r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := MethodGraphProposal{Vector: TaskVector{}, Assurance: AssuranceA0, Delta: GraphDelta{RequestedBy: RoleAligner, Reason: "bad", AddEdges: []Edge{{From: "method-graph", To: "reflection"}}}}
+	if _, err := ApplyMethodProposal(instance, proposal, "method-graph", "reflection"); err == nil {
+		t.Fatal("model-provided method edge was accepted")
+	}
+	instance.AcceptanceFrozen = true
+	if _, err := ApplyMethodProposal(instance, MethodGraphProposal{Vector: TaskVector{}, Assurance: AssuranceA0, Delta: GraphDelta{RequestedBy: RoleAligner, Reason: "late"}}, "method-graph", "reflection"); err == nil {
+		t.Fatal("method graph changed after acceptance freeze")
+	}
+}

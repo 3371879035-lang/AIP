@@ -1,0 +1,173 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	"reasonix/internal/control"
+)
+
+// ReasonixMethodPlanner is the L2 responsibility view of the same Reasonix
+// model. It proposes only extra reflection work; the host constructs node
+// identities, edges, permissions, and all authority-bearing graph sections.
+type ReasonixMethodPlanner struct{ Options ReasonixOptions }
+
+type MethodGraphResult struct {
+	Proposal   graph.MethodGraphProposal
+	Rationale  []string
+	SessionID  string
+	Transcript string
+}
+
+type methodGraphCandidate struct {
+	Assurance    graph.AssuranceLevel `json:"assurance"`
+	Alternatives []string             `json:"alternatives"`
+	Nodes        []graph.NodeKind     `json:"nodes"`
+	Reason       string               `json:"reason"`
+}
+
+// Propose receives frozen semantics and project evidence only. The model may
+// raise assurance and request a bounded alternative/meta-check lane, but may
+// not invent graph IDs, edges, permissions, scope, tests, or success states.
+func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTask, vector graph.TaskVector, workspaceRoot string, evidencePaths []string) (MethodGraphResult, error) {
+	if p.Options.Budget != nil && !p.Options.Budget.CanStart() {
+		return MethodGraphResult{}, errors.New("AIP budget exhausted before method graph planning")
+	}
+	sink := &captureSink{}
+	policy := alignmentPolicy(evidencePaths)
+	ctrl, err := buildController(ctx, workspaceRoot, p.Options, control.AIPRoleAligner, policy, sink)
+	if err != nil {
+		return MethodGraphResult{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := p.Options.Budget.BeginRoleCall("method-planner", ctrl.SessionPath()); err != nil {
+		return MethodGraphResult{}, err
+	}
+	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	prompt, err := methodGraphPrompt(task, vector)
+	if err != nil {
+		return MethodGraphResult{}, err
+	}
+	if err := p.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
+		_ = p.Options.Budget.AddMoney(sink.Money())
+		return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	if err := p.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	result, err := parseMethodGraphCandidate(sink.LastMessage(), vector)
+	if err != nil {
+		repaired, repairSession, repairTranscript, repairErr := p.repairProposal(ctx, workspaceRoot, sink.LastMessage(), err, vector)
+		transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
+		if repairErr != nil {
+			return MethodGraphResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("method graph format repair remained invalid after %v: %w", err, repairErr)
+		}
+		repaired.SessionID = repairSession
+		repaired.Transcript = transcript
+		return repaired, nil
+	}
+	return MethodGraphResult{Proposal: result.Proposal, Rationale: result.Rationale, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+}
+
+func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoot, invalidOutput string, parseErr error, vector graph.TaskVector) (MethodGraphResult, string, string, error) {
+	if p.Options.Budget != nil && !p.Options.Budget.CanStart() {
+		return MethodGraphResult{}, "", "", errors.New("AIP budget exhausted before method graph format repair")
+	}
+	sink := &captureSink{}
+	policy := control.AIPPolicySpec{ReadOnly: true}
+	ctrl, err := buildController(ctx, workspaceRoot, p.Options, control.AIPRoleAligner, policy, sink)
+	if err != nil {
+		return MethodGraphResult{}, "", "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := p.Options.Budget.BeginRoleCall("method-planner-format-repair", ctrl.SessionPath()); err != nil {
+		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	prompt := fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
+Convert the invalid output below into the exact JSON contract. Preserve its
+assurance level, alternatives, requested node kinds, and reason; do not add
+new node kinds, graph edges, permissions, task requirements, scope, tests, or
+success claims. Return JSON only.
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"reason":"string"}
+Parse error: %s
+Invalid output:
+%s`, parseErr.Error(), invalidOutput)
+	if err := p.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
+		_ = p.Options.Budget.AddMoney(sink.Money())
+		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	if err := p.Options.Budget.AddMoney(sink.Money()); err != nil {
+		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	result, err := parseMethodGraphCandidate(sink.LastMessage(), vector)
+	return result, ctrl.SessionPath(), sink.JSONL(), err
+}
+
+func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector) (string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Task       graph.FrozenTask `json:"frozen_task"`
+		TaskVector graph.TaskVector `json:"task_vector"`
+	}{Task: task, TaskVector: vector})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`You are the AIP L2 method planner.
+Read the frozen task and repository evidence. Decide whether this task needs
+additional bounded reflection before verification. You may only raise the
+assurance level. You may request at most five alternatives and these optional
+node kinds only: "generate-alternative" and "meta-check".
+
+You cannot change the task, scope, permissions, acceptance, test commands,
+worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
+Do not claim that work is verified. Return exactly one JSON object, no prose:
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"reason":"evidence-based reason"}
+
+Frozen task and deterministic task vector:
+%s`, string(payload)), nil
+}
+
+func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraphResult, error) {
+	var candidate methodGraphCandidate
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &candidate); err != nil {
+		return MethodGraphResult{}, fmt.Errorf("invalid method graph JSON: %w", err)
+	}
+	if strings.TrimSpace(candidate.Reason) == "" {
+		return MethodGraphResult{}, errors.New("method graph reason is required")
+	}
+	if _, err := vector.ResolveAssurance(candidate.Assurance); err != nil {
+		return MethodGraphResult{}, err
+	}
+	alternatives := contract.NormalizeStrings(candidate.Alternatives)
+	if len(alternatives) > 5 {
+		return MethodGraphResult{}, errors.New("method graph alternative count exceeds 5")
+	}
+	nodes := make([]graph.NodeTemplate, 0, len(candidate.Nodes))
+	seen := map[graph.NodeKind]bool{}
+	for _, kind := range candidate.Nodes {
+		if seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		switch kind {
+		case graph.NodeAlternative:
+			nodes = append(nodes, graph.NodeTemplate{ID: "method-alternatives", Kind: kind, Role: graph.RoleAligner, Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "method-alternatives", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success"}}})
+		case graph.NodeMetaCheck:
+			nodes = append(nodes, graph.NodeTemplate{ID: "method-meta-check", Kind: kind, Role: graph.RoleCritic, Contract: graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "method-proposal-review", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success"}}})
+		default:
+			return MethodGraphResult{}, fmt.Errorf("method graph requested unsupported node kind %q", kind)
+		}
+	}
+	proposal := graph.MethodGraphProposal{
+		Vector: vector, Assurance: candidate.Assurance, Alternatives: len(alternatives),
+		Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason), AddNodes: nodes},
+	}
+	return MethodGraphResult{Proposal: proposal, Rationale: alternatives}, nil
+}

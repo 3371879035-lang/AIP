@@ -554,9 +554,107 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}{Level: assurance}); err != nil {
 		return err
 	}
+	// L2 is not another product or model. It is a responsibility-scoped view
+	// of Reasonix which may request only a bounded reflection lane. Mechanical
+	// A0/A1 work is deliberately not made slower by another model call.
+	var methodGraphResult *adapter.MethodGraphResult
+	if graph.AtLeast(assurance, graph.AssuranceA2) {
+		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "method-graph", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
+				Budget: budget, Factory: c.Factory,
+			}}
+			result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), taskVector, root, evidencePaths)
+			if result.Transcript != "" {
+				_, _ = store.Write("method-graph-transcript.jsonl", []byte(result.Transcript))
+			}
+			if planErr != nil {
+				_, _ = store.WriteJSON("method-graph-error.json", struct {
+					Error string `json:"error"`
+				}{Error: planErr.Error()})
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: planErr.Error()}, planErr
+			}
+			methodGraphResult = &result
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "bounded-method-graph-proposed",
+				Artifacts: []string{"method-graph-proposal.json"},
+				Signals:   map[string]string{"requested_assurance": string(result.Proposal.Assurance), "alternatives": fmt.Sprintf("%d", result.Proposal.Alternatives), "reflection_nodes": fmt.Sprintf("%d", len(result.Proposal.Delta.AddNodes))},
+			}, nil
+		}, recordPreparationReceipt, persistPreparationState)
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
+		}
+		if methodGraphResult == nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", "method-graph-result-missing", false)
+		}
+		if _, err := store.WriteJSON("method-graph-proposal.json", methodGraphResult); err != nil {
+			return err
+		}
+		if graph.AtLeast(methodGraphResult.Proposal.Assurance, assurance) {
+			assurance = methodGraphResult.Proposal.Assurance
+		}
+		// A requested dynamic reflection node is evidence that the task needs
+		// the A3 reflection lane. This is a host-side escalation, never a model
+		// downgrade or a shortcut around the fixed verifier/critic gates.
+		if len(methodGraphResult.Proposal.Delta.AddNodes) > 0 && !graph.AtLeast(assurance, graph.AssuranceA3) {
+			assurance = graph.AssuranceA3
+		}
+		requestGraph, graphErr = graph.ApplyMethodProposal(requestGraph, methodGraphResult.Proposal, "method-graph", "reflection")
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
+		}
+		if _, err := store.WriteJSON("graph-template.json", requestGraph.Template); err != nil {
+			return err
+		}
+		if err := persistPreparationState(requestGraph); err != nil {
+			return err
+		}
+	} else {
+		_, _ = store.WriteJSON("method-graph-skipped.json", struct {
+			Assurance graph.AssuranceLevel `json:"assurance"`
+			Reason    string               `json:"reason"`
+		}{Assurance: assurance, Reason: "assurance-below-a2"})
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "assurance-below-a2", recordPreparationReceipt, persistPreparationState, "method-graph-skipped.json")
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
+		}
+	}
+	if _, err := store.WriteJSON("assurance-level.json", struct {
+		Level graph.AssuranceLevel `json:"level"`
+	}{Level: assurance}); err != nil {
+		return err
+	}
 	requiresReflection := graph.AtLeast(assurance, graph.AssuranceA3)
 	if requiresReflection {
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "reflection", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			switch node.ID {
+			case "method-alternatives":
+				if methodGraphResult == nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "method-graph-result-missing"}, errors.New("method graph result is missing")
+				}
+				if _, writeErr := store.WriteJSON("method-alternatives.json", struct {
+					Reason       string   `json:"reason"`
+					Alternatives []string `json:"alternatives"`
+				}{Reason: methodGraphResult.Proposal.Delta.Reason, Alternatives: methodGraphResult.Rationale}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "alternatives-recorded-as-advisory", Artifacts: []string{"method-alternatives.json"}}, nil
+			case "method-meta-check":
+				if methodGraphResult == nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "method-graph-result-missing"}, errors.New("method graph result is missing")
+				}
+				if _, checkErr := methodGraphResult.Proposal.Vector.ResolveAssurance(methodGraphResult.Proposal.Assurance); checkErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: checkErr.Error()}, checkErr
+				}
+				if _, writeErr := store.WriteJSON("method-graph-meta-check.json", struct {
+					FrozenTaskHash string `json:"frozen_task_hash"`
+					TemplateHash   string `json:"template_hash"`
+					Result         string `json:"result"`
+				}{FrozenTaskHash: requestGraph.FrozenTaskHash, TemplateHash: requestGraph.TemplateHash, Result: "proposal-remained-within-reflection-lane"}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "method-proposal-governance-checked", Artifacts: []string{"method-graph-meta-check.json"}}, nil
+			}
 			researchTrigger := reflection.AssessResearch(researchSignals(req.RawInput))
 			reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
@@ -693,13 +791,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	// Compile the host-owned graph only after the task, scope and acceptance are
 	// frozen. This becomes the authority for the execution projection; the
 	// worker still receives only its role-specific task view.
-	frozenTask, graphTemplate, graphErr := buildGraphArtifacts(draft, acceptance, proposal, requiresReflection)
+	frozenTask, _, graphErr := buildGraphArtifacts(draft, acceptance, proposal, requiresReflection)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)
 	}
-	if graph.HashJSONOrEmpty(requestGraphTemplate) != graph.HashJSONOrEmpty(graphTemplate) {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", "request graph template changed before freeze", false)
-	}
+	// The fixed shell must remain intact, but L2 may already have inserted
+	// audited reflection nodes through graph.ApplyMethodProposal. That is an
+	// intentional pre-acceptance template revision, not a task change.
+	graphTemplate := requestGraph.Template
 	graphInstance, graphErr := graph.FreezeAcceptance(requestGraph, frozenTask)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)

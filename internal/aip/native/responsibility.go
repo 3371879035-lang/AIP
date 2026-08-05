@@ -17,7 +17,7 @@ func buildResponsibilityContexts(task graph.FrozenTask, profile graph.UserProfil
 	if profile == "" {
 		profile = graph.Guided
 	}
-	l2Evidence := []string{"frozen-task", "scope-approval", "acceptance-plan", "task-vector", "assurance-level", "memory-review"}
+	l2Evidence := []string{"frozen-task", "scope-approval", "acceptance-plan", "task-vector", "assurance-level", "method-graph-proposal", "memory-review"}
 	if reflected {
 		l2Evidence = append(l2Evidence, "pre-reflection")
 	}

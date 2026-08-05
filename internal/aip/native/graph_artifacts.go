@@ -95,6 +95,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		{ID: "guidance", Kind: graph.NodeGuidance, Role: graph.RoleAligner, Contract: read, Loop: &graph.LoopPolicy{MaxIterations: 5}},
 		{ID: "freeze-task", Kind: graph.NodeFreezeTask, Role: graph.RoleAligner, Contract: read},
 		{ID: "scope", Kind: graph.NodeScope, Role: graph.RoleAligner, Contract: read},
+		{ID: "method-graph", Kind: graph.NodeMethodGraph, Role: graph.RoleAligner, Contract: read},
 		{ID: "reflection", Kind: graph.NodeMetaCheck, Role: graph.RoleCritic, Contract: reflector},
 		{ID: "baseline", Kind: graph.NodeBaseline, Role: graph.RoleHarness, Contract: harness},
 		{ID: "verifier", Kind: graph.NodeVerifier, Role: graph.RoleVerifier, Contract: verifier},

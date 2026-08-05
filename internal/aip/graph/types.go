@@ -27,11 +27,15 @@ const (
 type NodeKind string
 
 const (
-	NodeInspect          NodeKind = "inspect"
-	NodeUnderstand       NodeKind = "understand"
-	NodeGuidance         NodeKind = "guidance"
-	NodeFreezeTask       NodeKind = "freeze-task"
-	NodeScope            NodeKind = "scope"
+	NodeInspect    NodeKind = "inspect"
+	NodeUnderstand NodeKind = "understand"
+	NodeGuidance   NodeKind = "guidance"
+	NodeFreezeTask NodeKind = "freeze-task"
+	NodeScope      NodeKind = "scope"
+	// NodeMethodGraph is the L2 planning gate. It may only shape the bounded
+	// reflection lane before acceptance is frozen; it never owns task, scope,
+	// verification, execution, or delivery authority.
+	NodeMethodGraph      NodeKind = "method-graph"
 	NodeBaseline         NodeKind = "baseline"
 	NodeVerifier         NodeKind = "verifier"
 	NodeCritic           NodeKind = "critic"

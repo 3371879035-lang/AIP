@@ -11,6 +11,7 @@ import (
 
 var runSnapshotArtifactCandidates = []string{
 	"pre-reflection.json", "research-trigger.json", "research-context.json", "meaning-frame.json", "spec-check-result.json",
+	"method-graph-proposal.json", "method-alternatives.json", "method-graph-meta-check.json",
 	"acceptance-plan.json", "program-compile-manifest.json", "execution-projection.json",
 	"execution-projection-manifest.json", "worker-task-view.json", "worker-run-manifest.json",
 	"post-reflection.json", "forecast-outcome.json", "capability-record.json", "empirical-capability.json",

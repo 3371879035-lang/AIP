@@ -8,7 +8,8 @@ import (
 
 var trustedKinds = map[NodeKind]bool{
 	NodeInspect: true, NodeUnderstand: true, NodeGuidance: true, NodeFreezeTask: true, NodeScope: true,
-	NodeBaseline: true, NodeVerifier: true, NodeCritic: true, NodeFreezeAcceptance: true,
+	NodeMethodGraph: true,
+	NodeBaseline:    true, NodeVerifier: true, NodeCritic: true, NodeFreezeAcceptance: true,
 	NodePlan: true, NodePrecheck: true, NodeBuilder: true, NodeHarness: true, NodeChecker: true,
 	NodeDeliver: true, NodeResearch: true, NodeAskValue: true, NodeAlternative: true,
 	NodeDiagnose: true, NodeMemoryRecall: true, NodeMetaCheck: true, NodeArbitrate: true,
@@ -16,7 +17,7 @@ var trustedKinds = map[NodeKind]bool{
 
 var trustedRoles = map[NodeKind]Role{
 	NodeInspect: RoleAligner, NodeUnderstand: RoleAligner, NodeGuidance: RoleAligner, NodeFreezeTask: RoleAligner,
-	NodeScope: RoleAligner, NodeBaseline: RoleHarness, NodeVerifier: RoleVerifier,
+	NodeScope: RoleAligner, NodeMethodGraph: RoleAligner, NodeBaseline: RoleHarness, NodeVerifier: RoleVerifier,
 	NodeCritic: RoleCritic, NodeFreezeAcceptance: RoleHarness, NodePlan: RoleAligner,
 	NodePrecheck: RoleHarness, NodeBuilder: RoleBuilder, NodeHarness: RoleHarness, NodeChecker: RoleChecker,
 	NodeDeliver: RoleHarness, NodeResearch: RoleAligner, NodeAskValue: RoleAligner,
@@ -283,6 +284,73 @@ func ApplyDelta(template GraphTemplate, delta GraphDelta) (GraphTemplate, error)
 		return GraphTemplate{}, err
 	}
 	return normalizeTemplate(copy), nil
+}
+
+// ApplyMethodProposal applies the small L2-owned part of the graph after the
+// user-visible task has frozen but before acceptance freezes. The caller owns
+// the insertion lane: model-supplied edges are rejected so an L2 plan cannot
+// route around the verifier, Harness, Checker, or delivery gate.
+func ApplyMethodProposal(instance GraphInstance, proposal MethodGraphProposal, afterID, beforeID string) (GraphInstance, error) {
+	if !instance.TaskFrozen || instance.AcceptanceFrozen || instance.Sealed {
+		return GraphInstance{}, errors.New("method graph may only change after task freeze and before acceptance freeze")
+	}
+	if len(proposal.Delta.AddEdges) != 0 {
+		return GraphInstance{}, errors.New("method graph proposal may not supply edges")
+	}
+	if _, err := proposal.Vector.ResolveAssurance(proposal.Assurance); err != nil {
+		return GraphInstance{}, err
+	}
+	if _, ok := templateNode(instance.Template, afterID); !ok {
+		return GraphInstance{}, fmt.Errorf("method graph insertion source %q does not exist", afterID)
+	}
+	if _, ok := templateNode(instance.Template, beforeID); !ok {
+		return GraphInstance{}, fmt.Errorf("method graph insertion target %q does not exist", beforeID)
+	}
+	for _, node := range proposal.Delta.AddNodes {
+		if node.ID == afterID || node.ID == beforeID {
+			return GraphInstance{}, fmt.Errorf("method graph node id %q is reserved", node.ID)
+		}
+	}
+	template, err := proposal.Apply(instance.Template)
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	filtered := make([]Edge, 0, len(template.Edges)+len(proposal.Delta.AddNodes)+1)
+	removed := false
+	for _, edge := range template.Edges {
+		if edge.From == afterID && edge.To == beforeID && !edge.Loop {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, edge)
+	}
+	if !removed {
+		return GraphInstance{}, fmt.Errorf("method graph insertion lane %q -> %q does not exist", afterID, beforeID)
+	}
+	previous := afterID
+	for _, node := range proposal.Delta.AddNodes {
+		filtered = append(filtered, Edge{From: previous, To: node.ID})
+		previous = node.ID
+	}
+	filtered = append(filtered, Edge{From: previous, To: beforeID})
+	template.Edges = filtered
+	template = normalizeTemplate(template)
+	if err := ValidateTemplate(template); err != nil {
+		return GraphInstance{}, err
+	}
+	templateHash, err := HashJSON(template)
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	instance.Template = template
+	instance.TemplateHash = templateHash
+	for _, node := range proposal.Delta.AddNodes {
+		instance.State[node.ID] = GraphState{Status: Pending}
+	}
+	if err := refreshInstanceHash(&instance); err != nil {
+		return GraphInstance{}, err
+	}
+	return instance, nil
 }
 
 func validateCycles(nodes map[string]NodeTemplate, edges []Edge) error {

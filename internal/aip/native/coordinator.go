@@ -32,12 +32,15 @@ type Coordinator struct {
 	// StoreHome optionally pins the durable AIP session layout. It is used by
 	// headless diagnostics that must remain addressable by the CLI delivery
 	// commands and avoid deeply nested Windows workspace paths.
-	StoreHome         string
-	Budget            contract.Money
-	BudgetUSD         float64 // Deprecated compatibility field.
-	MaxModelCalls     int
-	MaxSteps          int
-	Model             string
+	StoreHome     string
+	Budget        contract.Money
+	BudgetUSD     float64 // Deprecated compatibility field.
+	MaxModelCalls int
+	MaxSteps      int
+	Model         string
+	// Profile only changes explanation depth and value-question phrasing. It
+	// never weakens the frozen task, graph template, or verification contract.
+	Profile           graph.UserProfile
 	WorkerKind        string
 	AiderBin          string
 	AiderModel        string
@@ -797,6 +800,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.plan", graphErr.Error(), false)
 	}
+	responsibilities, responsibilityErr := buildResponsibilityContexts(frozenTask, c.userProfile(), requiresReflection)
+	if responsibilityErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "responsibility-context", responsibilityErr.Error(), false)
+	}
+	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
+		return responsibilityErr
+	}
+	_ = evidenceGraph.Add(graph.Evidence{
+		ID: "responsibility-contexts", Kind: graph.EvidenceArtifact,
+		Summary: "L1, L2 and L3 task-scoped evidence boundaries recorded", Source: "aip-harness",
+		Related: []string{"graph-compiled"}, Accepted: true,
+	})
+	_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
+	_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
 	if len(preparationReceipts) > 0 {
 		receipt := preparationReceipts[len(preparationReceipts)-1]
 		if receipt.NodeID == "plan" {
@@ -963,6 +980,15 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr
+}
+
+func (c *Coordinator) userProfile() graph.UserProfile {
+	switch c.Profile {
+	case graph.Concise, graph.Guided, graph.Foundational:
+		return c.Profile
+	default:
+		return graph.Guided
+	}
 }
 
 type postReflectionDisposition struct {

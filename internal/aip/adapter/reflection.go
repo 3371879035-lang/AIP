@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,23 @@ type reflectionCandidate struct {
 	ResidualRisks      []string                         `json:"residual_risks"`
 	ManualChecks       []string                         `json:"manual_checks"`
 	EvidenceRefs       []string                         `json:"evidence_refs"`
+}
+
+// reflectionWireCandidate accepts a single object for list-shaped report
+// fields. Some providers serialize a single feasibility/decision/research item
+// that way; normalizing that unambiguous shape avoids a billable repair call
+// without adding or changing any model-authored claim.
+type reflectionWireCandidate struct {
+	Feasibility        json.RawMessage          `json:"feasibility"`
+	Decisions          json.RawMessage          `json:"decisions"`
+	Research           json.RawMessage          `json:"research"`
+	ResearchSkipReason string                   `json:"research_skip_reason"`
+	Forecast           reflection.ModelForecast `json:"forecast"`
+	Implemented        []string                 `json:"implemented"`
+	NotImplemented     []string                 `json:"not_implemented"`
+	ResidualRisks      []string                 `json:"residual_risks"`
+	ManualChecks       []string                 `json:"manual_checks"`
+	EvidenceRefs       []string                 `json:"evidence_refs"`
 }
 
 func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspaceRoot string, evidencePaths []string, trigger reflection.ResearchTrigger) (ReflectionResult, error) {
@@ -230,8 +248,8 @@ func isVerificationReceiptReference(ref string, receipt aipruntime.VerificationR
 }
 
 func parseReflectionReport(text string, phase reflection.Phase, programHash, forecastRef, model string) (reflection.Report, error) {
-	var candidate reflectionCandidate
-	if err := decodeModelJSON(text, &candidate); err != nil {
+	candidate, err := decodeReflectionCandidate(text)
+	if err != nil {
 		return reflection.Report{}, fmt.Errorf("invalid reflection output: %w", err)
 	}
 	for index := range candidate.Research {
@@ -251,6 +269,48 @@ func parseReflectionReport(text string, phase reflection.Phase, programHash, for
 		report.Forecast = candidate.Forecast
 	}
 	return report, nil
+}
+
+func decodeReflectionCandidate(text string) (reflectionCandidate, error) {
+	var wire reflectionWireCandidate
+	if err := decodeModelJSON(text, &wire); err != nil {
+		return reflectionCandidate{}, err
+	}
+	feasibility, err := decodeObjectOrArray[reflection.FeasibilityPart](wire.Feasibility)
+	if err != nil {
+		return reflectionCandidate{}, fmt.Errorf("feasibility: %w", err)
+	}
+	decisions, err := decodeObjectOrArray[reflection.DecisionExplanation](wire.Decisions)
+	if err != nil {
+		return reflectionCandidate{}, fmt.Errorf("decisions: %w", err)
+	}
+	research, err := decodeObjectOrArray[reflection.ResearchRecord](wire.Research)
+	if err != nil {
+		return reflectionCandidate{}, fmt.Errorf("research: %w", err)
+	}
+	return reflectionCandidate{
+		Feasibility: feasibility, Decisions: decisions, Research: research,
+		ResearchSkipReason: wire.ResearchSkipReason, Forecast: wire.Forecast,
+		Implemented: wire.Implemented, NotImplemented: wire.NotImplemented,
+		ResidualRisks: wire.ResidualRisks, ManualChecks: wire.ManualChecks,
+		EvidenceRefs: wire.EvidenceRefs,
+	}, nil
+}
+
+func decodeObjectOrArray[T any](raw json.RawMessage) ([]T, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
+	}
+	var many []T
+	if err := json.Unmarshal(raw, &many); err == nil {
+		return many, nil
+	}
+	var one T
+	if err := json.Unmarshal(raw, &one); err != nil {
+		return nil, err
+	}
+	return []T{one}, nil
 }
 
 func validateResearchEvidence(report reflection.Report, trigger reflection.ResearchTrigger, transcript string) error {
@@ -284,10 +344,12 @@ Stand in the non-technical client's position. Determine what is directly achieva
 For every high-impact choice explain why, basis, benefits, drawbacks, risks, mitigations, reversibility, what can be done, what cannot be done, and unknowns.
 If research_trigger.required is true, you must use an exposed read-only network tool before answering. Prefer official documentation, primary papers, and official GitHub repositories. GitHub's public search API may be fetched at https://api.github.com/search/repositories?q=<encoded-query>. Do not invent sources. Every source must record its license, or the literal value "not-stated" when the source does not state one.
 Give a pre-run probability interval as a model forecast, with assumptions and failure factors. It is not evidence and cannot control execution.
-Return one JSON object only with keys: feasibility, decisions, research, research_skip_reason, forecast, implemented, not_implemented, residual_risks, manual_checks, evidence_refs. Use empty arrays for post-work-only fields.
+Return one JSON object only, with no markdown fence or prose. Use this exact JSON contract:
+%s
+For pre phase, feasibility, decisions, and forecast must be populated. Use empty arrays for post-work-only fields.
 
 Input:
-%s`, string(payload))
+%s`, reflectionOutputSchema, string(payload))
 }
 
 func postReflectionPrompt(program semantic.BehaviorProgram, receipt aipruntime.VerificationReceipt) (string, error) {
@@ -300,10 +362,12 @@ func postReflectionPrompt(program semantic.BehaviorProgram, receipt aipruntime.V
 	}
 	return fmt.Sprintf(`You are the independent AIP post-work Reflector and user advocate.
 Read only the frozen behavior program and harness receipt. State what the evidence proves was implemented, what was not implemented, residual risks, and suggested manual checks. Do not infer success from model text, rewrite the program, alter acceptance, request permissions, or change runtime status. Unsupported claims must be listed as unknown or residual risk.
-Return one JSON object only with keys: feasibility, decisions, research, research_skip_reason, forecast, implemented, not_implemented, residual_risks, manual_checks, evidence_refs. Use empty arrays for pre-work-only fields. Every outcome claim must cite a receipt evidence reference.
+Return one JSON object only, with no markdown fence or prose. Use this exact JSON contract:
+%s
+Use empty arrays for pre-work-only fields. Every outcome claim must cite a receipt evidence reference.
 
 Evidence:
-%s`, string(payload)), nil
+%s`, reflectionOutputSchema, string(payload)), nil
 }
 
 func reflectionRepairPrompt(phase reflection.Phase, invalidOutput, parseError string) string {
@@ -318,7 +382,14 @@ Do not call tools. Do not research. Do not read files. Do not add facts, sources
 Return one JSON object only, with no markdown fence and no prose.
 
 Exact contract:
-{
+%s
+Use empty arrays for fields that do not apply to the phase. For pre phase, feasibility, decisions, and forecast must be populated; if no research was performed, research must be [] and research_skip_reason must explain why. For post phase, outcome fields and evidence_refs must be populated from the supplied output.
+
+Repair input:
+%s`, reflectionOutputSchema, string(payload))
+}
+
+const reflectionOutputSchema = `{
   "feasibility": [{"category":"direct|approximate|blocked|unknown|needs_decision","claim":"string","basis":"string"}],
   "decisions": [{"id":"string","choice":"string","why":"string","basis":["string"],"benefits":["string"],"drawbacks":["string"],"risks":["string"],"mitigations":["string"],"reversibility":"string","can_do":["string"],"cannot_do":["string"],"unknowns":["string"]}],
   "research": [{"query":"string","sources":[{"url":"https URL","title":"string","kind":"string","license":"string or not-stated"}],"findings":["string"],"relevance":"string","rejected":["string"]}],
@@ -329,9 +400,4 @@ Exact contract:
   "residual_risks": ["string"],
   "manual_checks": ["string"],
   "evidence_refs": ["string"]
-}
-Use empty arrays for fields that do not apply to the phase. For pre phase, feasibility, decisions, and forecast must be populated; if no research was performed, research must be [] and research_skip_reason must explain why. For post phase, outcome fields and evidence_refs must be populated from the supplied output.
-
-Repair input:
-%s`, string(payload))
-}
+}`

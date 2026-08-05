@@ -7,6 +7,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/semantic"
 )
 
 func TestParsePreReflectionBindsRuntimeAuthority(t *testing.T) {
@@ -16,6 +17,46 @@ func TestParsePreReflectionBindsRuntimeAuthority(t *testing.T) {
 	}
 	if report.Version != reflection.Version || report.Phase != reflection.PhasePre || report.ProgramSHA256 != "input-hash" || report.Forecast.Model != "deepseek-v4-flash" || !report.Forecast.RecordedBeforeRun {
 		t.Fatalf("report authority = %+v", report)
+	}
+}
+
+func TestParsePreReflectionNormalizesSingletonStructuredFieldsWithoutInventingClaims(t *testing.T) {
+	input := strings.Replace(validReflectionJSON(),
+		`"feasibility":[{"category":"direct","claim":"bounded change","basis":"project evidence"}]`,
+		`"feasibility":{"category":"direct","claim":"bounded change","basis":"project evidence"}`,
+		1,
+	)
+	report, err := parseReflectionReport(input, reflection.PhasePre, "input-hash", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Feasibility) != 1 || report.Feasibility[0].Claim != "bounded change" {
+		t.Fatalf("singleton feasibility changed: %#v", report.Feasibility)
+	}
+	if err := reflection.ValidateReport(report, reflection.ResearchTrigger{}); err != nil {
+		t.Fatalf("normalized report lost its strict contract: %v", err)
+	}
+}
+
+func TestReflectionPromptsIncludeExactStructuredContract(t *testing.T) {
+	pre := preReflectionPrompt("change parser", nil, reflection.ResearchTrigger{}, "model")
+	for _, required := range []string{
+		`"feasibility": [{"category":"direct|approximate|blocked|unknown|needs_decision"`,
+		`"decisions": [{"id":"string"`,
+		`"forecast": {"capability_key":"string"`,
+		"with no markdown fence or prose",
+	} {
+		if !strings.Contains(pre, required) {
+			t.Fatalf("pre reflection prompt missing %q", required)
+		}
+	}
+
+	post, err := postReflectionPrompt(semantic.BehaviorProgram{}, aipruntime.VerificationReceipt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(post, `"research": [{"query":"string"`) {
+		t.Fatal("post reflection prompt does not include the exact research schema")
 	}
 }
 

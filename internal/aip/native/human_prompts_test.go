@@ -14,7 +14,10 @@ func TestAskGuidanceUsesUTF8ChineseLabelsAndTradeoffs(t *testing.T) {
 			t.Fatalf("guidance question was not readable UTF-8: %+v", questions)
 		}
 		return []event.AskAnswer{{Selected: []string{"保守方案"}}}, nil
-	}, contract.IntentUnknown{ID: "risk", Question: "要优先什么？", Options: []contract.GuidanceOption{{Label: "保守方案", Outcome: "更安全", Tradeoff: "需要更多时间", Recommended: true}}})
+	}, contract.IntentUnknown{
+		ID: "risk", Question: "要优先什么？",
+		Options: []contract.GuidanceOption{{Label: "保守方案", Outcome: "更安全", Tradeoff: "需要更多时间", Recommended: true}},
+	})
 	if err != nil || answer != "保守方案" {
 		t.Fatalf("guidance answer=%q err=%v", answer, err)
 	}

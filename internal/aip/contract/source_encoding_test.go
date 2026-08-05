@@ -16,9 +16,10 @@ func TestAIPProductionSourcesAreUTF8WithoutKnownMojibake(t *testing.T) {
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(current), "..", ".."))
 	badFragments := []string{
-		string([]rune{0x951b, 0xff1b}),
-		string([]rune{0x93ba, 0xff1f}),
-		string([]rune{0x6d60, 0x64b3}),
+		"闇€姹",
+		"缂栫▼",
+		"淇",
+		"姝ヨ繘",
 		string([]rune{utf8.RuneError}),
 	}
 	for _, rel := range []string{"aip", "aipcli"} {

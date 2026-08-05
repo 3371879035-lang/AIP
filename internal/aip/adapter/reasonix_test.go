@@ -423,6 +423,23 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	}
 }
 
+func TestVerifierPromptIncludesFrozenGuidanceDecisions(t *testing.T) {
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent: contract.IntentDraft{
+			ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "return file advice"}},
+			Decisions: []contract.GuidanceDecision{{
+				QuestionID: "unknown-boundary", Selected: "archive records unused for 365 days or more",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "archive records unused for 365 days or more") {
+		t.Fatalf("verifier prompt omitted a frozen user decision:\n%s", prompt)
+	}
+}
+
 func TestVerifierPromptIncludesOnlyApprovedPublicTestSource(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "test_parser.py"), []byte("def test_parser():\n    assert parse('x') == 'x'\n"), 0o600); err != nil {

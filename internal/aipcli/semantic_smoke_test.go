@@ -50,14 +50,28 @@ func TestSemanticSmokeRejectsUnknownCaseProfileAndWorker(t *testing.T) {
 func TestSemanticExperimentAnswersValueQuestionsAndUsesFirstControlChoice(t *testing.T) {
 	questions := []event.AskQuestion{
 		{ID: "unknown-visible-outcome"},
+		{ID: "unknown-boundary"},
 		{ID: "unknown-privacy"},
+		{ID: "unknown-acceptance"},
 		{ID: "aip-result", Options: []event.AskOption{{Label: "keep isolated"}, {Label: "write back"}}},
 	}
 	answers, err := semanticExperimentAsk(context.Background(), questions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(answers) != len(questions) || answers[0].Selected[0] == "" || answers[1].Selected[0] == "" || answers[2].Selected[0] != "keep isolated" {
+	if len(answers) != len(questions) || answers[0].Selected[0] == "" || answers[1].Selected[0] == "" || answers[2].Selected[0] == "" || answers[3].Selected[0] == "" || answers[4].Selected[0] != "keep isolated" {
 		t.Fatalf("answers = %#v", answers)
+	}
+	for _, expected := range []string{"age_days", "365 days", "manual review", "old important file kept"} {
+		found := false
+		for _, answer := range answers[:4] {
+			if strings.Contains(answer.Selected[0], expected) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("guided fixture omitted frozen behavior %q: %#v", expected, answers)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"strings"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
@@ -25,18 +26,41 @@ func buildGraphArtifacts(intent contract.IntentDraft, acceptance contract.Accept
 }
 
 func frozenTaskSemantics(intent contract.IntentDraft) graph.FrozenTask {
+	intent = contract.NormalizeIntentDraft(intent)
 	requirements := make([]string, 0, len(intent.Requirements))
 	for _, requirement := range intent.Requirements {
 		requirements = append(requirements, requirement.Description)
 	}
 	task := graph.FrozenTask{
 		TaskID: intent.ID, Goal: intent.Goal, ObservableOutcomes: intent.ObservableOutcomes,
-		Requirements: requirements, NonGoals: intent.NonGoals,
+		Requirements: requirements, NonGoals: intent.NonGoals, Decisions: graphTaskDecisions(intent),
 	}
 	// Revision identity is derived from the frozen user-visible semantics before
 	// scope and acceptance work. It is intentionally not supplied by a model.
 	task.RevisionHash = graph.HashTaskSemantics(task)
 	return task
+}
+
+// graphTaskDecisions preserves user-confirmed value choices in the frozen
+// task identity. Model roles may explain these choices but cannot replace them.
+func graphTaskDecisions(intent contract.IntentDraft) []graph.Decision {
+	decisions := make([]graph.Decision, 0, len(intent.Decisions))
+	for _, decision := range intent.Decisions {
+		alternatives := make([]string, 0, len(decision.Alternatives))
+		for _, alternative := range decision.Alternatives {
+			alternatives = append(alternatives, alternative.Label)
+		}
+		consequences := contract.NormalizeStrings([]string{decision.Outcome, decision.Tradeoff})
+		reversibility := strings.ToLower(strings.TrimSpace(decision.Reversibility))
+		decisions = append(decisions, graph.Decision{
+			Question: decision.QuestionID, Choice: decision.Selected,
+			Alternatives: contract.NormalizeStrings(alternatives), Reason: decision.Rationale,
+			Consequences: consequences, Risks: contract.NormalizeStrings([]string{decision.Risk}),
+			Reversible:  strings.Contains(reversibility, "reversible") && !strings.Contains(reversibility, "irreversible"),
+			EvidenceIDs: decision.EvidenceRefs,
+		})
+	}
+	return decisions
 }
 
 func graphAcceptanceItems(intent contract.IntentDraft, acceptance contract.AcceptanceBundle) []graph.AcceptanceItem {

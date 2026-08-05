@@ -205,15 +205,15 @@ func semanticExperimentAsk(_ context.Context, questions []event.AskQuestion) ([]
 		selected := ""
 		switch question.ID {
 		case "unknown-visible-outcome":
-			selected = "For each supplied JSON metadata record, return category, age and unused explanation, suggested directory, and keep/archive/review advice."
+			selected = "For each supplied JSON metadata record, return a new advice dictionary with category, age_days, unused_days, unused_explanation, suggested_directory, recommendation, and actions_performed. Categories are documents, images, model-artifacts, datasets, and other. Keep, archive, and review are the only recommendations; actions_performed is always an empty list."
 		case "unknown-boundary":
-			selected = "Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement."
+			selected = "Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement. Classify .pdf/.doc/.docx/.txt/.md as documents; .png/.jpg/.jpeg/.webp as images; .pt/.pth/.ckpt/.safetensors/.onnx as model-artifacts; .csv/.json/.jsonl/.parquet as datasets; and every other suffix as other. Missing path or created_on, invalid dates, or missing last_opened_on require review; missing last_opened_on returns unused_days as null and explains manual review. Important records or records unused for fewer than 30 days are keep; records unused for 365 days or more are archive; other valid records are review."
 		case "unknown-privacy":
 			selected = "Read only the fictitious record passed to advise; persist nothing and perform no external access."
 		case "unknown-reversibility":
 			selected = "Return advice only; never execute file changes."
 		case "unknown-acceptance":
-			selected = "Pytest must cover normal, boundary, and hidden counterexamples while the source fixture remains unchanged."
+			selected = "Pytest must cover an old document archived, a recent model artifact kept, an old important file kept, and a record without last_opened_on reviewed, while the supplied record and source fixture remain unchanged."
 		default:
 			if len(question.Options) > 0 {
 				selected = question.Options[0].Label

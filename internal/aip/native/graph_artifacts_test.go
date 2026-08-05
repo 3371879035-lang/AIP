@@ -48,3 +48,21 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFrozenTaskHashIncludesConfirmedGuidanceDecisions(t *testing.T) {
+	intent := graphFixtureIntent()
+	intent.Decisions = []contract.GuidanceDecision{{
+		QuestionID: "unknown-boundary", Selected: "archive after 365 unused days",
+		Rationale: "the user confirmed the retention policy", EvidenceRefs: []string{"source:user-request"},
+	}}
+	first := frozenTaskSemantics(intent)
+	intent.Decisions[0].Selected = "keep every record"
+	second := frozenTaskSemantics(intent)
+
+	if len(first.Decisions) != 1 || first.Decisions[0].Choice != "archive after 365 unused days" {
+		t.Fatalf("frozen decisions = %#v", first.Decisions)
+	}
+	if graph.HashTaskSemantics(first) == graph.HashTaskSemantics(second) {
+		t.Fatal("changing a confirmed guidance decision did not invalidate frozen task semantics")
+	}
+}

@@ -149,6 +149,27 @@ func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testin
 	if len(projection.Records) != 1 || projection.Records[0].SuggestedUse != experience.UseAdopt {
 		t.Fatalf("second low-risk run did not reconstruct an adoptable episode: %#v", projection)
 	}
+	projectKey, err := contract.SHA256(struct {
+		ProjectRoot string `json:"project_root"`
+	}{ProjectRoot: filepath.Clean(sourceRoot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usesData, err := os.ReadFile(filepath.Join(runRoot, "s", "aip-experience", projectKey[:16], "uses.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uses []experience.MemoryUseReceipt
+	for _, line := range strings.Split(strings.TrimSpace(string(usesData)), "\n") {
+		var receipt experience.MemoryUseReceipt
+		if err := json.Unmarshal([]byte(line), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		uses = append(uses, receipt)
+	}
+	if len(uses) != 1 || uses[0].Decision != experience.UseAdopt || uses[0].Helpfulness != experience.Unknown {
+		t.Fatalf("memory use receipt did not preserve the advisory, unproven result: %#v", uses)
+	}
 	foundWorkerMemory := false
 	for _, prompt := range scripted.Prompts() {
 		if strings.Contains(prompt, "Relevant project experience (advisory only") {

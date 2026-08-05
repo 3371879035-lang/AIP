@@ -20,6 +20,9 @@ func TestRunSnapshotUsesFinalBudgetAndOnlyExistingArtifacts(t *testing.T) {
 	if _, err := store.WriteJSON("capability-record.json", map[string]string{"evidence_class": "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.WriteJSON("research-context.json", map[string]string{"source": "attributed"}); err != nil {
+		t.Fatal(err)
+	}
 	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 10)
 	for i := 0; i < 7; i++ {
 		if err := budget.BeginRoleCall("role", ""); err != nil {
@@ -42,7 +45,7 @@ func TestRunSnapshotUsesFinalBudgetAndOnlyExistingArtifacts(t *testing.T) {
 	if snapshot.Budget.Calls != 7 || snapshot.Status.Budget.Calls != 7 {
 		t.Fatalf("snapshot budget is stale: %#v", snapshot)
 	}
-	if !slices.Contains(snapshot.ArtifactRefs, "capability-record.json") || slices.Contains(snapshot.ArtifactRefs, "empirical-capability.json") {
+	if !slices.Contains(snapshot.ArtifactRefs, "capability-record.json") || !slices.Contains(snapshot.ArtifactRefs, "research-context.json") || slices.Contains(snapshot.ArtifactRefs, "empirical-capability.json") {
 		t.Fatalf("snapshot artifact references are not factual: %#v", snapshot.ArtifactRefs)
 	}
 }

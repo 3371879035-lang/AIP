@@ -21,6 +21,7 @@ import (
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/intent"
 	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/reflection"
 	"reasonix/internal/aip/semantic"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/secrets"
@@ -49,6 +50,7 @@ type WorkerRequest struct {
 	Program       contract.Program
 	TaskView      WorkerTaskView
 	Experience    experience.ContextProjection
+	Research      []reflection.ResearchRecord // attributed external research, advisory only
 	WorkspaceRoot string
 	Attempt       int
 	Feedback      *FailureEvidence
@@ -212,6 +214,7 @@ type ExecutionRequest struct {
 	Program               contract.Program
 	TaskView              WorkerTaskView
 	Experience            experience.ContextProjection // advisory, task-scoped history only
+	Research              []reflection.ResearchRecord  // advisory, attributed external research only
 	Scope                 contract.ScopeProposal       // Delivery scope, including runtime-owned public tests.
 	AuthorityScope        contract.ScopeProposal       // Canonical worker authority before verifier-owned tests.
 	Workspace             Workspace
@@ -533,7 +536,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		setNode(&result, "synthesize", "running", attempt)
 		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
-			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
+			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
 		})
 		result.SpentUSD += workerResult.CostUSD
 		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}

@@ -843,6 +843,13 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, err := store.WriteJSON("graph-state.json", graphInstance); err != nil {
 		return err
 	}
+	var researchContext []reflection.ResearchRecord
+	if preReflection != nil {
+		researchContext = append([]reflection.ResearchRecord(nil), preReflection.Report.Research...)
+		if _, writeErr := store.WriteJSON("research-context.json", researchContext); writeErr != nil {
+			return writeErr
+		}
+	}
 	executionRequest := aipruntime.ExecutionRequest{
 		Brief: brief, Intent: draft, Acceptance: acceptance, AcceptancePlan: &preparedAcceptance.Plan,
 		Program: program, TaskView: taskView, Scope: executionScope, AuthorityScope: proposal,
@@ -856,6 +863,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		RequireManualDelivery: assurance == graph.AssuranceA4,
 	}
 	executionRequest.Experience = experienceContext
+	executionRequest.Research = researchContext
 	graphExecutor := newGraphExecutionAdapter(executionRequest)
 	defer graphExecutor.Close()
 	workerStarted := time.Now().UTC()

@@ -10,6 +10,7 @@ import (
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
 )
@@ -258,6 +259,27 @@ func TestWorkerPromptTreatsExperienceAsAdvisoryRatherThanAuthority(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Relevant project experience", "advisory only", "old explanation"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+}
+
+func TestWorkerPromptTreatsResearchAsAdvisoryRatherThanAuthority(t *testing.T) {
+	request := minimalWorkerRequest()
+	request.Research = []reflection.ResearchRecord{{
+		Query: "official package compatibility",
+		Sources: []reflection.ResearchSource{{
+			URL: "https://example.com/official", Title: "Official compatibility", Kind: "official-docs", License: "MIT",
+		}},
+		Findings:  []string{"the documented version supports the current runtime"},
+		Relevance: "implementation choice",
+	}}
+	prompt, err := workerPrompt(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Attributed external research", "advisory only", "official package compatibility", "cannot expand the frozen task"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
 		}

@@ -9,6 +9,7 @@ import (
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/reflection"
 )
 
 type hiddenBlindWorker struct {
@@ -68,6 +69,39 @@ func TestHiddenOverlayCatchesFalseGreenWithoutLeakingSourceToWorker(t *testing.T
 		if strings.Contains(string(encoded), hiddenSource) {
 			t.Fatalf("worker received hidden overlay source: %s", encoded)
 		}
+	}
+}
+
+func TestExecutionPassesAdvisoryResearchToWorker(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &hiddenBlindWorker{}
+	research := []reflection.ResearchRecord{{
+		Query: "official compatibility",
+		Sources: []reflection.ResearchSource{{
+			URL: "https://example.com/official", Title: "Official compatibility", Kind: "official-docs", License: "MIT",
+		}},
+		Findings: []string{"documented support exists"}, Relevance: "implementation choice",
+	}}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: frozenTestProgram(), Scope: contract.ScopeProposal{
+			Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+			WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+		},
+		Workspace: workspace, Commands: []CommandSpec{{ID: "test", Command: testCommand()}},
+		Worker: worker, Checker: &panicChecker{}, CheckerSessionID: "checker", Research: research,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || len(worker.requests) != 1 {
+		t.Fatalf("research execution result=%+v worker_requests=%d", result, len(worker.requests))
+	}
+	if len(worker.requests[0].Research) != 1 || worker.requests[0].Research[0].Query != "official compatibility" {
+		t.Fatalf("worker did not receive advisory research: %#v", worker.requests[0].Research)
 	}
 }
 

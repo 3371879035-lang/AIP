@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
 )
@@ -22,6 +23,27 @@ type fakeAiderRunner struct {
 type preflightAiderRunner struct {
 	calls   int
 	seenEnv [][]string
+}
+
+func TestAiderPromptTreatsResearchAsAdvisoryRatherThanAuthority(t *testing.T) {
+	prompt, err := aiderPrompt(aipruntime.WorkerRequest{
+		TaskView: aipruntime.WorkerTaskView{Version: "v1", SemanticSHA256: "semantic"},
+		Research: []reflection.ResearchRecord{{
+			Query: "official package compatibility",
+			Sources: []reflection.ResearchSource{{
+				URL: "https://example.com/official", Title: "Official compatibility", Kind: "official-docs", License: "MIT",
+			}},
+			Findings: []string{"documented support exists"}, Relevance: "implementation choice",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Attributed external research", "advisory only", "official package compatibility", "cannot alter frozen task"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("Aider prompt missing %q", want)
+		}
+	}
 }
 
 func (r *preflightAiderRunner) Run(_ context.Context, _ string, _ string, args []string, env []string) (string, string, error) {

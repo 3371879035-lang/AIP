@@ -26,6 +26,8 @@ func (s Store) AppendOffer(value PendingFeedbackOffer) (PendingFeedbackOffer, er
 	if value.CreatedAt.IsZero() {
 		value.CreatedAt = time.Now().UTC()
 	}
+	value.SourceRequirements = normalizeStrings(value.SourceRequirements)
+	value.SourceNonGoals = normalizeStrings(value.SourceNonGoals)
 	return value, s.append("offers.jsonl", value.ID, value)
 }
 
@@ -70,10 +72,22 @@ func (s Store) AppendRevisionCandidate(value RevisionCandidate) (RevisionCandida
 	if value.State == "" {
 		value.State = "needs_l1_confirmation"
 	}
+	value.SourceRequirements = normalizeStrings(value.SourceRequirements)
+	value.SourceNonGoals = normalizeStrings(value.SourceNonGoals)
 	if err := value.Validate(); err != nil {
 		return RevisionCandidate{}, err
 	}
 	return value, s.append("revision-candidates.jsonl", value.ID, value)
+}
+
+func (s Store) AppendRevisionResolution(value RevisionResolution) (RevisionResolution, error) {
+	if value.CreatedAt.IsZero() {
+		value.CreatedAt = time.Now().UTC()
+	}
+	if err := value.Validate(); err != nil {
+		return RevisionResolution{}, err
+	}
+	return value, s.append("revision-resolutions.jsonl", value.ID, value)
 }
 
 func (s Store) AppendPreference(value PreferenceCandidate) (PreferenceCandidate, error) {
@@ -218,6 +232,33 @@ func (s Store) Episodes() ([]FeedbackEpisode, error) {
 func (s Store) RevisionCandidates() ([]RevisionCandidate, error) {
 	var values []RevisionCandidate
 	return values, s.read("revision-candidates.jsonl", &values)
+}
+
+// PendingRevisionCandidate returns the newest correction request that still
+// needs an explicit user confirmation. A later confirmation is append-only and
+// consumes the candidate without changing the original task revision.
+func (s Store) PendingRevisionCandidate() (RevisionCandidate, bool, error) {
+	candidates, err := s.RevisionCandidates()
+	if err != nil {
+		return RevisionCandidate{}, false, err
+	}
+	var resolutions []RevisionResolution
+	if err := s.read("revision-resolutions.jsonl", &resolutions); err != nil {
+		return RevisionCandidate{}, false, err
+	}
+	resolved := make(map[string]bool, len(resolutions))
+	for _, resolution := range resolutions {
+		if resolution.Decision == "confirmed" || resolution.Decision == "rejected" {
+			resolved[resolution.CandidateID] = true
+		}
+	}
+	for index := len(candidates) - 1; index >= 0; index-- {
+		candidate := candidates[index]
+		if candidate.State == "needs_l1_confirmation" && !resolved[candidate.ID] {
+			return candidate, true, nil
+		}
+	}
+	return RevisionCandidate{}, false, nil
 }
 
 func (s Store) append(name, id string, value any) error {

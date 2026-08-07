@@ -37,7 +37,7 @@ func TestFeedbackCaptureRecordsRawReplyWithoutStartingOrChangingTask(t *testing.
 	if err != nil || len(candidates) != 1 {
 		t.Fatalf("revision candidates=%#v err=%v", candidates, err)
 	}
-	if candidates[0].State != "needs_l1_confirmation" || candidates[0].RevisionHash != "revision" {
+	if candidates[0].State != "needs_l1_confirmation" || candidates[0].RevisionHash != "revision" || candidates[0].FeedbackText != "这次结果不满意，需要调整" {
 		t.Fatalf("revision candidate=%#v", candidates[0])
 	}
 	if _, pending, err := store.PendingOffer(); err != nil || pending {

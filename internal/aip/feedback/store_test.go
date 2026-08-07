@@ -69,6 +69,22 @@ func TestPendingOfferIsConsumedOnlyByActualFeedback(t *testing.T) {
 	}
 }
 
+func TestPendingRevisionCandidateNeedsExplicitResolution(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.AppendRevisionCandidate(RevisionCandidate{ID: "revision-1", EpisodeID: "episode-1", TaskHash: "task", RevisionHash: "rev", State: "needs_l1_confirmation", FeedbackText: "please adjust"}); err != nil {
+		t.Fatal(err)
+	}
+	if candidate, ok, err := store.PendingRevisionCandidate(); err != nil || !ok || candidate.ID != "revision-1" {
+		t.Fatalf("pending candidate=%#v ok=%v err=%v", candidate, ok, err)
+	}
+	if _, err := store.AppendRevisionResolution(RevisionResolution{ID: "resolution-1", CandidateID: "revision-1", Decision: "confirmed", RunID: "run-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.PendingRevisionCandidate(); err != nil || ok {
+		t.Fatalf("resolved candidate remained pending: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestEffectivePreferencesExcludeRejectedButKeepConfirmed(t *testing.T) {
 	store := NewStore(t.TempDir())
 	for _, candidate := range []PreferenceCandidate{

@@ -72,7 +72,9 @@ func (c *Coordinator) ObserveUserFeedback(_ context.Context, req control.AIPRunR
 		if _, err = store.AppendRevisionCandidate(feedback.RevisionCandidate{
 			ID: "feedback-revision-" + episode.ID, EpisodeID: episode.ID,
 			TaskHash: episode.TaskHash, RevisionHash: episode.RevisionHash, DeliveryID: episode.DeliveryID,
-			State: "needs_l1_confirmation",
+			SourceGoal: offer.SourceGoal, SourceRequirements: offer.SourceRequirements, SourceNonGoals: offer.SourceNonGoals,
+			FeedbackText: episode.RawText,
+			State:        "needs_l1_confirmation",
 		}); err != nil {
 			return false, err
 		}

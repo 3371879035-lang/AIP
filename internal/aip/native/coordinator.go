@@ -138,6 +138,28 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if err := store.LinkParent(req.SessionPath); err != nil {
 		return err
 	}
+	feedbackStore, _, feedbackStoreErr := store.FeedbackStore()
+	if feedbackStoreErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
+	}
+	if candidate, pending, candidateErr := feedbackStore.PendingRevisionCandidate(); candidateErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-revision", candidateErr.Error(), false)
+	} else if pending && feedbackRevisionContinuation(req.RawInput) {
+		if _, resolutionErr := feedbackStore.AppendRevisionResolution(feedback.RevisionResolution{
+			ID:          "feedback-revision-confirmed-" + shortID(candidate.ID+"\n"+store.Status.SessionID),
+			CandidateID: candidate.ID, Decision: "confirmed", RunID: store.Status.SessionID,
+		}); resolutionErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-revision", resolutionErr.Error(), false)
+		}
+		original := req.RawInput
+		req.RawInput = feedbackRevisionInput(candidate, original)
+		req.Input = req.RawInput
+		_, _ = store.WriteJSON("feedback-revision-context.json", struct {
+			Candidate        feedback.RevisionCandidate `json:"candidate"`
+			UserConfirmation string                     `json:"user_confirmation"`
+		}{Candidate: candidate, UserConfirmation: original})
+		_ = store.Record("feedback.revision.confirmed", "feedback-revision-context.json", candidate.ID)
+	}
 	defer func() { _, _ = store.WriteJSON("model-calls.json", budget.CallManifest()) }()
 	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
 	recordPreparationReceipt := func(receipt graph.NodeReceipt) {
@@ -965,10 +987,6 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
 		return responsibilityErr
 	}
-	feedbackStore, _, feedbackStoreErr := store.FeedbackStore()
-	if feedbackStoreErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
-	}
 	preferences, preferenceErr := feedbackStore.EffectivePreferences()
 	if preferenceErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-memory", preferenceErr.Error(), false)
@@ -1216,6 +1234,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if offer, offerErr := feedbackStore.AppendOffer(feedback.PendingFeedbackOffer{
 		ID: "feedback-offer-" + store.Status.SessionID, TaskHash: canonical.SemanticSHA256,
 		RevisionHash: frozenTask.RevisionHash, DeliveryID: string(delivery.Decision),
+		SourceGoal: frozenTask.Goal, SourceRequirements: frozenTask.Requirements, SourceNonGoals: frozenTask.NonGoals,
 	}); offerErr != nil {
 		_, _ = store.WriteJSON("feedback-offer-error.json", struct {
 			Error string `json:"error"`

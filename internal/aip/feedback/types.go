@@ -57,11 +57,14 @@ const (
 
 // PendingFeedbackOffer is non-blocking: ready remains a Harness decision.
 type PendingFeedbackOffer struct {
-	ID           string    `json:"id"`
-	TaskHash     string    `json:"task_hash"`
-	RevisionHash string    `json:"revision_hash"`
-	DeliveryID   string    `json:"delivery_id"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID                 string    `json:"id"`
+	TaskHash           string    `json:"task_hash"`
+	RevisionHash       string    `json:"revision_hash"`
+	DeliveryID         string    `json:"delivery_id"`
+	SourceGoal         string    `json:"source_goal,omitempty"`
+	SourceRequirements []string  `json:"source_requirements,omitempty"`
+	SourceNonGoals     []string  `json:"source_non_goals,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 type FeedbackEpisode struct {
@@ -92,13 +95,27 @@ type FeedbackRoutingDecision struct {
 // without pretending that raw user feedback is already a SpecDelta. Only a
 // later L1/user confirmation may create a new FrozenTask revision.
 type RevisionCandidate struct {
-	ID           string    `json:"id"`
-	EpisodeID    string    `json:"episode_id"`
-	TaskHash     string    `json:"task_hash"`
-	RevisionHash string    `json:"revision_hash"`
-	DeliveryID   string    `json:"delivery_id,omitempty"`
-	State        string    `json:"state"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID                 string    `json:"id"`
+	EpisodeID          string    `json:"episode_id"`
+	TaskHash           string    `json:"task_hash"`
+	RevisionHash       string    `json:"revision_hash"`
+	DeliveryID         string    `json:"delivery_id,omitempty"`
+	SourceGoal         string    `json:"source_goal,omitempty"`
+	SourceRequirements []string  `json:"source_requirements,omitempty"`
+	SourceNonGoals     []string  `json:"source_non_goals,omitempty"`
+	FeedbackText       string    `json:"feedback_text,omitempty"`
+	State              string    `json:"state"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// RevisionResolution records an explicit user decision to start or reject a
+// new task revision. It never mutates the prior FrozenTask or its evidence.
+type RevisionResolution struct {
+	ID          string    `json:"id"`
+	CandidateID string    `json:"candidate_id"`
+	Decision    string    `json:"decision"`
+	RunID       string    `json:"run_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type PreferenceCandidate struct {
@@ -200,6 +217,16 @@ func (c RevisionCandidate) Validate() error {
 	}
 	if c.State != "needs_l1_confirmation" {
 		return errors.New("feedback revision candidate must await L1 confirmation")
+	}
+	return nil
+}
+
+func (r RevisionResolution) Validate() error {
+	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.CandidateID) == "" {
+		return errors.New("feedback revision resolution requires id and candidate")
+	}
+	if r.Decision != "confirmed" && r.Decision != "rejected" {
+		return errors.New("feedback revision resolution must confirm or reject")
 	}
 	return nil
 }

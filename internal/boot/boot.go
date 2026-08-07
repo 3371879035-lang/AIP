@@ -61,6 +61,34 @@ import (
 // removed provider. Callers can detect it (errors.Is) to re-run setup.
 var ErrUnknownModel = errors.New("unknown model")
 
+const (
+	defaultNativeAIPBudgetCNY     = 0.10
+	defaultNativeAIPMaxModelCalls = 12
+	maxNativeAIPBudgetCNY         = 20.0
+	maxNativeAIPMaxModelCalls     = 48
+)
+
+// nativeAIPRunLimits reads host-owned, opt-in limits for a single native AIP
+// run. Invalid or out-of-range values deliberately fall back to the conservative
+// defaults, so a model cannot expand its own budget through task content.
+func nativeAIPRunLimits() (contract.Money, int) {
+	budget := defaultNativeAIPBudgetCNY
+	if raw := strings.TrimSpace(os.Getenv("AIP_RUN_BUDGET_CNY")); raw != "" {
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 && parsed <= maxNativeAIPBudgetCNY {
+			budget = parsed
+		}
+	}
+
+	maxCalls := defaultNativeAIPMaxModelCalls
+	if raw := strings.TrimSpace(os.Getenv("AIP_RUN_MAX_MODEL_CALLS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= maxNativeAIPMaxModelCalls {
+			maxCalls = parsed
+		}
+	}
+
+	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
+}
+
 func agentKeepPolicy(keep []string) agent.KeepPolicy {
 	if keep == nil {
 		return agent.KeepErrors
@@ -1717,13 +1745,14 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		OnSessionRecovered:  opts.OnSessionRecovered,
 	}
 	if opts.AIPRole == control.AIPRoleUser {
+		aipBudget, aipMaxModelCalls := nativeAIPRunLimits()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
 			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
 		}
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
-			Budget: contract.Money{Amount: 0.10, Currency: "CNY"}, MaxModelCalls: 12,
+			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Sink: sink,
 			MemoryStore: memory.StoreFor(config.MemoryUserDir(), root),
 		}

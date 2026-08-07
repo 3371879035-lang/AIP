@@ -102,4 +102,10 @@ func TestRequestNeedsRuntimeObservationDoesNotTreatBuildAsUIToken(t *testing.T) 
 	if !RequestNeedsRuntimeObservation("No UI exists today; add a login button to the page.") {
 		t.Fatal("a separate positive UI behavior was hidden by an earlier negative clause")
 	}
+	if !RequestNeedsRuntimeObservation("Make the counter window increment once and do not add dependencies.") {
+		t.Fatal("an unrelated negative constraint hid a positive window behavior")
+	}
+	if RequestNeedsRuntimeObservation("Do not add a UI, window, or button to this utility.") {
+		t.Fatal("explicitly rejected UI work was classified for runtime observation")
+	}
 }

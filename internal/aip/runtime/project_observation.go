@@ -202,11 +202,31 @@ func stripNegatedObservationClauses(value string) string {
 				break
 			}
 		}
+		negated = negated && explicitlyNegatesObservation(clause)
 		if !negated {
 			kept = append(kept, clause)
 		}
 	}
 	return strings.Join(kept, " ")
+}
+
+func explicitlyNegatesObservation(clause string) bool {
+	markers := []string{"web", "website", "page", "button", "form", "login", "ui", "window", "windows", "winforms", "wpf", "electron"}
+	for _, negation := range []string{"no ", "without ", "do not ", "don't ", "must not ", "never "} {
+		position := strings.LastIndex(clause, negation)
+		if position < 0 {
+			continue
+		}
+		tail := clause[position+len(negation):]
+		for _, marker := range markers {
+			if containsASCIIWord(tail, marker) {
+				return true
+			}
+		}
+	}
+	// Preserve the previous conservative behavior for non-ASCII requests until
+	// their explicit-negation grammar is represented without lossy decoding.
+	return strings.IndexFunc(clause, func(r rune) bool { return r > 127 }) >= 0
 }
 
 func containsASCIIWord(value, target string) bool {

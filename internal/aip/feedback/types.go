@@ -211,6 +211,66 @@ func (c PreferenceCandidate) Validate() error {
 	return nil
 }
 
+// ExplicitPreferenceUseOutcome attributes feedback to a prior preference only
+// when the user explicitly refers to that preference. General satisfaction,
+// a passing test, or a model conclusion are deliberately insufficient: they
+// cannot honestly establish that a personal working preference helped.
+func ExplicitPreferenceUseOutcome(candidate PreferenceCandidate, raw string, outcome UserOutcome) (UseOutcome, string, bool) {
+	text := strings.ToLower(strings.TrimSpace(raw))
+	if text == "" || !explicitlyReferencesPreference(candidate.Statement, text) {
+		return "", "", false
+	}
+	if containsAny(text, "不要", "别再", "不喜欢", "不需要", "改回", "不满意") {
+		return UseRejected, "user explicitly rejected the previously presented preference", true
+	}
+	if outcome == OutcomeSatisfied || containsAny(text, "保留", "保持", "继续这样", "继续使用", "喜欢") {
+		return UseHelped, "user explicitly kept the previously presented preference", true
+	}
+	return "", "", false
+}
+
+func explicitlyReferencesPreference(statement, raw string) bool {
+	statement = strings.ToLower(strings.TrimSpace(statement))
+	if statement == "" {
+		return false
+	}
+	if strings.Contains(raw, statement) {
+		return true
+	}
+	runes := []rune(statement)
+	matched := 0
+	seen := map[string]bool{}
+	for size := 4; size >= 2; size-- {
+		for start := 0; start+size <= len(runes); start++ {
+			fragment := string(runes[start : start+size])
+			if seen[fragment] || preferenceBoilerplate(fragment) {
+				continue
+			}
+			seen[fragment] = true
+			if strings.Contains(raw, fragment) {
+				matched++
+				if size >= 3 || matched >= 2 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func preferenceBoilerplate(fragment string) bool {
+	return containsAny(fragment, "以后", "希望", "使用", "这个", "这样", "说明", "方式", "保持")
+}
+
+func containsAny(value string, values ...string) bool {
+	for _, candidate := range values {
+		if strings.Contains(value, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c RevisionCandidate) Validate() error {
 	if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.EpisodeID) == "" || strings.TrimSpace(c.TaskHash) == "" || strings.TrimSpace(c.RevisionHash) == "" {
 		return errors.New("feedback revision candidate requires id, episode, task and revision")

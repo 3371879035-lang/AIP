@@ -35,3 +35,16 @@ func TestExplicitPreferencePreservesOnlyFutureWorkInstruction(t *testing.T) {
 		t.Fatal("current-task correction became a preference")
 	}
 }
+
+func TestExplicitPreferenceUseOutcomeRequiresAUserReference(t *testing.T) {
+	candidate := PreferenceCandidate{ID: "concise", EpisodeIDs: []string{"episode"}, Statement: "交付说明保持简洁", Scope: ScopeProject}
+	if outcome, _, matched := ExplicitPreferenceUseOutcome(candidate, "代码功能符合要求，我很满意", OutcomeSatisfied); matched || outcome != "" {
+		t.Fatalf("general satisfaction attributed a preference: %q %v", outcome, matched)
+	}
+	if outcome, _, matched := ExplicitPreferenceUseOutcome(candidate, "交付说明很简洁，请保留这种做法", OutcomeSatisfied); !matched || outcome != UseHelped {
+		t.Fatalf("explicit retained preference = %q %v", outcome, matched)
+	}
+	if outcome, _, matched := ExplicitPreferenceUseOutcome(candidate, "交付说明不要这么简洁，改详细一些", OutcomePartial); !matched || outcome != UseRejected {
+		t.Fatalf("explicit rejected preference = %q %v", outcome, matched)
+	}
+}

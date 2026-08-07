@@ -154,6 +154,14 @@ func (s Store) Preferences() ([]PreferenceCandidate, error) {
 	return values, s.read("preferences.jsonl", &values)
 }
 
+// PreferenceUses returns every append-only use and later outcome assessment.
+// Callers must preserve earlier receipts rather than overwriting an unknown
+// result with a later user response.
+func (s Store) PreferenceUses() ([]PreferenceUseReceipt, error) {
+	var values []PreferenceUseReceipt
+	return values, s.read("uses.jsonl", &values)
+}
+
 // EffectivePreferences applies the append-only promotion history to preference
 // candidates. Rejected, superseded and archived records remain on disk for
 // audit, but are never returned to ContextArbiter as active user guidance.

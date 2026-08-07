@@ -57,6 +57,9 @@ func (c *Coordinator) ObserveUserFeedback(_ context.Context, req control.AIPRunR
 	if err != nil {
 		return false, err
 	}
+	if err := reconcilePreferenceUseWithFeedback(store, offer, episode); err != nil {
+		return false, err
+	}
 	if len(routes) > 0 {
 		_, err = store.AppendRouting(feedback.FeedbackRoutingDecision{
 			ID:        "feedback-routing-" + episode.ID,
@@ -104,6 +107,48 @@ func (c *Coordinator) ObserveUserFeedback(_ context.Context, req control.AIPRunR
 		c.Sink.Emit(event.Event{Kind: event.Notice, Text: "已记录这次反馈；当前对话会继续由 L1 处理，冻结任务不会被自动修改。", Source: "aip-feedback"})
 	}
 	return true, nil
+}
+
+// reconcilePreferenceUseWithFeedback adds a new audit record for an explicit
+// user judgement of a preference that L1 actually received. It never edits
+// the original context receipt and deliberately leaves vague satisfaction as
+// unknown rather than claiming that a preference caused the result.
+func reconcilePreferenceUseWithFeedback(store feedback.Store, offer feedback.PendingFeedbackOffer, episode feedback.FeedbackEpisode) error {
+	preferences, err := store.EffectivePreferences()
+	if err != nil {
+		return err
+	}
+	uses, err := store.PreferenceUses()
+	if err != nil {
+		return err
+	}
+	for _, preference := range preferences {
+		outcome, decision, matched := feedback.ExplicitPreferenceUseOutcome(preference, episode.RawText, episode.UserOutcome)
+		if !matched {
+			continue
+		}
+		var prior *feedback.PreferenceUseReceipt
+		for index := len(uses) - 1; index >= 0; index-- {
+			use := uses[index]
+			if use.CandidateID == preference.ID && use.TaskHash == offer.TaskHash && use.RevisionHash == offer.RevisionHash && use.Outcome == feedback.UseUnknown && use.Decision == "presented to l1" {
+				copy := use
+				prior = &copy
+				break
+			}
+		}
+		if prior == nil {
+			continue
+		}
+		evidenceIDs := append(append([]string(nil), prior.EvidenceIDs...), episode.ID)
+		if _, err := store.RecordPreferenceUse(feedback.PreferenceUseReceipt{
+			ID:          "assessment-" + shortID(prior.ID+"\n"+episode.ID),
+			CandidateID: preference.ID, TaskHash: prior.TaskHash, RevisionHash: prior.RevisionHash,
+			Decision: decision, ContextHash: prior.ContextHash, Outcome: outcome, EvidenceIDs: evidenceIDs,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func includesFeedbackRoute(routes []feedback.RoutingKind, want feedback.RoutingKind) bool {

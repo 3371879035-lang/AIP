@@ -88,6 +88,19 @@ type FeedbackRoutingDecision struct {
 	CreatedAt time.Time     `json:"created_at"`
 }
 
+// RevisionCandidate preserves an explicit request to revisit a delivered task
+// without pretending that raw user feedback is already a SpecDelta. Only a
+// later L1/user confirmation may create a new FrozenTask revision.
+type RevisionCandidate struct {
+	ID           string    `json:"id"`
+	EpisodeID    string    `json:"episode_id"`
+	TaskHash     string    `json:"task_hash"`
+	RevisionHash string    `json:"revision_hash"`
+	DeliveryID   string    `json:"delivery_id,omitempty"`
+	State        string    `json:"state"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 type PreferenceCandidate struct {
 	ID             string         `json:"id"`
 	EpisodeIDs     []string       `json:"episode_ids"`
@@ -177,6 +190,16 @@ func (c PreferenceCandidate) Validate() error {
 	}
 	if c.Scope == ScopeGlobal && !c.ExplicitGlobal {
 		return errors.New("global preference requires explicit user authorization")
+	}
+	return nil
+}
+
+func (c RevisionCandidate) Validate() error {
+	if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.EpisodeID) == "" || strings.TrimSpace(c.TaskHash) == "" || strings.TrimSpace(c.RevisionHash) == "" {
+		return errors.New("feedback revision candidate requires id, episode, task and revision")
+	}
+	if c.State != "needs_l1_confirmation" {
+		return errors.New("feedback revision candidate must await L1 confirmation")
 	}
 	return nil
 }

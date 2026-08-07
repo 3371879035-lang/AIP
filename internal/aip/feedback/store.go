@@ -60,6 +60,22 @@ func (s Store) AppendRouting(value FeedbackRoutingDecision) (FeedbackRoutingDeci
 	return value, s.append("routing.jsonl", value.ID, value)
 }
 
+// AppendRevisionCandidate is intentionally inert. It records the user's
+// request to revisit a delivery without changing the existing FrozenTask,
+// AcceptanceRevision, scope, or technical success state.
+func (s Store) AppendRevisionCandidate(value RevisionCandidate) (RevisionCandidate, error) {
+	if value.CreatedAt.IsZero() {
+		value.CreatedAt = time.Now().UTC()
+	}
+	if value.State == "" {
+		value.State = "needs_l1_confirmation"
+	}
+	if err := value.Validate(); err != nil {
+		return RevisionCandidate{}, err
+	}
+	return value, s.append("revision-candidates.jsonl", value.ID, value)
+}
+
 func (s Store) AppendPreference(value PreferenceCandidate) (PreferenceCandidate, error) {
 	value.EpisodeIDs = normalizeStrings(value.EpisodeIDs)
 	value.Applicability = normalizeStrings(value.Applicability)
@@ -197,6 +213,11 @@ func (s Store) PendingOffer() (PendingFeedbackOffer, bool, error) {
 func (s Store) Episodes() ([]FeedbackEpisode, error) {
 	var values []FeedbackEpisode
 	return values, s.read("episodes.jsonl", &values)
+}
+
+func (s Store) RevisionCandidates() ([]RevisionCandidate, error) {
+	var values []RevisionCandidate
+	return values, s.read("revision-candidates.jsonl", &values)
 }
 
 func (s Store) append(name, id string, value any) error {

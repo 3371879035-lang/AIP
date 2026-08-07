@@ -33,6 +33,13 @@ func TestFeedbackCaptureRecordsRawReplyWithoutStartingOrChangingTask(t *testing.
 	if episodes[0].RawText != "这次结果不满意，需要调整" || episodes[0].UserOutcome != feedback.OutcomeUnsatisfied {
 		t.Fatalf("episode=%#v", episodes[0])
 	}
+	candidates, err := store.RevisionCandidates()
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("revision candidates=%#v err=%v", candidates, err)
+	}
+	if candidates[0].State != "needs_l1_confirmation" || candidates[0].RevisionHash != "revision" {
+		t.Fatalf("revision candidate=%#v", candidates[0])
+	}
 	if _, pending, err := store.PendingOffer(); err != nil || pending {
 		t.Fatalf("feedback did not consume offer: pending=%v err=%v", pending, err)
 	}

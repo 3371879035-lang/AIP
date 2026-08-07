@@ -68,6 +68,15 @@ func (c *Coordinator) ObserveUserFeedback(_ context.Context, req control.AIPRunR
 			return false, err
 		}
 	}
+	if includesFeedbackRoute(routes, feedback.RouteCurrentTask) {
+		if _, err = store.AppendRevisionCandidate(feedback.RevisionCandidate{
+			ID: "feedback-revision-" + episode.ID, EpisodeID: episode.ID,
+			TaskHash: episode.TaskHash, RevisionHash: episode.RevisionHash, DeliveryID: episode.DeliveryID,
+			State: "needs_l1_confirmation",
+		}); err != nil {
+			return false, err
+		}
+	}
 	if statement, preferenceScope, explicitGlobal, ok := feedback.ExplicitPreference(req.RawInput); ok {
 		candidate, candidateErr := store.AppendPreference(feedback.PreferenceCandidate{
 			ID: "preference-" + shortID(episode.ID+"\n"+statement), EpisodeIDs: []string{episode.ID},
@@ -93,6 +102,15 @@ func (c *Coordinator) ObserveUserFeedback(_ context.Context, req control.AIPRunR
 		c.Sink.Emit(event.Event{Kind: event.Notice, Text: "已记录这次反馈；当前对话会继续由 L1 处理，冻结任务不会被自动修改。", Source: "aip-feedback"})
 	}
 	return true, nil
+}
+
+func includesFeedbackRoute(routes []feedback.RoutingKind, want feedback.RoutingKind) bool {
+	for _, route := range routes {
+		if route == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Coordinator) projectConfirmedPreference(candidate feedback.PreferenceCandidate, promotion feedback.PreferencePromotionDecision) error {

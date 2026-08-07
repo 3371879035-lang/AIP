@@ -52,3 +52,19 @@ func TestPreferenceUseReceiptsKeepRejectedOldPreferenceAuditable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPendingOfferIsConsumedOnlyByActualFeedback(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.AppendOffer(PendingFeedbackOffer{ID: "offer-1", TaskHash: "task", RevisionHash: "rev"}); err != nil {
+		t.Fatal(err)
+	}
+	if offer, ok, err := store.PendingOffer(); err != nil || !ok || offer.ID != "offer-1" {
+		t.Fatalf("pending offer=%#v ok=%v err=%v", offer, ok, err)
+	}
+	if _, err := store.AppendEpisode(FeedbackEpisode{ID: "episode-1", OfferID: "offer-1", TaskHash: "task", RevisionHash: "rev", Source: "l1", UserOutcome: OutcomeUnknown}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.PendingOffer(); err != nil || ok {
+		t.Fatalf("feedback did not consume offer: ok=%v err=%v", ok, err)
+	}
+}

@@ -123,6 +123,37 @@ func (s Store) Preferences() ([]PreferenceCandidate, error) {
 	var values []PreferenceCandidate
 	return values, s.read("preferences.jsonl", &values)
 }
+
+func (s Store) Offers() ([]PendingFeedbackOffer, error) {
+	var values []PendingFeedbackOffer
+	return values, s.read("offers.jsonl", &values)
+}
+
+// PendingOffer returns the latest offer which has not yet received a feedback
+// episode. A user beginning another task does not count as satisfaction and
+// therefore does not consume the offer.
+func (s Store) PendingOffer() (PendingFeedbackOffer, bool, error) {
+	offers, err := s.Offers()
+	if err != nil {
+		return PendingFeedbackOffer{}, false, err
+	}
+	episodes, err := s.Episodes()
+	if err != nil {
+		return PendingFeedbackOffer{}, false, err
+	}
+	consumed := map[string]bool{}
+	for _, episode := range episodes {
+		if episode.OfferID != "" {
+			consumed[episode.OfferID] = true
+		}
+	}
+	for index := len(offers) - 1; index >= 0; index-- {
+		if !consumed[offers[index].ID] {
+			return offers[index], true, nil
+		}
+	}
+	return PendingFeedbackOffer{}, false, nil
+}
 func (s Store) Episodes() ([]FeedbackEpisode, error) {
 	var values []FeedbackEpisode
 	return values, s.read("episodes.jsonl", &values)

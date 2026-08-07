@@ -1055,7 +1055,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	executionRequest.Experience = experienceContext
 	executionRequest.Research = researchContext
-	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext)}
+	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), Interactive: req.Interactive, Ask: req.Ask}
 	// Scripted fixtures validate host control flow without pretending a model
 	// produced a real role judgment. Real Reasonix runs use fresh sessions of
 	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.

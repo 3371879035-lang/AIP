@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/event"
 )
 
 type fakeExecutionPhases struct {
@@ -272,11 +273,35 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "checker", "l1-delivery-report", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}
 	if guidance.Loop == nil || guidance.Loop.MaxIterations != 5 {
 		t.Fatalf("guidance is not a five-round bounded graph node: %#v", guidance)
+	}
+}
+
+func TestGraphExecutionAdapterReplanPublishesBoundedContextAndRetries(t *testing.T) {
+	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}}, critic: graph.L2CriticRecord{Findings: []string{"retry policy missed boundary"}, Alternatives: []string{"preserve existing caller"}}, arbitration: graph.L1ArbitrationRecord{Reason: "need a different bounded decomposition"}}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l2-replan", Kind: graph.NodeDiagnose, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["retry_l3"] != "true" || !strings.Contains(adapter.decisionContext, "Frozen task") {
+		t.Fatalf("replan receipt=%#v context=%q err=%v", receipt, adapter.decisionContext, err)
+	}
+}
+
+func TestGraphExecutionAdapterAskUserRecoveryKeepsFrozenAuthority(t *testing.T) {
+	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}, roles: coupledRolePorts{
+		Interactive: true,
+		Ask: func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+			if len(questions) != 1 || questions[0].ID != "aip-recovery-choice" {
+				t.Fatalf("unexpected question=%#v", questions)
+			}
+			return []event.AskAnswer{{QuestionID: "aip-recovery-choice", Selected: []string{"继续受限修正"}}}, nil
+		},
+	}}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "ask-user-recovery", Kind: graph.NodeAskValue, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["retry_l3"] != "true" || !strings.Contains(adapter.decisionContext, "Frozen task") {
+		t.Fatalf("ask receipt=%#v context=%q err=%v", receipt, adapter.decisionContext, err)
 	}
 }

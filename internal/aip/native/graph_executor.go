@@ -3,10 +3,12 @@ package native
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/event"
 )
 
 type executionPhases interface {
@@ -39,6 +41,8 @@ type coupledRolePorts struct {
 	WorkspaceRoot string
 	L2Context     string
 	L1Context     string
+	Interactive   bool
+	Ask           func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
 }
 
 // graphExecutionAdapter maps graph authority nodes onto independently gated
@@ -90,7 +94,8 @@ func (e *graphExecutionAdapter) Close() {
 }
 
 func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
-	if e.session == nil {
+	needsExecutionSession := node.Kind == graph.NodePrecheck || node.Kind == graph.NodeBuilder || node.Kind == graph.NodeHarness || node.Kind == graph.NodeChecker || node.Kind == graph.NodeDeliver
+	if needsExecutionSession && e.session == nil {
 		return stoppedReceipt(node, "execution-session-missing"), fmt.Errorf("execution session is missing")
 	}
 	switch node.Kind {
@@ -227,7 +232,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				decision = "stop"
 				e.arbitration.Decision = decision
 			}
-			if decision == "stop" || decision == "ask_user" || decision == "research" || decision == "replan_l2" {
+			if decision == "stop" || decision == "research" {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 					OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s", decision)
 			}
@@ -247,7 +252,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", decision, e.publication.Attempt, e.publication.EvidenceIDs)
 		e.arbitration = graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: criticHash,
 			Decision: decision, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
-		if decision == "stop" || decision == "ask_user" || decision == "research" || decision == "replan_l2" {
+		if decision == "stop" || decision == "research" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s at attempt %d", decision, e.publication.Attempt)
 		}
@@ -255,6 +260,40 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
 			Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
+
+	case graph.NodeDiagnose:
+		if node.ID != "l2-replan" {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
+		}
+		context := strings.TrimSpace(fmt.Sprintf("L2 replan after attempt %d. L1 reason: %s. L2 findings: %s. Bounded alternatives: %s. Frozen task, scope, acceptance, permissions, and success criteria remain unchanged.", e.publication.Attempt, e.arbitration.Reason, strings.Join(e.critic.Findings, "; "), strings.Join(e.critic.Alternatives, "; ")))
+		e.publishDecisionContext(context, e.publishedFeedback)
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: graph.HashJSONOrEmpty(struct {
+				Context string `json:"context"`
+			}{context}), EvidenceIDs: e.publication.EvidenceIDs,
+			Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+
+	case graph.NodeAskValue:
+		if node.ID != "ask-user-recovery" || !e.roles.Interactive || e.roles.Ask == nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-ask-user-unavailable", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 requested user input but no interactive Ask channel is available")
+		}
+		answers, err := e.roles.Ask(ctx, []event.AskQuestion{{
+			ID: "aip-recovery-choice", Header: "AIP 下一步", Prompt: "当前冻结目标、范围和验收不变。是否按 L1/L2 的受限修正建议再试一次？",
+			Options: []event.AskOption{
+				{Label: "继续受限修正", Description: "只在已批准范围内再尝试一次，并继续使用真实验证。"},
+				{Label: "停止并人工复核", Description: "不再自动修改；保留证据，之后可提出新需求修订。"},
+			},
+		}})
+		if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-ask-user-unanswered", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 recovery question was not answered")
+		}
+		if answers[0].Selected[0] != "继续受限修正" {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-user-requested-stop", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("user requested stop after L1 recovery question")
+		}
+		context := "User approved one additional bounded repair attempt. Frozen task, scope, acceptance, permissions, and success criteria remain unchanged."
+		e.publishDecisionContext(context, e.publishedFeedback)
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			EvidenceIDs: e.publication.EvidenceIDs, Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l1-user-recovery.json"}}, nil
 
 	case graph.NodeL1Delivery:
 		if e.roles.L1Delivery != nil {

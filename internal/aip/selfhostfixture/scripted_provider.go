@@ -52,6 +52,8 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(p.alignmentJSON()))
 	case strings.Contains(prompt, "AIP Specification Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["source:user-request"]}`))
+	case strings.Contains(prompt, "AIP L2 method planner"):
+		chunks = append(chunks, textChunk(p.methodGraphJSON()))
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, textChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
@@ -99,6 +101,16 @@ func (p *ScriptedProvider) verifierJSON() string {
 			{ID: "alpha-meaning-boundary", RequirementIDs: requirements, Kind: contract.BehaviorBoundary, Given: "a renamed program and a behaviorally changed program", When: "semantic identity is compared", Then: "renames are ignored but behavior changes are retained"},
 		},
 		"interaction_cases": []any{}, "observation_plans": []any{}, "public_test_patch": p.descriptor.PublicTestPatch,
+	})
+}
+
+func (p *ScriptedProvider) methodGraphJSON() string {
+	return mustJSON(map[string]any{
+		"assurance":       "A2",
+		"alternatives":    []string{},
+		"nodes":           []string{},
+		"capability_need": "",
+		"reason":          "The host-computed assurance floor is sufficient for the fixed self-host semantic regression.",
 	})
 }
 

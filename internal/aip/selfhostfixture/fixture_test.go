@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/selfhostfixture"
+	"reasonix/internal/provider"
 )
 
 func TestSelfHostFixtureProvesPublicFalseGreenAndHiddenBoundary(t *testing.T) {
@@ -44,6 +45,22 @@ func TestSelfHostFixtureProvesPublicFalseGreenAndHiddenBoundary(t *testing.T) {
 	}
 	if result := runTests(t, root); result.exitCode != 0 {
 		t.Fatalf("complete alpha normalization failed evidence:\n%s", result.output)
+	}
+}
+
+func TestScriptedProviderSupportsFrozenMethodGraph(t *testing.T) {
+	descriptor := selfhostfixture.Definition()
+	_, scripted := selfhostfixture.NewScriptedFactory(descriptor)
+	stream, err := scripted.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "You are the AIP L2 method planner."}}})
+	if err != nil {
+		t.Fatalf("method graph prompt was rejected: %v", err)
+	}
+	var response string
+	for chunk := range stream {
+		response += chunk.Text
+	}
+	if !strings.Contains(response, `"assurance":"A2"`) || !strings.Contains(response, `"reason":`) {
+		t.Fatalf("method graph response = %q", response)
 	}
 }
 

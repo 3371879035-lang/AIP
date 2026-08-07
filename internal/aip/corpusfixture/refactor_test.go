@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/corpusfixture"
+	"reasonix/internal/provider"
 )
 
 func TestVendoredCorpusHashesAndDeterministicRefactor(t *testing.T) {
@@ -48,6 +49,25 @@ func TestVendoredCorpusHashesAndDeterministicRefactor(t *testing.T) {
 		if strings.Contains(one.PublicTestPatch, "method_children=") || strings.Contains(one.PublicTestPatch, "class_children=") {
 			t.Fatalf("%s model-visible acceptance controls trusted oracle thresholds", id)
 		}
+	}
+}
+
+func TestScriptedProviderSupportsFrozenMethodGraph(t *testing.T) {
+	descriptor, err := corpusfixture.Definition(corpusfixture.CSRF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scripted := corpusfixture.NewScriptedFactory(descriptor)
+	stream, err := scripted.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "You are the AIP L2 method planner."}}})
+	if err != nil {
+		t.Fatalf("method graph prompt was rejected: %v", err)
+	}
+	var response string
+	for chunk := range stream {
+		response += chunk.Text
+	}
+	if !strings.Contains(response, `"assurance":"A4"`) || !strings.Contains(response, `"reason":`) {
+		t.Fatalf("method graph response = %q", response)
 	}
 }
 

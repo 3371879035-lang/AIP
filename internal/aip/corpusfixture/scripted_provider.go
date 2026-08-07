@@ -55,6 +55,8 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, corpusTextChunk(p.alignmentJSON()))
 	case strings.Contains(prompt, "AIP Specification Checker"):
 		chunks = append(chunks, corpusTextChunk(`{"verdict":"pass","findings":[],"evidence_refs":["source:user-request"]}`))
+	case strings.Contains(prompt, "AIP L2 method planner"):
+		chunks = append(chunks, corpusTextChunk(p.methodGraphJSON()))
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, corpusTextChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
@@ -115,6 +117,19 @@ func (p *ScriptedProvider) verifierJSON() string {
 		},
 		"interaction_cases": []any{}, "observation_plans": []any{},
 		"public_test_patch": p.descriptor.PublicTestPatch,
+	})
+}
+
+func (p *ScriptedProvider) methodGraphJSON() string {
+	// The corpus task is intentionally classified A4 by the host because the
+	// refactor moves security-sensitive behavior. The paired mode freezes this
+	// L2 proposal, while the real worker and checker remain independently run.
+	return corpusMustJSON(map[string]any{
+		"assurance":       "A4",
+		"alternatives":    []string{},
+		"nodes":           []string{},
+		"capability_need": "",
+		"reason":          "The host assurance floor is A4 for this security-sensitive refactor; no additional reflection node is required for the fixed corpus case.",
 	})
 }
 

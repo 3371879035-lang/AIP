@@ -104,3 +104,28 @@ func TestAssessTaskAssuranceClassifiesObservableBehaviorAsA1(t *testing.T) {
 		t.Fatalf("behavior-preserving task = %+v level=%s err=%v, want A0", mechanical, level, err)
 	}
 }
+
+func TestAssessTaskAssuranceDoesNotTreatSourceRefactorRemovalAsA4(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "test"}}
+	assessment := assessTaskAssurance("Refactor csrf.py: remove the class method after extracting the same complete top-level function.", contract.IntentDraft{
+		RawRequest:   "refactor only; no behavior change",
+		Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "preserve behavior"}},
+	}, contract.ScopeProposal{WritePaths: []string{"csrf.py"}}, commands)
+	if assessment.Vector.IrreversibilityRisk != 0 {
+		t.Fatalf("source refactor removal raised irreversible risk: %+v", assessment)
+	}
+	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA0 {
+		t.Fatalf("source refactor level=%s err=%v, want A0", level, err)
+	}
+}
+
+func TestAssessTaskAssuranceKeepsDataDeletionAtA4(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "test"}}
+	assessment := assessTaskAssurance("Delete customer data from the production database.", contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"cleanup.go"}}, commands)
+	if assessment.Vector.IrreversibilityRisk != 2 {
+		t.Fatalf("data deletion lost irreversible risk: %+v", assessment)
+	}
+	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA4 {
+		t.Fatalf("data deletion level=%s err=%v, want A4", level, err)
+	}
+}

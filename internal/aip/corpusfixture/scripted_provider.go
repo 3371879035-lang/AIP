@@ -63,6 +63,12 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, corpusTextChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, corpusTextChunk(p.criticJSON()))
+	case strings.Contains(prompt, "AIP L2 Outcome Critic"):
+		chunks = append(chunks, corpusTextChunk(`{"findings":[],"alternatives":[],"recommendation":"continue_checker","evidence_ids":["harness"]}`))
+	case strings.Contains(prompt, "You are AIP L1. Decide the next bounded action"):
+		chunks = append(chunks, corpusTextChunk(`{"decision":"continue_checker","reason":"Harness evidence is ready for the independent checker.","evidence_ids":["harness"],"l3_advisory_context":"Continue with the frozen checker; do not change authority."}`))
+	case strings.Contains(prompt, "AIP L1 delivery reporter"):
+		chunks = append(chunks, corpusTextChunk(`{"claims":[{"statement":"Harness and Checker produced passing evidence.","status":"verified","evidence_ids":["harness","checker"]}],"risks":[],"rollback":"Use the isolated delivery diff if a rollback is needed.","evidence_ids":["harness","checker"]}`))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, corpusTextChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
 	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
@@ -74,6 +80,9 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 	default:
 		return nil, fmt.Errorf("refactor corpus scripted provider received an unrecognized role prompt")
 	}
+	// Frozen support is free and deterministic, but it still emits a zero-token
+	// usage record so the shared CNY budget remains measurable beside real roles.
+	chunks = append(chunks, provider.Chunk{Type: provider.ChunkUsage, Usage: &provider.Usage{FinishReason: "stop"}})
 	chunks = append(chunks, provider.Chunk{Type: provider.ChunkDone})
 	stream := make(chan provider.Chunk, len(chunks))
 	for _, chunk := range chunks {

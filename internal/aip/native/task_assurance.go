@@ -91,13 +91,22 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 	}
 	for _, phrase := range []string{
 		"删除", "移除", "清空", "覆盖", "迁移数据库", "生产环境", "发布到生产", "drop database",
-		"delete", "remove", "truncate", "overwrite", "production deploy", "deploy to production",
+		"truncate", "overwrite", "production deploy", "deploy to production",
 		"密钥", "凭据", "私人数据", "个人数据", "secret", "credential", "private data",
 	} {
 		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
 			irreversibility = 2
 			signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
 			break
+		}
+	}
+	if irreversibility == 0 {
+		for _, phrase := range []string{"delete", "remove"} {
+			if strings.Contains(input, phrase) && operationIsRequested(input, phrase) && destructiveTargetRequested(input, phrase) {
+				irreversibility = 2
+				signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
+				break
+			}
 		}
 	}
 	for _, phrase := range []string{
@@ -111,6 +120,34 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 		}
 	}
 	return irreversibility, externalDependency, signals
+}
+
+// destructiveTargetRequested keeps source-level refactors reversible inside
+// AIP's isolated worktree. "Remove the class method" should require normal
+// verification, not the same A4 gate as deleting user data or a directory.
+func destructiveTargetRequested(input, phrase string) bool {
+	for offset := 0; ; {
+		index := strings.Index(input[offset:], phrase)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		start := strings.LastIndexAny(input[:index], ".;\n\r\u3002") + 1
+		end := len(input)
+		if next := strings.IndexAny(input[index+len(phrase):], ".;\n\r\u3002"); next >= 0 {
+			end = index + len(phrase) + next
+		}
+		clause := input[start:end]
+		for _, target := range []string{
+			" data", "database", "record", "account", "file", "folder", "directory", "disk", "drive", "workspace",
+			"数据", "数据库", "文件", "目录", "磁盘", "账户",
+		} {
+			if strings.Contains(clause, target) {
+				return true
+			}
+		}
+		offset = index + len(phrase)
+	}
 }
 
 // operationIsRequested distinguishes an action the user asks for from the

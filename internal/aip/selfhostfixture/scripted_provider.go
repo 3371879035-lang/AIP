@@ -60,6 +60,12 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, textChunk(p.criticJSON()))
+	case strings.Contains(prompt, "AIP L2 Outcome Critic"):
+		chunks = append(chunks, textChunk(`{"findings":[],"alternatives":[],"recommendation":"continue_checker","evidence_ids":["harness"]}`))
+	case strings.Contains(prompt, "You are AIP L1. Decide the next bounded action"):
+		chunks = append(chunks, textChunk(`{"decision":"continue_checker","reason":"Harness evidence is ready for the independent checker.","evidence_ids":["harness"],"l3_advisory_context":"Continue with the frozen checker; do not change authority."}`))
+	case strings.Contains(prompt, "AIP L1 delivery reporter"):
+		chunks = append(chunks, textChunk(`{"claims":[{"statement":"Harness and Checker produced passing evidence.","status":"verified","evidence_ids":["harness","checker"]}],"risks":[],"rollback":"Use the isolated delivery diff if a rollback is needed.","evidence_ids":["harness","checker"]}`))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
 	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
@@ -71,6 +77,7 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 	default:
 		return nil, fmt.Errorf("self-host scripted provider received an unrecognized role prompt")
 	}
+	chunks = append(chunks, provider.Chunk{Type: provider.ChunkUsage, Usage: &provider.Usage{FinishReason: "stop"}})
 	chunks = append(chunks, provider.Chunk{Type: provider.ChunkDone})
 	stream := make(chan provider.Chunk, len(chunks))
 	for _, chunk := range chunks {

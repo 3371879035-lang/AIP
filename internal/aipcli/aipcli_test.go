@@ -136,6 +136,17 @@ func TestSmokeMockRunsNativePipelineWithoutWritingSource(t *testing.T) {
 	}
 }
 
+func TestDiscoverToolchainsDirFindsManagedPythonForDevelopmentBuild(t *testing.T) {
+	dir := discoverToolchainsDir()
+	if dir == "" {
+		t.Fatal("development CLI could not discover the isolated toolchains directory")
+	}
+	python := filepath.Join(dir, "python-3.12-standalone", "python", "python.exe")
+	if _, err := os.Stat(python); err != nil {
+		t.Fatalf("discovered toolchains directory %q lacks managed Python %q: %v", dir, python, err)
+	}
+}
+
 func TestSmokeAcceptAndRollbackWriteOnlyAfterExplicitAcceptance(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AIP_REASONIX_HOME", home)

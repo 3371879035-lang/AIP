@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -236,12 +237,24 @@ func discoverToolchainsDir() string {
 	if executable, err := os.Executable(); err == nil {
 		starts = append(starts, filepath.Dir(executable))
 	}
+	// Test binaries and packaged Desktop launches can start outside the source
+	// tree. The compiled source location gives development builds a stable
+	// final anchor without permitting a fallback to an arbitrary PATH Python.
+	if _, source, _, ok := runtime.Caller(0); ok {
+		starts = append(starts, filepath.Dir(source))
+	}
+	fallback := ""
 	for _, start := range starts {
 		current := filepath.Clean(start)
 		for depth := 0; depth < 6; depth++ {
 			candidate := filepath.Join(current, ".toolchains")
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				return candidate
+				if hasManagedPythonToolchain(candidate) {
+					return candidate
+				}
+				if fallback == "" {
+					fallback = candidate
+				}
 			}
 			parent := filepath.Dir(current)
 			if parent == current {
@@ -250,7 +263,24 @@ func discoverToolchainsDir() string {
 			current = parent
 		}
 	}
-	return ""
+	return fallback
+}
+
+func hasManagedPythonToolchain(root string) bool {
+	name := "python"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	matches, err := filepath.Glob(filepath.Join(root, "python-*-standalone", "python", name))
+	if err != nil {
+		return false
+	}
+	for _, match := range matches {
+		if info, statErr := os.Stat(match); statErr == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func findSessionDir(root, runID string) string {

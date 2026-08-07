@@ -160,7 +160,7 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "s"),
 		Budget: options.budget, MaxModelCalls: 10, MaxSteps: 16, Model: options.model,
-		WorkerKind: runtimeWorker, AiderBin: options.aiderBin, AiderModel: "deepseek/deepseek-v4-flash",
+		WorkerKind: runtimeWorker, ToolchainsDir: discoverToolchainsDir(), AiderBin: options.aiderBin, AiderModel: "deepseek/deepseek-v4-flash",
 	}
 	if scripted != nil && options.worker == "mock" {
 		coordinator.SyntheticProvider = scripted.Name()

@@ -190,6 +190,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var observationStarts map[string]observation.StartSpec
 	var observers map[semantic.InteractionTarget]observation.RuntimeObserver
 	var selectedWorker aipruntime.Worker
+	var pythonToolchains []aipruntime.PythonToolchainReceipt
 	inspectStage := "inspect"
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "inspect", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var inspectErr error
@@ -202,8 +203,17 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				inspection.Commands[i].EnforceSandbox = false
 			}
 		}
+		inspection.Commands, pythonToolchains, inspectErr = aipruntime.PinManagedPythonCommands(inspection.Commands, c.managedToolchainsDir(root))
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
 		if _, inspectErr = store.WriteJSON("project-inspection.json", inspection); inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if len(pythonToolchains) > 0 {
+			if _, inspectErr = store.WriteJSON("python-toolchain-preflight.json", pythonToolchains); inspectErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+			}
 		}
 		repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
 		if inspectErr != nil {
@@ -245,10 +255,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}
 		}
+		artifacts := []string{"project-inspection.json", "repository-index.json"}
+		if len(pythonToolchains) > 0 {
+			artifacts = append(artifacts, "python-toolchain-preflight.json")
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "project-and-runtime-preflight-passed",
-			Artifacts:  []string{"project-inspection.json", "repository-index.json"},
+			Artifacts:  artifacts,
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState)
 	if graphErr != nil {
@@ -1216,6 +1230,16 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr
+}
+
+func (c *Coordinator) managedToolchainsDir(root string) string {
+	if configured := strings.TrimSpace(c.ToolchainsDir); configured != "" {
+		return configured
+	}
+	if configured := strings.TrimSpace(os.Getenv("AIP_TOOLCHAINS_HOME")); configured != "" {
+		return configured
+	}
+	return filepath.Join(filepath.Dir(root), ".toolchains")
 }
 
 func (c *Coordinator) userProfile() graph.UserProfile {

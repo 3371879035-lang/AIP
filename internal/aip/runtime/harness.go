@@ -29,10 +29,11 @@ import (
 )
 
 type CommandSpec struct {
-	ID             string        `json:"id"`
-	Command        string        `json:"command"`
-	Timeout        time.Duration `json:"timeout"`
-	EnforceSandbox bool          `json:"enforce_sandbox"`
+	ID                 string        `json:"id"`
+	Command            string        `json:"command"`
+	ExecutableOverride string        `json:"executable_override,omitempty"`
+	Timeout            time.Duration `json:"timeout"`
+	EnforceSandbox     bool          `json:"enforce_sandbox"`
 }
 
 type CommandResult struct {
@@ -1289,12 +1290,12 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 	var argv []string
 	resolvedExecutable := ""
 	if spec.EnforceSandbox {
-		commandArgv, err := verificationCommandArgs(sh, spec.Command)
+		commandArgv, err := verificationCommandArgsForSpec(sh, spec)
 		if err != nil {
 			return CommandResult{}, err
 		}
 		resolvedExecutable = commandArgv[0]
-		if target := trustedCommandTarget(spec.Command); target != "" {
+		if target := trustedCommandTarget(spec); target != "" {
 			resolvedExecutable = target
 		}
 		wrapped, ok := sandbox.CommandArgs(
@@ -1352,9 +1353,14 @@ func directCommandArgs(sh sandbox.Shell, command string) []string {
 }
 
 func verificationCommandArgs(sh sandbox.Shell, command string) ([]string, error) {
+	return verificationCommandArgsForSpec(sh, CommandSpec{Command: command})
+}
+
+func verificationCommandArgsForSpec(sh sandbox.Shell, spec CommandSpec) ([]string, error) {
+	command := spec.Command
 	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
 	if err == nil && len(static.Argv) > 0 {
-		executable, found, resolveErr := resolveTrustedExecutable(static.Argv[0])
+		executable, found, resolveErr := resolveTrustedExecutable(static.Argv[0], spec.ExecutableOverride)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -1381,23 +1387,26 @@ func powershellStaticCommandArgs(sh sandbox.Shell, argv []string) []string {
 	return []string{sh.Path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", utf8Prologue + "& " + strings.Join(quoted, " ")}
 }
 
-func trustedCommandTarget(command string) string {
-	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
+func trustedCommandTarget(spec CommandSpec) string {
+	static, err := shellparse.ParseStaticCommand(spec.Command, shellparse.StaticCommandPolicy{})
 	if err != nil || len(static.Argv) == 0 {
 		return ""
 	}
-	executable, found, err := resolveTrustedExecutable(static.Argv[0])
+	executable, found, err := resolveTrustedExecutable(static.Argv[0], spec.ExecutableOverride)
 	if err != nil || !found {
 		return ""
 	}
 	return executable
 }
 
-func resolveTrustedExecutable(name string) (string, bool, error) {
+func resolveTrustedExecutable(name, override string) (string, bool, error) {
 	base := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
 	base = strings.TrimSuffix(strings.TrimSuffix(base, ".exe"), ".com")
 	if base == "python" || base == "python3" {
-		if override, ok := os.LookupEnv("AIP_PYTHON"); ok {
+		if override == "" {
+			override = os.Getenv("AIP_PYTHON")
+		}
+		if strings.TrimSpace(override) != "" {
 			override = strings.TrimSpace(override)
 			if override == "" || !filepath.IsAbs(override) {
 				return "", false, errors.New("AIP_PYTHON must be an absolute executable path")

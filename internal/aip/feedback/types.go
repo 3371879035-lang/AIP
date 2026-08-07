@@ -180,3 +180,52 @@ func (c PreferenceCandidate) Validate() error {
 	}
 	return nil
 }
+
+// ClassifyReply is intentionally conservative. It identifies an explicit
+// response to AIP's optional delivery-feedback offer; it is not a general
+// natural-language router and therefore must not treat ordinary chat as a
+// preference or a repair request.
+func ClassifyReply(raw string) (UserOutcome, []RoutingKind, bool) {
+	text := strings.ToLower(strings.TrimSpace(raw))
+	if text == "" {
+		return OutcomeUnknown, nil, false
+	}
+	contains := func(values ...string) bool {
+		for _, value := range values {
+			if strings.Contains(text, value) {
+				return true
+			}
+		}
+		return false
+	}
+	if contains("跳过", "不用反馈", "无需反馈", "skip feedback") {
+		return OutcomeSkipped, nil, true
+	}
+	if contains("不满意", "没有完成", "不符合", "不对", "需要调整", "需要修改", "改一下", "不喜欢") {
+		return OutcomeUnsatisfied, classifyRoutes(text, contains), true
+	}
+	if contains("部分满意", "还可以", "但是", "不过", "仍然", "还需要") {
+		return OutcomePartial, classifyRoutes(text, contains), true
+	}
+	if contains("满意", "没问题", "符合要求", "很好", "满意这次", "satisfied") {
+		return OutcomeSatisfied, classifyRoutes(text, contains), true
+	}
+	if contains("希望保留", "以后都", "以后", "偏好", "习惯", "风格", "简洁", "详细", "希望你") {
+		return OutcomeUnknown, classifyRoutes(text, contains), true
+	}
+	return OutcomeUnknown, nil, false
+}
+
+func classifyRoutes(text string, contains func(...string) bool) []RoutingKind {
+	routes := make([]RoutingKind, 0, 3)
+	if contains("不满意", "没有完成", "不符合", "不对", "调整", "修改", "改一下", "缺少", "漏") {
+		routes = append(routes, RouteCurrentTask)
+	}
+	if contains("希望保留", "以后", "偏好", "习惯", "风格", "简洁", "详细", "解释") {
+		routes = append(routes, RoutePreference)
+	}
+	if contains("aip", "系统", "agent", "模型", "能力", "优化") {
+		routes = append(routes, RouteOptimization)
+	}
+	return normalizeKinds(routes)
+}

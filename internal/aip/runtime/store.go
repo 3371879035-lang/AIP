@@ -78,9 +78,24 @@ func (s *SessionStore) FeedbackStore() (feedback.Store, string, error) {
 		home = s.Home
 	}
 	s.mu.Unlock()
+	return FeedbackStoreFor(home, projectRoot)
+}
+
+// FeedbackStoreFor opens the host-owned, project-scoped feedback authority
+// without manufacturing an execution session. It is used to record a user's
+// optional reply before the normal Reasonix L1 conversation handles that turn.
+func FeedbackStoreFor(home, projectRoot string) (feedback.Store, string, error) {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return feedback.Store{}, "", errors.New("feedback home is required")
+	}
+	absRoot, err := filepath.Abs(filepath.Clean(projectRoot))
+	if err != nil {
+		return feedback.Store{}, "", err
+	}
 	projectKey, err := contract.SHA256(struct {
 		ProjectRoot string `json:"project_root"`
-	}{ProjectRoot: projectRoot})
+	}{ProjectRoot: absRoot})
 	if err != nil {
 		return feedback.Store{}, "", err
 	}

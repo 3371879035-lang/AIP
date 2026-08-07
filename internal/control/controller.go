@@ -925,7 +925,11 @@ func (c *Controller) RunTurn(ctx context.Context, input string) error {
 		c.mu.Unlock()
 		cancel()
 	}()
-	if c.shouldRouteAIP(input) {
+	feedbackCaptured, feedbackErr := c.observeAIPFeedback(ctx, input, input, "", true)
+	if feedbackErr != nil {
+		return feedbackErr
+	}
+	if c.shouldRouteAIP(input) && !feedbackCaptured {
 		return c.runAIPOr(ctx, input, input, "", true, func() error { return nil })
 	}
 	return c.runTurn(ctx, input)
@@ -1646,7 +1650,11 @@ func (c *Controller) noticeDetail(text, detail string) {
 // just needs the exit status — no TurnDone event, no cancel bookkeeping.
 func (c *Controller) Run(ctx context.Context, input string) (err error) {
 	defer event.RecordTurnCompletion(c.sink)
-	if c.shouldRouteAIP(input) {
+	feedbackCaptured, feedbackErr := c.observeAIPFeedback(ctx, input, input, "", false)
+	if feedbackErr != nil {
+		return feedbackErr
+	}
+	if c.shouldRouteAIP(input) && !feedbackCaptured {
 		return c.runAIPOr(ctx, input, input, "", false, func() error { return nil })
 	}
 	c.maybeSessionStart(ctx)

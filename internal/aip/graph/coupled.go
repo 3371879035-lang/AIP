@@ -139,6 +139,41 @@ func ValidateClaimSet(report L1DeliveryReport, evidence []ClaimEvidence) error {
 	return nil
 }
 
+// DowngradeUncorroboratedVerifiedClaims keeps a delivery explanation honest
+// when a model labels a single-source observation as verified. The host never
+// invents evidence or upgrades a claim: it only changes verified to partial
+// when the configured two-source delivery contract is not met.
+func DowngradeUncorroboratedVerifiedClaims(report L1DeliveryReport, evidence []ClaimEvidence) (L1DeliveryReport, []string) {
+	allowed := map[string]ClaimEvidence{}
+	for _, item := range evidence {
+		if strings.TrimSpace(item.ID) != "" {
+			allowed[item.ID] = item
+		}
+	}
+	downgraded := make([]string, 0)
+	for index := range report.Claims {
+		claim := &report.Claims[index]
+		if claim.Status != ClaimVerified {
+			continue
+		}
+		seenHarness, seenChecker := false, false
+		for _, id := range claim.EvidenceIDs {
+			item, ok := allowed[id]
+			if !ok || !item.SupportsVerified {
+				continue
+			}
+			seenHarness = seenHarness || item.Kind == "harness"
+			seenChecker = seenChecker || item.Kind == "checker"
+		}
+		if seenHarness && seenChecker {
+			continue
+		}
+		claim.Status = ClaimPartial
+		downgraded = append(downgraded, claim.Statement)
+	}
+	return report, downgraded
+}
+
 func ValidArbitrationDecision(value string) bool {
 	switch value {
 	case "retry_l3", "replan_l2", "research", "ask_user", "meta_critic", "stop", "continue_checker":

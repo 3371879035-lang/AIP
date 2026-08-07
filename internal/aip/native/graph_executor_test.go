@@ -62,6 +62,12 @@ type recordingOutcomeResearcher struct {
 	context     string
 }
 
+type fixedL1DeliveryReporter struct{ report graph.L1DeliveryReport }
+
+func (r fixedL1DeliveryReporter) Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error) {
+	return r.report, nil
+}
+
 func (r *recordingOutcomeResearcher) Research(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (adapter.OutcomeResearchResult, error) {
 	r.called, r.publication, r.critic, r.context = true, publication, critic, contextView
 	return adapter.OutcomeResearchResult{Report: reflection.Report{Research: []reflection.ResearchRecord{{
@@ -195,6 +201,26 @@ func TestGraphExecutionAdapterRequiresManualAcceptanceForA4(t *testing.T) {
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
 	if err == nil || receipt.StopReason != "assurance-a4-manual-acceptance-required" || receipt.Status != graph.Blocked {
 		t.Fatalf("A4 delivery was allowed automatically: receipt=%+v err=%v", receipt, err)
+	}
+}
+
+func TestGraphExecutionAdapterDowngradesUncorroboratedL1DeliveryClaims(t *testing.T) {
+	adapter := &graphExecutionAdapter{
+		publication: graph.L3OutcomePublication{TechnicalPass: true, CheckerVerdict: "pass", EvidenceIDs: []string{"harness", "checker"}},
+		roles: coupledRolePorts{L1Delivery: fixedL1DeliveryReporter{report: graph.L1DeliveryReport{
+			Claims: []graph.DeliveryClaim{
+				{Statement: "command exited zero", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness"}},
+				{Statement: "overall evidence passed", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}},
+			},
+			EvidenceIDs: []string{"harness", "checker"},
+		}}},
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-delivery-report", Kind: graph.NodeL1Delivery, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["host_downgraded_claims"] != "1" {
+		t.Fatalf("delivery receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.delivery.Claims[0].Status != graph.ClaimPartial || adapter.delivery.Claims[1].Status != graph.ClaimVerified {
+		t.Fatalf("delivery report was not safely normalized: %#v", adapter.delivery)
 	}
 }
 

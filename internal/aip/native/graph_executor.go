@@ -319,17 +319,23 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeL1Delivery:
 		if e.roles.L1Delivery != nil {
-			report, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
+			candidate, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
 			if err != nil {
 				return stoppedReceipt(node, "l1-delivery-error"), err
 			}
+			report, downgraded := graph.DowngradeUncorroboratedVerifiedClaims(candidate, e.deliveryClaimEvidence())
 			if err := graph.ValidateClaimSet(report, e.deliveryClaimEvidence()); err != nil {
 				return stoppedReceipt(node, "l1-delivery-claimset-invalid"), err
 			}
 			e.delivery = report
+			signals := map[string]string{"claims_valid": "true"}
+			if len(downgraded) > 0 {
+				signals["host_downgraded_claims"] = fmt.Sprint(len(downgraded))
+				signals["candidate_output_hash"] = graph.HashJSONOrEmpty(candidate)
+			}
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				OutputHash: graph.HashJSONOrEmpty(e.delivery), EvidenceIDs: e.delivery.EvidenceIDs,
-				Signals: map[string]string{"claims_valid": "true"}, Artifacts: []string{"l1-delivery-report.json"}}, nil
+				Signals: signals, Artifacts: []string{"l1-delivery-report.json"}}, nil
 		}
 		e.delivery = graph.L1DeliveryReport{Claims: []graph.DeliveryClaim{{Statement: "Harness and Checker produced passing evidence.", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}}, EvidenceIDs: []string{"harness", "checker"}}
 		if err := graph.ValidateClaimSet(e.delivery, e.deliveryClaimEvidence()); err != nil {

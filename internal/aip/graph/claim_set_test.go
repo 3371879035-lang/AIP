@@ -19,3 +19,18 @@ func TestValidateClaimSetRequiresHarnessAndCheckerForVerifiedClaims(t *testing.T
 		t.Fatal("hidden evidence was accepted")
 	}
 }
+
+func TestDowngradeUncorroboratedVerifiedClaimsNeverAddsEvidence(t *testing.T) {
+	evidence := []ClaimEvidence{{ID: "harness", Kind: "harness", SupportsVerified: true}, {ID: "checker", Kind: "checker", SupportsVerified: true}}
+	report := L1DeliveryReport{Claims: []DeliveryClaim{
+		{Statement: "command completed", Status: ClaimVerified, EvidenceIDs: []string{"harness"}},
+		{Statement: "overall verification passed", Status: ClaimVerified, EvidenceIDs: []string{"harness", "checker"}},
+	}}
+	normalized, downgraded := DowngradeUncorroboratedVerifiedClaims(report, evidence)
+	if len(downgraded) != 1 || normalized.Claims[0].Status != ClaimPartial || normalized.Claims[1].Status != ClaimVerified {
+		t.Fatalf("unexpected normalization: report=%#v downgraded=%#v", normalized, downgraded)
+	}
+	if got := normalized.Claims[0].EvidenceIDs; len(got) != 1 || got[0] != "harness" {
+		t.Fatalf("normalization invented evidence: %#v", got)
+	}
+}

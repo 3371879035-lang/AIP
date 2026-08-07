@@ -26,6 +26,10 @@ type PhaseOutcome struct {
 	Passed      bool           `json:"passed"`
 	NeedsRepair bool           `json:"needs_repair,omitempty"`
 	StopReason  string         `json:"stop_reason,omitempty"`
+	// Evidence is a deliberately redacted snapshot of the attempt at this
+	// graph boundary. It lets L2 and L1 react to Harness facts before the
+	// complete execution session has finished.
+	Evidence *AttemptEvidencePublication `json:"evidence,omitempty"`
 }
 
 type executionPhaseGate struct {
@@ -153,9 +157,11 @@ func (s *ExecutionSession) VerifyAttempt(ctx context.Context) (PhaseOutcome, err
 		return outcome, err
 	}
 	if outcome.NeedsRepair {
-		if _, err := s.advanceTo(ctx, PhaseRepair); err != nil {
+		repair, err := s.advanceTo(ctx, PhaseRepair)
+		if err != nil {
 			return outcome, err
 		}
+		outcome = mergeRepairOutcome(outcome, repair)
 		s.setStage(sessionRepair)
 		return outcome, nil
 	}
@@ -172,14 +178,26 @@ func (s *ExecutionSession) RunPostcheck(ctx context.Context) (PhaseOutcome, erro
 		return outcome, err
 	}
 	if outcome.NeedsRepair {
-		if _, err := s.advanceTo(ctx, PhaseRepair); err != nil {
+		repair, err := s.advanceTo(ctx, PhaseRepair)
+		if err != nil {
 			return outcome, err
 		}
+		outcome = mergeRepairOutcome(outcome, repair)
 		s.setStage(sessionRepair)
 		return outcome, nil
 	}
 	s.setStage(sessionPostcheck)
 	return outcome, nil
+}
+
+func mergeRepairOutcome(outcome, repair PhaseOutcome) PhaseOutcome {
+	if repair.Evidence != nil {
+		outcome.Evidence = repair.Evidence
+	}
+	if repair.StopReason != "" {
+		outcome.StopReason = repair.StopReason
+	}
+	return outcome
 }
 
 func (s *ExecutionSession) PrepareDelivery(ctx context.Context) (ExecutionResult, error) {

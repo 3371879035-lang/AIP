@@ -1,0 +1,54 @@
+package feedback
+
+import (
+	"testing"
+)
+
+func TestFeedbackStorePreservesRawFeedbackSeparatelyFromRouting(t *testing.T) {
+	store := NewStore(t.TempDir())
+	episode, err := store.AppendEpisode(FeedbackEpisode{
+		ID: "feedback-1", TaskHash: "task", RevisionHash: "revision", Source: "l1-session",
+		RawText: "功能要改，但以后说明请更简洁", UserOutcome: OutcomePartial, EvidenceIDs: []string{"delivery"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if episode.ContentHash == "" || episode.RawText != "功能要改，但以后说明请更简洁" {
+		t.Fatalf("raw feedback was not preserved: %#v", episode)
+	}
+	if _, err := store.AppendRouting(FeedbackRoutingDecision{ID: "route-1", EpisodeID: episode.ID, Kinds: []RoutingKind{RouteCurrentTask, RoutePreference}, Reason: "mixed response"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Episodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].RawText != episode.RawText {
+		t.Fatalf("routing mutated raw feedback: %#v", stored)
+	}
+}
+
+func TestPreferenceScopeAndOptimizationGates(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.AppendPreference(PreferenceCandidate{ID: "global", EpisodeIDs: []string{"e1"}, Statement: "always be concise", Scope: ScopeGlobal}); err == nil {
+		t.Fatal("global preference without explicit authorization was accepted")
+	}
+	pref, err := store.AppendPreference(PreferenceCandidate{ID: "project", EpisodeIDs: []string{"e1"}, Statement: "show concise delivery summaries", Scope: ScopeProject})
+	if err != nil || pref.State != CandidateTentative {
+		t.Fatalf("project preference rejected: %#v %v", pref, err)
+	}
+	if _, err := store.EnqueueOptimization(OptimizationRequest{ID: "small", Classification: "prompt", EpisodeIDs: []string{"e1", "e2"}, TaskHashes: []string{"t1"}, Summary: "too little evidence"}); err == nil {
+		t.Fatal("optimization bypassed recurrence gate")
+	}
+	request, err := store.EnqueueOptimization(OptimizationRequest{ID: "enough", Classification: "prompt", EpisodeIDs: []string{"e1", "e2", "e3"}, TaskHashes: []string{"t1", "t2"}, Summary: "candidate only"})
+	if err != nil || request.CostApproved || request.ActionApproved {
+		t.Fatalf("candidate optimization should not execute: %#v %v", request, err)
+	}
+}
+
+func TestPreferenceUseReceiptsKeepRejectedOldPreferenceAuditable(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.RecordPreferenceUse(PreferenceUseReceipt{ID: "use-1", CandidateID: "old", TaskHash: "task", RevisionHash: "rev", Decision: "reject as stale", ContextHash: "ctx", Outcome: UseRejected, EvidenceIDs: []string{"frozen-task"}}); err != nil {
+		t.Fatal(err)
+	}
+}

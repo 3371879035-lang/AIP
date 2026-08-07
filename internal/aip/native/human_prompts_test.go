@@ -10,7 +10,7 @@ import (
 
 func TestAskGuidanceUsesUTF8ChineseLabelsAndTradeoffs(t *testing.T) {
 	answer, err := askGuidance(context.Background(), func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
-		if len(questions) != 1 || questions[0].Header != "AIP 需求确认" || questions[0].Options[0].Description != "推荐；更安全；代价：需要更多时间" {
+		if len(questions) != 1 || questions[0].Header != "AIP 需求确认" || questions[0].Options[0].Description != "推荐：更安全；代价：需要更多时间" {
 			t.Fatalf("guidance question was not readable UTF-8: %+v", questions)
 		}
 		return []event.AskAnswer{{Selected: []string{"保守方案"}}}, nil

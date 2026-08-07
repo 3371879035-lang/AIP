@@ -14,9 +14,8 @@ import (
 	"reasonix/internal/event"
 )
 
-// awaitDelivery is the human-facing part of the native runtime. Its labels
-// are intentionally stable UTF-8 values because the answer label is also the
-// decision token returned by the existing Reasonix Desktop Ask component.
+// awaitDelivery is the human-facing part of the native runtime. Its labels are
+// stable UTF-8 decision tokens returned by the existing Reasonix Ask component.
 func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
 	if !req.Interactive || req.Ask == nil {
 		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
@@ -62,7 +61,7 @@ func askGuidance(ctx context.Context, ask func(context.Context, []event.AskQuest
 	for _, option := range unknown.Options {
 		description := option.Outcome + "；代价：" + option.Tradeoff
 		if option.Recommended {
-			description = "推荐；" + description
+			description = "推荐：" + description
 		}
 		options = append(options, event.AskOption{Label: option.Label, Description: description})
 	}

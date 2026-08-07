@@ -89,7 +89,7 @@ func (e *graphExecutionAdapter) Close() {
 	}
 }
 
-func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if e.session == nil {
 		return stoppedReceipt(node, "execution-session-missing"), fmt.Errorf("execution session is missing")
 	}
@@ -125,7 +125,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
-			e.publishOutcome(outcome, "mechanical-verification-failed")
+			e.publishOutcome(outcome, "mechanical-verification-failed", instance)
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				Signals:    map[string]string{"repair": "true", "verified": "false", "needs_l2_critic": "true"},
@@ -136,7 +136,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if !outcome.Passed {
 			return stoppedReceipt(node, "harness-evidence-insufficient"), fmt.Errorf("harness evidence is insufficient")
 		}
-		e.publishOutcome(outcome, "harness-verified")
+		e.publishOutcome(outcome, "harness-verified", instance)
 		if e.reviewVerifiedOutcome() {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				Signals: map[string]string{"verified": "true", "needs_l2_critic": "true"}, Artifacts: []string{fmt.Sprintf("attempt-%d-commands.json", outcome.Attempt)}}, nil
@@ -154,7 +154,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
-			e.publishOutcome(outcome, "checker-requested-repair")
+			e.publishOutcome(outcome, "checker-requested-repair", instance)
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				Signals:    map[string]string{"repair": "true", "checker_passed": "false"},
@@ -281,15 +281,30 @@ func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
 	return e.outcomeReviewRequired
 }
 
-func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string) {
-	result := e.session.Result()
-	publication := graph.L3OutcomePublication{Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"}}
-	if len(result.Attempts) > 0 {
-		last := result.Attempts[len(result.Attempts)-1]
-		publication.PatchHash = last.PatchSHA256
-		publication.Findings = append(publication.Findings, last.ScopeFindings...)
-		if last.CheckerReview.Result.Verdict != "" {
-			publication.Findings = append(publication.Findings, "checker:"+last.CheckerReview.Result.Verdict)
+func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
+	publication := graph.L3OutcomePublication{
+		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash,
+		Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"},
+	}
+	if evidence := outcome.Evidence; evidence != nil {
+		publication.PatchHash = evidence.PatchSHA256
+		publication.ChangedPaths = append([]string(nil), evidence.ChangedPaths...)
+		publication.ScopeValid = evidence.ScopeValid
+		publication.ScopeFindings = append([]string(nil), evidence.ScopeFindings...)
+		publication.CheckerVerdict = evidence.CheckerVerdict
+		publication.TechnicalPass = evidence.TechnicalPass
+		publication.FailureFingerprint = evidence.FailureFingerprint
+		publication.Findings = append(publication.Findings, evidence.ScopeFindings...)
+		if evidence.StopReason != "" {
+			publication.StopReason = evidence.StopReason
+		}
+		for _, command := range evidence.Commands {
+			publication.Commands = append(publication.Commands, graph.PublicCommandEvidence{
+				ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
+			})
+		}
+		if evidence.CheckerVerdict != "" {
+			publication.Findings = append(publication.Findings, "checker:"+evidence.CheckerVerdict)
 		}
 	}
 	e.publication = publication

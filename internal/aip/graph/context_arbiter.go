@@ -19,6 +19,10 @@ const (
 	ContextMethod     ContextBank = "method"
 	ContextEpisodic   ContextBank = "episodic"
 	ContextReference  ContextBank = "reference"
+	// ContextPreference contains user-approved or tentative working habits.
+	// It stays distinct from goal/constraint facts so a personal style cannot
+	// silently alter frozen acceptance or technical truth.
+	ContextPreference ContextBank = "preference"
 )
 
 type ContextPresentation string
@@ -48,12 +52,12 @@ type ContextItem struct {
 // owns visibility, revision and budget checks; a model can only raise demand
 // or request already-authorized IDs.
 type ContextRequest struct {
-	Responsibility Responsibility          `json:"responsibility"`
-	TaskHash       string                  `json:"task_hash"`
-	RevisionHash   string                  `json:"revision_hash"`
-	TokenBudget    int                     `json:"token_budget"`
-	BankDemand     map[ContextBank]int     `json:"bank_demand,omitempty"`
-	RequestedIDs   []string                `json:"requested_ids,omitempty"`
+	Responsibility Responsibility      `json:"responsibility"`
+	TaskHash       string              `json:"task_hash"`
+	RevisionHash   string              `json:"revision_hash"`
+	TokenBudget    int                 `json:"token_budget"`
+	BankDemand     map[ContextBank]int `json:"bank_demand,omitempty"`
+	RequestedIDs   []string            `json:"requested_ids,omitempty"`
 }
 
 type ContextDecision struct {
@@ -121,7 +125,7 @@ func (i ContextItem) Validate() error {
 
 func validContextBank(bank ContextBank) bool {
 	switch bank {
-	case ContextGoal, ContextTaskState, ContextConstraint, ContextMethod, ContextEpisodic, ContextReference:
+	case ContextGoal, ContextTaskState, ContextConstraint, ContextMethod, ContextEpisodic, ContextReference, ContextPreference:
 		return true
 	default:
 		return false

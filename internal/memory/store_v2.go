@@ -120,6 +120,9 @@ func (s Store) SaveWithOptions(m Memory, opts SaveOptions) (SaveResult, error) {
 	if opts.RequireCreate && exists {
 		return SaveResult{}, fmt.Errorf("memory %q already exists; automatic writes are create-only", existing.Name)
 	}
+	if exists && existing.Locked && strings.TrimSpace(m.ManagedBy) != existing.ManagedBy {
+		return SaveResult{}, fmt.Errorf("memory %q is a locked %s projection", existing.Name, existing.ManagedBy)
+	}
 
 	if inputRef.raw == "" {
 		if !exists {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
 )
 
@@ -18,5 +19,26 @@ func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testin
 	}
 	if views.L1Receipt.ContextHash != views.L1.Hash || views.L3Receipt.ContextHash != views.L3.Hash {
 		t.Fatalf("arbitration receipts do not bind views: %#v", views)
+	}
+}
+
+func TestArbitrateResponsibilitiesProjectsActivePreferenceWithoutChangingFrozenTask(t *testing.T) {
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	preference := feedback.PreferenceCandidate{ID: "concise", EpisodeIDs: []string{"feedback-1"}, Statement: "keep delivery explanations concise", Scope: feedback.ScopeProject, State: feedback.CandidateTentative}
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, experience.MemoryReview{}, preference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views.L3.Hash == "" {
+		t.Fatal("missing L3 context hash")
+	}
+	found := false
+	for _, item := range append(views.L3.Focal, views.L3.Ambient...) {
+		if item.Bank == graph.ContextPreference && item.ID == "context-preference-concise" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("preference missing from scoped context: %#v", views.L3)
 	}
 }

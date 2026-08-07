@@ -15,6 +15,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/feedback"
 )
 
 type SessionStatus struct {
@@ -63,6 +64,27 @@ func (s *SessionStore) ExperienceStore() (experience.Store, string, error) {
 		return experience.Store{}, "", err
 	}
 	return experience.NewStore(filepath.Join(home, "aip-experience", projectKey[:16])), projectKey, nil
+}
+
+// FeedbackStore is the project-scoped, typed AIP feedback authority. It is
+// deliberately adjacent to experience memory rather than a new service: JSONL
+// records survive sessions while Reasonix's Markdown memory remains a derived
+// user-facing projection.
+func (s *SessionStore) FeedbackStore() (feedback.Store, string, error) {
+	s.mu.Lock()
+	projectRoot := filepath.Clean(s.Status.ProjectRoot)
+	home := s.ExperienceHome
+	if strings.TrimSpace(home) == "" {
+		home = s.Home
+	}
+	s.mu.Unlock()
+	projectKey, err := contract.SHA256(struct {
+		ProjectRoot string `json:"project_root"`
+	}{ProjectRoot: projectRoot})
+	if err != nil {
+		return feedback.Store{}, "", err
+	}
+	return feedback.NewStore(filepath.Join(home, "aip-feedback", projectKey[:16])), projectKey, nil
 }
 
 // SetExperienceHome separates durable project experience from per-session

@@ -13,6 +13,7 @@ import (
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/forecast"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
@@ -945,9 +946,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
 		return responsibilityErr
 	}
-	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, experienceReview)
+	feedbackStore, _, feedbackStoreErr := store.FeedbackStore()
+	if feedbackStoreErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
+	}
+	preferences, preferenceErr := feedbackStore.Preferences()
+	if preferenceErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-memory", preferenceErr.Error(), false)
+	}
+	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, experienceReview, preferences...)
 	if arbitrationErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
+	}
+	if preferenceUseErr := recordPreferenceContextUse(feedbackStore, store.Status.SessionID, arbitration); preferenceUseErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "preference-use", preferenceUseErr.Error(), false)
 	}
 	if _, arbitrationErr = store.WriteJSON("context-l1.json", arbitration.L1); arbitrationErr != nil {
 		return arbitrationErr
@@ -1178,6 +1190,24 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
 	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
+	// Feedback is deliberately non-blocking. A completed task remains ready or
+	// accepted according to Harness and the user's delivery decision; the offer
+	// merely gives the next normal L1 turn an auditable entry point.
+	if offer, offerErr := feedbackStore.AppendOffer(feedback.PendingFeedbackOffer{
+		ID: "feedback-offer-" + store.Status.SessionID, TaskHash: canonical.SemanticSHA256,
+		RevisionHash: frozenTask.RevisionHash, DeliveryID: string(delivery.Decision),
+	}); offerErr != nil {
+		_, _ = store.WriteJSON("feedback-offer-error.json", struct {
+			Error string `json:"error"`
+		}{Error: offerErr.Error()})
+		_ = store.Record("feedback.offer.failed", "feedback-offer-error.json", offerErr.Error())
+	} else {
+		_, _ = store.WriteJSON("feedback-offer.json", offer)
+		_ = store.Record("feedback.offer.created", "feedback-offer.json", offer.ID)
+		if c.Sink != nil && req.Interactive {
+			c.Sink.Emit(event.Event{Kind: event.Notice, Text: "这次结果还有哪里不满意或需要调整？也可以告诉我哪些做法希望保留，或直接跳过。", Source: "aip-l1"})
+		}
+	}
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr

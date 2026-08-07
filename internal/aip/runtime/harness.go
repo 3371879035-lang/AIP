@@ -46,6 +46,16 @@ type CommandResult struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
+// PublicCommandResult is the command outcome that can leave the Harness
+// boundary. Commands, output, executable paths, environment details and
+// hidden-test results remain Harness-private.
+type PublicCommandResult struct {
+	ID         string `json:"id"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
 type WorkerRequest struct {
 	Program    contract.Program
 	TaskView   WorkerTaskView
@@ -196,6 +206,50 @@ type AttemptResult struct {
 	PatchArtifact      string                   `json:"patch_artifact,omitempty"`
 	CommandArtifact    string                   `json:"command_artifact,omitempty"`
 	CheckerArtifact    string                   `json:"checker_artifact,omitempty"`
+}
+
+// AttemptEvidencePublication is the safe, structured evidence which L2/L1
+// may inspect between attempts. It intentionally excludes hidden overlays,
+// Builder transcripts and raw command output.
+type AttemptEvidencePublication struct {
+	Attempt            int                   `json:"attempt"`
+	PatchSHA256        string                `json:"patch_sha256,omitempty"`
+	ChangedPaths       []string              `json:"changed_paths,omitempty"`
+	ScopeValid         bool                  `json:"scope_valid"`
+	ScopeFindings      []string              `json:"scope_findings,omitempty"`
+	Commands           []PublicCommandResult `json:"commands,omitempty"`
+	CheckerVerdict     string                `json:"checker_verdict,omitempty"`
+	TechnicalPass      bool                  `json:"technical_pass"`
+	FailureFingerprint string                `json:"failure_fingerprint,omitempty"`
+	StopReason         string                `json:"stop_reason,omitempty"`
+}
+
+func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *AttemptEvidencePublication {
+	publication := &AttemptEvidencePublication{
+		Attempt:       attempt.Attempt,
+		PatchSHA256:   attempt.PatchSHA256,
+		ChangedPaths:  append([]string(nil), attempt.ChangedPaths...),
+		ScopeValid:    attempt.ScopeValid,
+		ScopeFindings: append([]string(nil), attempt.ScopeFindings...),
+		TechnicalPass: attempt.TechnicalPass,
+	}
+	for _, command := range attempt.Commands {
+		publication.Commands = append(publication.Commands, PublicCommandResult{
+			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
+		})
+	}
+	if attempt.CheckerReview.Result.Verdict != "" {
+		publication.CheckerVerdict = attempt.CheckerReview.Result.Verdict
+	} else {
+		publication.CheckerVerdict = attempt.Checker.Verdict
+	}
+	if feedback != nil {
+		publication.FailureFingerprint = feedback.Fingerprint
+		publication.StopReason = feedback.StopReason
+		publication.ScopeFindings = append(publication.ScopeFindings, feedback.Findings...)
+	}
+	publication.ScopeFindings = contract.NormalizeStrings(publication.ScopeFindings)
+	return publication
 }
 
 type NodeResult struct {
@@ -598,10 +652,10 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 					return result, nil
 				}
 				lastFingerprint = feedback.Fingerprint
-				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true}); err != nil {
+				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
 					return result, err
 				}
-				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true}); err != nil {
+				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
 					return result, err
 				}
 				continue
@@ -633,10 +687,10 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				return result, nil
 			}
 			lastFingerprint = feedback.Fingerprint
-			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true}); err != nil {
+			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
 				return result, err
 			}
-			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true}); err != nil {
+			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
 				return result, err
 			}
 			continue
@@ -776,7 +830,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		mechanicalPass := technical
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical,
+			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil),
 		}); err != nil {
 			return result, err
 		}
@@ -845,7 +899,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		if mechanicalPass {
 			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical,
+				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil),
 			}); err != nil {
 				return result, err
 			}
@@ -887,7 +941,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, nil
 		}
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true,
+			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback),
 		}); err != nil {
 			return result, err
 		}

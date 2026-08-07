@@ -6,6 +6,7 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
 )
 
@@ -18,13 +19,13 @@ type responsibilityArbitration struct {
 	L3Receipt graph.ContextArbitrationReceipt `json:"l3_receipt"`
 }
 
-func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview) (responsibilityArbitration, error) {
+func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) (responsibilityArbitration, error) {
 	taskHash, err := task.Hash()
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	revision := task.RevisionHash
-	items := responsibilityContextItems(task, vector, assurance, method, review)
+	items := responsibilityContextItems(task, vector, assurance, method, review, preferences...)
 	l1, l1Receipt, err := graph.Arbitrate(graph.ContextRequest{
 		Responsibility: graph.ResponsibilityL1, TaskHash: taskHash, RevisionHash: revision, TokenBudget: 420,
 		BankDemand: map[graph.ContextBank]int{graph.ContextGoal: 3, graph.ContextConstraint: 3, graph.ContextTaskState: 2, graph.ContextMethod: 2},
@@ -49,7 +50,7 @@ func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, a
 	return responsibilityArbitration{L1: l1, L2: l2, L3: l3, L1Receipt: l1Receipt, L2Receipt: l2Receipt, L3Receipt: l3Receipt}, nil
 }
 
-func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview) []graph.ContextItem {
+func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {
 	all := []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2, graph.ResponsibilityL3}
 	items := []graph.ContextItem{
 		{ID: "context-goal", Bank: graph.ContextGoal, Summary: task.Goal, Ambient: "goal: " + task.Goal, RevisionHash: task.RevisionHash, EvidenceIDs: []string{"frozen-task"}, VisibleTo: all, Relevance: 3},
@@ -81,5 +82,15 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 		})
 	}
 	items = append(items, graph.ContextItem{ID: "context-reference", Bank: graph.ContextReference, Summary: "Repository inspection, source snapshot, and approved commands are available as evidence-backed references.", Ambient: "repository references", EvidenceIDs: []string{"project-inspection", "repository-index"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 1})
+	for _, preference := range preferences {
+		if preference.State != feedback.CandidateTentative && preference.State != feedback.CandidateConfirmed {
+			continue
+		}
+		items = append(items, graph.ContextItem{
+			ID: "context-preference-" + preference.ID, Bank: graph.ContextPreference,
+			Summary: preference.Statement, Ambient: "user preference: " + preference.Statement,
+			EvidenceIDs: append([]string(nil), preference.EpisodeIDs...), VisibleTo: all, Relevance: 1,
+		})
+	}
 	return items
 }

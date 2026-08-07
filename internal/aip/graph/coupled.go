@@ -4,15 +4,30 @@ package graph
 // lane. It intentionally contains observed results and artifact references,
 // never the Builder transcript or hidden overlay source.
 type L3OutcomePublication struct {
-	TaskHash           string   `json:"task_hash"`
-	RevisionHash       string   `json:"revision_hash"`
-	Attempt            int      `json:"attempt"`
-	MethodSummary      string   `json:"method_summary,omitempty"`
-	PatchHash          string   `json:"patch_hash,omitempty"`
-	FailureFingerprint string   `json:"failure_fingerprint,omitempty"`
-	StopReason         string   `json:"stop_reason,omitempty"`
-	Findings           []string `json:"findings,omitempty"`
-	EvidenceIDs        []string `json:"evidence_ids"`
+	TaskHash           string                  `json:"task_hash"`
+	RevisionHash       string                  `json:"revision_hash"`
+	Attempt            int                     `json:"attempt"`
+	MethodSummary      string                  `json:"method_summary,omitempty"`
+	PatchHash          string                  `json:"patch_hash,omitempty"`
+	ChangedPaths       []string                `json:"changed_paths,omitempty"`
+	ScopeValid         bool                    `json:"scope_valid"`
+	ScopeFindings      []string                `json:"scope_findings,omitempty"`
+	Commands           []PublicCommandEvidence `json:"commands,omitempty"`
+	CheckerVerdict     string                  `json:"checker_verdict,omitempty"`
+	TechnicalPass      bool                    `json:"technical_pass"`
+	FailureFingerprint string                  `json:"failure_fingerprint,omitempty"`
+	StopReason         string                  `json:"stop_reason,omitempty"`
+	Findings           []string                `json:"findings,omitempty"`
+	EvidenceIDs        []string                `json:"evidence_ids"`
+}
+
+// PublicCommandEvidence contains only the mechanical status of a public
+// command. Command text and output remain inside the Harness evidence store.
+type PublicCommandEvidence struct {
+	ID         string `json:"id"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 type L2CriticRecord struct {

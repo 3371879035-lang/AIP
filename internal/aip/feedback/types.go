@@ -1,0 +1,182 @@
+// Package feedback owns AIP's typed, append-only user-feedback records.
+// Reasonix memory may display confirmed projections, but these records remain
+// the authority for routing, scope, provenance and promotion decisions.
+package feedback
+
+import (
+	"errors"
+	"sort"
+	"strings"
+	"time"
+)
+
+const Version = "aip-feedback-v1"
+
+type Scope string
+
+const (
+	ScopeProject Scope = "project"
+	ScopeGlobal  Scope = "global"
+)
+
+type UserOutcome string
+
+const (
+	OutcomeSatisfied   UserOutcome = "satisfied"
+	OutcomePartial     UserOutcome = "partial"
+	OutcomeUnsatisfied UserOutcome = "unsatisfied"
+	OutcomeSkipped     UserOutcome = "skipped"
+	OutcomeUnknown     UserOutcome = "unknown"
+)
+
+type RoutingKind string
+
+const (
+	RouteCurrentTask  RoutingKind = "current_task"
+	RoutePreference   RoutingKind = "preference"
+	RouteOptimization RoutingKind = "optimization"
+)
+
+type CandidateState string
+
+const (
+	CandidateTentative  CandidateState = "tentative"
+	CandidateConfirmed  CandidateState = "confirmed"
+	CandidateRejected   CandidateState = "rejected"
+	CandidateSuperseded CandidateState = "superseded"
+	CandidateArchived   CandidateState = "archived"
+)
+
+type UseOutcome string
+
+const (
+	UseUnknown  UseOutcome = "unknown"
+	UseHelped   UseOutcome = "helped"
+	UseRejected UseOutcome = "rejected"
+)
+
+// PendingFeedbackOffer is non-blocking: ready remains a Harness decision.
+type PendingFeedbackOffer struct {
+	ID           string    `json:"id"`
+	TaskHash     string    `json:"task_hash"`
+	RevisionHash string    `json:"revision_hash"`
+	DeliveryID   string    `json:"delivery_id"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type FeedbackEpisode struct {
+	ID           string      `json:"id"`
+	OfferID      string      `json:"offer_id,omitempty"`
+	TaskHash     string      `json:"task_hash"`
+	RevisionHash string      `json:"revision_hash"`
+	DeliveryID   string      `json:"delivery_id,omitempty"`
+	RawText      string      `json:"raw_text,omitempty"`
+	Source       string      `json:"source"`
+	UserOutcome  UserOutcome `json:"user_outcome"`
+	EvidenceIDs  []string    `json:"evidence_ids"`
+	CreatedAt    time.Time   `json:"created_at"`
+	ContentHash  string      `json:"content_hash"`
+}
+
+// FeedbackRoutingDecision contains the model/L1 interpretation separately
+// from FeedbackEpisode.RawText. A mixed response may use several routes.
+type FeedbackRoutingDecision struct {
+	ID        string        `json:"id"`
+	EpisodeID string        `json:"episode_id"`
+	Kinds     []RoutingKind `json:"kinds"`
+	Reason    string        `json:"reason"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
+type PreferenceCandidate struct {
+	ID             string         `json:"id"`
+	EpisodeIDs     []string       `json:"episode_ids"`
+	Statement      string         `json:"statement"`
+	Applicability  []string       `json:"applicability,omitempty"`
+	Exclusions     []string       `json:"exclusions,omitempty"`
+	Scope          Scope          `json:"scope"`
+	ExplicitGlobal bool           `json:"explicit_global,omitempty"`
+	State          CandidateState `json:"state"`
+	Supersedes     []string       `json:"supersedes,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+}
+
+type PreferenceUseReceipt struct {
+	ID           string     `json:"id"`
+	CandidateID  string     `json:"candidate_id"`
+	TaskHash     string     `json:"task_hash"`
+	RevisionHash string     `json:"revision_hash"`
+	Decision     string     `json:"decision"`
+	ContextHash  string     `json:"context_hash"`
+	Outcome      UseOutcome `json:"outcome"`
+	EvidenceIDs  []string   `json:"evidence_ids"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+type PromotionStatus string
+
+const (
+	PromotionConfirmed PromotionStatus = "confirmed"
+	PromotionHold      PromotionStatus = "hold"
+	PromotionRejected  PromotionStatus = "rejected"
+	PromotionReplaced  PromotionStatus = "replaced"
+	PromotionArchived  PromotionStatus = "archived"
+)
+
+type PreferencePromotionDecision struct {
+	ID          string          `json:"id"`
+	CandidateID string          `json:"candidate_id"`
+	Status      PromotionStatus `json:"status"`
+	Reason      string          `json:"reason"`
+	EvidenceIDs []string        `json:"evidence_ids"`
+	CreatedAt   time.Time       `json:"created_at"`
+}
+
+type OptimizationRequest struct {
+	ID             string    `json:"id"`
+	Classification string    `json:"classification"`
+	EpisodeIDs     []string  `json:"episode_ids"`
+	TaskHashes     []string  `json:"task_hashes"`
+	Summary        string    `json:"summary"`
+	CostApproved   bool      `json:"cost_approved"`
+	ActionApproved bool      `json:"action_approved"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func normalizeStrings(values []string) []string {
+	set := map[string]bool{}
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			set[value] = true
+		}
+	}
+	result := make([]string, 0, len(set))
+	for value := range set {
+		result = append(result, value)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (e FeedbackEpisode) Validate() error {
+	if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.TaskHash) == "" || strings.TrimSpace(e.RevisionHash) == "" || strings.TrimSpace(e.Source) == "" {
+		return errors.New("feedback episode requires id, task, revision and source")
+	}
+	if e.UserOutcome == "" {
+		return errors.New("feedback episode requires user outcome")
+	}
+	return nil
+}
+
+func (c PreferenceCandidate) Validate() error {
+	if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.Statement) == "" || len(c.EpisodeIDs) == 0 {
+		return errors.New("preference candidate requires id, statement and source episode")
+	}
+	if c.Scope != ScopeProject && c.Scope != ScopeGlobal {
+		return errors.New("preference candidate requires project or global scope")
+	}
+	if c.Scope == ScopeGlobal && !c.ExplicitGlobal {
+		return errors.New("global preference requires explicit user authorization")
+	}
+	return nil
+}

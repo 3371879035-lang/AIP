@@ -86,6 +86,10 @@ type Memory struct {
 	Description string // one-line summary used for the index and recall
 	Type        Type
 	Scope       FactScope // project by default; global only when explicitly requested
+	ManagedBy   string    // optional host owner, e.g. "aip"
+	SourceID    string    // external typed-record identity for derived memories
+	SourceHash  string    // immutable source record hash
+	Locked      bool      // model tools cannot overwrite a host-managed projection
 	Body        string    // the fact itself (Markdown)
 }
 
@@ -397,9 +401,13 @@ type memoryFrontmatter struct {
 	Title     string `yaml:"title,omitempty"`
 	Desc      string `yaml:"description"`
 	Metadata  struct {
-		Type     string `yaml:"type"`
-		FactType string `yaml:"fact_type,omitempty"`
-		Scope    string `yaml:"scope"`
+		Type       string `yaml:"type"`
+		FactType   string `yaml:"fact_type,omitempty"`
+		Scope      string `yaml:"scope"`
+		ManagedBy  string `yaml:"managed_by,omitempty"`
+		SourceID   string `yaml:"source_id,omitempty"`
+		SourceHash string `yaml:"source_hash,omitempty"`
+		Locked     bool   `yaml:"locked,omitempty"`
 	} `yaml:"metadata"`
 }
 
@@ -422,6 +430,10 @@ func render(m Memory, name string) string {
 		fm.Metadata.FactType = string(actualType)
 	}
 	fm.Metadata.Scope = string(scope)
+	fm.Metadata.ManagedBy = strings.TrimSpace(m.ManagedBy)
+	fm.Metadata.SourceID = strings.TrimSpace(m.SourceID)
+	fm.Metadata.SourceHash = strings.TrimSpace(m.SourceHash)
+	fm.Metadata.Locked = m.Locked
 	var b strings.Builder
 	b.WriteString("---\n")
 	enc := yaml.NewEncoder(&b)
@@ -785,6 +797,10 @@ func loadMemory(path string) (Memory, bool) {
 		Description: fm["description"],
 		Type:        persistedFactType(fm),
 		Scope:       factScopeFromFrontmatter(fm["scope"]),
+		ManagedBy:   fm["managed_by"],
+		SourceID:    fm["source_id"],
+		SourceHash:  fm["source_hash"],
+		Locked:      strings.EqualFold(strings.TrimSpace(fm["locked"]), "true"),
 		Body:        strings.TrimSpace(body),
 	}
 	if m.Name == "" {

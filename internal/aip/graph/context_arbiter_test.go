@@ -55,3 +55,18 @@ func TestArbitrateRejectsProtectedBudgetLoss(t *testing.T) {
 		t.Fatal("protected context loss was accepted")
 	}
 }
+
+func TestArbitrateKeepsPreferencesScopedAndRoleProjected(t *testing.T) {
+	items := []ContextItem{
+		{ID: "project-preference", Bank: ContextPreference, Summary: "use concise delivery summaries", Ambient: "preference: concise", EvidenceIDs: []string{"feedback-1"}, VisibleTo: []Responsibility{ResponsibilityL1, ResponsibilityL2, ResponsibilityL3}, Relevance: 1},
+		{ID: "checker-private", Bank: ContextPreference, Summary: "do not influence independent review", Ambient: "private", EvidenceIDs: []string{"feedback-2"}, VisibleTo: []Responsibility{ResponsibilityL1}, Relevance: 1},
+	}
+	l3, _, err := Arbitrate(ContextRequest{Responsibility: ResponsibilityL3, TaskHash: "task", RevisionHash: "r1", TokenBudget: 80}, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := append(append([]ContextItem(nil), l3.Focal...), l3.Ambient...)
+	if len(projected) != 1 || projected[0].ID != "project-preference" {
+		t.Fatalf("L3 preference projection leaked or omitted items: %#v", l3)
+	}
+}

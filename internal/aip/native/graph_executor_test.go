@@ -3,7 +3,9 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -105,6 +107,34 @@ func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
 	if err != nil || receipt.Signals["repair"] != "true" || receipt.Signals["needs_l2_critic"] != "true" {
 		t.Fatalf("mechanical repair did not enter the L2 Critic lane: %#v, %v", receipt, err)
+	}
+}
+
+func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
+	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
+		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,
+		Evidence: &aipruntime.AttemptEvidencePublication{
+			Attempt: 2, PatchSHA256: "patch", ChangedPaths: []string{"app.go"}, ScopeValid: true,
+			Commands: []aipruntime.PublicCommandResult{{ID: "test", ExitCode: 1}}, CheckerVerdict: "repair",
+			FailureFingerprint: "fingerprint", StopReason: "verification-failed",
+		},
+	}}
+	adapter := &graphExecutionAdapter{session: phases}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
+	_, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication := adapter.publication
+	if publication.TaskHash != "task" || publication.RevisionHash != "revision" || publication.FailureFingerprint != "fingerprint" {
+		t.Fatalf("graph publication lost identity or failure facts: %#v", publication)
+	}
+	if len(publication.Commands) != 1 || publication.Commands[0].ID != "test" || publication.CheckerVerdict != "repair" {
+		t.Fatalf("graph publication lost safe command/checker facts: %#v", publication)
+	}
+	serialized := fmt.Sprintf("%#v", publication)
+	if strings.Contains(serialized, "worker") || strings.Contains(serialized, "hidden") {
+		t.Fatalf("graph publication leaked private execution context: %s", serialized)
 	}
 }
 

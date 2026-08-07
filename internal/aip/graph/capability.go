@@ -88,8 +88,11 @@ func ValidateCapability(c CapabilityCandidate) error {
 	if strings.TrimSpace(c.ID) == "" || c.Source == "" || strings.TrimSpace(c.Repository) == "" {
 		return errors.New("capability candidate requires id, source and repository")
 	}
-	if strings.TrimSpace(c.Commit) == "" || strings.TrimSpace(c.SHA256) == "" {
-		return errors.New("capability must be pinned to a commit and sha256")
+	if strings.TrimSpace(c.Commit) == "" {
+		return errors.New("capability must be pinned to a commit")
+	}
+	if !validSHA256(c.SHA256) {
+		return errors.New("capability must include a 64-character hexadecimal sha256")
 	}
 	if strings.TrimSpace(c.License) == "" {
 		return errors.New("capability license is required")
@@ -105,6 +108,19 @@ func ValidateCapability(c CapabilityCandidate) error {
 		}
 	}
 	return nil
+}
+
+func validSHA256(value string) bool {
+	value = strings.TrimSpace(value)
+	if len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= '0' && r <= '9') && !(r >= 'a' && r <= 'f') && !(r >= 'A' && r <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func AcquirePolicy(c CapabilityCandidate) CapabilityPolicy {

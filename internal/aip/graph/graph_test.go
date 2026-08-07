@@ -497,19 +497,19 @@ func TestEvidenceAndContextIsolation(t *testing.T) {
 	if len(view.Evidence) != 1 || view.Evidence[0].ID != "f1" {
 		t.Fatalf("hidden evidence leaked: %#v", view.Evidence)
 	}
-	if err := ValidateCapability(CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "https://github.com/example/x", Commit: "abc", SHA256: "def", License: "MIT", Policy: AutoReadOnly}); err != nil {
+	if err := ValidateCapability(CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "https://github.com/example/x", Commit: "abc", SHA256: strings.Repeat("a", 64), License: "MIT", Policy: AutoReadOnly}); err != nil {
 		t.Fatal(err)
 	}
 	if got := AcquirePolicy(CapabilityCandidate{ID: "x", Source: SourceMCP, Repository: "r", Commit: "c", SHA256: "h", License: "MIT", Permissions: []string{"secret"}}); got != RequiresUser {
 		t.Fatalf("got %q", got)
 	}
-	if err := (CapabilityAcquisitionGraph{Candidate: CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "r", Commit: "c", SHA256: "h", License: "MIT", Policy: AutoReadOnly}, Stage: CapabilityPreflight, ToolchainDir: "isolated/x"}).Validate(); err != nil {
+	if err := (CapabilityAcquisitionGraph{Candidate: CapabilityCandidate{ID: "x", Source: SourceSkill, Repository: "r", Commit: "c", SHA256: strings.Repeat("b", 64), License: "MIT", Policy: AutoReadOnly}, Stage: CapabilityPreflight, ToolchainDir: "isolated/x"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestCapabilityPreflightIsMetadataOnlyAndRequiresPolicyMatch(t *testing.T) {
-	candidate := CapabilityCandidate{ID: "read-only-skill", Source: SourceSkill, Repository: "https://github.com/example/skill", Commit: "abc", SHA256: "def", License: "MIT", Policy: AutoReadOnly}
+	candidate := CapabilityCandidate{ID: "read-only-skill", Source: SourceSkill, Repository: "https://github.com/example/skill", Commit: "abc", SHA256: strings.Repeat("c", 64), License: "MIT", Policy: AutoReadOnly}
 	preflight, err := PreflightCapability(candidate, "D:/AIP/.toolchains/read-only-skill")
 	if err != nil {
 		t.Fatal(err)
@@ -525,12 +525,19 @@ func TestCapabilityPreflightIsMetadataOnlyAndRequiresPolicyMatch(t *testing.T) {
 		t.Fatal("policy mismatch was accepted")
 	}
 
-	sensitive := CapabilityCandidate{ID: "external-writer", Source: SourceMCP, Repository: "https://github.com/example/mcp", Commit: "abc", SHA256: "def", License: "MIT", Permissions: []string{"external-write"}, Policy: RequiresUser}
+	sensitive := CapabilityCandidate{ID: "external-writer", Source: SourceMCP, Repository: "https://github.com/example/mcp", Commit: "abc", SHA256: strings.Repeat("d", 64), License: "MIT", Permissions: []string{"external-write"}, Policy: RequiresUser}
 	blocked, err := PreflightCapability(sensitive, "D:/AIP/.toolchains/external-writer")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if blocked.Receipt.Failure != "user-confirmation-required" || blocked.Receipt.Enabled {
 		t.Fatalf("sensitive candidate was not held for user confirmation: %#v", blocked.Receipt)
+	}
+}
+
+func TestValidateCapabilityRejectsPlaceholderSHA256(t *testing.T) {
+	candidate := CapabilityCandidate{ID: "bad-hash", Source: SourceSkill, Repository: "https://github.com/example/skill", Commit: "abc", SHA256: "not-a-sha256", License: "MIT", Policy: AutoReadOnly}
+	if err := ValidateCapability(candidate); err == nil {
+		t.Fatal("placeholder sha256 was accepted")
 	}
 }

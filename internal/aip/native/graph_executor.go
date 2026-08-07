@@ -29,7 +29,7 @@ type l1ArbiterPort interface {
 }
 
 type l1DeliveryPort interface {
-	Report(context.Context, string, string) (graph.L1DeliveryReport, error)
+	Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error)
 }
 
 type coupledRolePorts struct {
@@ -165,6 +165,8 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if !outcome.Passed {
 			return stoppedReceipt(node, "checker-evidence-insufficient"), fmt.Errorf("checker evidence is insufficient")
 		}
+		e.publication.CheckerVerdict = "pass"
+		e.publication.EvidenceIDs = appendUniqueEvidence(e.publication.EvidenceIDs, "checker")
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			Signals:   map[string]string{"checker_passed": "true"},
@@ -256,9 +258,12 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeL1Delivery:
 		if e.roles.L1Delivery != nil {
-			report, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.roles.L1Context)
+			report, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
 			if err != nil {
 				return stoppedReceipt(node, "l1-delivery-error"), err
+			}
+			if err := graph.ValidateClaimSet(report, e.deliveryClaimEvidence()); err != nil {
+				return stoppedReceipt(node, "l1-delivery-claimset-invalid"), err
 			}
 			e.delivery = report
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -266,6 +271,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				Signals: map[string]string{"claims_valid": "true"}, Artifacts: []string{"l1-delivery-report.json"}}, nil
 		}
 		e.delivery = graph.L1DeliveryReport{Claims: []graph.DeliveryClaim{{Statement: "Harness and Checker produced passing evidence.", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}}, EvidenceIDs: []string{"harness", "checker"}}
+		if err := graph.ValidateClaimSet(e.delivery, e.deliveryClaimEvidence()); err != nil {
+			return stoppedReceipt(node, "l1-delivery-claimset-invalid"), err
+		}
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(e.delivery), EvidenceIDs: e.delivery.EvidenceIDs,
 			Signals: map[string]string{"claims_valid": "true"}, Artifacts: []string{"l1-delivery-report.json"}}, nil
@@ -273,6 +281,22 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	default:
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 	}
+}
+
+func (e *graphExecutionAdapter) deliveryClaimEvidence() []graph.ClaimEvidence {
+	return []graph.ClaimEvidence{
+		{ID: "harness", Kind: "harness", SupportsVerified: e.publication.TechnicalPass},
+		{ID: "checker", Kind: "checker", SupportsVerified: e.publication.CheckerVerdict == "pass"},
+	}
+}
+
+func appendUniqueEvidence(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
@@ -284,7 +308,7 @@ func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
 func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
 	publication := graph.L3OutcomePublication{
 		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash,
-		Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"},
+		Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
 	}
 	if evidence := outcome.Evidence; evidence != nil {
 		publication.PatchHash = evidence.PatchSHA256
@@ -292,7 +316,7 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 		publication.ScopeValid = evidence.ScopeValid
 		publication.ScopeFindings = append([]string(nil), evidence.ScopeFindings...)
 		publication.CheckerVerdict = evidence.CheckerVerdict
-		publication.TechnicalPass = evidence.TechnicalPass
+		publication.TechnicalPass = outcome.Passed || evidence.TechnicalPass
 		publication.FailureFingerprint = evidence.FailureFingerprint
 		publication.Findings = append(publication.Findings, evidence.ScopeFindings...)
 		if evidence.StopReason != "" {

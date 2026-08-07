@@ -1,5 +1,10 @@
 package graph
 
+import (
+	"fmt"
+	"strings"
+)
+
 // L3OutcomePublication is the only execution feedback that leaves the worker
 // lane. It intentionally contains observed results and artifact references,
 // never the Builder transcript or hidden overlay source.
@@ -70,6 +75,68 @@ type L1DeliveryReport struct {
 	Risks       []string        `json:"risks,omitempty"`
 	Rollback    string          `json:"rollback,omitempty"`
 	EvidenceIDs []string        `json:"evidence_ids"`
+}
+
+// ClaimEvidence is the host-owned minimum evidence available to the final L1
+// explanation. It intentionally describes evidence categories rather than
+// exposing hidden tests, command output, or private role transcripts.
+type ClaimEvidence struct {
+	ID               string
+	Kind             string
+	SupportsVerified bool
+}
+
+// ValidateClaimSet makes delivery language subordinate to mechanical facts.
+// A verified claim must cite both the Harness and Checker evidence that were
+// actually observed for this execution. Partial, unknown and failed claims may
+// be useful explanations, but cannot smuggle an unavailable evidence ID.
+func ValidateClaimSet(report L1DeliveryReport, evidence []ClaimEvidence) error {
+	allowed := map[string]ClaimEvidence{}
+	for _, item := range evidence {
+		if strings.TrimSpace(item.ID) != "" {
+			allowed[item.ID] = item
+		}
+	}
+	validateIDs := func(ids []string) error {
+		for _, id := range ids {
+			if _, ok := allowed[id]; !ok {
+				return fmt.Errorf("delivery claim referenced unavailable evidence %q", id)
+			}
+		}
+		return nil
+	}
+	if err := validateIDs(report.EvidenceIDs); err != nil {
+		return err
+	}
+	for _, claim := range report.Claims {
+		if strings.TrimSpace(claim.Statement) == "" {
+			return fmt.Errorf("delivery claim has no statement")
+		}
+		switch claim.Status {
+		case ClaimVerified, ClaimPartial, ClaimUnknown, ClaimFailed:
+		default:
+			return fmt.Errorf("delivery claim %q has invalid status %q", claim.Statement, claim.Status)
+		}
+		if err := validateIDs(claim.EvidenceIDs); err != nil {
+			return err
+		}
+		if claim.Status != ClaimVerified {
+			continue
+		}
+		seenHarness, seenChecker := false, false
+		for _, id := range claim.EvidenceIDs {
+			item := allowed[id]
+			if !item.SupportsVerified {
+				return fmt.Errorf("verified delivery claim %q cites non-verifying evidence %q", claim.Statement, id)
+			}
+			seenHarness = seenHarness || item.Kind == "harness"
+			seenChecker = seenChecker || item.Kind == "checker"
+		}
+		if !seenHarness || !seenChecker {
+			return fmt.Errorf("verified delivery claim %q requires harness and checker evidence", claim.Statement)
+		}
+	}
+	return nil
 }
 
 func ValidArbitrationDecision(value string) bool {

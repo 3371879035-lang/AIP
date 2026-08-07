@@ -87,8 +87,15 @@ func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, pub
 	return graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), Decision: candidate.Decision, Reason: strings.TrimSpace(candidate.Reason), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs), Context: strings.TrimSpace(candidate.Context)}, session, nil
 }
 
-func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, contextView string) (graph.L1DeliveryReport, error) {
-	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", `You are AIP L1 delivery reporter. Explain only verified published facts. Do not claim unknown results are verified. Return JSON only: {"claims":[{"statement":"short fact","status":"verified|partial|unknown|failed","evidence_ids":["harness|checker"]}],"risks":["optional"],"rollback":"optional","evidence_ids":["harness","checker"]}`+"\n"+contextView)
+func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L1DeliveryReport, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication graph.L3OutcomePublication `json:"publication"`
+		Context     string                     `json:"context_view"`
+	}{publication, contextView})
+	if err != nil {
+		return graph.L1DeliveryReport{}, err
+	}
+	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", `You are AIP L1 delivery reporter. Explain only the supplied published facts. Never claim unknown results are verified. Hidden test source, Builder transcript, and private reasoning are unavailable. A verified claim must cite both harness and checker. Return JSON only: {"claims":[{"statement":"short fact","status":"verified|partial|unknown|failed","evidence_ids":["harness","checker"]}],"risks":["optional"],"rollback":"optional","evidence_ids":["harness","checker"]}`+"\n"+string(payload))
 	if err != nil {
 		return graph.L1DeliveryReport{}, err
 	}

@@ -311,6 +311,9 @@ func proveBaselineObservations(ctx context.Context, request AcceptancePreparatio
 		if caseID, actionID := failedObservationAction(receipt); actionID != "" {
 			return nil, "", fmt.Errorf("verifier-observation-setup-invalid: plan=%s case=%s action=%s", observationPlan.ID, caseID, actionID)
 		}
+		if caseID, assertionID := failedObservationAssertion(receipt); assertionID != "" {
+			return nil, "", fmt.Errorf("verifier-observation-setup-invalid: plan=%s case=%s assertion=%s", observationPlan.ID, caseID, assertionID)
+		}
 		switch plan.Mode {
 		case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure:
 			if receipt.Passed {
@@ -335,6 +338,17 @@ func failedObservationAction(receipt observation.Receipt) (string, string) {
 		for _, action := range interaction.Actions {
 			if !action.Passed {
 				return interaction.CaseID, action.ActionID
+			}
+		}
+	}
+	return "", ""
+}
+
+func failedObservationAssertion(receipt observation.Receipt) (string, string) {
+	for _, interaction := range receipt.Cases {
+		for _, assertion := range interaction.Assertions {
+			if !assertion.Passed && strings.TrimSpace(assertion.Error) != "" {
+				return interaction.CaseID, assertion.AssertionID
 			}
 		}
 	}

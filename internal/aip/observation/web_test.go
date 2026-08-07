@@ -127,6 +127,26 @@ func TestWebObserverTreatsJSONToolErrorAsActionFailure(t *testing.T) {
 	}
 }
 
+func TestWebObserverPreservesJSONToolErrorOnAssertion(t *testing.T) {
+	runner := &fakeCommandRunner{failContains: " eval "}
+	observer := NewWebObserver(WebOptions{
+		Tool:   ToolSpec{Executable: "node", PrefixArgs: []string{"playwright-cli.js"}, Version: "0.1.9"},
+		Runner: runner, Launcher: fakeLauncher{process: &fakeProcess{pid: 75}}, Probe: &fakeProbe{},
+	})
+	request := observerRequest()
+	request.WorkspaceRoot = t.TempDir()
+	request.ArtifactsDir = filepath.Join(t.TempDir(), "evidence")
+	request.Cases[0] = webInteractionCase()
+	receipt := Run(context.Background(), observer, request)
+	if receipt.Passed || len(receipt.Cases) != 1 || receipt.Cases[0].StopReason != "interaction-assertion-failed" {
+		t.Fatalf("Playwright JSON assertion error was not treated as a failure: %+v", receipt)
+	}
+	assertions := receipt.Cases[0].Assertions
+	if len(assertions) != 1 || assertions[0].Passed || !strings.Contains(assertions[0].Error, "locator missing") {
+		t.Fatalf("failed assertion evidence = %+v", assertions)
+	}
+}
+
 func webInteractionCase() semantic.InteractionCase {
 	return semantic.InteractionCase{
 		ID: "case", PlanID: "plan", RequirementIDs: []string{"req"}, BehaviorIDs: []string{"behavior"},

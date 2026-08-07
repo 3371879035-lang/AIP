@@ -108,6 +108,15 @@ func (actionFailureObserver) Execute(_ context.Context, _ observation.Session, i
 	}, nil
 }
 
+type assertionFailureObserver struct{ harnessObserver }
+
+func (assertionFailureObserver) Execute(_ context.Context, _ observation.Session, interaction semantic.InteractionCase) (observation.CaseReceipt, error) {
+	return observation.CaseReceipt{
+		CaseID: interaction.ID, Passed: false, StopReason: "interaction-assertion-failed",
+		Assertions: []observation.AssertionReceipt{{AssertionID: interaction.Assertions[0].ID, Kind: string(interaction.Assertions[0].Kind), Passed: false, Error: "selector missing"}},
+	}, nil
+}
+
 func TestPrepareAcceptanceFreezesCasesAndProvesGeneratedFailure(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
@@ -259,6 +268,24 @@ func TestPrepareAcceptanceRejectsBaselineFailureCausedByBrokenAction(t *testing.
 	})
 	if err == nil || !strings.Contains(err.Error(), "verifier-observation-setup-invalid") {
 		t.Fatalf("broken interaction setup was frozen as a behavior failure: %v", err)
+	}
+}
+
+func TestPrepareAcceptanceRejectsBaselineFailureCausedByBrokenAssertion(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "status is visible"}}},
+		Scope:  contract.ScopeProposal{ID: "scope", ProjectRoot: workspace.Root}, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "acceptance", Command: "git diff --exit-code -- app.txt"}}, Verifier: interactionFailureVerifier{},
+		ObservationStarts: map[string]observation.StartSpec{"serve": {CommandID: "serve", Executable: "fixture-server", BaseURL: "http://127.0.0.1:4312"}},
+		Observers:         map[semantic.InteractionTarget]observation.RuntimeObserver{semantic.TargetWeb: assertionFailureObserver{}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "verifier-observation-setup-invalid") || !strings.Contains(err.Error(), "assertion=") {
+		t.Fatalf("broken interaction assertion was frozen as a behavior failure: %v", err)
 	}
 }
 

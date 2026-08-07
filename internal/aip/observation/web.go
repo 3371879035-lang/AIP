@@ -291,7 +291,7 @@ func (o *WebObserver) executeAssertion(ctx context.Context, sessionID string, st
 	}
 	output, runErr := o.runCLI(ctx, sessionID, state, "eval", function, locator)
 	if runErr != nil || output.ExitCode != 0 {
-		result.Error = strings.TrimSpace(string(output.Stderr))
+		result.Error = commandOutputError(runErr, output)
 		return result
 	}
 	actual, parseErr := parseCLIResult(output.Stdout)
@@ -513,6 +513,16 @@ func parseCLIResult(data []byte) (string, error) {
 		encoded, err := json.Marshal(value)
 		return string(encoded), err
 	}
+}
+
+func commandOutputError(runErr error, output CommandOutput) string {
+	if runErr != nil {
+		return runErr.Error()
+	}
+	if message := strings.TrimSpace(string(output.Stderr)); message != "" {
+		return message
+	}
+	return fmt.Sprintf("Playwright command exited with code %d", output.ExitCode)
 }
 
 func collectArtifacts(root string) ([]Artifact, error) {

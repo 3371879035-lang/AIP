@@ -450,6 +450,24 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	}
 }
 
+func TestVerifierPromptIncludesHarnessObservationReference(t *testing.T) {
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent:                  contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "login confirms access"}}},
+		ObservationCapabilities: []aipruntime.ObservationCapability{{Target: contract.ObservationWeb, StartCommandID: "serve", Required: true}},
+		ObservationReferences: []aipruntime.ObservationReference{{
+			Target: contract.ObservationWeb, StartCommandID: "serve", Snapshot: "- button \"Sign in\"\n- alert: Waiting", SnapshotSHA256: "snapshot-hash",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"observation_references"`, `button \"Sign in\"`, `alert: Waiting`, "Harness-produced facts", "exactly match an element"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("verifier prompt omitted observation reference %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestVerifierPromptIncludesFrozenGuidanceDecisions(t *testing.T) {
 	prompt, err := verifierPrompt(aipruntime.VerifierInput{
 		Intent: contract.IntentDraft{

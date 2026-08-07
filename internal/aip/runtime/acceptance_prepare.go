@@ -74,10 +74,20 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 	if err := preflightAcceptanceObservers(ctx, request); err != nil {
 		return AcceptancePreparationResult{}, err
 	}
+	references, err := captureVerifierObservationReferences(ctx, request)
+	if err != nil {
+		return AcceptancePreparationResult{}, err
+	}
+	if request.ArtifactsDir != "" && len(references) > 0 {
+		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verifier-observation-references.json"), references); writeErr != nil {
+			return AcceptancePreparationResult{}, writeErr
+		}
+	}
 	verified, err := request.Verifier.Prepare(ctx, VerifierInput{
 		Intent: request.Intent, Scope: request.Scope, Baseline: original,
 		AllowedTestPaths:        request.AllowedTestPaths,
 		ObservationCapabilities: observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation),
+		ObservationReferences:   references,
 	})
 	if err != nil {
 		return AcceptancePreparationResult{}, fmt.Errorf("verifier-error: %w", err)
@@ -249,6 +259,47 @@ func preflightAcceptanceObservers(ctx context.Context, request AcceptancePrepara
 		}
 	}
 	return nil
+}
+
+func captureVerifierObservationReferences(ctx context.Context, request AcceptancePreparationRequest) ([]ObservationReference, error) {
+	references := []ObservationReference{}
+	for index, capability := range observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation) {
+		if capability.Target != contract.ObservationWeb {
+			continue
+		}
+		target := semantic.InteractionTarget(capability.Target)
+		observer := request.Observers[target]
+		start := request.ObservationStarts[capability.StartCommandID]
+		if observer == nil {
+			continue
+		}
+		capturer, ok := observer.(observation.ReferenceCapturer)
+		if !ok {
+			continue
+		}
+		artifacts := filepath.Join(request.ArtifactsDir, "verifier-observation-reference", fmt.Sprintf("%02d-%s", index+1, capability.StartCommandID))
+		if strings.TrimSpace(request.ArtifactsDir) == "" {
+			artifacts = filepath.Join(os.TempDir(), "aip-verifier-observation-reference", capability.StartCommandID)
+		}
+		observationRequest := observation.Request{
+			WorkspaceRoot: request.Workspace.Root, ArtifactsDir: artifacts,
+			Plan:  semantic.ObservationPlan{ID: "verifier-reference-" + capability.StartCommandID, Target: target, StartCommandID: capability.StartCommandID},
+			Start: start,
+		}
+		data, captureErr := capturer.CaptureReference(ctx, observationRequest)
+		if captureErr != nil {
+			continue
+		}
+		const maxSnapshotBytes = 12 * 1024
+		if len(data) > maxSnapshotBytes {
+			data = data[:maxSnapshotBytes]
+		}
+		references = append(references, ObservationReference{
+			Target: capability.Target, StartCommandID: capability.StartCommandID,
+			Snapshot: string(data), SnapshotSHA256: rawSHA256(data),
+		})
+	}
+	return references, nil
 }
 
 func observationCapabilities(starts map[string]observation.StartSpec, observers map[semantic.InteractionTarget]observation.RuntimeObserver, required ...bool) []ObservationCapability {

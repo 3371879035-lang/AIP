@@ -183,6 +183,26 @@ func (o *WebObserver) Collect(ctx context.Context, session Session) (Collection,
 	return collection, err
 }
 
+func (o *WebObserver) CaptureReference(ctx context.Context, request Request) ([]byte, error) {
+	session, err := o.Start(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = o.Stop(ctx, session) }()
+	caseID := "verifier-ui-shell"
+	receipt, err := o.Execute(ctx, session, semantic.InteractionCase{ID: caseID, PlanID: request.Plan.ID})
+	if err != nil {
+		return nil, err
+	}
+	if !receipt.Passed {
+		return nil, fmt.Errorf("unable to capture verifier UI reference: %s", receipt.StopReason)
+	}
+	if _, err := o.Collect(ctx, session); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(request.ArtifactsDir, safeArtifactName(caseID)+".snapshot.yml"))
+}
+
 func (o *WebObserver) Stop(ctx context.Context, session Session) error {
 	o.mu.Lock()
 	state := o.sessions[session.ID]

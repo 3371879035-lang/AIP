@@ -100,6 +100,7 @@ type VerifierInput struct {
 	Baseline                []CommandResult
 	AllowedTestPaths        []string
 	ObservationCapabilities []ObservationCapability
+	ObservationReferences   []ObservationReference
 }
 
 // ObservationCapability is the only runtime observation authority exposed to
@@ -109,6 +110,15 @@ type ObservationCapability struct {
 	Target         contract.ObservationTarget `json:"target"`
 	StartCommandID string                     `json:"start_command_id"`
 	Required       bool                       `json:"required"`
+}
+
+// ObservationReference is Harness-captured, read-only UI evidence that lets
+// the Verifier ground selectors in the current accessible surface.
+type ObservationReference struct {
+	Target         contract.ObservationTarget `json:"target"`
+	StartCommandID string                     `json:"start_command_id"`
+	Snapshot       string                     `json:"snapshot"`
+	SnapshotSHA256 string                     `json:"snapshot_sha256"`
 }
 
 type VerifierResult struct {

@@ -140,6 +140,12 @@ type RuntimeObserver interface {
 	Stop(context.Context, Session) error
 }
 
+// ReferenceCapturer is an optional observer capability for producing a
+// read-only accessibility reference before the Verifier authors UI checks.
+type ReferenceCapturer interface {
+	CaptureReference(context.Context, Request) ([]byte, error)
+}
+
 func ValidateRequest(request Request) error {
 	if strings.TrimSpace(request.WorkspaceRoot) == "" || strings.TrimSpace(request.ArtifactsDir) == "" {
 		return fmt.Errorf("observation workspace and artifact directory are required")

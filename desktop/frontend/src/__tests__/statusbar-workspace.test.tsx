@@ -6,7 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StatusBar } from "../components/StatusBar";
-import { LocaleProvider } from "../lib/i18n";
+import { LocaleProvider, t } from "../lib/i18n";
 import { DEFAULT_STATUS_BAR_ITEMS, normalizeStatusBarItems } from "../lib/statusBarItems";
 
 let passed = 0;
@@ -291,7 +291,7 @@ console.log("\nstatus bar workspace");
   if (promptJobsButton?.getAttribute("aria-expanded") !== "true") {
     await act(async () => { promptJobsButton?.click(); });
   }
-  ok(document.body.textContent?.includes("Waiting for input") === true, "pending-prompt runtime explains why it remains active");
+  ok(document.body.textContent?.includes(t("status.runtimePendingPrompt")) === true, "pending-prompt runtime explains why it remains active");
   const promptOpenTask = document.body.querySelector<HTMLButtonElement>(".jobs-popover__runtime-header button");
   await act(async () => { promptOpenTask?.click(); await Promise.resolve(); });
   ok(revealed === "prompt-1", "a pending-prompt runtime can be reopened without child jobs");

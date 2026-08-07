@@ -7,7 +7,7 @@ import { useI18n, type Translator } from "../lib/i18n";
 import { formatMoneyLocalized } from "../lib/money";
 import { normalizeStatusBarItems, type StatusBarItemId } from "../lib/statusBarItems";
 import { isRemoteDegradedWarning, isRemoteHostKeyMismatch, isRemoteTerminalFailure, remoteConnectionErrorSummaryKey } from "../lib/remoteErrors";
-import { type BackgroundRuntimeView, type BalanceInfo, type ContextInfo, type JobView, type RemoteConnectionStatus, type RemoteHostView, type UsageSourceStats, type WireUsage } from "../lib/types";
+import { type BackgroundRuntimeView, type BalanceInfo, type ContextInfo, type JobView, type RemoteConnectionStatus, type RemoteHostView, type UsageSourceStats, type WireAIPState, type WireUsage } from "../lib/types";
 import { useRemoteStore } from "../store/remote";
 import type { WorkbenchActiveTarget } from "../lib/workbenchTarget";
 
@@ -184,6 +184,7 @@ export function StatusBar({
   backgroundRuntimes = [],
   onCancelRuntimeJob,
   onRevealRuntime,
+  aip,
 }: {
   context: ContextInfo;
   usage?: WireUsage;
@@ -215,6 +216,7 @@ export function StatusBar({
   backgroundRuntimes?: BackgroundRuntimeView[];
   onCancelRuntimeJob?: (tabID: string, jobID: string) => Promise<boolean>;
   onRevealRuntime?: (tabID: string) => Promise<void>;
+  aip?: WireAIPState;
 }) {
   const { locale, t } = useI18n();
   const pct = context.window ? Math.min(100, Math.round((context.used / context.window) * 100)) : null;
@@ -380,6 +382,11 @@ export function StatusBar({
           onCancelRuntimeJob={onCancelRuntimeJob}
           onRevealRuntime={onRevealRuntime}
         />
+        {aip?.stage && (
+          <span className="statusbar__aip" data-aip-stage={aip.stage} title={`AIP: ${aip.stage}`}>
+            AIP · {aip.stage}
+          </span>
+        )}
         {renderedItems.map(({ id, node }) => (
           <span className="statusbar__item" data-statusbar-item={id} key={id}>
             {node}

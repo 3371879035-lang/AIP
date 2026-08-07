@@ -63,6 +63,12 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 			methodSummary = method.Proposal.Delta.Reason
 		}
 		items = append(items, graph.ContextItem{ID: "context-method", Bank: graph.ContextMethod, Summary: "L2 bounded method proposal: " + methodSummary, Ambient: "L2 method proposal", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"method-graph-proposal"}, VisibleTo: all, Relevance: 3})
+		if need := strings.TrimSpace(method.CapabilityNeed); need != "" {
+			// A capability request is advisory method memory, not an L3 tool grant.
+			// L1 can govern the request and L2 can use the research result, while
+			// the Builder receives neither the request nor any new authority.
+			items = append(items, graph.ContextItem{ID: "context-capability-need", Bank: graph.ContextReference, Summary: "L2 requested read-only capability research: " + need, Ambient: "pending capability research", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"capability-need"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 2})
+		}
 	}
 	for index, candidate := range review.Candidates {
 		if candidate.SuggestedUse == experience.UseReject {

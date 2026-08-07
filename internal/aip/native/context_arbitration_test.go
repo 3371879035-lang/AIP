@@ -3,6 +3,7 @@ package native
 import (
 	"testing"
 
+	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
@@ -40,5 +41,28 @@ func TestArbitrateResponsibilitiesProjectsActivePreferenceWithoutChangingFrozenT
 	}
 	if !found {
 		t.Fatalf("preference missing from scoped context: %#v", views.L3)
+	}
+}
+
+func TestArbitrateResponsibilitiesSharesCapabilityNeedOnlyWithL1AndL2(t *testing.T) {
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	method := &adapter.MethodGraphResult{CapabilityNeed: "compare official documentation for a read-only parser helper"}
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, method, experience.MemoryReview{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains := func(view graph.ContextArbitrationView) bool {
+		for _, item := range append(view.Focal, view.Ambient...) {
+			if item.ID == "context-capability-need" {
+				return true
+			}
+		}
+		return false
+	}
+	if !contains(views.L1) || !contains(views.L2) {
+		t.Fatalf("capability need was not shared with L1/L2: %#v", views)
+	}
+	if contains(views.L3) {
+		t.Fatalf("capability need leaked into L3 context: %#v", views.L3)
 	}
 }

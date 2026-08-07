@@ -46,6 +46,20 @@ func TestParseMethodGraphCandidateTurnsCapabilityNeedIntoReadOnlyResearchNode(t 
 	}
 }
 
+func TestCompleteMethodGraphResultRetainsCapabilityNeed(t *testing.T) {
+	planned, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"compare an official read-only analyzer","reason":"current evidence is insufficient"}`, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := completeMethodGraphResult(planned, "session.jsonl", "transcript")
+	if completed.CapabilityNeed != planned.CapabilityNeed {
+		t.Fatalf("capability need was dropped: got %q want %q", completed.CapabilityNeed, planned.CapabilityNeed)
+	}
+	if completed.SessionID != "session.jsonl" || completed.Transcript != "transcript" {
+		t.Fatalf("session evidence was not attached: %+v", completed)
+	}
+}
+
 func TestParseMethodGraphCandidateRejectsMultilineCapabilityNeed(t *testing.T) {
 	if _, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"research this\nthen install it","reason":"evidence missing"}`, graph.TaskVector{Novelty: 2}); err == nil {
 		t.Fatal("multiline capability need was accepted")

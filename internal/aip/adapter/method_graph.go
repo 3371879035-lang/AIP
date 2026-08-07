@@ -74,7 +74,17 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 		repaired.Transcript = transcript
 		return repaired, nil
 	}
-	return MethodGraphResult{Proposal: result.Proposal, Rationale: result.Rationale, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+	return completeMethodGraphResult(result, ctrl.SessionPath(), sink.JSONL()), nil
+}
+
+// completeMethodGraphResult retains every constrained planner field when the
+// host attaches session evidence. In particular, CapabilityNeed drives an
+// already-authorized read-only research node later in the graph; dropping it
+// here would leave that node without the request that justified it.
+func completeMethodGraphResult(result MethodGraphResult, sessionID, transcript string) MethodGraphResult {
+	result.SessionID = sessionID
+	result.Transcript = transcript
+	return result
 }
 
 func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoot, invalidOutput string, parseErr error, vector graph.TaskVector) (MethodGraphResult, string, string, error) {

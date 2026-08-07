@@ -1633,6 +1633,12 @@ func (c *Controller) runRefTurnWithResolverSync(ctx context.Context, input, refL
 	if strings.TrimSpace(original) != "" {
 		return c.runEditedGoalLoopWithRawDisplay(ctx, sent, input, display, original)
 	}
+	// Submit, SubmitHTTP, and Desktop all reach this reference-aware path. Route
+	// the raw user request before the legacy goal loop so programming work cannot
+	// silently bypass the native AIP graph on those frontends.
+	if c.shouldRouteAIP(input) {
+		return c.runAIPOr(ctx, sent, input, display, true, func() error { return nil })
+	}
 	return c.runGoalLoopWithRawDisplay(ctx, sent, input, display)
 }
 

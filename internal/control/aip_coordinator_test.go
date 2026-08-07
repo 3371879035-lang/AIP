@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"reasonix/internal/aip/contract"
 )
@@ -73,6 +74,32 @@ func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	}
 	if got := c.AIPStatus(); got.RunID != "run-1" || got.State != contract.StateAligning {
 		t.Fatalf("AIPStatus() = %+v", got)
+	}
+}
+
+func TestControllerRoutesHTTPCodeActionToAIP(t *testing.T) {
+	runner := &aipTestRunner{}
+	done := make(chan struct{})
+	coord := &aipTestCoordinator{run: func(context.Context) error {
+		close(done)
+		return nil
+	}}
+	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
+
+	c.SubmitHTTP("fix the parser")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("HTTP submission did not reach the AIP coordinator")
+	}
+	if got := coord.calls.Load(); got != 1 {
+		t.Fatalf("coordinator calls = %d, want 1", got)
+	}
+	if got := runner.calls.Load(); got != 0 {
+		t.Fatalf("ordinary runner calls = %d, want 0", got)
+	}
+	if !coord.request.Interactive || coord.request.RawInput != "fix the parser" {
+		t.Fatalf("unexpected HTTP AIP request: %+v", coord.request)
 	}
 }
 

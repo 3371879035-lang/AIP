@@ -24,15 +24,15 @@ func buildResponsibilityContexts(task graph.FrozenTask, profile graph.UserProfil
 	contexts := []graph.ResponsibilityContext{
 		{
 			Responsibility: graph.ResponsibilityL1, Profile: profile, TaskHash: taskHash,
-			EvidenceIDs: []string{"frozen-task", "scope-approval", "task-vector", "assurance-level"},
+			EvidenceIDs: []string{"frozen-task", "scope-approval", "task-vector", "assurance-level", "context-l1", "context-arbitration-l1"},
 		},
 		{
 			Responsibility: graph.ResponsibilityL2, Profile: profile, TaskHash: taskHash,
-			EvidenceIDs: l2Evidence,
+			EvidenceIDs: append(l2Evidence, "context-l2", "context-arbitration-l2"),
 		},
 		{
 			Responsibility: graph.ResponsibilityL3, Profile: profile, TaskHash: taskHash,
-			EvidenceIDs: []string{"worker-task-view", "scope-approval", "acceptance-plan", "memory-context"},
+			EvidenceIDs: []string{"worker-task-view", "scope-approval", "acceptance-plan", "memory-context", "context-l3", "context-arbitration-l3"},
 		},
 	}
 	for _, context := range contexts {

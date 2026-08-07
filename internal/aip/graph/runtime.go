@@ -485,7 +485,7 @@ func freezeGate(instance GraphInstance, node NodeTemplate) string {
 		if !instance.TaskFrozen {
 			return "task is not frozen"
 		}
-	case NodePlan, NodePrecheck, NodeBuilder, NodeHarness, NodeChecker, NodeDeliver:
+	case NodePlan, NodePrecheck, NodeBuilder, NodeHarness, NodeChecker, NodeDeliver, NodeOutcomeCritic, NodeL1Arbitration, NodeL1Delivery:
 		if !instance.AcceptanceFrozen || !instance.Sealed {
 			return "acceptance is not frozen"
 		}

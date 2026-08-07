@@ -84,7 +84,10 @@ func graphAcceptanceItems(intent contract.IntentDraft, acceptance contract.Accep
 func buildGraphTemplate(complex bool) graph.GraphTemplate {
 	read := graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "structured-evidence", ForbiddenPowers: []string{"modify-task", "declare-success"}}
 	verifier := graph.PromptContract{Role: graph.RoleVerifier, OutputSchema: "behavior-cases-and-failure-test", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance"}}
-	critic := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "hidden-counterexamples", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}}
+	acceptanceCritic := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "hidden-counterexamples", ForbiddenPowers: []string{"modify-acceptance", "declare-success"}}
+	outcomeCritic := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "l2-outcome-critique", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success", "read-hidden-overlay", "read-builder-transcript"}}
+	l1Arbiter := graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "l1-arbitration", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success", "read-hidden-overlay", "read-private-transcript"}}
+	l1Delivery := graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "l1-delivery-report", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success", "read-hidden-overlay", "read-private-transcript"}}
 	reflector := graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "reflection-report", ForbiddenPowers: []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success"}}
 	builder := graph.PromptContract{Role: graph.RoleBuilder, OutputSchema: "patch", AllowedTools: []string{"read_file", "edit_file", "multi_edit", "write_file"}, ForbiddenPowers: []string{"modify-acceptance", "declare-success", "read-hidden-overlay"}}
 	harness := graph.PromptContract{Role: graph.RoleHarness, OutputSchema: "verification-receipt", ForbiddenPowers: []string{"modify-task", "modify-acceptance"}}
@@ -105,7 +108,10 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		{ID: "precheck", Kind: graph.NodePrecheck, Role: graph.RoleHarness, Contract: harness},
 		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Contract: builder, Loop: &graph.LoopPolicy{MaxIterations: 3}},
 		{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness, Contract: harness},
+		{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic, Contract: outcomeCritic, Loop: &graph.LoopPolicy{MaxIterations: 4}},
+		{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner, Contract: l1Arbiter, Loop: &graph.LoopPolicy{MaxIterations: 4}},
 		{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker, Contract: checker},
+		{ID: "l1-delivery-report", Kind: graph.NodeL1Delivery, Role: graph.RoleAligner, Contract: l1Delivery},
 		{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness, Contract: harness},
 	}
 	// The Critic is always part of the fixed graph template. Complexity only
@@ -119,7 +125,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 			break
 		}
 	}
-	nodes = append(nodes[:criticIndex], append([]graph.NodeTemplate{{ID: "critic", Kind: graph.NodeCritic, Role: graph.RoleCritic, Contract: critic}}, nodes[criticIndex:]...)...)
+	nodes = append(nodes[:criticIndex], append([]graph.NodeTemplate{{ID: "acceptance-critic", Kind: graph.NodeCritic, Role: graph.RoleCritic, Contract: acceptanceCritic}}, nodes[criticIndex:]...)...)
 	edges := make([]graph.Edge, 0, len(nodes)+2)
 	builderIndex := 0
 	for i, node := range nodes {
@@ -133,10 +139,15 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 	}
 	edges = append(edges,
 		graph.Edge{From: "builder", To: "harness"},
-		graph.Edge{From: "harness", To: "builder", Condition: "repair", Loop: true},
-		graph.Edge{From: "harness", To: "checker", Condition: "verified"},
-		graph.Edge{From: "checker", To: "builder", Condition: "repair", Loop: true},
-		graph.Edge{From: "checker", To: "deliver", Condition: "checker_passed"},
+		graph.Edge{From: "harness", To: "outcome-critic", Condition: "needs_l2_critic"},
+		graph.Edge{From: "harness", To: "checker", Condition: "checker_ready"},
+		graph.Edge{From: "outcome-critic", To: "l1-arbitrate", Condition: "critic_completed"},
+		graph.Edge{From: "l1-arbitrate", To: "builder", Condition: "retry_l3", Loop: true},
+		graph.Edge{From: "l1-arbitrate", To: "outcome-critic", Condition: "meta_critic", Loop: true},
+		graph.Edge{From: "l1-arbitrate", To: "checker", Condition: "continue_checker"},
+		graph.Edge{From: "checker", To: "outcome-critic", Condition: "repair", Loop: true},
+		graph.Edge{From: "checker", To: "l1-delivery-report", Condition: "checker_passed"},
+		graph.Edge{From: "l1-delivery-report", To: "deliver", Condition: "claims_valid"},
 	)
-	return graph.GraphTemplate{Version: "aip-graph-v1", Nodes: nodes, Edges: edges}
+	return graph.GraphTemplate{Version: "aip-graph-v1.1", Nodes: nodes, Edges: edges}
 }

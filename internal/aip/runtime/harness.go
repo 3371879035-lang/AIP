@@ -47,14 +47,17 @@ type CommandResult struct {
 }
 
 type WorkerRequest struct {
-	Program       contract.Program
-	TaskView      WorkerTaskView
-	Experience    experience.ContextProjection
-	Research      []reflection.ResearchRecord // attributed external research, advisory only
-	WorkspaceRoot string
-	Attempt       int
-	Feedback      *FailureEvidence
-	Commands      []CommandSpec
+	Program    contract.Program
+	TaskView   WorkerTaskView
+	Experience experience.ContextProjection
+	// DecisionContext is an arbitration-produced, role-specific projection of
+	// shared AIP memory. It is advisory and must never alter frozen authority.
+	DecisionContext string
+	Research        []reflection.ResearchRecord // attributed external research, advisory only
+	WorkspaceRoot   string
+	Attempt         int
+	Feedback        *FailureEvidence
+	Commands        []CommandSpec
 }
 
 type WorkerResult struct {
@@ -204,38 +207,45 @@ type NodeResult struct {
 }
 
 type ExecutionRequest struct {
-	Brief                 contract.IdeaBrief
-	Intent                contract.IntentDraft
-	Acceptance            contract.AcceptanceBundle
-	AcceptancePlan        *contract.AcceptancePlan
-	FrozenPublicPatch     []byte
-	FrozenBaseline        []CommandResult
-	FrozenTestPaths       []string
-	Program               contract.Program
-	TaskView              WorkerTaskView
-	Experience            experience.ContextProjection // advisory, task-scoped history only
-	Research              []reflection.ResearchRecord  // advisory, attributed external research only
-	Scope                 contract.ScopeProposal       // Delivery scope, including runtime-owned public tests.
-	AuthorityScope        contract.ScopeProposal       // Canonical worker authority before verifier-owned tests.
-	Workspace             Workspace
-	Commands              []CommandSpec
-	Worker                Worker
-	Checker               CheckPort
-	Verifier              VerifierPort
-	VerifierTestPaths     []string
-	Critic                CriticPort
-	HiddenOverlay         FrozenHiddenOverlay
-	Complexity            contract.ComplexityLevel
-	CheckerSessionID      string
-	BudgetUSD             float64
-	Budget                BudgetPort
-	ArtifactsDir          string
-	OnNode                func(NodeResult)
-	ObservationStarts     map[string]observation.StartSpec
-	Observers             map[semantic.InteractionTarget]observation.RuntimeObserver
-	ObserveLive           bool
-	RequireManualDelivery bool
-	phaseGate             *executionPhaseGate
+	Brief             contract.IdeaBrief
+	Intent            contract.IntentDraft
+	Acceptance        contract.AcceptanceBundle
+	AcceptancePlan    *contract.AcceptancePlan
+	FrozenPublicPatch []byte
+	FrozenBaseline    []CommandResult
+	FrozenTestPaths   []string
+	Program           contract.Program
+	TaskView          WorkerTaskView
+	Experience        experience.ContextProjection // advisory, task-scoped history only
+	DecisionContext   string                       // role-specific, arbitration-produced advisory context
+	// DecisionContextProvider and FeedbackProvider are graph-owned gates used
+	// between attempts. They let L1 publish an audited decision for the next
+	// L3 attempt without giving the worker any L1/L2 private transcript.
+	DecisionContextProvider func() string
+	FeedbackProvider        func(*FailureEvidence) *FailureEvidence
+	Research                []reflection.ResearchRecord // advisory, attributed external research only
+	Scope                   contract.ScopeProposal      // Delivery scope, including runtime-owned public tests.
+	AuthorityScope          contract.ScopeProposal      // Canonical worker authority before verifier-owned tests.
+	Workspace               Workspace
+	Commands                []CommandSpec
+	Worker                  Worker
+	Checker                 CheckPort
+	Verifier                VerifierPort
+	VerifierTestPaths       []string
+	Critic                  CriticPort
+	HiddenOverlay           FrozenHiddenOverlay
+	Complexity              contract.ComplexityLevel
+	CheckerSessionID        string
+	BudgetUSD               float64
+	Budget                  BudgetPort
+	ArtifactsDir            string
+	OnNode                  func(NodeResult)
+	ObservationStarts       map[string]observation.StartSpec
+	Observers               map[semantic.InteractionTarget]observation.RuntimeObserver
+	ObserveLive             bool
+	RequireManualDelivery   bool
+	OutcomeReviewRequired   bool // A3/A4 require one L2/L1 review after Harness.
+	phaseGate               *executionPhaseGate
 }
 
 type ExecutionResult struct {
@@ -535,8 +545,16 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, err
 		}
 		setNode(&result, "synthesize", "running", attempt)
+		decisionContext := request.DecisionContext
+		if request.DecisionContextProvider != nil {
+			decisionContext = request.DecisionContextProvider()
+		}
+		workerFeedback := feedback
+		if request.FeedbackProvider != nil {
+			workerFeedback = request.FeedbackProvider(feedback)
+		}
 		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
-			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: feedback, Commands: request.Commands,
+			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, DecisionContext: decisionContext, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: workerFeedback, Commands: request.Commands,
 		})
 		result.SpentUSD += workerResult.CostUSD
 		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}

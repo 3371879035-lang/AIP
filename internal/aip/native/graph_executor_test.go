@@ -41,6 +41,7 @@ func (f *fakeExecutionPhases) PrepareDelivery(context.Context) (aipruntime.Execu
 }
 
 func (f *fakeExecutionPhases) Result() aipruntime.ExecutionResult { return f.result }
+func (f *fakeExecutionPhases) SetDecisionContext(string)          {}
 func (f *fakeExecutionPhases) Close()                             {}
 
 type repairingExecutionPhases struct {
@@ -79,6 +80,7 @@ func (f *repairingExecutionPhases) PrepareDelivery(context.Context) (aipruntime.
 }
 
 func (f *repairingExecutionPhases) Result() aipruntime.ExecutionResult { return f.result }
+func (f *repairingExecutionPhases) SetDecisionContext(string)          {}
 func (f *repairingExecutionPhases) Close()                             {}
 
 func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
@@ -101,8 +103,8 @@ func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
 	}}
 	adapter := &graphExecutionAdapter{session: phases}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
-	if err != nil || receipt.Signals["repair"] != "true" || receipt.Signals["verified"] != "false" {
-		t.Fatalf("mechanical repair was not routed back to builder: %#v, %v", receipt, err)
+	if err != nil || receipt.Signals["repair"] != "true" || receipt.Signals["needs_l2_critic"] != "true" {
+		t.Fatalf("mechanical repair did not enter the L2 Critic lane: %#v, %v", receipt, err)
 	}
 }
 
@@ -176,7 +178,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	instance, err = advancePreparedGraphNode(context.Background(), instance, "critic", graph.Skipped, "simple", nil)
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "acceptance-critic", graph.Skipped, "simple", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +210,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	adapter := &graphExecutionAdapter{session: phases}
 	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v calls=%v", err, phases.calls)
 	}
 	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
 	if len(phases.calls) != len(want) {
@@ -222,6 +224,12 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	if result.State["deliver"].Signals["ready"] != "true" || result.State["builder"].Iterations != 2 {
 		t.Fatalf("graph did not preserve repair evidence: %#v", result.State)
 	}
+	if result.State["outcome-critic"].Iterations != 1 || result.State["l1-arbitrate"].Iterations != 1 {
+		t.Fatalf("repair bypassed coupled L2/L1 control: outcome=%#v l1=%#v", result.State["outcome-critic"], result.State["l1-arbitrate"])
+	}
+	if result.State["harness"].Signals["repair"] != "" {
+		t.Fatalf("last harness state unexpectedly retained the repair signal: %#v", result.State["harness"])
+	}
 }
 
 func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
@@ -234,7 +242,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}

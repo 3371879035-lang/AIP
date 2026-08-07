@@ -53,6 +53,9 @@ const (
 	NodeMemoryRecall     NodeKind = "memory-recall"
 	NodeMetaCheck        NodeKind = "meta-check"
 	NodeArbitrate        NodeKind = "arbitrate"
+	NodeOutcomeCritic    NodeKind = "outcome-critic"
+	NodeL1Arbitration    NodeKind = "l1-arbitration"
+	NodeL1Delivery       NodeKind = "l1-delivery-report"
 )
 
 type NodeStatus string

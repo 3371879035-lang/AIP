@@ -13,6 +13,7 @@ var trustedKinds = map[NodeKind]bool{
 	NodePlan: true, NodePrecheck: true, NodeBuilder: true, NodeHarness: true, NodeChecker: true,
 	NodeDeliver: true, NodeResearch: true, NodeAskValue: true, NodeAlternative: true,
 	NodeDiagnose: true, NodeMemoryRecall: true, NodeMetaCheck: true, NodeArbitrate: true,
+	NodeOutcomeCritic: true, NodeL1Arbitration: true, NodeL1Delivery: true,
 }
 
 var trustedRoles = map[NodeKind]Role{
@@ -23,6 +24,7 @@ var trustedRoles = map[NodeKind]Role{
 	NodeDeliver: RoleHarness, NodeResearch: RoleAligner, NodeAskValue: RoleAligner,
 	NodeAlternative: RoleAligner, NodeDiagnose: RoleAligner, NodeMetaCheck: RoleCritic,
 	NodeMemoryRecall: RoleAligner, NodeArbitrate: RoleAligner,
+	NodeOutcomeCritic: RoleCritic, NodeL1Arbitration: RoleAligner, NodeL1Delivery: RoleAligner,
 }
 
 func Compile(template GraphTemplate, task FrozenTask) (GraphInstance, error) {

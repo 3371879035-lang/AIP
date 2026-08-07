@@ -208,6 +208,15 @@ func (s *ExecutionSession) Result() ExecutionResult {
 	return s.completion.result
 }
 
+// SetDecisionContext is deliberately limited to the host-created, audited
+// projection. It cannot change task, scope, acceptance, commands, or the
+// worker identity while an execution session is alive.
+func (s *ExecutionSession) SetDecisionContext(value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.request.DecisionContext = value
+}
+
 func (s *ExecutionSession) Close() {
 	s.mu.Lock()
 	cancel := s.cancel

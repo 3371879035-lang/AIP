@@ -1,0 +1,147 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	"reasonix/internal/control"
+)
+
+// ReasonixOutcomeCritic and ReasonixL1Arbiter use the same resolved Reasonix
+// model as L2 planning and L3 work, but each creates a fresh controller
+// session. Only structured publications cross those responsibility borders.
+type ReasonixOutcomeCritic struct{ Options ReasonixOptions }
+type ReasonixL1Arbiter struct{ Options ReasonixOptions }
+type ReasonixL1DeliveryReporter struct{ Options ReasonixOptions }
+
+type outcomeCriticCandidate struct {
+	Findings       []string `json:"findings"`
+	Alternatives   []string `json:"alternatives"`
+	Recommendation string   `json:"recommendation"`
+	EvidenceIDs    []string `json:"evidence_ids"`
+}
+
+func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L2CriticRecord, string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication graph.L3OutcomePublication `json:"publication"`
+		Context     string                     `json:"context_view"`
+	}{publication, contextView})
+	if err != nil {
+		return graph.L2CriticRecord{}, "", err
+	}
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", fmt.Sprintf(`You are AIP L2 Outcome Critic. Review only this structured L3 outcome and L2 method context. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. Return JSON only:
+{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","evidence_ids":["only ids already present in publication"]}
+%s`, string(payload)))
+	if err != nil {
+		return graph.L2CriticRecord{}, session, err
+	}
+	var candidate outcomeCriticCandidate
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
+		return graph.L2CriticRecord{}, session, fmt.Errorf("invalid L2 outcome critic JSON: %w", err)
+	}
+	if !graph.ValidArbitrationDecision(candidate.Recommendation) {
+		return graph.L2CriticRecord{}, session, fmt.Errorf("invalid L2 recommendation %q", candidate.Recommendation)
+	}
+	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
+		return graph.L2CriticRecord{}, session, fmt.Errorf("L2 critic referenced unavailable evidence")
+	}
+	return graph.L2CriticRecord{PublicationHash: graph.HashJSONOrEmpty(publication), Targets: []string{"l3_execution", "l2_decomposition"}, Findings: contract.NormalizeStrings(candidate.Findings), Alternatives: contract.NormalizeStrings(candidate.Alternatives), Recommendation: candidate.Recommendation, EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs)}, session, nil
+}
+
+type l1ArbitrationCandidate struct {
+	Decision    string   `json:"decision"`
+	Reason      string   `json:"reason"`
+	EvidenceIDs []string `json:"evidence_ids"`
+	Context     string   `json:"l3_advisory_context"`
+}
+
+func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (graph.L1ArbitrationRecord, string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication graph.L3OutcomePublication `json:"publication"`
+		Critic      graph.L2CriticRecord       `json:"l2_critic"`
+		Context     string                     `json:"context_view"`
+	}{publication, critic, contextView})
+	if err != nil {
+		return graph.L1ArbitrationRecord{}, "", err
+	}
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter", fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. Return JSON only:
+{"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["only existing publication evidence ids"],"l3_advisory_context":"short safe instructions without changing authority"}
+%s`, string(payload)))
+	if err != nil {
+		return graph.L1ArbitrationRecord{}, session, err
+	}
+	var candidate l1ArbitrationCandidate
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
+		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("invalid L1 arbitration JSON: %w", err)
+	}
+	if !graph.ValidArbitrationDecision(candidate.Decision) || strings.TrimSpace(candidate.Reason) == "" {
+		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("invalid L1 arbitration decision")
+	}
+	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
+		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("L1 arbitration referenced unavailable evidence")
+	}
+	return graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), Decision: candidate.Decision, Reason: strings.TrimSpace(candidate.Reason), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs), Context: strings.TrimSpace(candidate.Context)}, session, nil
+}
+
+func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, contextView string) (graph.L1DeliveryReport, error) {
+	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", `You are AIP L1 delivery reporter. Explain only verified published facts. Do not claim unknown results are verified. Return JSON only: {"claims":[{"statement":"short fact","status":"verified|partial|unknown|failed","evidence_ids":["harness|checker"]}],"risks":["optional"],"rollback":"optional","evidence_ids":["harness","checker"]}`+"\n"+contextView)
+	if err != nil {
+		return graph.L1DeliveryReport{}, err
+	}
+	var report graph.L1DeliveryReport
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &report); err != nil {
+		return graph.L1DeliveryReport{}, fmt.Errorf("invalid L1 delivery JSON: %w", err)
+	}
+	for _, claim := range report.Claims {
+		if claim.Status == graph.ClaimVerified && len(claim.EvidenceIDs) == 0 {
+			return graph.L1DeliveryReport{}, fmt.Errorf("verified L1 claim has no evidence")
+		}
+	}
+	return report, nil
+}
+
+func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string) (string, string, error) {
+	sink := &captureSink{}
+	policy := control.AIPPolicySpec{ReadOnly: true}
+	ctrl, err := buildController(ctx, workspace, p, role, policy, sink)
+	if err != nil {
+		return "", "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if p.Budget != nil {
+		if err := p.Budget.BeginRoleCall(label, ctrl.SessionPath()); err != nil {
+			return "", ctrl.SessionPath(), err
+		}
+		defer func() { p.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	}
+	if err := p.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
+		if p.Budget != nil {
+			_ = p.Budget.AddMoney(sink.Money())
+		}
+		return "", ctrl.SessionPath(), err
+	}
+	if p.Budget != nil {
+		if err := p.Budget.AddMoney(sink.Money()); err != nil {
+			return "", ctrl.SessionPath(), err
+		}
+	}
+	return sink.LastMessage(), ctrl.SessionPath(), nil
+}
+
+func subset(values, allowed []string) bool {
+	set := map[string]bool{}
+	for _, value := range allowed {
+		set[value] = true
+	}
+	for _, value := range values {
+		if !set[value] {
+			return false
+		}
+	}
+	return true
+}

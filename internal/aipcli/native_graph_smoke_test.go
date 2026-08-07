@@ -78,7 +78,7 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if err := json.Unmarshal(data, &instance); err != nil {
 				t.Fatal(err)
 			}
-			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "deliver"} {
+			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "checker", "l1-delivery-report", "deliver"} {
 				state := instance.State[nodeID]
 				if state.Status != graph.Passed && state.Status != graph.Skipped {
 					t.Fatalf("node %s ended as %s: %s", nodeID, state.Status, state.Reason)

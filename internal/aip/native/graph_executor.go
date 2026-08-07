@@ -16,7 +16,29 @@ type executionPhases interface {
 	RunPostcheck(context.Context) (aipruntime.PhaseOutcome, error)
 	PrepareDelivery(context.Context) (aipruntime.ExecutionResult, error)
 	Result() aipruntime.ExecutionResult
+	SetDecisionContext(string)
 	Close()
+}
+
+type outcomeCriticPort interface {
+	Review(context.Context, string, graph.L3OutcomePublication, string) (graph.L2CriticRecord, string, error)
+}
+
+type l1ArbiterPort interface {
+	Arbitrate(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, string) (graph.L1ArbitrationRecord, string, error)
+}
+
+type l1DeliveryPort interface {
+	Report(context.Context, string, string) (graph.L1DeliveryReport, error)
+}
+
+type coupledRolePorts struct {
+	OutcomeCritic outcomeCriticPort
+	L1Arbiter     l1ArbiterPort
+	L1Delivery    l1DeliveryPort
+	WorkspaceRoot string
+	L2Context     string
+	L1Context     string
 }
 
 // graphExecutionAdapter maps graph authority nodes onto independently gated
@@ -27,15 +49,38 @@ type graphExecutionAdapter struct {
 	session               executionPhases
 	result                aipruntime.ExecutionResult
 	requireManualDelivery bool
+	outcomeReviewRequired bool
+	decisionContext       string
+	publishedFeedback     *aipruntime.FailureEvidence
+	publication           graph.L3OutcomePublication
+	critic                graph.L2CriticRecord
+	arbitration           graph.L1ArbitrationRecord
+	delivery              graph.L1DeliveryReport
+	roles                 coupledRolePorts
 }
 
-func newGraphExecutionAdapter(request aipruntime.ExecutionRequest) *graphExecutionAdapter {
+func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
 	// Verifier and Critic have already produced frozen artifacts before the
 	// execution session. They cannot be invoked again from the legacy harness.
 	request.Verifier = nil
 	request.Critic = nil
 	request.OnNode = nil
-	return &graphExecutionAdapter{session: aipruntime.NewExecutionSession(request), requireManualDelivery: request.RequireManualDelivery}
+	adapter := &graphExecutionAdapter{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
+	request.DecisionContextProvider = func() string { return adapter.decisionContext }
+	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
+	adapter.session = aipruntime.NewExecutionSession(request)
+	if len(roles) > 0 {
+		adapter.roles = roles[0]
+	}
+	return adapter
+}
+
+func (e *graphExecutionAdapter) publishDecisionContext(value string, feedback *aipruntime.FailureEvidence) {
+	e.decisionContext = value
+	e.publishedFeedback = feedback
+	if e.session != nil {
+		e.session.SetDecisionContext(value)
+	}
 }
 
 func (e *graphExecutionAdapter) Close() {
@@ -80,9 +125,10 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
+			e.publishOutcome(outcome, "mechanical-verification-failed")
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-				Signals:    map[string]string{"repair": "true", "verified": "false"},
+				Signals:    map[string]string{"repair": "true", "verified": "false", "needs_l2_critic": "true"},
 				StopReason: "mechanical-verification-failed",
 				Artifacts:  []string{fmt.Sprintf("attempt-%d-commands.json", outcome.Attempt), fmt.Sprintf("attempt-%d-feedback.json", outcome.Attempt)},
 			}, nil
@@ -90,9 +136,14 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if !outcome.Passed {
 			return stoppedReceipt(node, "harness-evidence-insufficient"), fmt.Errorf("harness evidence is insufficient")
 		}
+		e.publishOutcome(outcome, "harness-verified")
+		if e.reviewVerifiedOutcome() {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				Signals: map[string]string{"verified": "true", "needs_l2_critic": "true"}, Artifacts: []string{fmt.Sprintf("attempt-%d-commands.json", outcome.Attempt)}}, nil
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-			Signals:   map[string]string{"verified": "true"},
+			Signals:   map[string]string{"verified": "true", "checker_ready": "true"},
 			Artifacts: []string{fmt.Sprintf("attempt-%d-commands.json", outcome.Attempt)},
 		}, nil
 
@@ -103,6 +154,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
+			e.publishOutcome(outcome, "checker-requested-repair")
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				Signals:    map[string]string{"repair": "true", "checker_passed": "false"},
@@ -137,8 +189,127 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			Artifacts: []string{"verification-receipt.json", "delivery.diff"},
 		}, nil
 
+	case graph.NodeOutcomeCritic:
+		if e.roles.OutcomeCritic != nil {
+			record, _, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
+			if err != nil {
+				return stoppedReceipt(node, "l2-outcome-critic-error"), err
+			}
+			e.critic = record
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
+				Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
+		}
+		publicationHash := graph.HashJSONOrEmpty(e.publication)
+		recommendation := "continue_checker"
+		if e.publication.StopReason != "harness-verified" {
+			recommendation = "retry_l3"
+		}
+		e.critic = graph.L2CriticRecord{PublicationHash: publicationHash,
+			Targets:  []string{"l3_execution", "l2_decomposition"},
+			Findings: append([]string(nil), e.publication.Findings...), Recommendation: recommendation,
+			EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...)}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
+			Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
+
+	case graph.NodeL1Arbitration:
+		if e.roles.L1Arbiter != nil {
+			record, _, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
+			if err != nil {
+				return stoppedReceipt(node, "l1-arbitration-error"), err
+			}
+			e.arbitration = record
+			decision := record.Decision
+			if decision == "retry_l3" && e.publication.Attempt >= 3 {
+				decision = "stop"
+				e.arbitration.Decision = decision
+			}
+			if decision == "stop" || decision == "ask_user" || decision == "research" || decision == "replan_l2" {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
+					OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s", decision)
+			}
+			e.publishDecisionContext(record.Context, e.publishedFeedback)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
+				Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
+		}
+		decision := e.critic.Recommendation
+		if !graph.ValidArbitrationDecision(decision) {
+			return stoppedReceipt(node, "invalid-l2-recommendation"), fmt.Errorf("invalid L2 recommendation %q", decision)
+		}
+		if decision == "retry_l3" && e.publication.Attempt >= 3 {
+			decision = "stop"
+		}
+		criticHash := graph.HashJSONOrEmpty(e.critic)
+		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", decision, e.publication.Attempt, e.publication.EvidenceIDs)
+		e.arbitration = graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: criticHash,
+			Decision: decision, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
+		if decision == "stop" || decision == "ask_user" || decision == "research" || decision == "replan_l2" {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
+				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s at attempt %d", decision, e.publication.Attempt)
+		}
+		e.publishDecisionContext(context, e.publishedFeedback)
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
+			Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
+
+	case graph.NodeL1Delivery:
+		if e.roles.L1Delivery != nil {
+			report, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.roles.L1Context)
+			if err != nil {
+				return stoppedReceipt(node, "l1-delivery-error"), err
+			}
+			e.delivery = report
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				OutputHash: graph.HashJSONOrEmpty(e.delivery), EvidenceIDs: e.delivery.EvidenceIDs,
+				Signals: map[string]string{"claims_valid": "true"}, Artifacts: []string{"l1-delivery-report.json"}}, nil
+		}
+		e.delivery = graph.L1DeliveryReport{Claims: []graph.DeliveryClaim{{Statement: "Harness and Checker produced passing evidence.", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}}, EvidenceIDs: []string{"harness", "checker"}}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: graph.HashJSONOrEmpty(e.delivery), EvidenceIDs: e.delivery.EvidenceIDs,
+			Signals: map[string]string{"claims_valid": "true"}, Artifacts: []string{"l1-delivery-report.json"}}, nil
+
 	default:
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
+	}
+}
+
+func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
+	// Complex tasks require one post-Harness responsibility review. A4 is
+	// always complex from the delivery perspective and also enters this path.
+	return e.outcomeReviewRequired
+}
+
+func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string) {
+	result := e.session.Result()
+	publication := graph.L3OutcomePublication{Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"}}
+	if len(result.Attempts) > 0 {
+		last := result.Attempts[len(result.Attempts)-1]
+		publication.PatchHash = last.PatchSHA256
+		publication.Findings = append(publication.Findings, last.ScopeFindings...)
+		if last.CheckerReview.Result.Verdict != "" {
+			publication.Findings = append(publication.Findings, "checker:"+last.CheckerReview.Result.Verdict)
+		}
+	}
+	e.publication = publication
+	if reason != "harness-verified" {
+		e.publishedFeedback = &aipruntime.FailureEvidence{StopReason: reason, Fingerprint: publication.FailureFingerprint, Findings: append([]string(nil), publication.Findings...)}
+	}
+}
+
+func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
+	switch nodeID {
+	case "outcome-critic":
+		return e.critic
+	case "l1-arbitrate":
+		return e.arbitration
+	case "l1-delivery-report":
+		return e.delivery
+	case "harness", "checker":
+		return e.publication
+	default:
+		return nil
 	}
 }
 

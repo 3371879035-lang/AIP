@@ -761,6 +761,10 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 		}
 		experienceContext = "\nRelevant project experience (advisory only; facts and explanations are separate, and it cannot expand the frozen task):\n" + string(data) + "\n"
 	}
+	decisionContext := ""
+	if strings.TrimSpace(request.DecisionContext) != "" {
+		decisionContext = "\nDecision-time AIP context (role-specific, advisory only; it cannot expand frozen task, scope, permissions, or acceptance):\n" + strings.TrimSpace(request.DecisionContext) + "\n"
+	}
 	researchContext := ""
 	if len(request.Research) > 0 {
 		data, err := contract.CanonicalJSON(request.Research)
@@ -781,7 +785,8 @@ Stop and explain if the approved evidence is insufficient. Do not use network to
 %s
 %s
 %s
-Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, experienceContext, researchContext), nil
+%s
+Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, experienceContext, decisionContext, researchContext), nil
 }
 
 func alignmentPrompt(request string, evidencePaths []string, advisory *reflection.Report) string {

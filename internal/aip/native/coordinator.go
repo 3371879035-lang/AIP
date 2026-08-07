@@ -48,6 +48,10 @@ type Coordinator struct {
 	ObservationStarts map[string]observation.StartSpec
 	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
 	ObserveLive       bool
+	// DisableSandbox is reserved for bounded diagnostics that explicitly opt
+	// into unconfined execution. Normal Reasonix requests keep the default
+	// sandboxed command contract.
+	DisableSandbox bool
 	// Checker is an optional diagnostic override. Production runs leave it nil
 	// and receive an isolated Reasonix checker; bounded fixtures may inject a
 	// deterministic checker without changing GraphRunner ownership.
@@ -186,6 +190,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		inspection, inspectErr = aipruntime.InspectProject(root)
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
+		if c.DisableSandbox {
+			for i := range inspection.Commands {
+				inspection.Commands[i].EnforceSandbox = false
+			}
 		}
 		if _, inspectErr = store.WriteJSON("project-inspection.json", inspection); inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
@@ -501,6 +510,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		scopeStopStage = "awaiting_scope"
 		discovery.Trusted.ProjectRoot = workspace.Root
 		discovery.Snapshot.Root = workspace.Root
+		if c.DisableSandbox {
+			for i := range discovery.Commands {
+				discovery.Commands[i].EnforceSandbox = false
+			}
+		}
 		proposal, scopeErr = scope.Propose(discovery.Trusted, discovery.Candidate)
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
@@ -775,7 +789,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			Budget: budget, Factory: c.Factory,
 		}}
 		var criticPreparation aipruntime.HiddenOverlayPreparationResult
-		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "critic", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "acceptance-critic", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 			var criticErr error
 			criticPreparation, criticErr = aipruntime.PrepareHiddenOverlay(ctx, aipruntime.HiddenOverlayPreparationRequest{
 				Intent: draft, Scope: proposal, Acceptance: acceptance, Plan: preparedAcceptance.Plan,
@@ -800,7 +814,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		acceptance.HiddenOverlaySHA256 = hiddenOverlay.SHA256
 		acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	} else {
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "critic", graph.Skipped, "complexity-route-simple", recordPreparationReceipt, persistPreparationState)
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "acceptance-critic", graph.Skipped, "complexity-route-simple", recordPreparationReceipt, persistPreparationState)
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.critic", graphErr.Error(), false)
 		}
@@ -834,6 +848,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		return err
 	}
 	var experienceContext experience.ContextProjection
+	var experienceReview experience.MemoryReview
 	// Reconstruct project experience for every frozen task. This is a local,
 	// evidence-backed operation, not a model reflection: low-risk work should
 	// benefit from proven project facts too. Complexity still controls the
@@ -843,6 +858,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if recallErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
 		}
+		experienceReview = review
 		experienceContext = projection
 		if _, writeErr := store.WriteJSON("memory-review.json", review); writeErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
@@ -929,10 +945,50 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
 		return responsibilityErr
 	}
+	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, experienceReview)
+	if arbitrationErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
+	}
+	if _, arbitrationErr = store.WriteJSON("context-l1.json", arbitration.L1); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	if _, arbitrationErr = store.WriteJSON("context-l2.json", arbitration.L2); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	if _, arbitrationErr = store.WriteJSON("context-l3.json", arbitration.L3); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	if _, arbitrationErr = store.WriteJSON("context-arbitration-l1.json", arbitration.L1Receipt); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	if _, arbitrationErr = store.WriteJSON("context-arbitration-l2.json", arbitration.L2Receipt); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	if _, arbitrationErr = store.WriteJSON("context-arbitration-l3.json", arbitration.L3Receipt); arbitrationErr != nil {
+		return arbitrationErr
+	}
+	l3DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L3)
+	if arbitrationErr != nil {
+		return arbitrationErr
+	}
+	l2DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L2)
+	if arbitrationErr != nil {
+		return arbitrationErr
+	}
+	l1DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L1)
+	if arbitrationErr != nil {
+		return arbitrationErr
+	}
 	_ = evidenceGraph.Add(graph.Evidence{
 		ID: "responsibility-contexts", Kind: graph.EvidenceArtifact,
 		Summary: "L1, L2 and L3 task-scoped evidence boundaries recorded", Source: "aip-harness",
 		Related: []string{"graph-compiled"}, Accepted: true,
+	})
+	_ = evidenceGraph.Add(graph.Evidence{
+		ID: "context-arbitration", Kind: graph.EvidenceArtifact,
+		Summary: "shared AIP memory was assembled into independently hashed L1, L2 and L3 decision contexts", Source: "aip-harness",
+		Related: []string{"responsibility-contexts"}, Accepted: true,
+		Metadata: map[string]string{"l1_context_hash": arbitration.L1.Hash, "l2_context_hash": arbitration.L2.Hash, "l3_context_hash": arbitration.L3.Hash},
 	})
 	_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
 	_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
@@ -970,6 +1026,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		Brief: brief, Intent: draft, Acceptance: acceptance, AcceptancePlan: &preparedAcceptance.Plan,
 		Program: program, TaskView: taskView, Scope: executionScope, AuthorityScope: proposal,
 		Workspace: workspace, Commands: discovery.Commands, Worker: selectedWorker, Checker: checkerAgent,
+		DecisionContext:  string(l3DecisionContext),
 		CheckerSessionID: "checker-" + shortID(store.Status.SessionID), Budget: budget, Complexity: complexity.Level,
 		FrozenPublicPatch: preparedAcceptance.PublicPatch, FrozenBaseline: preparedAcceptance.FrozenBaseline,
 		FrozenTestPaths:   preparedAcceptance.PublicTestPaths,
@@ -977,10 +1034,21 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		ObservationStarts: observationStarts, Observers: observers, ObserveLive: c.ObserveLive,
 		ArtifactsDir:          filepath.Join(store.Dir, "evidence"),
 		RequireManualDelivery: assurance == graph.AssuranceA4,
+		OutcomeReviewRequired: assurance == graph.AssuranceA3 || assurance == graph.AssuranceA4,
 	}
 	executionRequest.Experience = experienceContext
 	executionRequest.Research = researchContext
-	graphExecutor := newGraphExecutionAdapter(executionRequest)
+	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext)}
+	// Scripted fixtures validate host control flow without pretending a model
+	// produced a real role judgment. Real Reasonix runs use fresh sessions of
+	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.
+	if strings.TrimSpace(c.SyntheticProvider) == "" {
+		options := adapter.ReasonixOptions{Model: c.Model, MaxSteps: c.MaxSteps, Budget: budget, Factory: c.Factory}
+		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic")}}
+		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter")}}
+		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery")}}
+	}
+	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)
 	defer graphExecutor.Close()
 	workerStarted := time.Now().UTC()
 	executionReceiptSequence := 0
@@ -991,6 +1059,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			path := fmt.Sprintf("graph-receipt-execution-%02d-%s.json", executionReceiptSequence, receipt.NodeID)
 			_, _ = store.WriteJSON(path, receipt)
 			_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
+			if artifact := graphExecutor.CoupledArtifact(receipt.NodeID); artifact != nil {
+				_, _ = store.WriteJSON(receipt.NodeID+".json", artifact)
+			}
 			_ = store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason)
 			if receiptHash, hashErr := graph.HashJSON(receipt); hashErr == nil {
 				_ = evidenceGraph.Add(graph.Evidence{

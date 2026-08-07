@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -34,15 +35,20 @@ type l1DeliveryPort interface {
 	Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error)
 }
 
+type outcomeResearchPort interface {
+	Research(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, string) (adapter.OutcomeResearchResult, error)
+}
+
 type coupledRolePorts struct {
-	OutcomeCritic outcomeCriticPort
-	L1Arbiter     l1ArbiterPort
-	L1Delivery    l1DeliveryPort
-	WorkspaceRoot string
-	L2Context     string
-	L1Context     string
-	Interactive   bool
-	Ask           func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
+	OutcomeCritic   outcomeCriticPort
+	OutcomeResearch outcomeResearchPort
+	L1Arbiter       l1ArbiterPort
+	L1Delivery      l1DeliveryPort
+	WorkspaceRoot   string
+	L2Context       string
+	L1Context       string
+	Interactive     bool
+	Ask             func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
 }
 
 // graphExecutionAdapter maps graph authority nodes onto independently gated
@@ -60,6 +66,7 @@ type graphExecutionAdapter struct {
 	critic                graph.L2CriticRecord
 	arbitration           graph.L1ArbitrationRecord
 	delivery              graph.L1DeliveryReport
+	recoveryResearch      adapter.OutcomeResearchResult
 	roles                 coupledRolePorts
 }
 
@@ -232,7 +239,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				decision = "stop"
 				e.arbitration.Decision = decision
 			}
-			if decision == "stop" || decision == "research" {
+			if decision == "stop" {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 					OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s", decision)
 			}
@@ -252,7 +259,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", decision, e.publication.Attempt, e.publication.EvidenceIDs)
 		e.arbitration = graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: criticHash,
 			Decision: decision, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
-		if decision == "stop" || decision == "research" {
+		if decision == "stop" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s at attempt %d", decision, e.publication.Attempt)
 		}
@@ -272,6 +279,21 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				Context string `json:"context"`
 			}{context}), EvidenceIDs: e.publication.EvidenceIDs,
 			Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+
+	case graph.NodeResearch:
+		if node.ID != "outcome-research" || e.roles.OutcomeResearch == nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-research-unavailable", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 requested research but no bounded recovery researcher is available")
+		}
+		result, err := e.roles.OutcomeResearch.Research(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
+		if err != nil {
+			return stoppedReceipt(node, "l1-research-failed"), err
+		}
+		e.recoveryResearch = result
+		researchContext := strings.TrimSpace(fmt.Sprintf("L2 recovery research (advisory, sourced, and unable to change frozen authority): %s", stringOrJSON(result.Report.Research)))
+		e.roles.L2Context = strings.TrimSpace(e.roles.L2Context + "\n" + researchContext)
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: graph.HashJSONOrEmpty(result.Report), EvidenceIDs: e.publication.EvidenceIDs,
+			Signals: map[string]string{"research_completed": "true"}, Artifacts: []string{"outcome-research.json"}}, nil
 
 	case graph.NodeAskValue:
 		if node.ID != "ask-user-recovery" || !e.roles.Interactive || e.roles.Ask == nil {
@@ -386,9 +408,19 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 		return e.delivery
 	case "harness", "checker":
 		return e.publication
+	case "outcome-research":
+		return e.recoveryResearch.Report
 	default:
 		return nil
 	}
+}
+
+func stringOrJSON(value any) string {
+	data, err := contract.CanonicalJSON(value)
+	if err != nil {
+		return "unavailable"
+	}
+	return string(data)
 }
 
 func (e *graphExecutionAdapter) captureResult() {

@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/reflection"
 	"reasonix/internal/control"
 )
 
@@ -15,8 +16,34 @@ import (
 // model as L2 planning and L3 work, but each creates a fresh controller
 // session. Only structured publications cross those responsibility borders.
 type ReasonixOutcomeCritic struct{ Options ReasonixOptions }
+type ReasonixOutcomeResearcher struct{ Options ReasonixOptions }
 type ReasonixL1Arbiter struct{ Options ReasonixOptions }
 type ReasonixL1DeliveryReporter struct{ Options ReasonixOptions }
+
+// OutcomeResearchResult is the public, attributed result of one bounded
+// recovery-research node. Its transcript remains in the isolated controller
+// session and is never passed to Builder or Checker.
+type OutcomeResearchResult struct {
+	Report    reflection.Report
+	SessionID string
+}
+
+func (p *ReasonixOutcomeResearcher) Research(ctx context.Context, workspace string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, l1Context string) (OutcomeResearchResult, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication graph.L3OutcomePublication `json:"publication"`
+		Critic      graph.L2CriticRecord       `json:"l2_critic"`
+		L1Context   string                     `json:"l1_context"`
+	}{publication, critic, l1Context})
+	if err != nil {
+		return OutcomeResearchResult{}, err
+	}
+	reflector := ReasonixReflector{Options: p.Options}
+	result, err := reflector.PreReflect(ctx, "AIP L1 requested one bounded recovery research pass. Research only the unresolved technical question represented by these published facts. Do not modify the frozen task, scope, acceptance, permissions, commands, or success status. Findings are advisory to L2 and must cite actual read-only network sources.\n"+string(payload), workspace, nil, reflection.ResearchTrigger{Required: true, Reasons: []string{"l1-recovery-research"}})
+	if err != nil {
+		return OutcomeResearchResult{SessionID: result.SessionID}, err
+	}
+	return OutcomeResearchResult{Report: result.Report, SessionID: result.SessionID}, nil
+}
 
 type outcomeCriticCandidate struct {
 	Findings       []string `json:"findings"`

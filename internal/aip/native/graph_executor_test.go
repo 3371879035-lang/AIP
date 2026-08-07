@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/event"
 )
@@ -51,6 +53,20 @@ type repairingExecutionPhases struct {
 	calls   []string
 	attempt int
 	result  aipruntime.ExecutionResult
+}
+
+type recordingOutcomeResearcher struct {
+	called      bool
+	publication graph.L3OutcomePublication
+	critic      graph.L2CriticRecord
+	context     string
+}
+
+func (r *recordingOutcomeResearcher) Research(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (adapter.OutcomeResearchResult, error) {
+	r.called, r.publication, r.critic, r.context = true, publication, critic, contextView
+	return adapter.OutcomeResearchResult{Report: reflection.Report{Research: []reflection.ResearchRecord{{
+		Query: "retry failure", Sources: []reflection.ResearchSource{{URL: "https://example.test/reference", Title: "reference", Kind: "official"}}, Findings: []string{"bounded retry condition"},
+	}}}}, nil
 }
 
 func (f *repairingExecutionPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
@@ -273,7 +289,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "outcome-research", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}
@@ -287,6 +303,25 @@ func TestGraphExecutionAdapterReplanPublishesBoundedContextAndRetries(t *testing
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l2-replan", Kind: graph.NodeDiagnose, Role: graph.RoleAligner}, graph.GraphInstance{})
 	if err != nil || receipt.Signals["retry_l3"] != "true" || !strings.Contains(adapter.decisionContext, "Frozen task") {
 		t.Fatalf("replan receipt=%#v context=%q err=%v", receipt, adapter.decisionContext, err)
+	}
+}
+
+func TestGraphExecutionAdapterResearchUsesOnlyPublishedOutcomeAndReturnsToL2(t *testing.T) {
+	researcher := &recordingOutcomeResearcher{}
+	adapter := &graphExecutionAdapter{
+		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}, Findings: []string{"public failure"}},
+		critic:      graph.L2CriticRecord{Findings: []string{"need a source"}},
+		roles:       coupledRolePorts{OutcomeResearch: researcher, L1Context: "fresh L1 view", L2Context: "fresh L2 view"},
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-research", Kind: graph.NodeResearch, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["research_completed"] != "true" || !researcher.called {
+		t.Fatalf("research receipt=%#v called=%t err=%v", receipt, researcher.called, err)
+	}
+	if researcher.publication.Attempt != 1 || researcher.critic.Findings[0] != "need a source" || researcher.context != "fresh L1 view" {
+		t.Fatalf("research saw unexpected context: publication=%#v critic=%#v context=%q", researcher.publication, researcher.critic, researcher.context)
+	}
+	if !strings.Contains(adapter.roles.L2Context, "https://example.test/reference") || !strings.Contains(adapter.roles.L2Context, "frozen authority") {
+		t.Fatalf("research was not republished as an advisory L2 context: %q", adapter.roles.L2Context)
 	}
 }
 

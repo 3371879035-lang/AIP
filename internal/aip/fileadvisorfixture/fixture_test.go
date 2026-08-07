@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/fileadvisorfixture"
+	"reasonix/internal/provider"
 )
 
 func TestProfilesUseDifferentSourceLanguageForTheSameControlledFixture(t *testing.T) {
@@ -29,6 +30,30 @@ func TestProfilesUseDifferentSourceLanguageForTheSameControlledFixture(t *testin
 		seen[descriptor.Request] = true
 		if descriptor.OriginalSource == descriptor.CorrectedSource || descriptor.PublicTestPatch == "" || descriptor.HiddenTestPatch == "" {
 			t.Fatalf("profile %q has an incomplete controlled fixture", profile)
+		}
+	}
+}
+
+func TestScriptedProviderCoversGraphMethodAndDeliveryRoles(t *testing.T) {
+	descriptor, err := fileadvisorfixture.Definition(fileadvisorfixture.Expert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scripted := fileadvisorfixture.NewScriptedFactory(descriptor)
+	for prompt, want := range map[string]string{
+		"You are the AIP L2 method planner.": `"assurance":"A3"`,
+		"You are AIP L1 delivery reporter.":  `"status":"verified"`,
+	} {
+		stream, err := scripted.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: prompt}}})
+		if err != nil {
+			t.Fatalf("role prompt %q: %v", prompt, err)
+		}
+		var text strings.Builder
+		for chunk := range stream {
+			text.WriteString(chunk.Text)
+		}
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("role prompt %q returned %q, want %q", prompt, text.String(), want)
 		}
 	}
 }

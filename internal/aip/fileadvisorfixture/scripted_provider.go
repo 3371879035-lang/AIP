@@ -55,12 +55,16 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(p.alignmentJSON()))
 	case strings.Contains(prompt, "AIP Specification Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["source:user-request"]}`))
+	case strings.Contains(prompt, "AIP L2 method planner"):
+		chunks = append(chunks, textChunk(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"","reason":"The controlled in-memory utility has a bounded cross-file implementation and deterministic acceptance."}`))
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, textChunk(p.verifierJSON(prompt)))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, textChunk(p.criticJSON(prompt)))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
+	case strings.Contains(prompt, "AIP L1 delivery reporter"):
+		chunks = append(chunks, textChunk(`{"claims":[{"statement":"The frozen file-advisor behavior was verified by Harness and Checker.","status":"verified","evidence_ids":["harness","checker"]}],"risks":[],"rollback":"The isolated workspace can be discarded.","evidence_ids":["harness","checker"]}`))
 	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
 		chunks = append(chunks, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
 			ID: "scripted-file-advisor-edit", Name: "edit_file", Arguments: mustJSON(map[string]string{

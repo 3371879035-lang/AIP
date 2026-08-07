@@ -34,6 +34,14 @@ func TestResearchSignalsDoNotTreatRejectedDependencyAsNewDependency(t *testing.T
 	}
 }
 
+func TestResearchSignalsDoNotTreatLocalPrivacyBoundaryAsResearch(t *testing.T) {
+	request := "Read only the supplied in-memory records. privacy: do not read private files, use the network, or add dependencies."
+	signals := researchSignals(request)
+	if signals.SecurityOrLegal || reflection.AssessResearch(signals).Required {
+		t.Fatalf("local privacy constraint unexpectedly required research: %+v", signals)
+	}
+}
+
 func TestResearchSignalsRecognizesChineseResearchAndStandardLibraryBoundary(t *testing.T) {
 	signals := researchSignals("请联网搜索 GitHub 上最新的安全框架，评估许可证和兼容性；但只用标准库，不要添加依赖。")
 	if !signals.UserRequested || !signals.ExternalFact || !signals.SecurityOrLegal {

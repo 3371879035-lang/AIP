@@ -526,6 +526,13 @@ func parseCLIResult(data []byte) (string, error) {
 	}
 	switch value := envelope.Result.(type) {
 	case string:
+		// playwright-cli serializes eval's string result once more inside the
+		// JSON envelope. Decode that scalar layer so assertions compare the DOM
+		// value rather than the CLI representation of that value.
+		var decoded string
+		if json.Unmarshal([]byte(value), &decoded) == nil {
+			return decoded, nil
+		}
 		return value, nil
 	case bool, float64:
 		return fmt.Sprint(value), nil

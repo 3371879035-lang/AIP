@@ -147,6 +147,18 @@ func TestWebObserverPreservesJSONToolErrorOnAssertion(t *testing.T) {
 	}
 }
 
+func TestParseCLIResultDecodesNestedEvaluationString(t *testing.T) {
+	actual, err := parseCLIResult([]byte(`{"result":"\"Welcome, student\""}`))
+	if err != nil || actual != "Welcome, student" {
+		t.Fatalf("nested CLI result = %q, %v", actual, err)
+	}
+
+	actual, err = parseCLIResult([]byte(`{"result":"required"}`))
+	if err != nil || actual != "required" {
+		t.Fatalf("plain CLI result = %q, %v", actual, err)
+	}
+}
+
 func webInteractionCase() semantic.InteractionCase {
 	return semantic.InteractionCase{
 		ID: "case", PlanID: "plan", RequirementIDs: []string{"req"}, BehaviorIDs: []string{"behavior"},

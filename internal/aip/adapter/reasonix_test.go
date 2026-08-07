@@ -10,6 +10,7 @@ import (
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
@@ -122,6 +123,18 @@ func TestBudgetMeterUsesNativeCurrencyAndSharedCallLimit(t *testing.T) {
 	status := meter.Status()
 	if status.Calls != 2 || status.Spent.Amount != 0.05 || status.Spent.Currency != "CNY" || status.StopReason != "model-call-limit" {
 		t.Fatalf("budget status = %+v", status)
+	}
+}
+
+func TestL1ArbitrationPromptSeparatesCriticFromEvidenceIDs(t *testing.T) {
+	prompt, err := l1ArbitrationPrompt(graph.L3OutcomePublication{EvidenceIDs: []string{"harness", "checker"}}, graph.L2CriticRecord{EvidenceIDs: []string{"harness"}}, "context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"l2_critic section is advisory analysis, not an Evidence ID", `"allowed_evidence_ids":["checker","harness"]`, "exact values in allowed_evidence_ids"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("L1 arbitration prompt missing %q:\n%s", want, prompt)
+		}
 	}
 }
 

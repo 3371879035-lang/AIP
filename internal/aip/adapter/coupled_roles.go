@@ -87,17 +87,11 @@ type l1ArbitrationCandidate struct {
 }
 
 func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (graph.L1ArbitrationRecord, string, error) {
-	payload, err := contract.CanonicalJSON(struct {
-		Publication graph.L3OutcomePublication `json:"publication"`
-		Critic      graph.L2CriticRecord       `json:"l2_critic"`
-		Context     string                     `json:"context_view"`
-	}{publication, critic, contextView})
+	prompt, err := l1ArbitrationPrompt(publication, critic, contextView)
 	if err != nil {
 		return graph.L1ArbitrationRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter", fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. Return JSON only:
-{"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["only existing publication evidence ids"],"l3_advisory_context":"short safe instructions without changing authority"}
-%s`, string(payload)))
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter", prompt)
 	if err != nil {
 		return graph.L1ArbitrationRecord{}, session, err
 	}
@@ -112,6 +106,21 @@ func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, pub
 		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("L1 arbitration referenced unavailable evidence")
 	}
 	return graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), Decision: candidate.Decision, Reason: strings.TrimSpace(candidate.Reason), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs), Context: strings.TrimSpace(candidate.Context)}, session, nil
+}
+
+func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication        graph.L3OutcomePublication `json:"publication"`
+		Critic             graph.L2CriticRecord       `json:"l2_critic"`
+		Context            string                     `json:"context_view"`
+		AllowedEvidenceIDs []string                   `json:"allowed_evidence_ids"`
+	}{publication, critic, contextView, contract.NormalizeStrings(publication.EvidenceIDs)})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. The l2_critic section is advisory analysis, not an Evidence ID. For evidence_ids, cite only exact values in allowed_evidence_ids. Return JSON only:
+{"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["exact allowed evidence id"],"l3_advisory_context":"short safe instructions without changing authority"}
+%s`, string(payload)), nil
 }
 
 func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L1DeliveryReport, error) {

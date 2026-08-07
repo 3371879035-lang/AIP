@@ -229,3 +229,32 @@ func classifyRoutes(text string, contains func(...string) bool) []RoutingKind {
 	}
 	return normalizeKinds(routes)
 }
+
+// ExplicitPreference extracts only a user-authored future-work instruction.
+// It deliberately avoids turning an entire mixed complaint into a preference;
+// the raw episode remains available for L1 to interpret later.
+func ExplicitPreference(raw string) (statement string, scope Scope, explicitGlobal bool, ok bool) {
+	text := strings.TrimSpace(raw)
+	lower := strings.ToLower(text)
+	markers := []string{"希望保留", "以后都", "以后", "希望你", "我的偏好", "我习惯"}
+	start := -1
+	for _, marker := range markers {
+		if index := strings.Index(lower, marker); index >= 0 && (start < 0 || index < start) {
+			start = index
+		}
+	}
+	if start < 0 {
+		return "", "", false, false
+	}
+	statement = strings.TrimSpace(text[start:])
+	statement = strings.Trim(statement, "。；;，, \t\r\n")
+	if statement == "" {
+		return "", "", false, false
+	}
+	explicitGlobal = strings.Contains(lower, "以后都") || strings.Contains(lower, "所有项目") || strings.Contains(lower, "全局")
+	scope = ScopeProject
+	if explicitGlobal {
+		scope = ScopeGlobal
+	}
+	return statement, scope, explicitGlobal, true
+}

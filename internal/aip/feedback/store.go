@@ -124,6 +124,46 @@ func (s Store) Preferences() ([]PreferenceCandidate, error) {
 	return values, s.read("preferences.jsonl", &values)
 }
 
+// EffectivePreferences applies the append-only promotion history to preference
+// candidates. Rejected, superseded and archived records remain on disk for
+// audit, but are never returned to ContextArbiter as active user guidance.
+func (s Store) EffectivePreferences() ([]PreferenceCandidate, error) {
+	values, err := s.Preferences()
+	if err != nil {
+		return nil, err
+	}
+	var promotions []PreferencePromotionDecision
+	if err := s.read("promotions.jsonl", &promotions); err != nil {
+		return nil, err
+	}
+	latest := map[string]PreferencePromotionDecision{}
+	for _, promotion := range promotions {
+		previous, ok := latest[promotion.CandidateID]
+		if !ok || previous.CreatedAt.Before(promotion.CreatedAt) || (previous.CreatedAt.Equal(promotion.CreatedAt) && previous.ID < promotion.ID) {
+			latest[promotion.CandidateID] = promotion
+		}
+	}
+	active := make([]PreferenceCandidate, 0, len(values))
+	for _, value := range values {
+		if promotion, ok := latest[value.ID]; ok {
+			switch promotion.Status {
+			case PromotionConfirmed:
+				value.State = CandidateConfirmed
+			case PromotionRejected:
+				value.State = CandidateRejected
+			case PromotionReplaced:
+				value.State = CandidateSuperseded
+			case PromotionArchived:
+				value.State = CandidateArchived
+			}
+		}
+		if value.State == CandidateTentative || value.State == CandidateConfirmed {
+			active = append(active, value)
+		}
+	}
+	return active, nil
+}
+
 func (s Store) Offers() ([]PendingFeedbackOffer, error) {
 	var values []PendingFeedbackOffer
 	return values, s.read("offers.jsonl", &values)

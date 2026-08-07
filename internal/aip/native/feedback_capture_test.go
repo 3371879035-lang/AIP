@@ -1,0 +1,77 @@
+package native
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"reasonix/internal/aip/feedback"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/control"
+	"reasonix/internal/memory"
+)
+
+func TestFeedbackCaptureRecordsRawReplyWithoutStartingOrChangingTask(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "project")
+	store, _, err := feedbackStoreForTest(home, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendOffer(feedback.PendingFeedbackOffer{ID: "offer-1", TaskHash: "task", RevisionHash: "revision"}); err != nil {
+		t.Fatal(err)
+	}
+	coordinator := &Coordinator{StoreHome: home}
+	captured, err := coordinator.ObserveUserFeedback(context.Background(), control.AIPRunRequest{RawInput: "这次结果不满意，需要调整", WorkspaceRoot: root, SessionPath: "session"})
+	if err != nil || !captured {
+		t.Fatalf("captured=%v err=%v", captured, err)
+	}
+	episodes, err := store.Episodes()
+	if err != nil || len(episodes) != 1 {
+		t.Fatalf("episodes=%#v err=%v", episodes, err)
+	}
+	if episodes[0].RawText != "这次结果不满意，需要调整" || episodes[0].UserOutcome != feedback.OutcomeUnsatisfied {
+		t.Fatalf("episode=%#v", episodes[0])
+	}
+	if _, pending, err := store.PendingOffer(); err != nil || pending {
+		t.Fatalf("feedback did not consume offer: pending=%v err=%v", pending, err)
+	}
+}
+
+func TestFeedbackCaptureIgnoresOrdinaryChat(t *testing.T) {
+	coordinator := &Coordinator{StoreHome: t.TempDir()}
+	captured, err := coordinator.ObserveUserFeedback(context.Background(), control.AIPRunRequest{RawInput: "解释一下这里为什么用 mutex", WorkspaceRoot: t.TempDir()})
+	if err != nil || captured {
+		t.Fatalf("captured=%v err=%v", captured, err)
+	}
+}
+
+func TestFeedbackCaptureProjectsOnlyExplicitGlobalPreferenceToLockedReasonixMemory(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "project")
+	store, _, err := feedbackStoreForTest(home, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendOffer(feedback.PendingFeedbackOffer{ID: "offer-global", TaskHash: "task", RevisionHash: "revision"}); err != nil {
+		t.Fatal(err)
+	}
+	memoryStore := memory.Store{Dir: filepath.Join(t.TempDir(), "project-memory"), GlobalDir: filepath.Join(t.TempDir(), "global-memory")}
+	coordinator := &Coordinator{StoreHome: home, MemoryStore: memoryStore}
+	captured, err := coordinator.ObserveUserFeedback(context.Background(), control.AIPRunRequest{RawInput: "以后都使用简洁的交付说明", WorkspaceRoot: root, SessionPath: "session"})
+	if err != nil || !captured {
+		t.Fatalf("captured=%v err=%v", captured, err)
+	}
+	preferences, err := store.EffectivePreferences()
+	if err != nil || len(preferences) != 1 || preferences[0].State != feedback.CandidateConfirmed || preferences[0].Scope != feedback.ScopeGlobal {
+		t.Fatalf("preferences=%#v err=%v", preferences, err)
+	}
+	memories := memoryStore.ListAll()
+	if len(memories) != 1 || !memories[0].Locked || memories[0].ManagedBy != "aip" || memories[0].SourceID != preferences[0].ID {
+		t.Fatalf("AIP projection=%#v", memories)
+	}
+}
+
+func feedbackStoreForTest(home, root string) (feedback.Store, string, error) {
+	return aipruntime.FeedbackStoreFor(home, root)
+}

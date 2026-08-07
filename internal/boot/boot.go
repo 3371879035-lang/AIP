@@ -1725,6 +1725,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
 			Budget: contract.Money{Amount: 0.10, Currency: "CNY"}, MaxModelCalls: 12,
 			MaxSteps: maxSteps, Model: entry.Model, Sink: sink,
+			MemoryStore: memory.StoreFor(config.MemoryUserDir(), root),
 		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer

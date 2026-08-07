@@ -68,3 +68,25 @@ func TestPendingOfferIsConsumedOnlyByActualFeedback(t *testing.T) {
 		t.Fatalf("feedback did not consume offer: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestEffectivePreferencesExcludeRejectedButKeepConfirmed(t *testing.T) {
+	store := NewStore(t.TempDir())
+	for _, candidate := range []PreferenceCandidate{
+		{ID: "keep", EpisodeIDs: []string{"e"}, Statement: "keep concise", Scope: ScopeProject},
+		{ID: "reject", EpisodeIDs: []string{"e"}, Statement: "avoid colors", Scope: ScopeProject},
+	} {
+		if _, err := store.AppendPreference(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.AppendPromotion(PreferencePromotionDecision{ID: "confirm", CandidateID: "keep", Status: PromotionConfirmed, Reason: "user confirmed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendPromotion(PreferencePromotionDecision{ID: "reject", CandidateID: "reject", Status: PromotionRejected, Reason: "not a stable preference"}); err != nil {
+		t.Fatal(err)
+	}
+	values, err := store.EffectivePreferences()
+	if err != nil || len(values) != 1 || values[0].ID != "keep" || values[0].State != CandidateConfirmed {
+		t.Fatalf("effective preferences=%#v err=%v", values, err)
+	}
+}

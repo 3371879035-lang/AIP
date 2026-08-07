@@ -24,6 +24,7 @@ import (
 	"reasonix/internal/config"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
+	"reasonix/internal/memory"
 )
 
 type Coordinator struct {
@@ -59,6 +60,10 @@ type Coordinator struct {
 	Checker           aipruntime.CheckPort
 	SyntheticProvider string
 	Sink              event.Sink
+	// MemoryStore is Reasonix's existing persistent-memory substrate. AIP's
+	// typed JSONL remains authoritative; only confirmed AIP preferences are
+	// projected here for desktop visibility and ordinary-session recall.
+	MemoryStore memory.Store
 
 	mu     sync.RWMutex
 	status contract.AIPRunStatus
@@ -950,7 +955,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if feedbackStoreErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
 	}
-	preferences, preferenceErr := feedbackStore.Preferences()
+	preferences, preferenceErr := feedbackStore.EffectivePreferences()
 	if preferenceErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-memory", preferenceErr.Error(), false)
 	}

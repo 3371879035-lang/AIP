@@ -25,3 +25,13 @@ func TestClassifyReplyRecognizesExplicitFeedbackWithoutTreatingChatAsFeedback(t 
 		}
 	}
 }
+
+func TestExplicitPreferencePreservesOnlyFutureWorkInstruction(t *testing.T) {
+	statement, scope, global, ok := ExplicitPreference("这次结果不满意；以后都用简洁的交付说明")
+	if !ok || statement != "以后都用简洁的交付说明" || scope != ScopeGlobal || !global {
+		t.Fatalf("explicit preference = (%q, %q, %v, %v)", statement, scope, global, ok)
+	}
+	if _, _, _, ok := ExplicitPreference("这次需要调整登录按钮"); ok {
+		t.Fatal("current-task correction became a preference")
+	}
+}

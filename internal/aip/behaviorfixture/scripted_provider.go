@@ -55,7 +55,11 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(p.alignmentJSON()))
 	case strings.Contains(prompt, "AIP Specification Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["source:user-request"]}`))
+	case strings.Contains(prompt, "AIP L2 method planner"):
+		chunks = append(chunks, textChunk(`{"assurance":"A1","alternatives":[],"nodes":[],"capability_need":"","reason":"The host assurance floor is sufficient for the controlled behavior fixture."}`))
 	case strings.Contains(prompt, "independent AIP Verifier"):
+		chunks = append(chunks, textChunk(p.verifierJSON()))
+	case strings.Contains(prompt, "constrained AIP Verifier contract/format repair"):
 		chunks = append(chunks, textChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, textChunk(`{"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"public interaction already covers the controlled fixture boundary"}`))
@@ -91,7 +95,7 @@ func (p *ScriptedProvider) alignmentJSON() string {
 }
 
 func (p *ScriptedProvider) verifierJSON() string {
-	requirements := []string{"req-001", "req-002"}
+	requirements := []string{"req-001"}
 	positive := contract.BehaviorCase{
 		ID: "behavior-positive", RequirementIDs: requirements, Kind: contract.BehaviorPositive,
 		Given: "the controlled fixture is at its initial state", When: "the valid user action is invoked", Then: "the requested visible result is exposed",
@@ -108,7 +112,7 @@ func (p *ScriptedProvider) verifierJSON() string {
 }
 
 func (p *ScriptedProvider) interactionPlan() ([]contract.InteractionCase, contract.ObservationPlan) {
-	requirements := []string{"req-001", "req-002"}
+	requirements := []string{"req-001"}
 	if p.descriptor.Kind == Web {
 		valid := contract.InteractionCase{
 			ID: "interaction-valid", PlanID: "web-login-plan", RequirementIDs: requirements, BehaviorIDs: []string{"behavior-positive"},

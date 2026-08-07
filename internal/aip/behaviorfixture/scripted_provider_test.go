@@ -19,6 +19,8 @@ func TestScriptedProviderKeepsRoleOutputsStructured(t *testing.T) {
 		{"You are the independent AIP pre-work Reflector", `"forecast"`},
 		{"You are the independent AIP post-work Reflector", `"verification-receipt.json"`},
 		{"You are the independent AIP Verifier", `"interaction_cases"`},
+		{"You are performing one constrained AIP Verifier contract/format repair", `"requirement_ids":["req-001"]`},
+		{"You are the AIP L2 method planner", `"assurance":"A1"`},
 		{"You are the independent AIP Checker", `"verdict":"pass"`},
 	}
 	for _, test := range tests {

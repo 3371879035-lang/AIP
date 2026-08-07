@@ -56,6 +56,8 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(p.methodGraphJSON()))
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, textChunk(p.verifierJSON()))
+	case strings.Contains(prompt, "constrained AIP Verifier contract/format repair"):
+		chunks = append(chunks, textChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, textChunk(p.criticJSON()))
 	case strings.Contains(prompt, "independent AIP Checker"):
@@ -93,7 +95,7 @@ func (p *ScriptedProvider) alignmentJSON() string {
 }
 
 func (p *ScriptedProvider) verifierJSON() string {
-	requirements := []string{"req-001", "req-002", "req-003", "req-004"}
+	requirements := []string{"req-001"}
 	return mustJSON(map[string]any{
 		"mode": contract.VerificationGeneratedFailure,
 		"cases": []contract.BehaviorCase{
@@ -117,7 +119,7 @@ func (p *ScriptedProvider) methodGraphJSON() string {
 func (p *ScriptedProvider) criticJSON() string {
 	return mustJSON(map[string]any{
 		"cases": []contract.BehaviorCase{{
-			ID: "hidden-full-alpha-normalization", RequirementIDs: []string{"req-002", "req-003"}, Kind: contract.BehaviorBoundary,
+			ID: "hidden-full-alpha-normalization", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary,
 			Given: "BehaviorCase and Assertion IDs are renamed consistently", When: "the hidden alpha-equivalence check runs", Then: "SemanticHash remains stable and still rejects a changed outcome",
 		}},
 		"interaction_cases": []any{}, "hidden_test_patch": p.descriptor.HiddenTestPatch, "no_gap_reason": "",

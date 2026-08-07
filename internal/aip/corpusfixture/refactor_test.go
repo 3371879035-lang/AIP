@@ -71,6 +71,25 @@ func TestScriptedProviderSupportsFrozenMethodGraph(t *testing.T) {
 	}
 }
 
+func TestScriptedProviderSupportsVerifierRepairWithFrozenRequirementIDs(t *testing.T) {
+	descriptor, err := corpusfixture.Definition(corpusfixture.CSRF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scripted := corpusfixture.NewScriptedFactory(descriptor)
+	stream, err := scripted.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "You are performing one constrained AIP Verifier contract/format repair."}}})
+	if err != nil {
+		t.Fatalf("verifier repair prompt was rejected: %v", err)
+	}
+	var response string
+	for chunk := range stream {
+		response += chunk.Text
+	}
+	if !strings.Contains(response, `"requirement_ids":["req-001"]`) || strings.Contains(response, "req-002") {
+		t.Fatalf("verifier repair response = %q", response)
+	}
+}
+
 func TestExternalRefactorPublicAndHiddenEvidence(t *testing.T) {
 	for _, id := range []corpusfixture.CaseID{corpusfixture.CSRF, corpusfixture.Quiver} {
 		t.Run(string(id), func(t *testing.T) {

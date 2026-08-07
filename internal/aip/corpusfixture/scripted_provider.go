@@ -59,6 +59,8 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, corpusTextChunk(p.methodGraphJSON()))
 	case strings.Contains(prompt, "independent AIP Verifier"):
 		chunks = append(chunks, corpusTextChunk(p.verifierJSON()))
+	case strings.Contains(prompt, "constrained AIP Verifier contract/format repair"):
+		chunks = append(chunks, corpusTextChunk(p.verifierJSON()))
 	case strings.Contains(prompt, "independent AIP Critic"):
 		chunks = append(chunks, corpusTextChunk(p.criticJSON()))
 	case strings.Contains(prompt, "independent AIP Checker"):
@@ -100,7 +102,10 @@ func (p *ScriptedProvider) alignmentJSON() string {
 }
 
 func (p *ScriptedProvider) verifierJSON() string {
-	requirements := []string{"req-001", "req-002", "req-003", "req-004"}
+	// Frozen corpus semantics intentionally compile the single user request into
+	// one requirement. Keep every scripted case attached to that actual ID so a
+	// paired support run exercises Worker behavior instead of a fixture repair.
+	requirements := []string{"req-001"}
 	return corpusMustJSON(map[string]any{
 		"mode": contract.VerificationGeneratedFailure,
 		"cases": []contract.BehaviorCase{
@@ -136,7 +141,7 @@ func (p *ScriptedProvider) methodGraphJSON() string {
 func (p *ScriptedProvider) criticJSON() string {
 	return corpusMustJSON(map[string]any{
 		"cases": []contract.BehaviorCase{{
-			ID: "hidden-refactor-call-sites", RequirementIDs: []string{"req-003", "req-004"},
+			ID: "hidden-refactor-call-sites", RequirementIDs: []string{"req-001"},
 			Kind: contract.BehaviorBoundary, Given: "all calls and the extracted function body",
 			When: "the hidden AST oracle checks the candidate", Then: "no stale self call or implementation elision remains",
 		}},

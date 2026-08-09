@@ -89,6 +89,21 @@ func nativeAIPRunLimits() (contract.Money, int) {
 	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
 }
 
+// nativeAIPWindowsIsolatedFallback is deliberately host-owned and disabled by
+// default. Windows cannot provide Reasonix's Bash sandbox, so this only permits
+// command execution inside an AIP-created source snapshot with full receipts.
+func nativeAIPWindowsIsolatedFallback() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WINDOWS_ISOLATED_FALLBACK"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func agentKeepPolicy(keep []string) agent.KeepPolicy {
 	if keep == nil {
 		return agent.KeepErrors
@@ -1754,7 +1769,8 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
 			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Sink: sink,
-			MemoryStore: memory.StoreFor(config.MemoryUserDir(), root),
+			WindowsIsolatedFallback: nativeAIPWindowsIsolatedFallback(),
+			MemoryStore:             memory.StoreFor(config.MemoryUserDir(), root),
 		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer

@@ -1,6 +1,9 @@
 package boot
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestNativeAIPRunLimitsDefaults(t *testing.T) {
 	t.Setenv("AIP_RUN_BUDGET_CNY", "")
@@ -38,5 +41,19 @@ func TestNativeAIPRunLimitsRejectsUnsafeOverrides(t *testing.T) {
 	}
 	if maxCalls != defaultNativeAIPMaxModelCalls {
 		t.Fatalf("max calls = %d, want default", maxCalls)
+	}
+}
+
+func TestNativeAIPWindowsIsolatedFallbackIsExplicit(t *testing.T) {
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "")
+	if nativeAIPWindowsIsolatedFallback() {
+		t.Fatal("fallback enabled without explicit host setting")
+	}
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "true")
+	if runtime.GOOS == "windows" && !nativeAIPWindowsIsolatedFallback() {
+		t.Fatal("fallback did not enable on Windows")
+	}
+	if runtime.GOOS != "windows" && nativeAIPWindowsIsolatedFallback() {
+		t.Fatal("fallback enabled outside Windows")
 	}
 }

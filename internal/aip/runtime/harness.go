@@ -1265,6 +1265,33 @@ func PreflightCommands(ctx context.Context, workspaceRoot string, commands []Com
 	return nil
 }
 
+// PreflightIsolatedWorkspaceCommands proves that trusted commands can start in
+// a workspace copy when a host has explicitly selected the Windows isolated
+// workspace fallback. The caller is responsible for creating the copy before
+// invoking this function. A non-zero exit remains a valid bug baseline; only
+// launch, timeout, and infrastructure failures stop the run.
+func PreflightIsolatedWorkspaceCommands(ctx context.Context, workspaceRoot string, commands []CommandSpec) error {
+	if len(commands) == 0 {
+		return errors.New("verification-unavailable")
+	}
+	for _, command := range commands {
+		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
+			return errors.New("verification-unavailable")
+		}
+		result, err := runCommand(ctx, workspaceRoot, command)
+		if err != nil {
+			return fmt.Errorf("verification-unavailable: command %q: %w", command.ID, err)
+		}
+		if result.TimedOut {
+			return fmt.Errorf("verification-unavailable: command %q timed out during isolated preflight", command.ID)
+		}
+		if stop := commandInfrastructureStop([]CommandResult{result}); stop != "" {
+			return formatCommandInfrastructureError(stop, command, result)
+		}
+	}
+	return nil
+}
+
 func formatCommandInfrastructureError(stop string, command CommandSpec, result CommandResult) error {
 	executable := strings.TrimSpace(result.Executable)
 	if executable == "" {

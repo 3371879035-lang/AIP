@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,11 @@ type Coordinator struct {
 	// into unconfined execution. Normal Reasonix requests keep the default
 	// sandboxed command contract.
 	DisableSandbox bool
+	// WindowsIsolatedFallback is a host-owned opt-in for Windows, where
+	// Reasonix has no OS-level Bash sandbox. It runs commands only in an AIP
+	// source snapshot and records the weaker confinement mode for delivery.
+	// Models cannot enable it from task content.
+	WindowsIsolatedFallback bool
 	// Checker is an optional diagnostic override. Production runs leave it nil
 	// and receive an isolated Reasonix checker; bounded fixtures may inject a
 	// deterministic checker without changing GraphRunner ownership.
@@ -220,7 +226,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
-		if c.DisableSandbox {
+		if c.sandboxDisabled() {
 			for i := range inspection.Commands {
 				inspection.Commands[i].EnforceSandbox = false
 			}
@@ -250,13 +256,41 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
 		// All sandbox, command, observer, and worker preflights complete before
-		// the Aligner can spend a token.
+		// the Aligner can spend a token. Windows has no OS-level Bash sandbox,
+		// so an explicitly enabled host fallback proves command startup only in a
+		// disposable source copy and records that weaker boundary.
 		inspectStage = "preflight"
-		if inspectErr = verificationPreflight(inspection.Commands, true); inspectErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-		}
-		if inspectErr = aipruntime.PreflightCommands(ctx, root, inspection.Commands); inspectErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		if c.windowsIsolatedFallbackEnabled() {
+			preflightWorkspace, preflightErr := aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "preflight-workspace"))
+			if preflightErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
+			}
+			if preflightWorkspace.SourceSnapshot.SHA256 != inspection.Snapshot.SHA256 {
+				preflightErr = errors.New("project-snapshot-changed")
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
+			}
+			if preflightErr = aipruntime.PreflightIsolatedWorkspaceCommands(ctx, preflightWorkspace.Root, inspection.Commands); preflightErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
+			}
+			if _, preflightErr = store.WriteJSON("windows-isolated-preflight.json", struct {
+				Mode           string   `json:"mode"`
+				SourceRoot     string   `json:"source_root"`
+				WorkspaceRoot  string   `json:"workspace_root"`
+				SnapshotSHA256 string   `json:"snapshot_sha256"`
+				CommandIDs     []string `json:"command_ids"`
+			}{
+				Mode: "windows-isolated-workspace-fallback", SourceRoot: root, WorkspaceRoot: preflightWorkspace.Root,
+				SnapshotSHA256: preflightWorkspace.SourceSnapshot.SHA256, CommandIDs: commandIDs(inspection.Commands),
+			}); preflightErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
+			}
+		} else {
+			if inspectErr = verificationPreflight(inspection.Commands, true); inspectErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+			}
+			if inspectErr = aipruntime.PreflightCommands(ctx, root, inspection.Commands); inspectErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+			}
 		}
 		if len(observationStarts) > 0 {
 			inspectStage = "observer-preflight"
@@ -278,6 +312,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			}
 		}
 		artifacts := []string{"project-inspection.json", "repository-index.json"}
+		if c.windowsIsolatedFallbackEnabled() {
+			artifacts = append(artifacts, "windows-isolated-preflight.json")
+		}
 		if len(pythonToolchains) > 0 {
 			artifacts = append(artifacts, "python-toolchain-preflight.json")
 		}
@@ -552,7 +589,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		scopeStopStage = "awaiting_scope"
 		discovery.Trusted.ProjectRoot = workspace.Root
 		discovery.Snapshot.Root = workspace.Root
-		if c.DisableSandbox {
+		if c.sandboxDisabled() {
 			for i := range discovery.Commands {
 				discovery.Commands[i].EnforceSandbox = false
 			}
@@ -1260,6 +1297,24 @@ func (c *Coordinator) managedToolchainsDir(root string) string {
 		return configured
 	}
 	return filepath.Join(filepath.Dir(root), ".toolchains")
+}
+
+func (c *Coordinator) windowsIsolatedFallbackEnabled() bool {
+	return runtime.GOOS == "windows" && c.WindowsIsolatedFallback
+}
+
+func (c *Coordinator) sandboxDisabled() bool {
+	return c.DisableSandbox || c.windowsIsolatedFallbackEnabled()
+}
+
+func commandIDs(commands []aipruntime.CommandSpec) []string {
+	ids := make([]string, 0, len(commands))
+	for _, command := range commands {
+		if id := strings.TrimSpace(command.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (c *Coordinator) userProfile() graph.UserProfile {

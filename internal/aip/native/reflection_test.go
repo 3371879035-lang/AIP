@@ -2,14 +2,18 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
+	aipruntime "reasonix/internal/aip/runtime"
 )
 
 func TestResearchSignalsAreRiskTriggered(t *testing.T) {
@@ -86,5 +90,42 @@ func TestAcceptanceCriticReasoningLimitMayDeferOnlyForReversibleA3Work(t *testin
 	}
 	if mayDeferAcceptanceCritic(graph.AssuranceA4, limit) {
 		t.Fatal("A4 reasoning guard must remain a hard stop")
+	}
+}
+
+func TestAcceptanceCriticDeferralArtifactUsesSessionSafeName(t *testing.T) {
+	projectRoot := t.TempDir()
+	store, err := aipruntime.NewSessionStore(projectRoot, "acceptance critic timeout", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	artifact := acceptanceCriticDeferredArtifact
+	if filepath.Base(artifact) != artifact {
+		t.Fatalf("deferral artifact must be a session-safe basename: %q", artifact)
+	}
+	_, err = store.WriteJSON(artifact, struct {
+		Assurance graph.AssuranceLevel `json:"assurance"`
+		Reason    string               `json:"reason"`
+		NextGate  string               `json:"next_gate"`
+	}{
+		Assurance: graph.AssuranceA3,
+		Reason:    "model-call-timeout",
+		NextGate:  "harness-and-l2-outcome-critic",
+	})
+	if err != nil {
+		t.Fatalf("WriteJSON deferred critic artifact: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(store.Dir, artifact))
+	if err != nil {
+		t.Fatalf("read deferred critic artifact: %v", err)
+	}
+	var receipt map[string]string
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		t.Fatalf("decode deferred critic artifact: %v", err)
+	}
+	if receipt["next_gate"] != "harness-and-l2-outcome-critic" {
+		t.Fatalf("next gate = %q", receipt["next_gate"])
 	}
 }

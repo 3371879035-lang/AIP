@@ -77,6 +77,8 @@ type Coordinator struct {
 
 const complexReflectionModelCallTimeout = 5 * time.Minute
 
+const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
+
 var _ control.AIPCoordinator = (*Coordinator)(nil)
 
 func (c *Coordinator) ShouldHandle(input string) bool {
@@ -956,7 +958,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			})
 			if criticErr != nil {
 				if mayDeferAcceptanceCritic(assurance, criticErr) {
-					artifact := "evidence/critic/acceptance-critic-deferred.json"
+					// SessionStore deliberately accepts only a basename. The critic's
+					// nested evidence directory is for critic-owned artifacts, while
+					// this GraphRunner deferral receipt belongs at the session root.
+					artifact := acceptanceCriticDeferredArtifact
 					if _, writeErr := store.WriteJSON(artifact, struct {
 						Assurance graph.AssuranceLevel `json:"assurance"`
 						Reason    string               `json:"reason"`

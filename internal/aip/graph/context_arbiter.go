@@ -175,21 +175,33 @@ func Arbitrate(request ContextRequest, candidates []ContextItem) (ContextArbitra
 		}
 		return eligible[i].item.ID < eligible[j].item.ID
 	})
+	// Reserve the compact form of every later protected item before choosing a
+	// focal form for the current item. Otherwise the first long Goal can spend
+	// the entire budget and make a later frozen Constraint disappear.
+	protectedAmbientAfter := make([]int, len(eligible))
+	reserved := 0
+	for index := len(eligible) - 1; index >= 0; index-- {
+		protectedAmbientAfter[index] = reserved
+		if eligible[index].protected {
+			reserved += contextTokenCost(eligible[index].item.Ambient)
+		}
+	}
 
 	view := ContextArbitrationView{Responsibility: request.Responsibility, TaskHash: request.TaskHash, RevisionHash: request.RevisionHash}
 	receipt := ContextArbitrationReceipt{Request: request}
 	used := 0
-	for _, candidate := range eligible {
+	for index, candidate := range eligible {
 		focalCost := contextTokenCost(candidate.item.Summary)
 		ambientCost := contextTokenCost(candidate.item.Ambient)
+		reserveAfter := protectedAmbientAfter[index]
 		presentation := ContextHidden
 		reason := "outside-current-decision-budget"
 		cost := 0
-		if used+focalCost <= request.TokenBudget && (candidate.protected || candidate.priority >= 3) {
+		if used+focalCost+reserveAfter <= request.TokenBudget && (candidate.protected || candidate.priority >= 3) {
 			presentation, reason, cost = ContextFocal, "protected-or-decision-relevant", focalCost
 			view.Focal = append(view.Focal, candidate.item)
 			used += focalCost
-		} else if used+ambientCost <= request.TokenBudget {
+		} else if used+ambientCost+reserveAfter <= request.TokenBudget {
 			presentation, reason, cost = ContextAmbient, "compact-context-cue", ambientCost
 			ambient := candidate.item
 			ambient.Summary = ambient.Ambient

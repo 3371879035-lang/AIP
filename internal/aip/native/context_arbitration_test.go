@@ -1,6 +1,7 @@
 package native
 
 import (
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/adapter"
@@ -65,4 +66,22 @@ func TestArbitrateResponsibilitiesSharesCapabilityNeedOnlyWithL1AndL2(t *testing
 	if contains(views.L3) {
 		t.Fatalf("capability need leaked into L3 context: %#v", views.L3)
 	}
+}
+
+func TestArbitrateResponsibilitiesExpandsOnlyForProtectedLongTaskContext(t *testing.T) {
+	goal := strings.Repeat("preserve the bounded experiment contract ", 100)
+	task := graph.FrozenTask{TaskID: "task", Goal: goal, Requirements: []string{"implement the experiment"}, RevisionHash: "revision", WritePaths: []string{"experiment.py"}, Commands: []string{"python-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "implement the experiment", Kind: "command", Expected: "pass"}}}
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, experience.MemoryReview{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views.L3Receipt.Request.TokenBudget <= 380 {
+		t.Fatalf("long protected goal did not reserve required context budget: %#v", views.L3Receipt.Request)
+	}
+	for _, item := range append(views.L3.Focal, views.L3.Ambient...) {
+		if item.ID == "context-goal" {
+			return
+		}
+	}
+	t.Fatalf("protected goal missing from L3 view: %#v", views.L3)
 }

@@ -56,6 +56,31 @@ func TestArbitrateRejectsProtectedBudgetLoss(t *testing.T) {
 	}
 }
 
+func TestArbitrateReservesBudgetForEveryProtectedItemBeforeOptionalMemory(t *testing.T) {
+	items := []ContextItem{
+		{ID: "goal", Bank: ContextGoal, Summary: "a deliberately long frozen goal that cannot fit focal form", Ambient: "goal", EvidenceIDs: []string{"frozen-task"}, VisibleTo: []Responsibility{ResponsibilityL3}, Relevance: 3},
+		{ID: "constraint", Bank: ContextConstraint, Summary: "a deliberately long frozen constraint that cannot fit focal form", Ambient: "constraint", EvidenceIDs: []string{"scope"}, VisibleTo: []Responsibility{ResponsibilityL3}, Relevance: 3},
+		{ID: "optional", Bank: ContextMethod, Summary: "optional method detail", Ambient: "optional", EvidenceIDs: []string{"method"}, VisibleTo: []Responsibility{ResponsibilityL3}, Relevance: 3},
+	}
+	view, receipt, err := Arbitrate(ContextRequest{Responsibility: ResponsibilityL3, TaskHash: "task", RevisionHash: "r1", TokenBudget: 4}, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]ContextPresentation{}
+	for _, decision := range receipt.Decisions {
+		seen[decision.ItemID] = decision.Presentation
+	}
+	if seen["goal"] == ContextHidden || seen["constraint"] == ContextHidden {
+		t.Fatalf("protected items were displaced: %#v", receipt.Decisions)
+	}
+	if seen["optional"] != ContextHidden {
+		t.Fatalf("optional item displaced a protected reservation: %#v", receipt.Decisions)
+	}
+	if len(view.Focal)+len(view.Ambient) != 2 {
+		t.Fatalf("unexpected protected projection: %#v", view)
+	}
+}
+
 func TestArbitrateKeepsPreferencesScopedAndRoleProjected(t *testing.T) {
 	items := []ContextItem{
 		{ID: "project-preference", Bank: ContextPreference, Summary: "use concise delivery summaries", Ambient: "preference: concise", EvidenceIDs: []string{"feedback-1"}, VisibleTo: []Responsibility{ResponsibilityL1, ResponsibilityL2, ResponsibilityL3}, Relevance: 1},

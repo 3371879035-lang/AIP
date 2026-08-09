@@ -27,27 +27,55 @@ func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, a
 	revision := task.RevisionHash
 	items := responsibilityContextItems(task, vector, assurance, method, review, preferences...)
 	l1, l1Receipt, err := graph.Arbitrate(graph.ContextRequest{
-		Responsibility: graph.ResponsibilityL1, TaskHash: taskHash, RevisionHash: revision, TokenBudget: 420,
+		Responsibility: graph.ResponsibilityL1, TaskHash: taskHash, RevisionHash: revision, TokenBudget: responsibilityTokenBudget(items, graph.ResponsibilityL1, 420),
 		BankDemand: map[graph.ContextBank]int{graph.ContextGoal: 3, graph.ContextConstraint: 3, graph.ContextTaskState: 2, graph.ContextMethod: 2},
 	}, items)
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	l2, l2Receipt, err := graph.Arbitrate(graph.ContextRequest{
-		Responsibility: graph.ResponsibilityL2, TaskHash: taskHash, RevisionHash: revision, TokenBudget: 520,
+		Responsibility: graph.ResponsibilityL2, TaskHash: taskHash, RevisionHash: revision, TokenBudget: responsibilityTokenBudget(items, graph.ResponsibilityL2, 520),
 		BankDemand: map[graph.ContextBank]int{graph.ContextMethod: 3, graph.ContextConstraint: 3, graph.ContextEpisodic: 2, graph.ContextReference: 2},
 	}, items)
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	l3, l3Receipt, err := graph.Arbitrate(graph.ContextRequest{
-		Responsibility: graph.ResponsibilityL3, TaskHash: taskHash, RevisionHash: revision, TokenBudget: 380,
+		Responsibility: graph.ResponsibilityL3, TaskHash: taskHash, RevisionHash: revision, TokenBudget: responsibilityTokenBudget(items, graph.ResponsibilityL3, 380),
 		BankDemand: map[graph.ContextBank]int{graph.ContextTaskState: 3, graph.ContextConstraint: 3, graph.ContextMethod: 3, graph.ContextEpisodic: 2},
 	}, items)
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	return responsibilityArbitration{L1: l1, L2: l2, L3: l3, L1Receipt: l1Receipt, L2Receipt: l2Receipt, L3Receipt: l3Receipt}, nil
+}
+
+// responsibilityTokenBudget is Host policy: protected Goal and Constraint
+// records cannot be hidden just because a user supplied a long, valid task.
+// The Graph arbiter still controls which optional memories fit after this
+// minimum reservation and records the effective budget in its receipt.
+func responsibilityTokenBudget(items []graph.ContextItem, role graph.Responsibility, baseline int) int {
+	minimum := 0
+	for _, item := range items {
+		if item.Invalidated || (item.Bank != graph.ContextGoal && item.Bank != graph.ContextConstraint) || !contextVisibleTo(item, role) {
+			continue
+		}
+		compact := strings.TrimSpace(item.Ambient)
+		if compact == "" {
+			compact = strings.TrimSpace(item.Summary)
+		}
+		minimum += max(1, (len([]rune(compact))+3)/4)
+	}
+	return max(baseline, minimum)
+}
+
+func contextVisibleTo(item graph.ContextItem, role graph.Responsibility) bool {
+	for _, visible := range item.VisibleTo {
+		if visible == role {
+			return true
+		}
+	}
+	return false
 }
 
 func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {

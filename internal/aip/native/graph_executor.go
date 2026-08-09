@@ -56,6 +56,8 @@ type coupledRolePorts struct {
 // no longer advance to the next phase without GraphRunner scheduling that
 // node.
 type graphExecutionAdapter struct {
+	request               aipruntime.ExecutionRequest
+	precheckRuns          int
 	session               executionPhases
 	result                aipruntime.ExecutionResult
 	requireManualDelivery bool
@@ -79,6 +81,7 @@ func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coup
 	adapter := &graphExecutionAdapter{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
 	request.DecisionContextProvider = func() string { return adapter.decisionContext }
 	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
+	adapter.request = request
 	adapter.session = aipruntime.NewExecutionSession(request)
 	if len(roles) > 0 {
 		adapter.roles = roles[0]
@@ -107,6 +110,13 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	}
 	switch node.Kind {
 	case graph.NodePrecheck:
+		if e.precheckRuns > 0 {
+			if _, nativeSession := e.session.(*aipruntime.ExecutionSession); nativeSession {
+				e.session.Close()
+				e.session = aipruntime.NewExecutionSession(e.request)
+			}
+		}
+		e.precheckRuns++
 		outcome, err := e.session.RunPrecheck(ctx)
 		if err != nil {
 			e.captureResult()
@@ -136,7 +146,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-			Signals:   map[string]string{"attempt": fmt.Sprintf("%d", outcome.Attempt)},
+			Signals:   map[string]string{"attempt": fmt.Sprintf("%d", outcome.Attempt), "builder_succeeded": "true"},
 			Artifacts: []string{fmt.Sprintf("attempt-%d-worker.jsonl", outcome.Attempt)},
 		}, nil
 

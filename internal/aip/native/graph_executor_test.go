@@ -140,6 +140,25 @@ func TestBuilderFailureKeepsHardHostStops(t *testing.T) {
 	}
 }
 
+func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
+	template := buildGraphTemplate(true)
+	seen := map[string]bool{}
+	for _, edge := range template.Edges {
+		if edge.From == "builder" && edge.To == "harness" && edge.Condition == "builder_succeeded" {
+			seen["success"] = true
+		}
+		if edge.From == "builder" && edge.To == "outcome-critic" && edge.Condition == "needs_l2_critic" {
+			seen["failure"] = true
+		}
+		if edge.From == "l1-arbitrate" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
+			seen["retry"] = true
+		}
+	}
+	if !seen["success"] || !seen["failure"] || !seen["retry"] {
+		t.Fatalf("native graph does not separate builder paths: %#v", template.Edges)
+	}
+}
+
 func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true,
@@ -303,7 +322,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v calls=%v", err, phases.calls)
 	}
-	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
+	want := []string{"precheck", "builder", "harness", "precheck", "builder", "harness", "checker", "deliver"}
 	if len(phases.calls) != len(want) {
 		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
 	}

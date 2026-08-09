@@ -465,6 +465,29 @@ func TestVerificationCommandUsesExplicitAIPPython(t *testing.T) {
 	}
 }
 
+func TestUnsandboxedVerificationHonorsPinnedPythonOverride(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows isolated-copy execution path")
+	}
+	dir := t.TempDir()
+	python := filepath.Join(dir, "managed-python.cmd")
+	if err := os.WriteFile(python, []byte("@echo off\r\necho PINNED_PYTHON\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runCommand(context.Background(), dir, CommandSpec{
+		ID: "python-pinned", Command: "python --version", ExecutableOverride: python, EnforceSandbox: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ExitCode != 0 || !strings.Contains(result.Stdout, "PINNED_PYTHON") {
+		t.Fatalf("unsandboxed command ignored pinned Python: %+v", result)
+	}
+	if filepath.Clean(result.Executable) != filepath.Clean(python) {
+		t.Fatalf("recorded executable = %q, want pinned %q", result.Executable, python)
+	}
+}
+
 func TestVerificationCommandRejectsInvalidExplicitAIPPython(t *testing.T) {
 	t.Setenv("AIP_PYTHON", filepath.Join(t.TempDir(), "missing", executableName("python")))
 

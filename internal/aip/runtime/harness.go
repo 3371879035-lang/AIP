@@ -1344,9 +1344,14 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 		}
 		argv = wrapped
 	} else {
-		argv = directCommandArgs(sh, spec.Command)
-		if len(argv) > 0 {
-			resolvedExecutable = argv[0]
+		commandArgv, err := verificationCommandArgsForSpec(sh, spec)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		argv = commandArgv
+		resolvedExecutable = commandArgv[0]
+		if target := trustedCommandTarget(spec); target != "" {
+			resolvedExecutable = target
 		}
 	}
 	if len(argv) == 0 {

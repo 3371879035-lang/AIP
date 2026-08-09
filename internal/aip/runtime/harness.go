@@ -333,7 +333,11 @@ type ExecutionRequest struct {
 	ObserveLive             bool
 	RequireManualDelivery   bool
 	OutcomeReviewRequired   bool // A3/A4 require one L2/L1 review after Harness.
-	phaseGate               *executionPhaseGate
+	// AcceptanceCriticDeferred is a Host-issued proof that a reversible A3
+	// task's pre-work Critic reached a bounded timeout. It is valid only when
+	// the graph still requires the post-Harness L2/L1 outcome review.
+	AcceptanceCriticDeferred bool
+	phaseGate                *executionPhaseGate
 }
 
 type ExecutionResult struct {
@@ -513,9 +517,11 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	}
 	if request.Complexity == contract.ComplexityComplex {
 		if request.Critic == nil && request.HiddenOverlay.SessionID == "" {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-required"
-			return result, nil
+			if !request.AcceptanceCriticDeferred || !request.OutcomeReviewRequired {
+				setNode(&result, "decide", "blocked", 0)
+				result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-required"
+				return result, nil
+			}
 		}
 		if request.Critic != nil {
 			criticResult, criticErr := request.Critic.Review(ctx, CriticInput{Intent: request.Intent, Program: request.Program, Scope: authorityScope, Acceptance: request.Acceptance})

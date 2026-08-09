@@ -310,6 +310,29 @@ func TestExecuteRequiresCriticForComplexTasks(t *testing.T) {
 	}
 }
 
+func TestExecuteAllowsDeferredAcceptanceCriticWhenOutcomeReviewIsRequired(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
+	program := contract.Program{Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "change app", Requirements: []contract.Requirement{{ID: "req-001", Description: "app changes"}}, Capabilities: []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}}, Tasks: deterministicTasks([]string{"req-001"}, "cap"), Assertions: []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test"}}, FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 1, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true}}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"exit 0\"", EnforceSandbox: false}},
+		Worker:   editingWorker{path: "app.txt", content: "changed\n"}, Verifier: validVerifier{},
+		Complexity: contract.ComplexityComplex, AcceptanceCriticDeferred: true,
+		OutcomeReviewRequired: true, BudgetUSD: 0.10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.StopReason == "critic-required" || len(result.Attempts) == 0 {
+		t.Fatalf("deferred A3 acceptance critic did not reach bounded execution: %+v", result)
+	}
+}
+
 func TestVerifierTestPatchIsRestrictedToTrustedPaths(t *testing.T) {
 	paths, err := patchPaths([]byte("--- a/tests/test_app.py\n+++ b/tests/test_app.py\n@@\n+assert True\n"))
 	if err != nil {

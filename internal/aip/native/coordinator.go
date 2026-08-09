@@ -944,6 +944,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	acceptance.PublicTestSHA256 = preparedAcceptance.Plan.PublicTestPatchSHA256
 	acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	hiddenOverlay := aipruntime.FrozenHiddenOverlay{}
+	acceptanceCriticDeferred := false
 	if requiresReflection {
 		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),
@@ -967,6 +968,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			})
 			if criticErr != nil {
 				if mayDeferAcceptanceCritic(assurance, criticErr) {
+					acceptanceCriticDeferred = true
 					// SessionStore deliberately accepts only a basename. The critic's
 					// nested evidence directory is for critic-owned artifacts, while
 					// this GraphRunner deferral receipt belongs at the session root.
@@ -1228,9 +1230,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		FrozenTestPaths:   preparedAcceptance.PublicTestPaths,
 		HiddenOverlay:     hiddenOverlay,
 		ObservationStarts: observationStarts, Observers: observers, ObserveLive: c.ObserveLive,
-		ArtifactsDir:          filepath.Join(store.Dir, "evidence"),
-		RequireManualDelivery: assurance == graph.AssuranceA4,
-		OutcomeReviewRequired: assurance == graph.AssuranceA3 || assurance == graph.AssuranceA4,
+		ArtifactsDir:             filepath.Join(store.Dir, "evidence"),
+		RequireManualDelivery:    assurance == graph.AssuranceA4,
+		OutcomeReviewRequired:    assurance == graph.AssuranceA3 || assurance == graph.AssuranceA4,
+		AcceptanceCriticDeferred: acceptanceCriticDeferred,
 	}
 	executionRequest.Experience = experienceContext
 	executionRequest.Research = researchContext

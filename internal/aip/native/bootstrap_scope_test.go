@@ -46,6 +46,56 @@ func TestBootstrapExperimentScopeAllowsOnlyExactNewExperimentFiles(t *testing.T)
 	}
 }
 
+func TestBootstrapExperimentScopeFreezesBoundedSmokeSeparately(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("platform root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := aipruntime.InspectProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := "Implement and run the experiment.\n" +
+		"AIP bootstrap create paths (exact): experiments/demo/run_platform_smoke.py, experiments/demo/test_demo.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments/demo\n" +
+		"AIP bootstrap smoke verification: python experiments/demo/run_platform_smoke.py"
+	inspection, err = applyBootstrapVerificationContract(inspection, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := deriveScopeForFrozenIntent(inspection, contract.IntentDraft{RawRequest: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := []string{"bootstrap-smoke", "bootstrap-unittest"}
+	if !slices.Equal(discovery.Candidate.CommandIDs, wantIDs) {
+		t.Fatalf("command ids = %#v, want %#v", discovery.Candidate.CommandIDs, wantIDs)
+	}
+	if len(discovery.Commands) != 2 || discovery.Commands[1].Command != "python experiments/demo/run_platform_smoke.py" {
+		t.Fatalf("commands = %#v", discovery.Commands)
+	}
+	if !bootstrapScopeExplicitlyAuthorized(request, contract.ScopeProposal{
+		Risk:        contract.ScopeMedium,
+		ReadPaths:   []string{"README.md"},
+		CreatePaths: []string{"experiments/demo/run_platform_smoke.py", "experiments/demo/test_demo.py"},
+		CommandIDs:  wantIDs,
+	}) {
+		t.Fatal("exact two-command bootstrap proposal was not recognized")
+	}
+}
+
+func TestBootstrapExperimentScopeRejectsSmokeOutsideCreateScope(t *testing.T) {
+	request := "AIP bootstrap create paths (exact): experiments/demo/test_demo.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments/demo\n" +
+		"AIP bootstrap smoke verification: python scripts/unapproved.py"
+	_, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if !enabled || err == nil {
+		t.Fatalf("out-of-scope smoke enabled=%t err=%v", enabled, err)
+	}
+}
+
 func TestBootstrapExperimentScopeRejectsDirectoryWildcards(t *testing.T) {
 	_, enabled, err := bootstrapExperimentContractFromRequest("AIP bootstrap create paths (exact): experiments/demo/*.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest")
 	if !enabled || err == nil {

@@ -381,16 +381,17 @@ func acceptanceFromIntent(draft contract.IntentDraft, proposal contract.ScopePro
 	if err := verificationPreflight(commands, false); err != nil {
 		return contract.AcceptanceBundle{}, err
 	}
-	commandID := commands[0].ID
-	criteria := make([]contract.AcceptanceCriterion, 0, len(draft.Requirements))
+	criteria := make([]contract.AcceptanceCriterion, 0, len(draft.Requirements)*len(commands))
 	for i, requirement := range draft.Requirements {
-		criteria = append(criteria, contract.AcceptanceCriterion{
-			ID: fmt.Sprintf("accept-%03d", i+1), RequirementIDs: []string{requirement.ID},
-			Kind: "command", CommandID: commandID,
-			Description:  requirement.Description,
-			Expected:     "The trusted verification command exits successfully.",
-			EvidenceRefs: []string{"trusted-command:" + commandID},
-		})
+		for j, command := range commands {
+			criteria = append(criteria, contract.AcceptanceCriterion{
+				ID: fmt.Sprintf("accept-%03d-%03d", i+1, j+1), RequirementIDs: []string{requirement.ID},
+				Kind: "command", CommandID: command.ID,
+				Description:  requirement.Description,
+				Expected:     "The trusted verification command exits successfully.",
+				EvidenceRefs: []string{"trusted-command:" + command.ID},
+			})
+		}
 	}
 	intentHash, err := contract.SHA256(contract.NormalizeIntentDraft(draft))
 	if err != nil {

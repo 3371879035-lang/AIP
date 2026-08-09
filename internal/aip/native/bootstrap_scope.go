@@ -19,12 +19,13 @@ const (
 	bootstrapCreatePathsLabel = "AIP bootstrap create paths (exact):"
 	bootstrapReadPathsLabel   = "AIP bootstrap read paths (exact):"
 	bootstrapVerifyLabel      = "AIP bootstrap verification:"
+	bootstrapSmokeVerifyLabel = "AIP bootstrap smoke verification:"
 )
 
 type bootstrapExperimentContract struct {
 	CreatePaths []string
 	ReadPaths   []string
-	Command     aipruntime.CommandSpec
+	Commands    []aipruntime.CommandSpec
 }
 
 // bootstrapExperimentContractFromRequest permits a new, bounded experiment
@@ -35,7 +36,7 @@ func bootstrapExperimentContractFromRequest(request string) (bootstrapExperiment
 	values := map[string]string{}
 	for _, line := range strings.Split(strings.ReplaceAll(request, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
-		for _, label := range []string{bootstrapCreatePathsLabel, bootstrapReadPathsLabel, bootstrapVerifyLabel} {
+		for _, label := range []string{bootstrapCreatePathsLabel, bootstrapReadPathsLabel, bootstrapVerifyLabel, bootstrapSmokeVerifyLabel} {
 			if strings.HasPrefix(line, label) {
 				values[label] = strings.TrimSpace(strings.TrimPrefix(line, label))
 			}
@@ -59,13 +60,33 @@ func bootstrapExperimentContractFromRequest(request string) (bootstrapExperiment
 	if err != nil || len(static.Argv) < 3 || static.Argv[0] != "python" || static.Argv[1] != "-m" || static.Argv[2] != "unittest" {
 		return bootstrapExperimentContract{}, true, errors.New("bootstrap verification must be one static 'python -m unittest ...' command")
 	}
+	commands := []aipruntime.CommandSpec{{
+		ID: "bootstrap-unittest", Command: values[bootstrapVerifyLabel], Timeout: 2 * time.Minute, EnforceSandbox: true,
+	}}
+	if rawSmoke := values[bootstrapSmokeVerifyLabel]; rawSmoke != "" {
+		smoke, err := bootstrapSmokeCommand(rawSmoke, createPaths)
+		if err != nil {
+			return bootstrapExperimentContract{}, true, err
+		}
+		commands = append(commands, smoke)
+	}
 	return bootstrapExperimentContract{
 		CreatePaths: createPaths,
 		ReadPaths:   readPaths,
-		Command: aipruntime.CommandSpec{
-			ID: "bootstrap-unittest", Command: values[bootstrapVerifyLabel], Timeout: 2 * time.Minute, EnforceSandbox: true,
-		},
+		Commands:    commands,
 	}, true, nil
+}
+
+func bootstrapSmokeCommand(raw string, createPaths []string) (aipruntime.CommandSpec, error) {
+	static, err := shellparse.ParseStaticCommand(raw, shellparse.StaticCommandPolicy{})
+	if err != nil || len(static.Argv) != 2 || static.Argv[0] != "python" {
+		return aipruntime.CommandSpec{}, errors.New("bootstrap smoke verification must be one static 'python <created-script.py>' command")
+	}
+	target := filepath.ToSlash(filepath.Clean(static.Argv[1]))
+	if filepath.Ext(target) != ".py" || !slices.Contains(createPaths, target) {
+		return aipruntime.CommandSpec{}, errors.New("bootstrap smoke verification script must be an exact bootstrap create path")
+	}
+	return aipruntime.CommandSpec{ID: "bootstrap-smoke", Command: strings.TrimSpace(raw), Timeout: 45 * time.Second, EnforceSandbox: true}, nil
 }
 
 func bootstrapPaths(raw string, mustExist bool) ([]string, error) {
@@ -104,7 +125,7 @@ func applyBootstrapVerificationContract(inspection aipruntime.ProjectInspection,
 	if err != nil || !enabled {
 		return inspection, err
 	}
-	inspection.Commands = []aipruntime.CommandSpec{bootstrap.Command}
+	inspection.Commands = append([]aipruntime.CommandSpec(nil), bootstrap.Commands...)
 	return inspection, nil
 }
 
@@ -130,16 +151,23 @@ func bootstrapExperimentDiscovery(inspection aipruntime.ProjectInspection, draft
 			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap create path is not new: %s", path)
 		}
 	}
-	commands := []aipruntime.CommandSpec{bootstrap.Command}
+	commands := append([]aipruntime.CommandSpec(nil), bootstrap.Commands...)
+	trustedCommands := make([]scope.TrustedCommand, 0, len(commands))
+	commandIDs := make([]string, 0, len(commands))
+	for _, command := range commands {
+		trustedCommands = append(trustedCommands, scope.TrustedCommand{ID: command.ID, Command: command.Command})
+		commandIDs = append(commandIDs, command.ID)
+	}
+	commandIDs = contract.NormalizeStrings(commandIDs)
 	trusted := scope.TrustedContract{
 		ProjectRoot: inspection.Root, SnapshotSHA256: inspection.Snapshot.SHA256,
 		ReadPaths: bootstrap.ReadPaths, CreatePaths: bootstrap.CreatePaths,
-		Commands:       []scope.TrustedCommand{{ID: bootstrap.Command.ID, Command: bootstrap.Command.Command}},
+		Commands:       trustedCommands,
 		ProtectedPaths: []string{".git", ".env", ".aip", "node_modules"},
 	}
 	candidate := scope.Candidate{
 		ID: "scope-bootstrap-experiment", ReadPaths: bootstrap.ReadPaths, CreatePaths: bootstrap.CreatePaths,
-		CommandIDs: []string{bootstrap.Command.ID}, EvidenceRefs: append([]string{"snapshot:" + inspection.Snapshot.SHA256}, bootstrap.ReadPaths...),
+		CommandIDs: commandIDs, EvidenceRefs: append([]string{"snapshot:" + inspection.Snapshot.SHA256}, bootstrap.ReadPaths...),
 	}
 	return aipruntime.Discovery{Snapshot: inspection.Snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: bootstrap.ReadPaths}, true, nil
 }
@@ -156,5 +184,9 @@ func bootstrapScopeExplicitlyAuthorized(request string, proposal contract.ScopeP
 	if len(proposal.WritePaths) != 0 || !slices.Equal(proposal.ReadPaths, bootstrap.ReadPaths) || !slices.Equal(proposal.CreatePaths, bootstrap.CreatePaths) {
 		return false
 	}
-	return slices.Equal(proposal.CommandIDs, []string{bootstrap.Command.ID})
+	wantCommandIDs := make([]string, 0, len(bootstrap.Commands))
+	for _, command := range bootstrap.Commands {
+		wantCommandIDs = append(wantCommandIDs, command.ID)
+	}
+	return slices.Equal(contract.NormalizeStrings(proposal.CommandIDs), contract.NormalizeStrings(wantCommandIDs))
 }

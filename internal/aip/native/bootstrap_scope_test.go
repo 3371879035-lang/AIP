@@ -81,3 +81,26 @@ func TestInvalidBootstrapExperimentContractCannotEnterAIP(t *testing.T) {
 		t.Fatal("invalid bootstrap contract did not return an error")
 	}
 }
+
+func TestBootstrapScopeExplicitAuthorizationRequiresExactProposal(t *testing.T) {
+	request := "AIP bootstrap create paths (exact): experiments/demo/main.py, experiments/demo/README.md\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments/demo"
+	proposal := contract.ScopeProposal{
+		Risk: contract.ScopeMedium, ReadPaths: []string{"README.md"},
+		CreatePaths: []string{"experiments/demo/README.md", "experiments/demo/main.py"},
+		CommandIDs:  []string{"bootstrap-unittest"},
+	}
+	if !bootstrapScopeExplicitlyAuthorized(request, proposal) {
+		t.Fatal("exact bootstrap proposal was not recognized as user-authorized")
+	}
+	proposal.CreatePaths = append(proposal.CreatePaths, "experiments/demo/extra.py")
+	if bootstrapScopeExplicitlyAuthorized(request, proposal) {
+		t.Fatal("expanded bootstrap proposal was auto-authorized")
+	}
+	proposal.CreatePaths = []string{"experiments/demo/README.md", "experiments/demo/main.py"}
+	proposal.WritePaths = []string{"README.md"}
+	if bootstrapScopeExplicitlyAuthorized(request, proposal) {
+		t.Fatal("bootstrap proposal that writes an existing file was auto-authorized")
+	}
+}

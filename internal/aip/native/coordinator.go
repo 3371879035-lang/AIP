@@ -581,14 +581,17 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
 		if preview.Risk == contract.ScopeMedium {
-			if !req.Interactive || req.Ask == nil {
+			if bootstrapScopeExplicitlyAuthorized(req.RawInput, preview) {
+				// The user supplied every read path, every newly-created file, and
+				// the one verification command in this request. The resulting
+				// receipt remains bound to the current snapshot below.
+			} else if !req.Interactive || req.Ask == nil {
 				scopeStopState = contract.StateNeedsInput
 				scopeStopReason = "scope-approval-required"
 				scopeNeedsInput = true
 				scopeErr = errors.New(scopeStopReason)
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
-			}
-			if scopeErr = askScope(ctx, req.Ask, preview); scopeErr != nil {
+			} else if scopeErr = askScope(ctx, req.Ask, preview); scopeErr != nil {
 				scopeStopState = contract.StateRejected
 				scopeStopReason = scopeErr.Error()
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr

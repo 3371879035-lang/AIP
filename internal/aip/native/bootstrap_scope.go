@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,4 +142,19 @@ func bootstrapExperimentDiscovery(inspection aipruntime.ProjectInspection, draft
 		CommandIDs: []string{bootstrap.Command.ID}, EvidenceRefs: append([]string{"snapshot:" + inspection.Snapshot.SHA256}, bootstrap.ReadPaths...),
 	}
 	return aipruntime.Discovery{Snapshot: inspection.Snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: bootstrap.ReadPaths}, true, nil
+}
+
+// bootstrapScopeExplicitlyAuthorized recognizes the exact creation authority
+// embedded in a validated bootstrap request. It is intentionally narrower than
+// a normal approval: no existing writes, no extra command, no additional read
+// path, and no blocked or high-risk proposal may be auto-approved.
+func bootstrapScopeExplicitlyAuthorized(request string, proposal contract.ScopeProposal) bool {
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled || proposal.Risk == contract.ScopeHigh || len(proposal.BlockedReasons) != 0 {
+		return false
+	}
+	if len(proposal.WritePaths) != 0 || !slices.Equal(proposal.ReadPaths, bootstrap.ReadPaths) || !slices.Equal(proposal.CreatePaths, bootstrap.CreatePaths) {
+		return false
+	}
+	return slices.Equal(proposal.CommandIDs, []string{bootstrap.Command.ID})
 }

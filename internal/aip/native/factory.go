@@ -55,6 +55,8 @@ var aipReadToolNames = []string{
 	"code_index",
 }
 
+const aipComplexCriticReasoningByteLimit = 512 * 1024
+
 var aipBuilderToolNames = []string{
 	"read_file",
 	"grep",
@@ -93,7 +95,8 @@ func (f *Factory) NewAIPController(_ context.Context, root string, options adapt
 	maxSteps := RoleMaxSteps(role, options.MaxSteps, f.MaxSteps)
 	ag := agent.New(f.Provider, reg, agent.NewSession(internalAIPSystemPrompt), agent.Options{
 		MaxSteps: maxSteps, Pricing: f.Pricing, ContextWindow: f.ContextWindow,
-		Gate: control.NewAIPPermissionGate(root, policy),
+		ReasoningByteLimit: AIPRoleReasoningByteLimit(role),
+		Gate:               control.NewAIPPermissionGate(root, policy),
 	}, sink)
 	ctrl := control.New(control.Options{
 		Runner: ag, Executor: ag, Sink: sink, WorkspaceRoot: root,
@@ -158,6 +161,18 @@ func RoleMaxSteps(role control.AIPRole, configured, fallback int) int {
 
 func aipRoleMaxSteps(role control.AIPRole, configured, fallback int) int {
 	return RoleMaxSteps(role, configured, fallback)
+}
+
+// AIPRoleReasoningByteLimit keeps Reasonix's standard client guard for every
+// internal role except the independent Critic. The Critic receives a larger,
+// finite buffer because it must inspect frozen multi-case acceptance evidence
+// and emit a mechanically applicable counterexample. Time, tool, and graph
+// limits remain Host-controlled.
+func AIPRoleReasoningByteLimit(role control.AIPRole) int {
+	if role == control.AIPRoleCritic {
+		return aipComplexCriticReasoningByteLimit
+	}
+	return 0
 }
 
 func isInternalAIPRole(role control.AIPRole) bool {

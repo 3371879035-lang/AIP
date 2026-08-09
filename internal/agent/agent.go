@@ -52,7 +52,13 @@ const defaultReasoningByteLimit = 128 * 1024
 
 const finishReasonClientReasoningLimit = "client_reasoning_limit"
 
-var errReasoningByteLimitExceeded = errors.New("reasoning output exceeded client byte limit")
+// ErrReasoningByteLimitExceeded is a host-side guard. Callers may classify it
+// to choose a documented bounded fallback, but it never establishes success.
+var ErrReasoningByteLimitExceeded = errors.New("reasoning output exceeded client byte limit")
+
+func IsReasoningByteLimitExceeded(err error) bool {
+	return errors.Is(err, ErrReasoningByteLimitExceeded)
+}
 
 // DeliveryRuntimeMarker is the delivery-mode contract block appended to user
 // turns (withTurnPreferences). Exported as the single source of truth for the
@@ -2788,7 +2794,7 @@ func (a *Agent) stream(ctx context.Context, turn int, sink event.Sink) (string, 
 				usage = bestEffortStreamUsage(usage, text.Len(), reasoning.Len(), finishReasonClientReasoningLimit)
 				usage = provider.UsageWithRequestAttemptCount(ctx, usage)
 				a.lastUsage.Store(usage)
-				return text.String(), stored, signature, calls, usage, false, partialToolStarted, partialCalls, errReasoningByteLimitExceeded
+				return text.String(), stored, signature, calls, usage, false, partialToolStarted, partialCalls, ErrReasoningByteLimitExceeded
 			}
 		case provider.ChunkText:
 			text.WriteString(chunk.Text)

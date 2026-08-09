@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 )
@@ -75,5 +76,15 @@ func TestAcceptanceCriticTimeoutMayDeferOnlyForReversibleA3Work(t *testing.T) {
 	}
 	if mayDeferAcceptanceCritic(graph.AssuranceA3, errors.New("invalid critic output")) {
 		t.Fatal("non-timeout Critic failures must remain hard stops")
+	}
+}
+
+func TestAcceptanceCriticReasoningLimitMayDeferOnlyForReversibleA3Work(t *testing.T) {
+	limit := fmt.Errorf("critic-error: %w", agent.ErrReasoningByteLimitExceeded)
+	if !mayDeferAcceptanceCritic(graph.AssuranceA3, limit) {
+		t.Fatal("A3 reasoning guard must defer to the Harness and outcome Critic gates")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA4, limit) {
+		t.Fatal("A4 reasoning guard must remain a hard stop")
 	}
 }

@@ -182,3 +182,14 @@ func TestAIPRoleMaxStepsGivesBuilderBoundedEditingRoom(t *testing.T) {
 		t.Fatalf("verifier max steps = %d, want 16", got)
 	}
 }
+
+func TestAIPRoleReasoningByteLimitOnlyExpandsComplexCritic(t *testing.T) {
+	if got := AIPRoleReasoningByteLimit(control.AIPRoleCritic); got != aipComplexCriticReasoningByteLimit {
+		t.Fatalf("critic reasoning byte limit = %d, want %d", got, aipComplexCriticReasoningByteLimit)
+	}
+	for _, role := range []control.AIPRole{control.AIPRoleAligner, control.AIPRoleVerifier, control.AIPRoleBuilder, control.AIPRoleChecker, control.AIPRoleReflector} {
+		if got := AIPRoleReasoningByteLimit(role); got != 0 {
+			t.Fatalf("%s reasoning byte limit = %d, want default guard", role, got)
+		}
+	}
+}

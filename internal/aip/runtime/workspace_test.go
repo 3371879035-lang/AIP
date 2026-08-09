@@ -105,6 +105,31 @@ func TestPrepareWorkspaceCopiesDirtyStateWithoutMovingSource(t *testing.T) {
 	}
 }
 
+func TestPrepareRestrictedWorkspaceCopiesOnlyDeclaredReferences(t *testing.T) {
+	source := makeSourceRepo(t)
+	if err := os.WriteFile(filepath.Join(source, "private.txt"), []byte("must not be copied\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := PrepareRestrictedIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"), []string{"app.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workspace.SourceSnapshot.Files) != 1 || workspace.SourceSnapshot.Files[0].Path != "app.txt" {
+		t.Fatalf("restricted snapshot = %#v", workspace.SourceSnapshot.Files)
+	}
+	if _, err := os.Stat(filepath.Join(workspace.Root, "app.txt")); err != nil {
+		t.Fatalf("declared reference was not copied: %v", err)
+	}
+	for _, forbidden := range []string{"test.ps1", "private.txt"} {
+		if _, err := os.Stat(filepath.Join(workspace.Root, forbidden)); !os.IsNotExist(err) {
+			t.Fatalf("undeclared reference %q was copied, err=%v", forbidden, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(source, "private.txt")); err != nil {
+		t.Fatal("source private file was changed")
+	}
+}
+
 func TestPrepareReusableIsolatedWorkspaceReopensMatchingCleanSnapshot(t *testing.T) {
 	source := makeSourceRepo(t)
 	dest := filepath.Join(t.TempDir(), "preflight")

@@ -31,6 +31,22 @@ func TestExplicitProjectVerificationOverridesHeuristicCommands(t *testing.T) {
 	}
 }
 
+func TestInspectProjectPathsSnapshotsOnlyDeclaredReferences(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{"approved.py": "value = 1\n", "private.py": "secret = 1\n"} {
+		if err := os.WriteFile(filepath.Join(root, relative), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspection, err := InspectProjectPaths(root, []string{"approved.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inspection.Snapshot.Files) != 1 || inspection.Snapshot.Files[0].Path != "approved.py" || len(inspection.Commands) != 0 {
+		t.Fatalf("restricted inspection = %#v", inspection)
+	}
+}
+
 func TestSingleWritableCodePathRequiresExactlyOneImplementationCandidate(t *testing.T) {
 	inspection := ProjectInspection{Snapshot: ProjectSnapshot{Files: []FileSnapshot{
 		{Path: "file_advisor.py"},

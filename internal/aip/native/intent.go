@@ -32,12 +32,13 @@ func fallbackBrief(request string, evidence []string, alignErr error) contract.I
 // request as provenance rather than four duplicated copies in a Worker view.
 func bootstrapIdeaBrief(request string, evidence []string, bootstrap bootstrapExperimentContract) contract.IdeaBrief {
 	summary := "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command."
+	requirements := bootstrapSemanticRequirements(request)
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version:       contract.Version,
 		ID:            "idea-" + shortID(request),
 		RawRequest:    request,
 		IntentSummary: summary,
-		Requirements:  []string{summary},
+		Requirements:  requirements,
 		NonGoals: []string{
 			"do not modify files outside the exact bootstrap scope",
 			"do not install dependencies or claim unverified platform execution",
@@ -46,13 +47,49 @@ func bootstrapIdeaBrief(request string, evidence []string, bootstrap bootstrapEx
 	})
 }
 
+// bootstrapSemanticRequirements carries the user-visible experiment contract
+// into typed requirements exactly once. The raw request remains the audit
+// source, while downstream roles receive these bounded semantic units instead
+// of several copies of the full prose contract.
+func bootstrapSemanticRequirements(request string) []string {
+	paragraphs := strings.FieldsFunc(strings.TrimSpace(request), func(r rune) bool { return r == '\n' })
+	result := make([]string, 0, 3)
+	for _, paragraph := range paragraphs {
+		paragraph = strings.TrimSpace(paragraph)
+		if strings.HasPrefix(paragraph, "Goal:") {
+			result = append(result, strings.TrimSpace(strings.TrimPrefix(paragraph, "Goal:")))
+			continue
+		}
+		if strings.HasPrefix(paragraph, "Write actual implementation code") {
+			result = append(result, paragraph)
+		}
+	}
+	for _, paragraph := range paragraphs {
+		paragraph = strings.TrimSpace(paragraph)
+		if strings.Contains(paragraph, "is read-only") && strings.Contains(paragraph, "Never inspect") {
+			result = append(result, paragraph)
+			break
+		}
+	}
+	if len(result) == 0 {
+		result = append(result, "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command.")
+	}
+	return contract.NormalizeStrings(result)
+}
+
 func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) contract.IntentDraft {
 	brief = contract.NormalizeBrief(brief)
 	ambiguous := route.Kind == scope.RouteAmbiguousProgramming
 	goal := brief.IntentSummary
 	requirements := make([]contract.IntentRequirement, 0, len(brief.Requirements))
 	var outcomes, nonGoals []string
-	if !ambiguous {
+	if _, bootstrap, err := bootstrapExperimentContractFromRequest(brief.RawRequest); bootstrap && err == nil {
+		for index, requirement := range brief.Requirements {
+			requirements = append(requirements, contract.IntentRequirement{ID: fmt.Sprintf("req-%03d", index+1), Description: requirement})
+		}
+		outcomes = append([]string(nil), brief.Requirements...)
+		nonGoals = append([]string(nil), brief.NonGoals...)
+	} else if !ambiguous {
 		// For an explicit code task, the user's own request is the frozen
 		// semantic authority. Model decomposition remains in IdeaBrief for
 		// explanation and audit, but cannot silently add requirements or
@@ -88,15 +125,17 @@ func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, a
 func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) semantic.MeaningFrame {
 	brief = contract.NormalizeBrief(brief)
 	if _, enabled, err := bootstrapExperimentContractFromRequest(brief.RawRequest); enabled && err == nil {
-		result := strings.TrimSpace(brief.IntentSummary)
+		requirements := make([]semantic.MeaningRequirement, 0, len(brief.Requirements))
+		for index, requirement := range brief.Requirements {
+			requirements = append(requirements, semantic.MeaningRequirement{
+				ID: fmt.Sprintf("req-%03d", index+1), Description: requirement,
+				Semantics: canonicalBehaviorSemantics(requirement), SourceRefs: []string{"source:user-request"},
+			})
+		}
 		frame := semantic.MeaningFrame{
-			ID: brief.ID, RawRequest: brief.RawRequest, Goal: result,
-			ObservableOutcomes: []string{result}, NonGoals: append([]string(nil), brief.NonGoals...),
-			EvidenceRefs: brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise,
-			Requirements: []semantic.MeaningRequirement{{
-				ID: "req-001", Description: result,
-				Semantics: canonicalBehaviorSemantics(result), SourceRefs: []string{"source:user-request"},
-			}},
+			ID: brief.ID, RawRequest: brief.RawRequest, Goal: brief.IntentSummary,
+			ObservableOutcomes: append([]string(nil), brief.Requirements...), NonGoals: append([]string(nil), brief.NonGoals...),
+			EvidenceRefs: brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise, Requirements: requirements,
 		}
 		return semantic.NormalizeMeaningFrame(frame)
 	}

@@ -239,10 +239,18 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var observers map[semantic.InteractionTarget]observation.RuntimeObserver
 	var selectedWorker aipruntime.Worker
 	var pythonToolchains []aipruntime.PythonToolchainReceipt
+	bootstrapContract, bootstrapEnabled, bootstrapContractErr := bootstrapExperimentContractFromRequest(req.RawInput)
+	if bootstrapContractErr != nil {
+		return bootstrapContractErr
+	}
 	inspectStage := "inspect"
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "inspect", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var inspectErr error
-		inspection, inspectErr = aipruntime.InspectProject(root)
+		if bootstrapEnabled {
+			inspection, inspectErr = aipruntime.InspectProjectPaths(root, bootstrapContract.ReadPaths)
+		} else {
+			inspection, inspectErr = aipruntime.InspectProject(root)
+		}
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
@@ -267,7 +275,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 			}
 		}
-		repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
+		if bootstrapEnabled {
+			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(bootstrapContract.ReadPaths)
+		} else {
+			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
+		}
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "repository-index: " + inspectErr.Error()}, inspectErr
 		}
@@ -285,7 +297,15 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		// disposable source copy and records that weaker boundary.
 		inspectStage = "preflight"
 		if c.windowsIsolatedFallbackEnabled() {
-			preflightWorkspace, preflightErr := aipruntime.PrepareReusableIsolatedWorkspace(root, filepath.Join(store.Dir, "preflight-workspace"))
+			preflightDestination := filepath.Join(store.Dir, "preflight-workspace")
+			var preflightWorkspace aipruntime.Workspace
+			var preflightErr error
+			if bootstrapEnabled {
+				preflightDestination = filepath.Join(store.Dir, "preflight-restricted-workspace")
+				preflightWorkspace, preflightErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, preflightDestination, bootstrapContract.ReadPaths)
+			} else {
+				preflightWorkspace, preflightErr = aipruntime.PrepareReusableIsolatedWorkspace(root, preflightDestination)
+			}
 			if preflightErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}
@@ -616,7 +636,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		// Scope owns isolation: no workspace exists until intent and exact
 		// permissions are stable, and the source remains untouched.
 		scopeStopStage = "isolation"
-		workspace, scopeErr = aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"))
+		if bootstrapEnabled {
+			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), bootstrapContract.ReadPaths)
+		} else {
+			workspace, scopeErr = aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"))
+		}
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
@@ -1588,6 +1612,13 @@ func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *ada
 }
 
 func (c *Coordinator) awaitDeliveryLegacy(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
+	if _, enabled, err := bootstrapExperimentContractFromRequest(req.RawInput); err != nil {
+		return deliveryOutcome{}, err
+	} else if enabled {
+		// A bootstrap experiment is intentionally an isolated artifact. Its
+		// source platform is a compatibility reference, never a delivery target.
+		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
+	}
 	if !req.Interactive || req.Ask == nil {
 		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
 	}

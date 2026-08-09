@@ -68,6 +68,21 @@ func BuildRepositoryIndex(ctx context.Context, root string) (RepositoryIndex, er
 	return index, err
 }
 
+// BuildRepositoryIndexForPaths deliberately avoids repository discovery and
+// source parsing. Exact bootstrap contracts already name their only permitted
+// references, so a broader index would violate their read authority.
+func BuildRepositoryIndexForPaths(paths []string) (RepositoryIndex, error) {
+	index := RepositoryIndex{Version: "aip.repository-index/v1", Files: contract.NormalizeStrings(paths), AdjacentTests: map[string][]string{}}
+	for _, path := range index.Files {
+		if isTestPath(path) {
+			index.TestFiles = append(index.TestFiles, path)
+		}
+	}
+	var err error
+	index.SHA256, err = contract.SHA256(index)
+	return index, err
+}
+
 func isTestPath(path string) bool {
 	clean := strings.ToLower(filepath.ToSlash(path))
 	base := filepath.Base(clean)

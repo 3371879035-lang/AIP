@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"reasonix/internal/aip/contract"
 )
 
 type FileSnapshot struct {
@@ -41,6 +43,25 @@ type WorkspaceChange struct {
 }
 
 func PrepareIsolatedWorkspace(sourceRoot, destination string) (Workspace, error) {
+	files, err := projectFiles(sourceRoot)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return prepareIsolatedWorkspace(sourceRoot, destination, files)
+}
+
+// PrepareRestrictedIsolatedWorkspace copies only explicitly approved source
+// files into a disposable AIP workspace. It is for fixed read contracts where
+// even discovery or snapshotting unrelated files would be an authority breach.
+func PrepareRestrictedIsolatedWorkspace(sourceRoot, destination string, paths []string) (Workspace, error) {
+	paths = contract.NormalizeStrings(paths)
+	if len(paths) == 0 {
+		return Workspace{}, errors.New("restricted workspace requires declared paths")
+	}
+	return prepareIsolatedWorkspace(sourceRoot, destination, paths)
+}
+
+func prepareIsolatedWorkspace(sourceRoot, destination string, files []string) (Workspace, error) {
 	source, err := filepath.Abs(strings.TrimSpace(sourceRoot))
 	if err != nil || source == "" {
 		return Workspace{}, fmt.Errorf("invalid source root: %w", err)
@@ -57,10 +78,7 @@ func PrepareIsolatedWorkspace(sourceRoot, destination string) (Workspace, error)
 	} else if !os.IsNotExist(err) {
 		return Workspace{}, err
 	}
-	files, err := projectFiles(source)
-	if err != nil {
-		return Workspace{}, err
-	}
+	files = contract.NormalizeStrings(files)
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return Workspace{}, err
 	}

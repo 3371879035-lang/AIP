@@ -63,6 +63,25 @@ func InspectProject(root string) (ProjectInspection, error) {
 	return ProjectInspection{Root: absRoot, Snapshot: snapshot, Commands: commands}, nil
 }
 
+// InspectProjectPaths is the least-privilege variant for a user-frozen read
+// contract. It hashes and inspects only the declared files; callers must not
+// subsequently derive authority from undisclosed repository contents.
+func InspectProjectPaths(root string, paths []string) (ProjectInspection, error) {
+	absRoot, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil || absRoot == "" {
+		return ProjectInspection{}, fmt.Errorf("invalid project root: %w", err)
+	}
+	paths = contract.NormalizeStrings(paths)
+	if len(paths) == 0 {
+		return ProjectInspection{}, errors.New("restricted inspection requires declared paths")
+	}
+	snapshot, err := SnapshotProject(absRoot, paths)
+	if err != nil {
+		return ProjectInspection{}, err
+	}
+	return ProjectInspection{Root: absRoot, Snapshot: snapshot}, nil
+}
+
 // DeriveScope turns an aligned request into exact read/write authority. It
 // cannot expand beyond files proven by the inspected snapshot.
 func DeriveScope(inspection ProjectInspection, request string) (Discovery, error) {

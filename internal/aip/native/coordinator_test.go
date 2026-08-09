@@ -1,6 +1,7 @@
 package native
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
+	"reasonix/internal/control"
 )
 
 func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T) {
@@ -92,18 +94,34 @@ func TestBootstrapContractProvidesExactAlignmentEvidence(t *testing.T) {
 }
 
 func TestBootstrapIdeaBriefKeepsFullContractOutOfGraphFacingSummary(t *testing.T) {
-	request := "Implement a bounded experiment.\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
+	request := "Implement a bounded experiment. The platform is read-only. Never inspect the private training project.\n\nGoal: preserve unified-memory routing, a 133ms p99 bound, and a bounded smoke.\n\nWrite actual implementation code, deterministic tests, and an honest smoke report.\n\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
 	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
 	if err != nil || !enabled {
 		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
 	}
 	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
-	if brief.RawRequest != request || brief.IntentSummary == request || len(brief.Requirements) != 1 {
+	if brief.RawRequest != request || brief.IntentSummary == request || len(brief.Requirements) != 3 {
 		t.Fatalf("bootstrap brief did not separate audit source from compact intent: %#v", brief)
 	}
 	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
-	if frame.Goal != brief.IntentSummary || len(frame.Requirements) != 1 || frame.Requirements[0].Description != brief.IntentSummary {
-		t.Fatalf("bootstrap meaning frame expanded raw contract: %#v", frame)
+	joinedRequirements := make([]string, 0, len(frame.Requirements))
+	for _, requirement := range frame.Requirements {
+		joinedRequirements = append(joinedRequirements, requirement.Description)
+	}
+	if frame.Goal != brief.IntentSummary || len(frame.Requirements) != 3 || !strings.Contains(strings.Join(joinedRequirements, "\n"), "unified-memory") || !strings.Contains(strings.Join(joinedRequirements, "\n"), "Never inspect") {
+		t.Fatalf("bootstrap meaning frame lost structured semantics: %#v", frame)
+	}
+	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if draft.Goal != brief.IntentSummary || len(draft.Requirements) != 3 || draft.Requirements[0].Description == request {
+		t.Fatalf("bootstrap intent draft re-expanded raw contract: %#v", draft)
+	}
+}
+
+func TestBootstrapDeliveryNeverWritesBackToCompatibilitySource(t *testing.T) {
+	request := "Goal: bounded experiment\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
+	outcome, err := (&Coordinator{}).awaitDeliveryLegacy(context.Background(), control.AIPRunRequest{RawInput: request, Interactive: true}, nil, nil, aipruntime.Workspace{}, nil, nil)
+	if err != nil || outcome.Decision != contract.DeliveryKeep {
+		t.Fatalf("bootstrap delivery outcome=%+v err=%v", outcome, err)
 	}
 }
 

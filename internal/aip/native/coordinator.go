@@ -78,13 +78,22 @@ type Coordinator struct {
 var _ control.AIPCoordinator = (*Coordinator)(nil)
 
 func (c *Coordinator) ShouldHandle(input string) bool {
-	// A bootstrap experiment contract is an explicit, bounded programming
-	// request even when a long natural-language preamble confuses heuristic
-	// action-word routing. Validation still occurs before any workspace exists.
-	if _, enabled, err := bootstrapExperimentContractFromRequest(input); enabled && err == nil {
-		return true
+	route, err := routeForRequest(input)
+	return err == nil && route.Kind != scope.RouteChat
+}
+
+// routeForRequest keeps admission and execution on the same route decision.
+// A valid bootstrap contract is an explicit bounded programming request, even
+// if its long safety preamble is otherwise classified as ordinary chat.
+func routeForRequest(input string) (scope.RouteDecision, error) {
+	route := scope.ClassifyRoute(input)
+	if _, enabled, err := bootstrapExperimentContractFromRequest(input); enabled {
+		if err != nil {
+			return route, err
+		}
+		return scope.RouteDecision{Kind: scope.RouteProgramming, Reason: "bootstrap-experiment-contract"}, nil
 	}
-	return scope.ClassifyRoute(input).Kind != scope.RouteChat
+	return route, nil
 }
 
 func (c *Coordinator) Status() contract.AIPRunStatus {
@@ -123,7 +132,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if c.Factory == nil {
 		return errors.New("native AIP coordinator has no agent factory")
 	}
-	route := scope.ClassifyRoute(req.RawInput)
+	route, routeErr := routeForRequest(req.RawInput)
+	if routeErr != nil {
+		return routeErr
+	}
 	if route.Kind == scope.RouteChat {
 		return errors.New("native AIP coordinator received a chat-only request")
 	}

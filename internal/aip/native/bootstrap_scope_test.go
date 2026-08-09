@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
 )
 
 func TestBootstrapExperimentScopeAllowsOnlyExactNewExperimentFiles(t *testing.T) {
@@ -59,5 +60,24 @@ func TestBootstrapExperimentContractForcesProgrammingRoute(t *testing.T) {
 		"AIP bootstrap verification: python -m unittest"
 	if !(&Coordinator{}).ShouldHandle(request) {
 		t.Fatal("valid bootstrap contract did not enter AIP")
+	}
+	route, err := routeForRequest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Kind != scope.RouteProgramming || route.Reason != "bootstrap-experiment-contract" {
+		t.Fatalf("route = %#v, want bootstrap programming route", route)
+	}
+}
+
+func TestInvalidBootstrapExperimentContractCannotEnterAIP(t *testing.T) {
+	request := "AIP bootstrap create paths (exact): experiments/demo/*.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest"
+	if (&Coordinator{}).ShouldHandle(request) {
+		t.Fatal("invalid bootstrap contract entered AIP")
+	}
+	if _, err := routeForRequest(request); err == nil {
+		t.Fatal("invalid bootstrap contract did not return an error")
 	}
 }

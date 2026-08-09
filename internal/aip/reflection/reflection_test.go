@@ -10,7 +10,7 @@ func TestAssessResearchTriggersOnExternalRisk(t *testing.T) {
 }
 
 func TestValidatePreReportRequiresDecisionTradeoffsAndResearch(t *testing.T) {
-	trigger := AssessResearch(ResearchSignals{ArchitectureDecision: true})
+	trigger := AssessResearch(ResearchSignals{ExternalFact: true})
 	report := validPreReport()
 	report.Research = nil
 	if err := ValidateReport(report, trigger); err == nil {
@@ -43,8 +43,15 @@ func TestValidateForecastSeparatesPredictionFromOutcome(t *testing.T) {
 	report := validPreReport()
 	report.Forecast.Low = 0.9
 	report.Forecast.High = 0.7
-	if err := ValidateReport(report, AssessResearch(ResearchSignals{ArchitectureDecision: true})); err == nil {
+	if err := ValidateReport(report, AssessResearch(ResearchSignals{ExternalFact: true})); err == nil {
 		t.Fatal("inverted forecast interval was accepted")
+	}
+}
+
+func TestAssessResearchKeepsLocalArchitectureAndPerformanceOptional(t *testing.T) {
+	trigger := AssessResearch(ResearchSignals{ArchitectureDecision: true, PerformanceClaim: true, UnfamiliarApproach: true})
+	if trigger.Required || len(trigger.Reasons) != 0 {
+		t.Fatalf("local design signals unexpectedly required web research: %+v", trigger)
 	}
 }
 

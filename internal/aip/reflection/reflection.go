@@ -51,15 +51,17 @@ func AssessResearch(signals ResearchSignals) ResearchTrigger {
 		{signals.UserRequested, "user-requested"},
 		{signals.ExternalFact, "external-fact"},
 		{signals.NewDependency, "new-dependency"},
-		{signals.UnfamiliarApproach, "unfamiliar-approach"},
-		{signals.PerformanceClaim, "performance-claim"},
 		{signals.SecurityOrLegal, "security-or-legal"},
-		{signals.ArchitectureDecision, "architecture-decision"},
 	} {
 		if item.enabled {
 			reasons = append(reasons, item.reason)
 		}
 	}
+	// An unfamiliar approach, an architecture choice, or a performance target
+	// can justify optional research, but they are not themselves unstable
+	// external facts. Their primary evidence belongs in the local Harness. A
+	// mandatory web gate here would make a bounded, self-contained task depend
+	// on an unrelated browser result.
 	return ResearchTrigger{Required: len(reasons) > 0, Reasons: reasons}
 }
 

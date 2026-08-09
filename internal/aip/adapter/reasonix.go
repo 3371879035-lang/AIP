@@ -573,9 +573,17 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 		return aipruntime.CriticResult{}, err
 	}
 	_ = c.Options.Budget.AddMoney(sink.Money())
-	candidate, err := parseCriticCandidate(sink.LastMessage())
-	if err != nil {
-		return aipruntime.CriticResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	transcript := sink.JSONL()
+	sessionID := ctrl.SessionPath()
+	candidate, candidateErr := parseCriticCandidate(sink.LastMessage())
+	if candidateErr != nil {
+		repaired, repairSession, repairTranscript, repairErr := c.repairCandidate(ctx, input, policy, sink.LastMessage(), candidateErr)
+		transcript += repairTranscript
+		if repairErr != nil {
+			return aipruntime.CriticResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("critic contract repair failed after %v: %w", candidateErr, repairErr)
+		}
+		candidate = repaired
+		sessionID = repairSession
 	}
 	findings := []string{}
 	if candidate.NoGapReason != "" {
@@ -583,7 +591,33 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 	}
 	// Reproducible remains false until the Harness applies and runs the hidden
 	// overlay in its independent validation copy.
-	return aipruntime.CriticResult{Cases: candidate.Cases, InteractionCases: candidate.InteractionCases, HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL(), Findings: findings, Reproducible: false}, nil
+	return aipruntime.CriticResult{Cases: candidate.Cases, InteractionCases: candidate.InteractionCases, HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: sessionID, Transcript: transcript, Findings: findings, Reproducible: false}, nil
+}
+
+func (c *ReasonixCritic) repairCandidate(ctx context.Context, input aipruntime.CriticInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (criticCandidate, string, string, error) {
+	if c.Options.Budget != nil {
+		if err := c.Options.Budget.StartError(); err != nil {
+			return criticCandidate{}, "", "", fmt.Errorf("AIP cannot start critic format repair: %w", err)
+		}
+	}
+	sink := &captureSink{}
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, c.Options, control.AIPRoleCritic, policy, sink)
+	if err != nil {
+		return criticCandidate{}, "", "", err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := c.Options.Budget.BeginRoleCall("critic-format-repair", ctrl.SessionPath()); err != nil {
+		return criticCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := c.Options.runAIPReadOnlyTurn(ctx, ctrl, criticRepairPrompt(input, invalidOutput, parseErr.Error())); err != nil {
+		_ = c.Options.Budget.AddMoney(sink.Money())
+		return criticCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	_ = c.Options.Budget.AddMoney(sink.Money())
+	candidate, err := parseCriticCandidate(sink.LastMessage())
+	return candidate, ctrl.SessionPath(), sink.JSONL(), err
 }
 
 func AlignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, options ReasonixOptions) (IdeaBriefCandidate, error) {
@@ -1016,6 +1050,26 @@ The Harness, not you, decides whether any finding is reproducible.
 
 Frozen specification:
 %s`, string(specification))
+}
+
+func criticRepairPrompt(input aipruntime.CriticInput, invalidOutput, parseError string) string {
+	specification, _ := contract.CanonicalJSON(struct {
+		Intent           contract.IntentDraft      `json:"intent"`
+		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
+		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
+		AllowedTestPaths []string                  `json:"allowed_test_paths"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths)})
+	payload, _ := contract.CanonicalJSON(struct {
+		InvalidOutput string `json:"invalid_output"`
+		ParseError    string `json:"parse_error"`
+	}{InvalidOutput: invalidOutput, ParseError: parseError})
+	return fmt.Sprintf(`AIP Critic format repair. Return one valid JSON object only and do not call tools.
+Preserve the intended counterexample when it is mechanically testable from the frozen specification. Do not add requirements, permissions, test paths, observation plans, implementation claims, or success claims. If the malformed output does not contain a mechanically testable gap, return an explicit no-gap reason instead of inventing one.
+The hidden_test_patch may touch only allowed_test_paths. Runtime interaction cases must reuse an existing frozen plan_id and its approved target/start command.
+Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}
+For no gap: {"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"..."}
+Frozen specification: %s
+Repair input: %s`, string(specification), string(payload))
 }
 
 type criticCandidate struct {

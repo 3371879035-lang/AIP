@@ -657,3 +657,23 @@ func TestCriticCandidateCanProposeHiddenInteractionWithoutNewPlan(t *testing.T) 
 		t.Fatalf("hidden interaction candidate=%+v err=%v", candidate, err)
 	}
 }
+
+func TestCriticFormatRepairPromptFailsClosedWithinFrozenAuthority(t *testing.T) {
+	input := aipruntime.CriticInput{
+		Intent:           contract.IntentDraft{ID: "intent-1"},
+		AllowedTestPaths: []string{"tests/test_feature.py"},
+	}
+	prompt := criticRepairPrompt(input, `{cases:[bad json]}`, `invalid character 'a'`)
+	for _, want := range []string{
+		"AIP Critic format repair",
+		"do not call tools",
+		"one valid JSON object only",
+		"tests/test_feature.py",
+		"invalid character",
+		"explicit no-gap reason",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("critic repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}

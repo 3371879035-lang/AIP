@@ -322,7 +322,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v calls=%v", err, phases.calls)
 	}
-	want := []string{"precheck", "builder", "harness", "precheck", "builder", "harness", "checker", "deliver"}
+	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
 	if len(phases.calls) != len(want) {
 		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
 	}

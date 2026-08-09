@@ -48,13 +48,16 @@ type CommandResult struct {
 }
 
 // PublicCommandResult is the command outcome that can leave the Harness
-// boundary. Commands, output, executable paths, environment details and
-// hidden-test results remain Harness-private.
+// boundary. A bounded, credential-redacted diagnostic is included only for a
+// failed public command so L2 can diagnose the observed failure instead of
+// guessing from an exit code. Commands, executable paths, environment details
+// and hidden-test results remain Harness-private.
 type PublicCommandResult struct {
 	ID         string `json:"id"`
 	ExitCode   int    `json:"exit_code"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	Diagnostic string `json:"diagnostic,omitempty"`
 }
 
 type WorkerRequest struct {
@@ -247,6 +250,7 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *A
 	for _, command := range attempt.Commands {
 		publication.Commands = append(publication.Commands, PublicCommandResult{
 			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
+			Diagnostic: publicCommandDiagnostic(command),
 		})
 	}
 	if attempt.CheckerReview.Result.Verdict != "" {
@@ -261,6 +265,25 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *A
 	}
 	publication.ScopeFindings = contract.NormalizeStrings(publication.ScopeFindings)
 	return publication
+}
+
+const publicCommandDiagnosticLimit = 4096
+
+func publicCommandDiagnostic(command CommandResult) string {
+	if command.ExitCode == 0 && !command.TimedOut {
+		return ""
+	}
+	raw := strings.TrimSpace(command.Stderr)
+	if raw == "" {
+		raw = strings.TrimSpace(command.Stdout)
+	}
+	raw = secrets.RedactCredentials(raw)
+	if len(raw) <= publicCommandDiagnosticLimit {
+		return raw
+	}
+	const marker = "\n...[diagnostic truncated]...\n"
+	keep := (publicCommandDiagnosticLimit - len(marker)) / 2
+	return raw[:keep] + marker + raw[len(raw)-keep:]
 }
 
 type NodeResult struct {

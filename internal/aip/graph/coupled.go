@@ -26,13 +26,15 @@ type L3OutcomePublication struct {
 	EvidenceIDs        []string                `json:"evidence_ids"`
 }
 
-// PublicCommandEvidence contains only the mechanical status of a public
-// command. Command text and output remain inside the Harness evidence store.
+// PublicCommandEvidence contains the mechanical status of a public command and
+// an optional bounded, credential-redacted failure diagnostic. Command text,
+// full output and hidden-test evidence remain inside the Harness store.
 type PublicCommandEvidence struct {
 	ID         string `json:"id"`
 	ExitCode   int    `json:"exit_code"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	Diagnostic string `json:"diagnostic,omitempty"`
 }
 
 type L2CriticRecord struct {

@@ -64,6 +64,7 @@ type graphExecutionAdapter struct {
 	outcomeReviewRequired bool
 	decisionContext       string
 	publishedFeedback     *aipruntime.FailureEvidence
+	repairSessionReady    bool
 	publication           graph.L3OutcomePublication
 	critic                graph.L2CriticRecord
 	arbitration           graph.L1ArbitrationRecord
@@ -111,6 +112,16 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	switch node.Kind {
 	case graph.NodePrecheck:
 		if e.precheckRuns > 0 {
+			if e.repairSessionReady {
+				e.repairSessionReady = false
+				e.precheckRuns++
+				return graph.NodeReceipt{
+					NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+					Signals:    map[string]string{"precheck_passed": "true", "repair_session_preserved": "true"},
+					StopReason: "existing-isolated-repair-session-revalidated",
+					Artifacts:  []string{"precheck-commands.json", "assertion-bundle.json"},
+				}, nil
+			}
 			if _, nativeSession := e.session.(*aipruntime.ExecutionSession); nativeSession {
 				e.session.Close()
 				e.session = aipruntime.NewExecutionSession(e.request)
@@ -157,6 +168,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
+			e.repairSessionReady = true
 			e.publishOutcome(outcome, "mechanical-verification-failed", instance)
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -186,6 +198,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, phaseStop(outcome, err)), err
 		}
 		if outcome.NeedsRepair {
+			e.repairSessionReady = true
 			e.publishOutcome(outcome, "checker-requested-repair", instance)
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -412,6 +425,7 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 		for _, command := range evidence.Commands {
 			publication.Commands = append(publication.Commands, graph.PublicCommandEvidence{
 				ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
+				Diagnostic: command.Diagnostic,
 			})
 		}
 		if evidence.CheckerVerdict != "" {

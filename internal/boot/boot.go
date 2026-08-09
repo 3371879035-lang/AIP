@@ -101,25 +101,26 @@ func nativeAIPPricingCurrency(nativeUserEnabled bool, requested string) string {
 	return requested
 }
 
-// nativeAIPWindowsIsolatedFallback is deliberately host-owned and disabled by
-// default. Windows cannot provide Reasonix's Bash sandbox, so this only permits
-// command execution inside an AIP-created source snapshot with full receipts.
+// nativeAIPWindowsIsolatedFallback is deliberately host-owned. Windows cannot
+// provide Reasonix's Bash sandbox, so native AIP defaults to command execution
+// inside an AIP-created source snapshot with full receipts. Administrators can
+// still disable that bounded fallback explicitly.
 func nativeAIPWindowsIsolatedFallback() bool {
 	if runtime.GOOS != "windows" {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WINDOWS_ISOLATED_FALLBACK"))) {
-	case "1", "true", "yes":
-		return true
-	default:
+	case "0", "false", "no":
 		return false
+	default:
+		return true
 	}
 }
 
-// nativeAIPUserRole is an explicit host-only opt-in for frontends such as
-// `reasonix serve`. The normal user-facing controller is otherwise a regular
-// Reasonix chat session, while internal AIP roles always pass their explicit
-// non-zero role and must not be rewritten by this environment setting.
+// nativeAIPUserRole makes native AIP the default programming runtime for every
+// ordinary user-facing Reasonix frontend. Ordinary chat still bypasses it via
+// Coordinator.ShouldHandle. Internal roles always pass an explicit non-zero
+// role and cannot recursively enter AIP; administrators retain a host opt-out.
 func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
 	if nativeAIPUserRoleEnabled(explicit) {
 		return control.AIPRoleUser
@@ -132,11 +133,15 @@ func nativeAIPUserRoleEnabled(explicit control.AIPRole) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_NATIVE_USER_ROLE"))) {
-	case "1", "true", "yes":
-		return true
-	default:
+	case "0", "false", "no":
 		return false
+	default:
+		return true
 	}
+}
+
+func shouldAttachNativeAIP(enabled bool, role control.AIPRole) bool {
+	return enabled && role == control.AIPRoleUser
 }
 
 func agentKeepPolicy(keep []string) agent.KeepPolicy {
@@ -1796,7 +1801,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		SessionRecoveryMeta: opts.SessionRecoveryMeta,
 		OnSessionRecovered:  opts.OnSessionRecovered,
 	}
-	if aipRole == control.AIPRoleUser {
+	if shouldAttachNativeAIP(nativeAIPEnabled, aipRole) {
 		aipBudget, aipMaxModelCalls := nativeAIPRunLimits()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,

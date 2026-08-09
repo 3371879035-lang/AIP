@@ -46,31 +46,37 @@ func TestNativeAIPRunLimitsRejectsUnsafeOverrides(t *testing.T) {
 	}
 }
 
-func TestNativeAIPWindowsIsolatedFallbackIsExplicit(t *testing.T) {
+func TestNativeAIPWindowsIsolatedFallbackDefaultsOnForWindows(t *testing.T) {
 	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "")
-	if nativeAIPWindowsIsolatedFallback() {
-		t.Fatal("fallback enabled without explicit host setting")
-	}
-	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "true")
 	if runtime.GOOS == "windows" && !nativeAIPWindowsIsolatedFallback() {
-		t.Fatal("fallback did not enable on Windows")
+		t.Fatal("isolated fallback was not enabled for the native Windows runtime")
 	}
 	if runtime.GOOS != "windows" && nativeAIPWindowsIsolatedFallback() {
 		t.Fatal("fallback enabled outside Windows")
 	}
-}
-
-func TestNativeAIPUserRoleIsDisabledByDefault(t *testing.T) {
-	t.Setenv("AIP_NATIVE_USER_ROLE", "")
-	if got := nativeAIPUserRole(""); got != "" {
-		t.Fatalf("role = %q, want ordinary user session", got)
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "false")
+	if nativeAIPWindowsIsolatedFallback() {
+		t.Fatal("explicit host opt-out did not disable fallback")
 	}
 }
 
-func TestNativeAIPUserRoleAllowsExplicitHostOptIn(t *testing.T) {
-	t.Setenv("AIP_NATIVE_USER_ROLE", "true")
+func TestNativeAIPUserRoleIsEnabledByDefault(t *testing.T) {
+	t.Setenv("AIP_NATIVE_USER_ROLE", "")
+	if !nativeAIPUserRoleEnabled("") {
+		t.Fatal("native AIP was not enabled for the ordinary user session")
+	}
 	if got := nativeAIPUserRole(""); got != control.AIPRoleUser {
-		t.Fatalf("role = %q, want %q", got, control.AIPRoleUser)
+		t.Fatalf("role = %q, want native AIP user", got)
+	}
+}
+
+func TestNativeAIPUserRoleAllowsExplicitHostOptOut(t *testing.T) {
+	t.Setenv("AIP_NATIVE_USER_ROLE", "false")
+	if nativeAIPUserRoleEnabled("") {
+		t.Fatal("explicit host opt-out did not disable native AIP")
+	}
+	if shouldAttachNativeAIP(false, control.AIPRoleUser) {
+		t.Fatal("disabled native AIP still attached a coordinator")
 	}
 }
 
@@ -78,6 +84,15 @@ func TestNativeAIPUserRolePreservesInternalRole(t *testing.T) {
 	t.Setenv("AIP_NATIVE_USER_ROLE", "true")
 	if got := nativeAIPUserRole(control.AIPRoleBuilder); got != control.AIPRoleBuilder {
 		t.Fatalf("role = %q, want explicit internal role %q", got, control.AIPRoleBuilder)
+	}
+}
+
+func TestShouldAttachNativeAIPRejectsInternalRoles(t *testing.T) {
+	if !shouldAttachNativeAIP(true, control.AIPRoleUser) {
+		t.Fatal("enabled user role did not attach native AIP")
+	}
+	if shouldAttachNativeAIP(true, control.AIPRoleBuilder) {
+		t.Fatal("internal Builder role recursively attached native AIP")
 	}
 }
 

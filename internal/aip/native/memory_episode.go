@@ -108,6 +108,28 @@ func recordExperienceUse(store *aipruntime.SessionStore, context experience.Cont
 	return nil
 }
 
+// persistRunExperience closes the memory loop for every terminal run. A failed
+// run is still an experience, and recalled memory must still receive an
+// auditable use receipt. Helpfulness remains unknown until independent
+// evidence supports a causal judgment.
+func persistRunExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string, evidence []graph.Evidence, context experience.ContextProjection, result aipruntime.ExecutionResult) {
+	if episode, err := recordExperience(store, task, repositoryHash, evidence, result); err != nil {
+		_, _ = store.WriteJSON("memory-episode-error.json", struct {
+			Error string `json:"error"`
+		}{Error: err.Error()})
+		_ = store.Record("memory.episode.failed", "memory-episode-error.json", err.Error())
+	} else {
+		_, _ = store.WriteJSON("memory-episode.json", episode)
+		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
+	}
+	if err := recordExperienceUse(store, context, result); err != nil {
+		_, _ = store.WriteJSON("memory-use-error.json", struct {
+			Error string `json:"error"`
+		}{Error: err.Error()})
+		_ = store.Record("memory.use.failed", "memory-use-error.json", err.Error())
+	}
+}
+
 func memoryOutcomeEvidence(result aipruntime.ExecutionResult) []string {
 	if result.Receipt.HarnessVerified {
 		return []string{"verification-receipt"}

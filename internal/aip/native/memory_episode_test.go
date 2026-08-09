@@ -89,3 +89,45 @@ func TestReconstructExperienceUsesCurrentStateAndRecordsOnlyAdvisoryUse(t *testi
 		t.Fatalf("memory use receipt overclaimed or missing: %+v", uses)
 	}
 }
+
+func TestPersistRunExperienceRecordsFailedRunAndAdvisoryMemoryUse(t *testing.T) {
+	store, err := aipruntime.NewSessionStore(t.TempDir(), "fix parser", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryStore, projectKey, err := store.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
+		ID: "prior", ProjectKey: projectKey, TaskRevision: "old", RepositoryHash: "old-repo", Goal: "fix parser",
+		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "prior fact", EvidenceIDs: []string{"evidence"}}},
+		Outcome: experience.Outcome{Summary: "verified", HarnessVerified: true, EvidenceIDs: []string{"receipt"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	projection := experience.ContextProjection{Records: []experience.ContextProjectionRecord{{
+		EpisodeID: "prior", SuggestedUse: experience.UseAdapt, Differences: []string{"repository changed"},
+	}}}
+	result := aipruntime.ExecutionResult{
+		State: contract.StateNeedsHumanReview, StopReason: "l1-stop",
+		Receipt: aipruntime.VerificationReceipt{State: contract.StateNeedsHumanReview, StopReason: "l1-stop"},
+	}
+
+	persistRunExperience(store, graph.FrozenTask{Goal: "fix parser", RevisionHash: "new"}, "new-repo", nil, projection, result)
+
+	episodes, err := memoryStore.Episodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(episodes) != 2 || episodes[1].Outcome.Summary != "run stopped: l1-stop" {
+		t.Fatalf("failed run was not retained as experience: %+v", episodes)
+	}
+	uses, err := memoryStore.UseReceipts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 1 || uses[0].EpisodeID != "prior" || uses[0].Helpfulness != experience.Unknown {
+		t.Fatalf("failed run memory use was not recorded conservatively: %+v", uses)
+	}
+}

@@ -1252,9 +1252,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	defer graphExecutor.Close()
 	workerStarted := time.Now().UTC()
 	executionReceiptSequence := 0
-	_, graphRunErr := (graph.Runner{
+	var executionReceiptMu sync.Mutex
+	var lastExecutionReceipt graph.NodeReceipt
+	finalGraph, graphRunErr := (graph.Runner{
 		Executor: graphExecutor,
 		OnReceipt: func(receipt graph.NodeReceipt) {
+			executionReceiptMu.Lock()
+			defer executionReceiptMu.Unlock()
+			lastExecutionReceipt = receipt
 			executionReceiptSequence++
 			path := fmt.Sprintf("graph-receipt-execution-%02d-%s.json", executionReceiptSequence, receipt.NodeID)
 			_, _ = store.WriteJSON(path, receipt)
@@ -1290,17 +1295,21 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		},
 	}).Run(ctx, graphInstance)
 	result := graphExecutor.result
-	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
-	_, _ = store.WriteJSON("worker-run-manifest.json", workerManifest)
-	if graphRunErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph", graphRunErr.Error(), false)
-	}
-	resultPath, err := store.WriteJSON("execution-result.json", result)
+	result = finalizeGraphFailure(executionRequest, result, finalGraph, lastExecutionReceipt, graphRunErr)
+	resultPath, err := persistExecutionArtifacts(store, executionRequest, result)
 	if err != nil {
 		return err
 	}
-	if len(result.FinalDiff) > 0 {
-		_, _ = store.Write("delivery.diff", result.FinalDiff)
+	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
+	_, _ = store.WriteJSON("worker-run-manifest.json", workerManifest)
+	if graphRunErr != nil {
+		_ = store.UpdateBudget(budget.Status())
+		_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
+		persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
+		c.recordCapability(store, result, canonical.SemanticSHA256, "repository-change", proposal, complexity, deliveryOutcome{})
+		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, result.CurrentNode, result.StopReason, false)
+		_ = c.writeRunSnapshot(store, budget, contract.DeliveryKeep)
+		return stopErr
 	}
 	capabilityKey := "repository-change"
 	if preReflection != nil {
@@ -1346,21 +1355,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	_ = store.UpdateBudget(budget.Status())
 	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
-	if episode, episodeErr := recordExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); episodeErr != nil {
-		_, _ = store.WriteJSON("memory-episode-error.json", struct {
-			Error string `json:"error"`
-		}{Error: episodeErr.Error()})
-		_ = store.Record("memory.episode.failed", "memory-episode-error.json", episodeErr.Error())
-	} else {
-		_, _ = store.WriteJSON("memory-episode.json", episode)
-		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
-	}
-	if useErr := recordExperienceUse(store, experienceContext, result); useErr != nil {
-		_, _ = store.WriteJSON("memory-use-error.json", struct {
-			Error string `json:"error"`
-		}{Error: useErr.Error()})
-		_ = store.Record("memory.use.failed", "memory-use-error.json", useErr.Error())
-	}
+	persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
 	if result.State != contract.StateReady {
 		c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, deliveryOutcome{})
 		stage := result.CurrentNode

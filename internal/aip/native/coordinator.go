@@ -226,6 +226,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
+		inspection, inspectErr = applyBootstrapVerificationContract(inspection, req.RawInput)
+		if inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
+		}
 		if c.sandboxDisabled() {
 			for i := range inspection.Commands {
 				inspection.Commands[i].EnforceSandbox = false
@@ -1624,6 +1628,9 @@ func intentScopeQuery(draft contract.IntentDraft) string {
 // that narrow case, project facts identify one exact implementation target;
 // otherwise the existing needs-scope stop remains in force.
 func deriveScopeForFrozenIntent(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (aipruntime.Discovery, error) {
+	if bootstrap, enabled, bootstrapErr := bootstrapExperimentDiscovery(inspection, draft); enabled {
+		return bootstrap, bootstrapErr
+	}
 	query := intentScopeQuery(draft)
 	discovery, err := aipruntime.DeriveScope(inspection, query)
 	if err == nil || !errors.Is(err, aipruntime.ErrNeedsScope) {

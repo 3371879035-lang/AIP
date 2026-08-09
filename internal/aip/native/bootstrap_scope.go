@@ -1,0 +1,144 @@
+package native
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"reasonix/internal/aip/contract"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
+	"reasonix/internal/shellparse"
+)
+
+const (
+	bootstrapCreatePathsLabel = "AIP bootstrap create paths (exact):"
+	bootstrapReadPathsLabel   = "AIP bootstrap read paths (exact):"
+	bootstrapVerifyLabel      = "AIP bootstrap verification:"
+)
+
+type bootstrapExperimentContract struct {
+	CreatePaths []string
+	ReadPaths   []string
+	Command     aipruntime.CommandSpec
+}
+
+// bootstrapExperimentContractFromRequest permits a new, bounded experiment
+// only when the requester names every created file and the verifier. It is not
+// a directory wildcard: the regular scope and Harness still reject every path
+// outside this exact allowlist.
+func bootstrapExperimentContractFromRequest(request string) (bootstrapExperimentContract, bool, error) {
+	values := map[string]string{}
+	for _, line := range strings.Split(strings.ReplaceAll(request, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		for _, label := range []string{bootstrapCreatePathsLabel, bootstrapReadPathsLabel, bootstrapVerifyLabel} {
+			if strings.HasPrefix(line, label) {
+				values[label] = strings.TrimSpace(strings.TrimPrefix(line, label))
+			}
+		}
+	}
+	if len(values) == 0 {
+		return bootstrapExperimentContract{}, false, nil
+	}
+	if values[bootstrapCreatePathsLabel] == "" || values[bootstrapReadPathsLabel] == "" || values[bootstrapVerifyLabel] == "" {
+		return bootstrapExperimentContract{}, true, errors.New("bootstrap experiment requires exact create paths, read paths, and verification command")
+	}
+	createPaths, err := bootstrapPaths(values[bootstrapCreatePathsLabel], false)
+	if err != nil {
+		return bootstrapExperimentContract{}, true, err
+	}
+	readPaths, err := bootstrapPaths(values[bootstrapReadPathsLabel], true)
+	if err != nil {
+		return bootstrapExperimentContract{}, true, err
+	}
+	static, err := shellparse.ParseStaticCommand(values[bootstrapVerifyLabel], shellparse.StaticCommandPolicy{})
+	if err != nil || len(static.Argv) < 3 || static.Argv[0] != "python" || static.Argv[1] != "-m" || static.Argv[2] != "unittest" {
+		return bootstrapExperimentContract{}, true, errors.New("bootstrap verification must be one static 'python -m unittest ...' command")
+	}
+	return bootstrapExperimentContract{
+		CreatePaths: createPaths,
+		ReadPaths:   readPaths,
+		Command: aipruntime.CommandSpec{
+			ID: "bootstrap-unittest", Command: values[bootstrapVerifyLabel], Timeout: 2 * time.Minute, EnforceSandbox: true,
+		},
+	}, true, nil
+}
+
+func bootstrapPaths(raw string, mustExist bool) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	if len(parts) == 0 || len(parts) > 8 {
+		return nil, errors.New("bootstrap experiment permits between one and eight exact paths")
+	}
+	paths := make([]string, 0, len(parts))
+	seen := map[string]struct{}{}
+	for _, part := range parts {
+		path := filepath.ToSlash(filepath.Clean(strings.TrimSpace(part)))
+		if path == "." || strings.HasPrefix(path, "../") || strings.ContainsAny(path, "*?[]{}") {
+			return nil, fmt.Errorf("bootstrap path must be an exact project-relative path: %q", part)
+		}
+		if !mustExist && !strings.HasPrefix(path, "experiments/") {
+			return nil, fmt.Errorf("bootstrap create path must remain under experiments/: %q", part)
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".py" && ext != ".md" && ext != ".json" {
+			return nil, fmt.Errorf("bootstrap path extension is not allowed: %q", path)
+		}
+		if _, exists := seen[path]; exists {
+			return nil, fmt.Errorf("bootstrap path is duplicated: %q", path)
+		}
+		seen[path] = struct{}{}
+		paths = append(paths, path)
+	}
+	if mustExist && len(paths) == 0 {
+		return nil, errors.New("bootstrap experiment needs at least one read path")
+	}
+	return contract.NormalizeStrings(paths), nil
+}
+
+func applyBootstrapVerificationContract(inspection aipruntime.ProjectInspection, request string) (aipruntime.ProjectInspection, error) {
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		return inspection, err
+	}
+	inspection.Commands = []aipruntime.CommandSpec{bootstrap.Command}
+	return inspection, nil
+}
+
+func bootstrapExperimentDiscovery(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (aipruntime.Discovery, bool, error) {
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(draft.RawRequest)
+	if err != nil || !enabled {
+		return aipruntime.Discovery{}, enabled, err
+	}
+	known := make(map[string]struct{}, len(inspection.Snapshot.Files))
+	for _, file := range inspection.Snapshot.Files {
+		known[filepath.ToSlash(filepath.Clean(file.Path))] = struct{}{}
+	}
+	for _, path := range bootstrap.ReadPaths {
+		if _, ok := known[path]; !ok {
+			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap read path is not in the inspected platform: %s", path)
+		}
+	}
+	for _, path := range bootstrap.CreatePaths {
+		if _, exists := known[path]; exists {
+			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap create path already exists: %s", path)
+		}
+		if _, err := os.Stat(filepath.Join(inspection.Root, filepath.FromSlash(path))); !os.IsNotExist(err) {
+			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap create path is not new: %s", path)
+		}
+	}
+	commands := []aipruntime.CommandSpec{bootstrap.Command}
+	trusted := scope.TrustedContract{
+		ProjectRoot: inspection.Root, SnapshotSHA256: inspection.Snapshot.SHA256,
+		ReadPaths: bootstrap.ReadPaths, CreatePaths: bootstrap.CreatePaths,
+		Commands:       []scope.TrustedCommand{{ID: bootstrap.Command.ID, Command: bootstrap.Command.Command}},
+		ProtectedPaths: []string{".git", ".env", ".aip", "node_modules"},
+	}
+	candidate := scope.Candidate{
+		ID: "scope-bootstrap-experiment", ReadPaths: bootstrap.ReadPaths, CreatePaths: bootstrap.CreatePaths,
+		CommandIDs: []string{bootstrap.Command.ID}, EvidenceRefs: append([]string{"snapshot:" + inspection.Snapshot.SHA256}, bootstrap.ReadPaths...),
+	}
+	return aipruntime.Discovery{Snapshot: inspection.Snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: bootstrap.ReadPaths}, true, nil
+}

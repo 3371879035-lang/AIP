@@ -53,30 +53,66 @@ type outcomeCriticCandidate struct {
 }
 
 func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L2CriticRecord, string, error) {
-	payload, err := contract.CanonicalJSON(struct {
-		Publication graph.L3OutcomePublication `json:"publication"`
-		Context     string                     `json:"context_view"`
-	}{publication, contextView})
+	prompt, err := outcomeCriticPrompt(publication, contextView, "", "")
 	if err != nil {
 		return graph.L2CriticRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", fmt.Sprintf(`You are AIP L2 Outcome Critic. Review only this structured L3 outcome and L2 method context. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. Return JSON only:
-{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","evidence_ids":["only ids already present in publication"]}
-%s`, string(payload)))
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", prompt)
 	if err != nil {
 		return graph.L2CriticRecord{}, session, err
 	}
-	var candidate outcomeCriticCandidate
-	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
-		return graph.L2CriticRecord{}, session, fmt.Errorf("invalid L2 outcome critic JSON: %w", err)
-	}
-	if !graph.ValidArbitrationDecision(candidate.Recommendation) {
-		return graph.L2CriticRecord{}, session, fmt.Errorf("invalid L2 recommendation %q", candidate.Recommendation)
-	}
-	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
-		return graph.L2CriticRecord{}, session, fmt.Errorf("L2 critic referenced unavailable evidence")
+	candidate, candidateErr := parseOutcomeCriticCandidate(raw, publication)
+	if candidateErr != nil {
+		originalErr := candidateErr
+		repairPrompt, repairPromptErr := outcomeCriticPrompt(publication, contextView, raw, candidateErr.Error())
+		if repairPromptErr != nil {
+			return graph.L2CriticRecord{}, session, repairPromptErr
+		}
+		repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic-format-repair", repairPrompt)
+		if repairErr != nil {
+			return graph.L2CriticRecord{}, repairSession, fmt.Errorf("L2 outcome critic contract repair failed after %v: %w", candidateErr, repairErr)
+		}
+		candidate, candidateErr = parseOutcomeCriticCandidate(repairedRaw, publication)
+		if candidateErr != nil {
+			return graph.L2CriticRecord{}, repairSession, fmt.Errorf("L2 outcome critic contract repair remained invalid after %v: %w", originalErr, candidateErr)
+		}
+		session = repairSession
 	}
 	return graph.L2CriticRecord{PublicationHash: graph.HashJSONOrEmpty(publication), Targets: []string{"l3_execution", "l2_decomposition"}, Findings: contract.NormalizeStrings(candidate.Findings), Alternatives: contract.NormalizeStrings(candidate.Alternatives), Recommendation: candidate.Recommendation, EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs)}, session, nil
+}
+
+func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, invalidOutput, parseError string) (string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication        graph.L3OutcomePublication `json:"publication"`
+		Context            string                     `json:"context_view"`
+		AllowedEvidenceIDs []string                   `json:"allowed_evidence_ids"`
+		InvalidOutput      string                     `json:"invalid_output,omitempty"`
+		ParseError         string                     `json:"parse_error,omitempty"`
+	}{publication, contextView, contract.NormalizeStrings(publication.EvidenceIDs), invalidOutput, parseError})
+	if err != nil {
+		return "", err
+	}
+	mode := "Review"
+	if invalidOutput != "" || parseError != "" {
+		mode = "Contract repair: preserve the evidence-bound diagnosis and bounded recommendation from invalid_output, but repair the JSON and citations"
+	}
+	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s only this structured L3 outcome and L2 method context. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only and do not call tools:
+{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","evidence_ids":["exact allowed evidence id"]}
+%s`, mode, string(payload)), nil
+}
+
+func parseOutcomeCriticCandidate(raw string, publication graph.L3OutcomePublication) (outcomeCriticCandidate, error) {
+	var candidate outcomeCriticCandidate
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
+		return outcomeCriticCandidate{}, fmt.Errorf("invalid L2 outcome critic JSON: %w", err)
+	}
+	if !graph.ValidArbitrationDecision(candidate.Recommendation) {
+		return outcomeCriticCandidate{}, fmt.Errorf("invalid L2 recommendation %q", candidate.Recommendation)
+	}
+	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
+		return outcomeCriticCandidate{}, fmt.Errorf("L2 critic referenced unavailable evidence")
+	}
+	return candidate, nil
 }
 
 type l1ArbitrationCandidate struct {

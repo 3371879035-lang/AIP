@@ -138,6 +138,26 @@ func TestL1ArbitrationPromptSeparatesCriticFromEvidenceIDs(t *testing.T) {
 	}
 }
 
+func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
+	publication := graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}
+	prompt, err := outcomeCriticPrompt(publication, "L2 method", `{"evidence_ids":["bootstrap-unittest"]}`, "unavailable evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"allowed_evidence_ids":["harness"]`, "copy only exact values", "invalid_output", "Contract repair"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("outcome critic repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","evidence_ids":["bootstrap-unittest"]}`, publication); err == nil {
+		t.Fatal("outcome critic accepted an unavailable evidence id")
+	}
+	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","evidence_ids":["harness"]}`, publication)
+	if err != nil || candidate.Recommendation != "retry_l3" {
+		t.Fatalf("valid outcome critic candidate=%#v err=%v", candidate, err)
+	}
+}
+
 func TestBudgetMeterProducesHonestRoleCallManifest(t *testing.T) {
 	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3)
 	if err := meter.BeginRoleCall("verifier", "session-verifier"); err != nil {

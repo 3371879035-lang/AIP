@@ -79,6 +79,14 @@ const complexReflectionModelCallTimeout = 5 * time.Minute
 
 const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
 
+func applyAcceptanceCriticPreparation(prepared *aipruntime.AcceptancePreparationResult, critic aipruntime.HiddenOverlayPreparationResult, completed bool) aipruntime.FrozenHiddenOverlay {
+	if prepared == nil || !completed {
+		return aipruntime.FrozenHiddenOverlay{}
+	}
+	prepared.Plan = critic.Plan
+	return critic.Overlay
+}
+
 var _ control.AIPCoordinator = (*Coordinator)(nil)
 
 func (c *Coordinator) ShouldHandle(input string) bool {
@@ -947,6 +955,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			ModelCallTimeout: complexReflectionModelCallTimeout,
 		}}
 		var criticPreparation aipruntime.HiddenOverlayPreparationResult
+		criticPrepared := false
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "acceptance-critic", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 			var criticErr error
 			criticPreparation, criticErr = aipruntime.PrepareHiddenOverlay(ctx, aipruntime.HiddenOverlayPreparationRequest{
@@ -981,6 +990,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				}
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: criticErr.Error()}, criticErr
 			}
+			criticPrepared = true
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				StopReason: "hidden-counterexample-frozen", Artifacts: []string{"evidence/critic/hidden-overlay.json"},
@@ -989,8 +999,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "critic", graphErr.Error(), false)
 		}
-		preparedAcceptance.Plan = criticPreparation.Plan
-		hiddenOverlay = criticPreparation.Overlay
+		hiddenOverlay = applyAcceptanceCriticPreparation(&preparedAcceptance, criticPreparation, criticPrepared)
 		acceptance.HiddenOverlaySHA256 = hiddenOverlay.SHA256
 		acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	} else {

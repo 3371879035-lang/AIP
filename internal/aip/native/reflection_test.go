@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -127,5 +128,27 @@ func TestAcceptanceCriticDeferralArtifactUsesSessionSafeName(t *testing.T) {
 	}
 	if receipt["next_gate"] != "harness-and-l2-outcome-critic" {
 		t.Fatalf("next gate = %q", receipt["next_gate"])
+	}
+}
+
+func TestDeferredAcceptanceCriticPreservesVerifierFrozenPlan(t *testing.T) {
+	prepared := aipruntime.AcceptancePreparationResult{Plan: contract.AcceptancePlan{
+		IntentID: "intent", Frozen: true, CommandID: "test",
+	}}
+	overlay := applyAcceptanceCriticPreparation(&prepared, aipruntime.HiddenOverlayPreparationResult{}, false)
+	if !prepared.Plan.Frozen || prepared.Plan.IntentID != "intent" || overlay.SHA256 != "" {
+		t.Fatalf("deferred critic changed verifier plan: plan=%+v overlay=%+v", prepared.Plan, overlay)
+	}
+}
+
+func TestCompletedAcceptanceCriticReplacesPlanAndAddsOverlay(t *testing.T) {
+	prepared := aipruntime.AcceptancePreparationResult{Plan: contract.AcceptancePlan{IntentID: "verifier", Frozen: true}}
+	critic := aipruntime.HiddenOverlayPreparationResult{
+		Plan:    contract.AcceptancePlan{IntentID: "critic", Frozen: true, HiddenOverlaySHA256: "overlay"},
+		Overlay: aipruntime.FrozenHiddenOverlay{SHA256: "overlay"},
+	}
+	overlay := applyAcceptanceCriticPreparation(&prepared, critic, true)
+	if prepared.Plan.IntentID != "critic" || prepared.Plan.HiddenOverlaySHA256 != "overlay" || overlay.SHA256 != "overlay" {
+		t.Fatalf("completed critic preparation was not applied: plan=%+v overlay=%+v", prepared.Plan, overlay)
 	}
 }

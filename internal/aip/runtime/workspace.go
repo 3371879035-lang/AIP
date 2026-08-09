@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -83,6 +84,13 @@ func PrepareIsolatedWorkspace(sourceRoot, destination string) (Workspace, error)
 	}
 	if err := git(dest, "config", "core.autocrlf", "false"); err != nil {
 		return Workspace{}, err
+	}
+	if runtime.GOOS == "windows" {
+		// The official HoK platform contains deeply nested Python sources. This
+		// affects only the disposable AIP repository, never the user source tree.
+		if err := git(dest, "config", "core.longpaths", "true"); err != nil {
+			return Workspace{}, err
+		}
 	}
 	if err := git(dest, "add", "-A"); err != nil {
 		return Workspace{}, err

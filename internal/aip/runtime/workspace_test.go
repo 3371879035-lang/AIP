@@ -17,6 +17,27 @@ import (
 	"reasonix/internal/sandbox"
 )
 
+func TestPrepareIsolatedWorkspaceEnablesLongPathsOnWindows(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "sample.py"), []byte("pass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := gitOutput(workspace.Root, "config", "--get", "core.longpaths")
+	if runtime.GOOS == "windows" {
+		if err != nil || strings.TrimSpace(value) != "true" {
+			t.Fatalf("core.longpaths = %q, err=%v", value, err)
+		}
+		return
+	}
+	if err == nil && strings.TrimSpace(value) == "true" {
+		t.Fatal("core.longpaths should be Windows-only")
+	}
+}
+
 func makeSourceRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

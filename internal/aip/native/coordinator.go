@@ -75,7 +75,7 @@ type Coordinator struct {
 	status contract.AIPRunStatus
 }
 
-const complexReflectionModelCallTimeout = 5 * time.Minute
+const complexReflectionModelCallTimeout = 10 * time.Minute
 
 const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
 
@@ -845,7 +845,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				Budget: budget, Factory: c.Factory,
 				// Complex-task Critic work is governed by L1's graph decisions and
 				// task-level budget/loop limits. Give one such bounded analysis the
-				// same five-minute ceiling as a Builder attempt instead of treating it
+				// same bounded reflection ceiling as the other complex reasoning roles instead of treating it
 				// like a terse read-only lookup.
 				ModelCallTimeout: complexReflectionModelCallTimeout,
 			}}

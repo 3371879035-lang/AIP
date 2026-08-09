@@ -89,6 +89,18 @@ func nativeAIPRunLimits() (contract.Money, int) {
 	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
 }
 
+// nativeAIPPricingCurrency binds the local model price table to the native
+// AIP host budget. The AIP run limit is deliberately denominated in CNY, so a
+// user-facing CLI language must not silently select USD estimates for an AIP
+// graph and make the first real call unaccountable. Non-AIP CLI sessions keep
+// their ordinary display-region behavior.
+func nativeAIPPricingCurrency(nativeUserEnabled bool, requested string) string {
+	if nativeUserEnabled {
+		return "CNY"
+	}
+	return requested
+}
+
 // nativeAIPWindowsIsolatedFallback is deliberately host-owned and disabled by
 // default. Windows cannot provide Reasonix's Bash sandbox, so this only permits
 // command execution inside an AIP-created source snapshot with full receipts.
@@ -109,14 +121,21 @@ func nativeAIPWindowsIsolatedFallback() bool {
 // Reasonix chat session, while internal AIP roles always pass their explicit
 // non-zero role and must not be rewritten by this environment setting.
 func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
+	if nativeAIPUserRoleEnabled(explicit) {
+		return control.AIPRoleUser
+	}
+	return explicit
+}
+
+func nativeAIPUserRoleEnabled(explicit control.AIPRole) bool {
 	if explicit != "" {
-		return explicit
+		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_NATIVE_USER_ROLE"))) {
 	case "1", "true", "yes":
-		return control.AIPRoleUser
+		return true
 	default:
-		return explicit
+		return false
 	}
 }
 
@@ -249,6 +268,7 @@ func recoveryHeadlessMode(opts Options) bool {
 // returned controller owns plugin subprocesses; call Close (via Controller.Close)
 // to release them.
 func Build(ctx context.Context, opts Options) (*control.Controller, error) {
+	nativeAIPEnabled := nativeAIPUserRoleEnabled(opts.AIPRole)
 	aipRole := nativeAIPUserRole(opts.AIPRole)
 	stderr := opts.Stderr
 	if stderr == nil {
@@ -270,7 +290,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	applyRuntimeAutoPricingCurrency(cfg, opts.AutoPricingCurrency)
+	applyRuntimeAutoPricingCurrency(cfg, nativeAIPPricingCurrency(nativeAIPEnabled, opts.AutoPricingCurrency))
 	// Arm the credential-protection layers from the user-global [secrets]
 	// section before any tool, hook, or plugin subprocess can spawn. Package
 	// globals are correct here because [secrets] is user-global (project

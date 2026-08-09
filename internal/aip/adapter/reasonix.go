@@ -201,15 +201,19 @@ func (b *BudgetMeter) AddMoney(cost contract.Money) error {
 		}
 		return nil
 	}
+	if len(b.callRecords) > 0 {
+		// Preserve the provider's reported amount even when it cannot be added
+		// to the host budget. A zero CNY record would falsely suggest a free
+		// call and makes the accounting failure impossible to audit.
+		b.callRecords[len(b.callRecords)-1].Cost = cost
+	}
 	if cost.Currency != b.limit.Currency {
+		b.costKnown = false
 		b.stopReason = "currency-mismatch"
 		return fmt.Errorf("provider cost currency %s does not match budget currency %s", cost.Currency, b.limit.Currency)
 	}
 	if cost.Amount > 0 {
 		b.spent.Amount += cost.Amount
-	}
-	if len(b.callRecords) > 0 {
-		b.callRecords[len(b.callRecords)-1].Cost = cost
 	}
 	if b.spent.Amount >= b.limit.Amount {
 		b.stopReason = "budget-exhausted"
@@ -272,12 +276,28 @@ func (b *BudgetMeter) Spent() float64 {
 }
 
 func (b *BudgetMeter) CanStart() bool {
+	return b.StartError() == nil
+}
+
+// StartError reports the real reason that the host will not start another
+// model call. It is intentionally non-mutating so only BeginRoleCall owns the
+// transition into a terminal budget state.
+func (b *BudgetMeter) StartError() error {
 	if b == nil {
-		return true
+		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.stopReason == "" && b.calls < b.maxCalls && b.spent.Amount < b.limit.Amount
+	if b.stopReason != "" {
+		return errors.New("AIP budget stopped: " + b.stopReason)
+	}
+	if b.calls >= b.maxCalls {
+		return errors.New("AIP model call limit exhausted")
+	}
+	if b.spent.Amount >= b.limit.Amount {
+		return errors.New("AIP money budget exhausted")
+	}
+	return nil
 }
 
 func (b *BudgetMeter) Status() contract.BudgetStatus {
@@ -293,8 +313,10 @@ func (b *BudgetMeter) Status() contract.BudgetStatus {
 }
 
 func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerRequest) (aipruntime.WorkerResult, error) {
-	if w.Options.Budget != nil && !w.Options.Budget.CanStart() {
-		return aipruntime.WorkerResult{}, errors.New("AIP budget exhausted before worker call")
+	if w.Options.Budget != nil {
+		if err := w.Options.Budget.StartError(); err != nil {
+			return aipruntime.WorkerResult{}, fmt.Errorf("AIP cannot start worker call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy, err := workerPolicy(request)
@@ -331,8 +353,10 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 }
 
 func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (contract.CheckReview, error) {
-	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
-		return contract.CheckReview{}, errors.New("AIP budget exhausted before checker call")
+	if c.Options.Budget != nil {
+		if err := c.Options.Budget.StartError(); err != nil {
+			return contract.CheckReview{}, fmt.Errorf("AIP cannot start checker call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	root := input.Scope.ProjectRoot
@@ -390,8 +414,10 @@ func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (cont
 }
 
 func (c *ReasonixChecker) repairResult(ctx context.Context, input checker.Input, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (contract.CheckResult, string, string, contract.Money, error) {
-	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
-		return contract.CheckResult{}, "", "", contract.Money{}, errors.New("AIP budget exhausted before checker format repair")
+	if c.Options.Budget != nil {
+		if err := c.Options.Budget.StartError(); err != nil {
+			return contract.CheckResult{}, "", "", contract.Money{}, fmt.Errorf("AIP cannot start checker format repair: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, c.Options, control.AIPRoleChecker, policy, sink)
@@ -417,8 +443,10 @@ func (c *ReasonixChecker) repairResult(ctx context.Context, input checker.Input,
 }
 
 func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.VerifierInput) (aipruntime.VerifierResult, error) {
-	if v.Options.Budget != nil && !v.Options.Budget.CanStart() {
-		return aipruntime.VerifierResult{}, errors.New("AIP budget exhausted before verifier call")
+	if v.Options.Budget != nil {
+		if err := v.Options.Budget.StartError(); err != nil {
+			return aipruntime.VerifierResult{}, fmt.Errorf("AIP cannot start verifier call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadPaths: append(append([]string{}, input.Scope.ReadPaths...), input.Scope.WritePaths...), ReadOnly: true}
@@ -487,8 +515,10 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 }
 
 func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime.VerifierInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error, allowPublicPatchReplacement bool) (verifierCandidate, string, string, error) {
-	if v.Options.Budget != nil && !v.Options.Budget.CanStart() {
-		return verifierCandidate{}, "", "", errors.New("AIP budget exhausted before verifier format repair")
+	if v.Options.Budget != nil {
+		if err := v.Options.Budget.StartError(); err != nil {
+			return verifierCandidate{}, "", "", fmt.Errorf("AIP cannot start verifier format repair: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, v.Options, control.AIPRoleVerifier, policy, sink)
@@ -518,8 +548,10 @@ func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime
 }
 
 func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInput) (aipruntime.CriticResult, error) {
-	if c.Options.Budget != nil && !c.Options.Budget.CanStart() {
-		return aipruntime.CriticResult{}, errors.New("AIP budget exhausted before critic call")
+	if c.Options.Budget != nil {
+		if err := c.Options.Budget.StartError(); err != nil {
+			return aipruntime.CriticResult{}, fmt.Errorf("AIP cannot start critic call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := checkerPolicy(checker.Input{Scope: input.Scope})
@@ -560,8 +592,10 @@ func AlignIdeaBriefWithReflection(ctx context.Context, request, workspaceRoot st
 }
 
 func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
-	if options.Budget != nil && !options.Budget.CanStart() {
-		return IdeaBriefCandidate{}, errors.New("AIP budget exhausted before alignment call")
+	if options.Budget != nil {
+		if err := options.Budget.StartError(); err != nil {
+			return IdeaBriefCandidate{}, fmt.Errorf("AIP cannot start alignment call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := alignmentPolicy(evidencePaths)
@@ -625,8 +659,10 @@ func isApprovedEvidenceReference(ref string, approved map[string]bool) bool {
 }
 
 func (s *ReasonixSpecChecker) Review(ctx context.Context, frame semantic.MeaningFrame, workspaceRoot string, evidencePaths []string) (semantic.SpecCheckResult, string, error) {
-	if s.Options.Budget != nil && !s.Options.Budget.CanStart() {
-		return semantic.SpecCheckResult{}, "", errors.New("AIP budget exhausted before spec checker call")
+	if s.Options.Budget != nil {
+		if err := s.Options.Budget.StartError(); err != nil {
+			return semantic.SpecCheckResult{}, "", fmt.Errorf("AIP cannot start spec checker call: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := alignmentPolicy(evidencePaths)
@@ -665,8 +701,10 @@ func (s *ReasonixSpecChecker) Review(ctx context.Context, frame semantic.Meaning
 }
 
 func (s *ReasonixSpecChecker) repairSpecCheck(ctx context.Context, frame semantic.MeaningFrame, workspaceRoot, invalidOutput string, parseErr error) (semantic.SpecCheckResult, string, error) {
-	if s.Options.Budget != nil && !s.Options.Budget.CanStart() {
-		return semantic.SpecCheckResult{}, "", errors.New("AIP budget exhausted before spec checker repair")
+	if s.Options.Budget != nil {
+		if err := s.Options.Budget.StartError(); err != nil {
+			return semantic.SpecCheckResult{}, "", fmt.Errorf("AIP cannot start spec checker repair: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadOnly: true}

@@ -37,8 +37,10 @@ type methodGraphCandidate struct {
 // raise assurance and request a bounded alternative/meta-check lane, but may
 // not invent graph IDs, edges, permissions, scope, tests, or success states.
 func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTask, vector graph.TaskVector, workspaceRoot string, evidencePaths []string) (MethodGraphResult, error) {
-	if p.Options.Budget != nil && !p.Options.Budget.CanStart() {
-		return MethodGraphResult{}, errors.New("AIP budget exhausted before method graph planning")
+	if p.Options.Budget != nil {
+		if err := p.Options.Budget.StartError(); err != nil {
+			return MethodGraphResult{}, fmt.Errorf("AIP cannot start method graph planning: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := alignmentPolicy(evidencePaths)
@@ -88,8 +90,10 @@ func completeMethodGraphResult(result MethodGraphResult, sessionID, transcript s
 }
 
 func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoot, invalidOutput string, parseErr error, vector graph.TaskVector) (MethodGraphResult, string, string, error) {
-	if p.Options.Budget != nil && !p.Options.Budget.CanStart() {
-		return MethodGraphResult{}, "", "", errors.New("AIP budget exhausted before method graph format repair")
+	if p.Options.Budget != nil {
+		if err := p.Options.Budget.StartError(); err != nil {
+			return MethodGraphResult{}, "", "", fmt.Errorf("AIP cannot start method graph format repair: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadOnly: true}

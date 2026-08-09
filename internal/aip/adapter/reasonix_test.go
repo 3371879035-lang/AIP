@@ -182,6 +182,16 @@ func TestBudgetMeterRejectsCurrencyMismatch(t *testing.T) {
 	if meter.Status().StopReason != "currency-mismatch" {
 		t.Fatalf("status = %+v", meter.Status())
 	}
+	if meter.Status().CostKnown {
+		t.Fatalf("currency mismatch must make host budget cost unknown: %+v", meter.Status())
+	}
+	if err := meter.StartError(); err == nil || !strings.Contains(err.Error(), "currency-mismatch") {
+		t.Fatalf("start error = %v, want currency mismatch", err)
+	}
+	manifest := meter.CallManifest()
+	if len(manifest.Calls) != 1 || manifest.Calls[0].Cost.Currency != "USD" || manifest.Calls[0].Cost.Amount != 0.01 {
+		t.Fatalf("provider-reported mismatch was not retained: %+v", manifest.Calls)
+	}
 }
 
 func TestLegacyUSDCostOnlyReportsActualUSD(t *testing.T) {

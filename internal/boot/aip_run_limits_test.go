@@ -80,3 +80,12 @@ func TestNativeAIPUserRolePreservesInternalRole(t *testing.T) {
 		t.Fatalf("role = %q, want explicit internal role %q", got, control.AIPRoleBuilder)
 	}
 }
+
+func TestNativeAIPPricingCurrencyUsesCNYOnlyForNativeUserRole(t *testing.T) {
+	if got := nativeAIPPricingCurrency(true, "USD"); got != "CNY" {
+		t.Fatalf("native AIP pricing currency = %q, want CNY", got)
+	}
+	if got := nativeAIPPricingCurrency(false, "USD"); got != "USD" {
+		t.Fatalf("ordinary CLI pricing currency = %q, want USD", got)
+	}
+}

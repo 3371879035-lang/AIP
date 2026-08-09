@@ -1610,6 +1610,13 @@ func askScopeLegacy(ctx context.Context, ask func(context.Context, []event.AskQu
 }
 
 func alignmentEvidence(inspection aipruntime.ProjectInspection, request string) []string {
+	// A bounded bootstrap contract is already validated by the host. Its exact
+	// read list is the complete L1 evidence view; falling back to repository
+	// heuristics here would both hide requested platform facts and widen the
+	// alignment role's authority.
+	if bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request); enabled && err == nil {
+		return bootstrap.ReadPaths
+	}
 	if discovery, err := aipruntime.DeriveScope(inspection, request); err == nil {
 		return discovery.EvidencePaths
 	}

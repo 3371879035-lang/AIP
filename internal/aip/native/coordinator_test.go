@@ -39,6 +39,37 @@ func TestSmallRepositoryEvidenceSupportsNonTechnicalScopeWithoutGrantingIt(t *te
 	}
 }
 
+func TestBootstrapContractProvidesExactAlignmentEvidence(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"README.md":                       "platform root\n",
+		"aiarena/1v1/actor/agent.py":      "class Agent: pass\n",
+		"aiarena/1v1/actor/agent_demo.py": "def demo(): pass\n",
+		"algorithm_torch.py":              "def algorithm(): pass\n",
+		"learner/train.py":                "def train(): pass\n",
+		"unrelated_secret.py":             "secret = True\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspection, err := aipruntime.InspectProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := "AIP bootstrap create paths (exact): experiments/unified_memory_moe/unified_memory_moe.py\n" +
+		"AIP bootstrap read paths (exact): README.md, aiarena/1v1/actor/agent.py, aiarena/1v1/actor/agent_demo.py, algorithm_torch.py, learner/train.py\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments/unified_memory_moe"
+	want := []string{"README.md", "aiarena/1v1/actor/agent.py", "aiarena/1v1/actor/agent_demo.py", "algorithm_torch.py", "learner/train.py"}
+	if got := alignmentEvidence(inspection, request); !slices.Equal(got, want) {
+		t.Fatalf("bootstrap alignment evidence = %#v, want %#v", got, want)
+	}
+}
+
 func TestFrozenIntentUsesOnlyOneProvenImplementationFileAsScopeFallback(t *testing.T) {
 	root := t.TempDir()
 	for relative, content := range map[string]string{

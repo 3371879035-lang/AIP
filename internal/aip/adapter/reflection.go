@@ -55,8 +55,10 @@ type reflectionWireCandidate struct {
 }
 
 func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspaceRoot string, evidencePaths []string, trigger reflection.ResearchTrigger) (ReflectionResult, error) {
-	if r.Options.Budget != nil && !r.Options.Budget.CanStart() {
-		return ReflectionResult{}, errors.New("AIP budget exhausted before pre-reflection")
+	if r.Options.Budget != nil {
+		if err := r.Options.Budget.StartError(); err != nil {
+			return ReflectionResult{}, fmt.Errorf("AIP cannot start pre-reflection: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadPaths: contract.NormalizeStrings(evidencePaths), ReadOnly: true, AllowResearch: trigger.Required}
@@ -111,8 +113,10 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 }
 
 func (r *ReasonixReflector) PostReflect(ctx context.Context, workspaceRoot string, program semantic.BehaviorProgram, receipt aipruntime.VerificationReceipt, forecastRef string) (ReflectionResult, error) {
-	if r.Options.Budget != nil && !r.Options.Budget.CanStart() {
-		return ReflectionResult{}, errors.New("AIP budget exhausted before post-reflection")
+	if r.Options.Budget != nil {
+		if err := r.Options.Budget.StartError(); err != nil {
+			return ReflectionResult{}, fmt.Errorf("AIP cannot start post-reflection: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadOnly: true}
@@ -167,8 +171,10 @@ func (r *ReasonixReflector) PostReflect(ctx context.Context, workspaceRoot strin
 }
 
 func (r *ReasonixReflector) repairReport(ctx context.Context, workspaceRoot string, phase reflection.Phase, programHash, forecastRef, invalidOutput string, parseErr error) (reflection.Report, string, string, error) {
-	if r.Options.Budget != nil && !r.Options.Budget.CanStart() {
-		return reflection.Report{}, "", "", errors.New("AIP budget exhausted before reflection format repair")
+	if r.Options.Budget != nil {
+		if err := r.Options.Budget.StartError(); err != nil {
+			return reflection.Report{}, "", "", fmt.Errorf("AIP cannot start reflection format repair: %w", err)
+		}
 	}
 	sink := &captureSink{}
 	policy := control.AIPPolicySpec{ReadOnly: true, AllowResearch: false}

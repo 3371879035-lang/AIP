@@ -3,6 +3,8 @@ package boot
 import (
 	"runtime"
 	"testing"
+
+	"reasonix/internal/control"
 )
 
 func TestNativeAIPRunLimitsDefaults(t *testing.T) {
@@ -55,5 +57,26 @@ func TestNativeAIPWindowsIsolatedFallbackIsExplicit(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && nativeAIPWindowsIsolatedFallback() {
 		t.Fatal("fallback enabled outside Windows")
+	}
+}
+
+func TestNativeAIPUserRoleIsDisabledByDefault(t *testing.T) {
+	t.Setenv("AIP_NATIVE_USER_ROLE", "")
+	if got := nativeAIPUserRole(""); got != "" {
+		t.Fatalf("role = %q, want ordinary user session", got)
+	}
+}
+
+func TestNativeAIPUserRoleAllowsExplicitHostOptIn(t *testing.T) {
+	t.Setenv("AIP_NATIVE_USER_ROLE", "true")
+	if got := nativeAIPUserRole(""); got != control.AIPRoleUser {
+		t.Fatalf("role = %q, want %q", got, control.AIPRoleUser)
+	}
+}
+
+func TestNativeAIPUserRolePreservesInternalRole(t *testing.T) {
+	t.Setenv("AIP_NATIVE_USER_ROLE", "true")
+	if got := nativeAIPUserRole(control.AIPRoleBuilder); got != control.AIPRoleBuilder {
+		t.Fatalf("role = %q, want explicit internal role %q", got, control.AIPRoleBuilder)
 	}
 }

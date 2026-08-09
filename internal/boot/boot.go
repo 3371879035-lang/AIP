@@ -104,6 +104,22 @@ func nativeAIPWindowsIsolatedFallback() bool {
 	}
 }
 
+// nativeAIPUserRole is an explicit host-only opt-in for frontends such as
+// `reasonix serve`. The normal user-facing controller is otherwise a regular
+// Reasonix chat session, while internal AIP roles always pass their explicit
+// non-zero role and must not be rewritten by this environment setting.
+func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
+	if explicit != "" {
+		return explicit
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_NATIVE_USER_ROLE"))) {
+	case "1", "true", "yes":
+		return control.AIPRoleUser
+	default:
+		return explicit
+	}
+}
+
 func agentKeepPolicy(keep []string) agent.KeepPolicy {
 	if keep == nil {
 		return agent.KeepErrors
@@ -233,6 +249,7 @@ func recoveryHeadlessMode(opts Options) bool {
 // returned controller owns plugin subprocesses; call Close (via Controller.Close)
 // to release them.
 func Build(ctx context.Context, opts Options) (*control.Controller, error) {
+	aipRole := nativeAIPUserRole(opts.AIPRole)
 	stderr := opts.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
@@ -1749,7 +1766,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		Shell:                  shell,
 		ApprovalTimeout:        opts.ApprovalTimeout,
 		RuntimeProfile:         runtimeProfile,
-		AIPRole:                opts.AIPRole,
+		AIPRole:                aipRole,
 		OnRemember: func(rule string) control.RememberResult {
 			return rememberPermissionRule(root, rule)
 		},
@@ -1759,7 +1776,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		SessionRecoveryMeta: opts.SessionRecoveryMeta,
 		OnSessionRecovered:  opts.OnSessionRecovered,
 	}
-	if opts.AIPRole == control.AIPRoleUser {
+	if aipRole == control.AIPRoleUser {
 		aipBudget, aipMaxModelCalls := nativeAIPRunLimits()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,

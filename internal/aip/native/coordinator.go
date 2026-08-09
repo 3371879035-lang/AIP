@@ -901,6 +901,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),
 			Budget: budget, Factory: c.Factory,
+			// Acceptance Critic has the same bounded analytical responsibility as
+			// the other complex-task reflection roles. L1 and the Host still own
+			// graph, budget, and no-progress stopping; the role itself must not be
+			// cut off by the short read-only lookup timeout.
+			ModelCallTimeout: complexReflectionModelCallTimeout,
 		}}
 		var criticPreparation aipruntime.HiddenOverlayPreparationResult
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "acceptance-critic", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {

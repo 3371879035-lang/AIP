@@ -20,6 +20,9 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	if complexReflectionModelCallTimeout != 5*time.Minute {
 		t.Fatalf("complex reflection timeout = %s, want 5m", complexReflectionModelCallTimeout)
 	}
+	if complexReflectionModelCallTimeout <= 2*time.Minute {
+		t.Fatalf("complex reflection timeout = %s, must exceed the short read-only window", complexReflectionModelCallTimeout)
+	}
 }
 
 func TestTrustedVerifierTestPathsAcceptExactNewTestFilesOnly(t *testing.T) {

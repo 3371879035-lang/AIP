@@ -66,3 +66,36 @@ func TestFrozenTaskHashIncludesConfirmedGuidanceDecisions(t *testing.T) {
 		t.Fatal("changing a confirmed guidance decision did not invalidate frozen task semantics")
 	}
 }
+
+func TestBootstrapRequestGraphHasAcceptanceForItsSyntheticRequirement(t *testing.T) {
+	request := "Implement a bounded experiment.\n" +
+		"AIP bootstrap create paths (exact): experiments/demo/main.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest"
+	_, _, err := buildGraphArtifacts(
+		contract.IntentDraft{ID: "request", Goal: request, Requirements: []contract.IntentRequirement{{ID: "request", Description: request}}},
+		contract.AcceptanceBundle{Criteria: []contract.AcceptanceCriterion{{ID: "request", RequirementIDs: []string{"request"}, Description: request}}},
+		contract.ScopeProposal{}, false,
+	)
+	if err != nil {
+		t.Fatalf("bootstrap request graph = %v", err)
+	}
+}
+
+func TestGraphAcceptanceItemsBindRequirementIDsInsteadOfCriterionDisplayText(t *testing.T) {
+	intent := contract.IntentDraft{Goal: "implement the bounded experiment", Requirements: []contract.IntentRequirement{
+		{ID: "r1", Description: "implement the deterministic core"},
+		{ID: "r2", Description: "report unsupported platform execution honestly"},
+	}}
+	acceptance := contract.AcceptanceBundle{Criteria: []contract.AcceptanceCriterion{{
+		ID: "a1", RequirementIDs: []string{"r1", "r2"},
+		Description: "the public unittest command passes", Kind: "command", CommandID: "test",
+	}}}
+	items := graphAcceptanceItems(intent, acceptance)
+	if len(items) != 2 || items[0].Requirement != "implement the deterministic core" || items[1].Requirement != "report unsupported platform execution honestly" {
+		t.Fatalf("acceptance items = %#v", items)
+	}
+	if _, _, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false); err != nil {
+		t.Fatalf("graph artifacts = %v", err)
+	}
+}

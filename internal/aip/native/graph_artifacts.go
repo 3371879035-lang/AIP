@@ -64,19 +64,28 @@ func graphTaskDecisions(intent contract.IntentDraft) []graph.Decision {
 }
 
 func graphAcceptanceItems(intent contract.IntentDraft, acceptance contract.AcceptanceBundle) []graph.AcceptanceItem {
+	requirements := make(map[string]string, len(intent.Requirements))
+	for _, requirement := range intent.Requirements {
+		requirements[requirement.ID] = requirement.Description
+	}
 	items := make([]graph.AcceptanceItem, 0, len(acceptance.Criteria))
 	for _, criterion := range acceptance.Criteria {
-		req := criterion.Description
-		if req == "" && len(criterion.RequirementIDs) > 0 {
-			for _, candidate := range intent.Requirements {
-				for _, id := range criterion.RequirementIDs {
-					if candidate.ID == id {
-						req = candidate.Description
-					}
-				}
-			}
+		ids := criterion.RequirementIDs
+		if len(ids) == 0 {
+			items = append(items, graph.AcceptanceItem{ID: criterion.ID, Requirement: criterion.Description, Kind: criterion.Kind, Command: criterion.CommandID, Expected: criterion.Expected, EvidenceIDs: criterion.EvidenceRefs})
+			continue
 		}
-		items = append(items, graph.AcceptanceItem{ID: criterion.ID, Requirement: req, Kind: criterion.Kind, Command: criterion.CommandID, Expected: criterion.Expected, EvidenceIDs: criterion.EvidenceRefs})
+		for index, id := range ids {
+			requirement, ok := requirements[id]
+			if !ok {
+				requirement = criterion.Description
+			}
+			itemID := criterion.ID
+			if len(ids) > 1 {
+				itemID = fmt.Sprintf("%s-%02d", criterion.ID, index+1)
+			}
+			items = append(items, graph.AcceptanceItem{ID: itemID, Requirement: requirement, Kind: criterion.Kind, Command: criterion.CommandID, Expected: criterion.Expected, EvidenceIDs: criterion.EvidenceRefs})
+		}
 	}
 	return items
 }

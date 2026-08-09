@@ -27,7 +27,7 @@ func TestTaskVectorMinimumAssurance(t *testing.T) {
 	}
 }
 
-func TestTaskVectorRefusesModelDowngrade(t *testing.T) {
+func TestTaskVectorResolvesModelAssuranceWithinHostRiskCeiling(t *testing.T) {
 	vector := TaskVector{Novelty: 2}
 	if _, err := vector.ResolveAssurance(AssuranceA1); err == nil {
 		t.Fatal("model downgrade below deterministic floor was accepted")
@@ -36,8 +36,15 @@ func TestTaskVectorRefusesModelDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got != AssuranceA3 {
+		t.Fatalf("unproven A4 escalation resolved assurance = %q, want A3", got)
+	}
+	got, err = (TaskVector{IrreversibilityRisk: 1}).ResolveAssurance(AssuranceA4)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != AssuranceA4 {
-		t.Fatalf("resolved assurance = %q", got)
+		t.Fatalf("host-observed A4 escalation resolved assurance = %q", got)
 	}
 }
 

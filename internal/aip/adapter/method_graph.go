@@ -168,9 +168,14 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	if strings.TrimSpace(candidate.Reason) == "" {
 		return MethodGraphResult{}, errors.New("method graph reason is required")
 	}
-	if _, err := vector.ResolveAssurance(candidate.Assurance); err != nil {
+	resolvedAssurance, err := vector.ResolveAssurance(candidate.Assurance)
+	if err != nil {
 		return MethodGraphResult{}, err
 	}
+	// Assurance is host-resolved before it enters the graph. The planner can
+	// request more scrutiny, but it cannot manufacture an A4 human-review
+	// requirement without the task vector's corresponding risk evidence.
+	candidate.Assurance = resolvedAssurance
 	alternatives := contract.NormalizeStrings(candidate.Alternatives)
 	if len(alternatives) > 5 {
 		return MethodGraphResult{}, errors.New("method graph alternative count exceeds 5")

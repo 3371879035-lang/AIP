@@ -6,8 +6,9 @@ import (
 )
 
 // AssuranceLevel selects the minimum independent checks required for a task.
-// It is computed from observable task characteristics; a model may raise it
-// but cannot lower it.
+// It is computed from observable task characteristics. A model may request
+// additional A3 scrutiny, but only host-observed high-risk signals may place a
+// task in the A4 human-confirmation class.
 type AssuranceLevel string
 
 const (
@@ -77,7 +78,28 @@ func (v TaskVector) ResolveAssurance(requested AssuranceLevel) (AssuranceLevel, 
 	if assuranceRank(requested) < assuranceRank(floor) {
 		return "", fmt.Errorf("requested assurance %s is below deterministic floor %s", requested, floor)
 	}
+	ceiling, err := v.MaximumModelAssurance()
+	if err != nil {
+		return "", err
+	}
+	if assuranceRank(requested) > assuranceRank(ceiling) {
+		return ceiling, nil
+	}
 	return requested, nil
+}
+
+// MaximumModelAssurance prevents a planning model from turning novelty,
+// instability, or a carefully contained policy boundary into an A4 task. A4
+// represents a host-observed irreversible or fundamentally unverifiable risk
+// and is therefore reserved for explicit human confirmation paths.
+func (v TaskVector) MaximumModelAssurance() (AssuranceLevel, error) {
+	if err := v.Validate(); err != nil {
+		return "", err
+	}
+	if v.IrreversibilityRisk > 0 || v.VerificationGap >= 3 {
+		return AssuranceA4, nil
+	}
+	return AssuranceA3, nil
 }
 
 func assuranceRank(level AssuranceLevel) int {

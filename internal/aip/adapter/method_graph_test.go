@@ -32,6 +32,16 @@ func TestParseMethodGraphCandidateRejectsDowngradeAndUnsupportedNodes(t *testing
 	}
 }
 
+func TestParseMethodGraphCandidateCapsUnprovenA4Escalation(t *testing.T) {
+	result, err := parseMethodGraphCandidate(`{"assurance":"A4","alternatives":[],"nodes":[],"reason":"novel but contained work"}`, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proposal.Assurance != graph.AssuranceA3 {
+		t.Fatalf("planner assurance = %s, want host-capped A3", result.Proposal.Assurance)
+	}
+}
+
 func TestParseMethodGraphCandidateTurnsCapabilityNeedIntoReadOnlyResearchNode(t *testing.T) {
 	result, err := parseMethodGraphCandidate(`{"assurance":"A3","alternatives":[],"nodes":[],"capability_need":"compare official GitHub documentation for a read-only dependency analyzer","reason":"current project evidence is insufficient"}`, graph.TaskVector{Novelty: 2})
 	if err != nil {

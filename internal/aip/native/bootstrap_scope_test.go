@@ -51,3 +51,13 @@ func TestBootstrapExperimentScopeRejectsDirectoryWildcards(t *testing.T) {
 		t.Fatalf("wildcard contract enabled=%t err=%v", enabled, err)
 	}
 }
+
+func TestBootstrapExperimentContractForcesProgrammingRoute(t *testing.T) {
+	request := "discussion only\n" +
+		"AIP bootstrap create paths (exact): experiments/demo/main.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest"
+	if !(&Coordinator{}).ShouldHandle(request) {
+		t.Fatal("valid bootstrap contract did not enter AIP")
+	}
+}

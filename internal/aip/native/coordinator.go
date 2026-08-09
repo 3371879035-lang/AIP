@@ -78,6 +78,12 @@ type Coordinator struct {
 var _ control.AIPCoordinator = (*Coordinator)(nil)
 
 func (c *Coordinator) ShouldHandle(input string) bool {
+	// A bootstrap experiment contract is an explicit, bounded programming
+	// request even when a long natural-language preamble confuses heuristic
+	// action-word routing. Validation still occurs before any workspace exists.
+	if _, enabled, err := bootstrapExperimentContractFromRequest(input); enabled && err == nil {
+		return true
+	}
 	return scope.ClassifyRoute(input).Kind != scope.RouteChat
 }
 

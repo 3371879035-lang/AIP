@@ -832,7 +832,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", graphErr.Error(), false)
 	}
-	verifierTestPaths := trustedVerifierTestPaths(discovery.Trusted.ReadPaths)
+	// A bootstrap experiment has no pre-existing tests by design. Its exact
+	// test create paths are trusted verifier targets just like existing test
+	// files, while non-test creation paths remain unavailable to the verifier.
+	verifierTestPaths := append(trustedVerifierTestPaths(discovery.Trusted.ReadPaths), trustedVerifierTestPaths(discovery.Trusted.CreatePaths)...)
 	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
 	}

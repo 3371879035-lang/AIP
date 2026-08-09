@@ -22,6 +22,17 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	}
 }
 
+func TestTrustedVerifierTestPathsAcceptExactNewTestFilesOnly(t *testing.T) {
+	paths := []string{
+		"experiments/unified_memory_moe/test_unified_memory_moe.py",
+		"experiments/unified_memory_moe/unified_memory_moe.py",
+		"experiments/unified_memory_moe/README.md",
+	}
+	if got := trustedVerifierTestPaths(paths); !slices.Equal(got, []string{"experiments/unified_memory_moe/test_unified_memory_moe.py"}) {
+		t.Fatalf("trusted verifier tests = %#v", got)
+	}
+}
+
 func TestSmallRepositoryEvidenceSupportsNonTechnicalScopeWithoutGrantingIt(t *testing.T) {
 	root := t.TempDir()
 	for relative, content := range map[string]string{

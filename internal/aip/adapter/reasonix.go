@@ -779,8 +779,12 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 	authority := any(contract.NormalizeProgram(request.Program))
 	authorityLabel := "Compatibility execution projection"
 	if request.TaskView.Version != "" {
-		authority = request.TaskView
-		authorityLabel = "Frozen Worker Task View"
+		promptView, err := aipruntime.NewWorkerPromptView(request.TaskView, request.Commands)
+		if err != nil {
+			return "", err
+		}
+		authority = promptView
+		authorityLabel = "Frozen Builder Context View"
 	}
 	programJSON, err := contract.CanonicalJSON(authority)
 	if err != nil {
@@ -820,6 +824,7 @@ Read only approved evidence, make the smallest implementation change, and stay i
 You may edit the isolated workspace directly. Do not modify tests unless they are explicitly in create/write scope.
 Do not claim tests passed. The harness will reset the workspace, capture the diff, and run trusted commands after you return.
 Stop and explain if the approved evidence is insufficient. Do not use network tools or install dependencies.
+Begin implementation now: inspect only approved paths first, then create or modify only the listed paths. Do not spend this turn producing a plan or repeating the task; use tools to make the requested change. The full frozen task remains an evidence artifact, while this is your deliberately compact L3 context view.
 
 %s:
 %s

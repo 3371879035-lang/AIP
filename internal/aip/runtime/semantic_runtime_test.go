@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -35,6 +36,36 @@ func TestWorkerTaskViewCarriesOnlyPublicInteractionContract(t *testing.T) {
 	}
 	if view.HiddenOverlaySHA256 != "" {
 		t.Fatalf("hidden evidence leaked into worker view: %+v", view)
+	}
+}
+
+func TestWorkerPromptViewIsCompactAndDoesNotExposeTaskAuditFields(t *testing.T) {
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	task, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Requirements[0].SourceRefs = []string{"private-source-record"}
+	task.Requirements[0].DecisionIDs = []string{"private-decision-record"}
+	task.HiddenOverlaySHA256 = "hidden-overlay-identity"
+	view, err := NewWorkerPromptView(task, []CommandSpec{{ID: "test", Command: "go test ./..."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.SHA256 == "" || view.TaskViewSHA256 != task.SHA256 || len(view.Requirements) != len(task.Requirements) || len(view.BehaviorCases) != len(task.BehaviorCases) || len(view.Assertions) != len(task.Assertions) {
+		t.Fatalf("incomplete builder projection: %+v", view)
+	}
+	encoded, err := contract.CanonicalJSON(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"private-source-record", "private-decision-record", "hidden-overlay-identity", "interaction_cases", "observation_plans"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("builder prompt view leaked %q: %s", forbidden, encoded)
+		}
+	}
+	if len(view.Commands) != 1 || view.Commands[0].Command != "go test ./..." {
+		t.Fatalf("trusted command projection = %+v", view.Commands)
 	}
 }
 

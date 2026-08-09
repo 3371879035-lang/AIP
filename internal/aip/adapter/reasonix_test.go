@@ -270,6 +270,34 @@ func TestWorkerPromptKeepsVerificationOwnedByHarness(t *testing.T) {
 	}
 }
 
+func TestWorkerPromptUsesCompactL3ProjectionInsteadOfFullTaskArtifact(t *testing.T) {
+	request := minimalWorkerRequest()
+	request.TaskView = aipruntime.WorkerTaskView{
+		Version: "aip.worker-task-view/v1", SHA256: "frozen-task-hash", Outcome: "create the bounded experiment",
+		Requirements:        []semantic.Requirement{{ID: "req-1", Description: "create only the approved experiment files", SourceRefs: []string{"private-source-record"}, DecisionIDs: []string{"private-decision-record"}}},
+		BehaviorCases:       []contract.BehaviorCase{{ID: "case-1", When: "the test command runs", Then: "the isolated experiment passes"}},
+		Assertions:          []semantic.Acceptance{{ID: "assert-1", Description: "run the public test", Expected: "pass"}},
+		ReadPaths:           []string{"README.md"},
+		CreatePaths:         []string{"experiments/example.py"},
+		HiddenOverlaySHA256: "hidden-overlay-identity",
+	}
+	request.Commands = []aipruntime.CommandSpec{{ID: "test", Command: "python -m unittest"}}
+	prompt, err := workerPrompt(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Frozen Builder Context View", "create only the approved experiment files", "experiments/example.py", "python -m unittest", "Begin implementation now"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing compact execution detail %q:\n%s", want, prompt)
+		}
+	}
+	for _, forbidden := range []string{"private-source-record", "private-decision-record", "hidden-overlay-identity", "interaction_cases", "observation_plans"} {
+		if strings.Contains(prompt, forbidden) {
+			t.Fatalf("prompt leaked task-only field %q:\n%s", forbidden, prompt)
+		}
+	}
+}
+
 func TestWorkerPromptTreatsExperienceAsAdvisoryRatherThanAuthority(t *testing.T) {
 	request := minimalWorkerRequest()
 	request.Experience = experience.ContextProjection{Version: experience.Version, Records: []experience.ContextProjectionRecord{{

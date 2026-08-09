@@ -36,6 +36,81 @@ type WorkerTaskView struct {
 	SHA256                    string                     `json:"sha256"`
 }
 
+// WorkerPromptView is the compact, responsibility-specific projection that
+// enters an L3 session. WorkerTaskView remains the complete frozen execution
+// artifact; this view deliberately excludes audit/source references and
+// hidden-verification identity so a Builder receives shared task memory
+// without inheriting every other role's context.
+type WorkerPromptView struct {
+	Version        string                     `json:"version"`
+	TaskViewSHA256 string                     `json:"task_view_sha256"`
+	Outcome        string                     `json:"outcome"`
+	Requirements   []WorkerPromptRequirement  `json:"requirements"`
+	NonGoals       []string                   `json:"non_goals,omitempty"`
+	BehaviorCases  []WorkerPromptBehaviorCase `json:"behavior_cases"`
+	Assertions     []WorkerPromptAssertion    `json:"assertions"`
+	ReadPaths      []string                   `json:"read_paths"`
+	WritePaths     []string                   `json:"write_paths"`
+	CreatePaths    []string                   `json:"create_paths"`
+	Commands       []WorkerPromptCommand      `json:"commands"`
+	SHA256         string                     `json:"sha256"`
+}
+
+type WorkerPromptRequirement struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+}
+
+type WorkerPromptBehaviorCase struct {
+	ID   string `json:"id"`
+	When string `json:"when"`
+	Then string `json:"then"`
+}
+
+type WorkerPromptAssertion struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	Expected    string `json:"expected"`
+}
+
+type WorkerPromptCommand struct {
+	ID      string `json:"id"`
+	Command string `json:"command"`
+}
+
+// NewWorkerPromptView projects only what an isolated Builder needs to begin
+// implementation. It is not execution authority and must be derived from an
+// already-frozen WorkerTaskView plus Host-approved public commands.
+func NewWorkerPromptView(task WorkerTaskView, commands []CommandSpec) (WorkerPromptView, error) {
+	if strings.TrimSpace(task.Version) == "" || strings.TrimSpace(task.SHA256) == "" {
+		return WorkerPromptView{}, errors.New("worker prompt view requires a frozen worker task view")
+	}
+	view := WorkerPromptView{
+		Version:        "aip.worker-prompt-view/v1",
+		TaskViewSHA256: task.SHA256,
+		Outcome:        task.Outcome,
+		NonGoals:       append([]string(nil), task.NonGoals...),
+		ReadPaths:      append([]string(nil), task.ReadPaths...),
+		WritePaths:     append([]string(nil), task.WritePaths...),
+		CreatePaths:    append([]string(nil), task.CreatePaths...),
+	}
+	for _, requirement := range task.Requirements {
+		view.Requirements = append(view.Requirements, WorkerPromptRequirement{ID: requirement.ID, Description: requirement.Description})
+	}
+	for _, behavior := range task.BehaviorCases {
+		view.BehaviorCases = append(view.BehaviorCases, WorkerPromptBehaviorCase{ID: behavior.ID, When: behavior.When, Then: behavior.Then})
+	}
+	for _, assertion := range task.Assertions {
+		view.Assertions = append(view.Assertions, WorkerPromptAssertion{ID: assertion.ID, Description: assertion.Description, Expected: assertion.Expected})
+	}
+	for _, command := range commands {
+		view.Commands = append(view.Commands, WorkerPromptCommand{ID: command.ID, Command: command.Command})
+	}
+	var err error
+	view.SHA256, err = contract.SHA256(view)
+	return view, err
+}
+
 func NewWorkerTaskView(compiled semantic.CompileResult, plan contract.AcceptancePlan, scope contract.ScopeProposal) (WorkerTaskView, error) {
 	recompiled, err := semantic.Compile(compiled.Program.Requirement, compiled.Program.Acceptance, compiled.Program.Implementation)
 	if err != nil {

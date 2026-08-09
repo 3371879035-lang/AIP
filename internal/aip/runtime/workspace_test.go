@@ -130,6 +130,25 @@ func TestPrepareRestrictedWorkspaceCopiesOnlyDeclaredReferences(t *testing.T) {
 	}
 }
 
+func TestPrepareReusableRestrictedWorkspaceReopensOnlyDeclaredSnapshot(t *testing.T) {
+	source := makeSourceRepo(t)
+	if err := os.WriteFile(filepath.Join(source, "unrelated.txt"), []byte("outside the contract\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "restricted-preflight")
+	first, err := PrepareReusableRestrictedIsolatedWorkspace(source, destination, []string{"app.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := PrepareReusableRestrictedIsolatedWorkspace(source, destination, []string{"app.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SourceSnapshot.SHA256 != second.SourceSnapshot.SHA256 || first.BaselineCommit != second.BaselineCommit {
+		t.Fatalf("restricted reusable workspace changed evidence: first=%+v second=%+v", first, second)
+	}
+}
+
 func TestPrepareReusableIsolatedWorkspaceReopensMatchingCleanSnapshot(t *testing.T) {
 	source := makeSourceRepo(t)
 	dest := filepath.Join(t.TempDir(), "preflight")

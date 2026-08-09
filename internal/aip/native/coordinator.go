@@ -302,7 +302,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			var preflightErr error
 			if bootstrapEnabled {
 				preflightDestination = filepath.Join(store.Dir, "preflight-restricted-workspace")
-				preflightWorkspace, preflightErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, preflightDestination, bootstrapContract.ReadPaths)
+				preflightWorkspace, preflightErr = aipruntime.PrepareReusableRestrictedIsolatedWorkspace(root, preflightDestination, bootstrapContract.ReadPaths)
 			} else {
 				preflightWorkspace, preflightErr = aipruntime.PrepareReusableIsolatedWorkspace(root, preflightDestination)
 			}

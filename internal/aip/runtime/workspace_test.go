@@ -105,6 +105,47 @@ func TestPrepareWorkspaceCopiesDirtyStateWithoutMovingSource(t *testing.T) {
 	}
 }
 
+func TestPrepareReusableIsolatedWorkspaceReopensMatchingCleanSnapshot(t *testing.T) {
+	source := makeSourceRepo(t)
+	dest := filepath.Join(t.TempDir(), "preflight")
+	first, err := PrepareReusableIsolatedWorkspace(source, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := PrepareReusableIsolatedWorkspace(source, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.BaselineCommit != second.BaselineCommit || first.SourceSnapshot.SHA256 != second.SourceSnapshot.SHA256 {
+		t.Fatalf("reopened workspace changed evidence: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestPrepareReusableIsolatedWorkspaceRejectsChangedSource(t *testing.T) {
+	source := makeSourceRepo(t)
+	dest := filepath.Join(t.TempDir(), "preflight")
+	if _, err := PrepareReusableIsolatedWorkspace(source, dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "app.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareReusableIsolatedWorkspace(source, dest); err == nil || !strings.Contains(err.Error(), "snapshot mismatch") {
+		t.Fatalf("expected source snapshot mismatch, got %v", err)
+	}
+}
+
+func TestPrepareReusableIsolatedWorkspaceRejectsNonAIPDirectory(t *testing.T) {
+	source := makeSourceRepo(t)
+	dest := filepath.Join(t.TempDir(), "not-an-isolation")
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareReusableIsolatedWorkspace(source, dest); err == nil || !strings.Contains(err.Error(), "not an AIP git isolation") {
+		t.Fatalf("expected isolation rejection, got %v", err)
+	}
+}
+
 func TestWorkspaceApplyPatchRecountsHunkHeaderWithoutChangingContent(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))

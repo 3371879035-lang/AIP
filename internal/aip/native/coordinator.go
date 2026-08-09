@@ -283,7 +283,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		// disposable source copy and records that weaker boundary.
 		inspectStage = "preflight"
 		if c.windowsIsolatedFallbackEnabled() {
-			preflightWorkspace, preflightErr := aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "preflight-workspace"))
+			preflightWorkspace, preflightErr := aipruntime.PrepareReusableIsolatedWorkspace(root, filepath.Join(store.Dir, "preflight-workspace"))
 			if preflightErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}

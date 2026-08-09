@@ -105,6 +105,64 @@ func PrepareIsolatedWorkspace(sourceRoot, destination string) (Workspace, error)
 	return Workspace{SourceRoot: source, Root: dest, BaselineCommit: strings.TrimSpace(commit), SourceSnapshot: snapshot}, nil
 }
 
+// PrepareReusableIsolatedWorkspace reopens a preflight copy only when it is
+// still an untouched AIP isolation of the current source snapshot. Normal
+// builder workspaces must remain single-use and continue using
+// PrepareIsolatedWorkspace directly.
+func PrepareReusableIsolatedWorkspace(sourceRoot, destination string) (Workspace, error) {
+	source, err := filepath.Abs(strings.TrimSpace(sourceRoot))
+	if err != nil || source == "" {
+		return Workspace{}, fmt.Errorf("invalid source root: %w", err)
+	}
+	dest, err := filepath.Abs(strings.TrimSpace(destination))
+	if err != nil || dest == "" {
+		return Workspace{}, fmt.Errorf("invalid destination: %w", err)
+	}
+	if sameOrInside(source, dest) || sameOrInside(dest, source) {
+		return Workspace{}, errors.New("source and isolated workspace must not contain one another")
+	}
+	if _, err := os.Stat(dest); os.IsNotExist(err) {
+		return PrepareIsolatedWorkspace(source, dest)
+	} else if err != nil {
+		return Workspace{}, err
+	}
+	if err := ensureIsolationRoot(dest); err != nil {
+		return Workspace{}, err
+	}
+
+	sourceFiles, err := projectFiles(source)
+	if err != nil {
+		return Workspace{}, err
+	}
+	sourceSnapshot, err := SnapshotProject(source, sourceFiles)
+	if err != nil {
+		return Workspace{}, err
+	}
+	destFiles, err := projectFiles(dest)
+	if err != nil {
+		return Workspace{}, err
+	}
+	destSnapshot, err := SnapshotProject(dest, destFiles)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if sourceSnapshot.SHA256 != destSnapshot.SHA256 {
+		return Workspace{}, errors.New("isolated preflight snapshot mismatch")
+	}
+	status, err := gitOutput(dest, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return Workspace{}, err
+	}
+	if strings.TrimSpace(status) != "" {
+		return Workspace{}, errors.New("isolated preflight workspace is not clean")
+	}
+	commit, err := gitOutput(dest, "rev-parse", "HEAD")
+	if err != nil {
+		return Workspace{}, err
+	}
+	return Workspace{SourceRoot: source, Root: dest, BaselineCommit: strings.TrimSpace(commit), SourceSnapshot: sourceSnapshot}, nil
+}
+
 func SnapshotProject(root string, paths []string) (ProjectSnapshot, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {

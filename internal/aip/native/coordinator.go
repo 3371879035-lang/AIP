@@ -75,6 +75,8 @@ type Coordinator struct {
 	status contract.AIPRunStatus
 }
 
+const complexReflectionModelCallTimeout = 5 * time.Minute
+
 var _ control.AIPCoordinator = (*Coordinator)(nil)
 
 func (c *Coordinator) ShouldHandle(input string) bool {
@@ -794,6 +796,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "pre-reflector"),
 				Budget: budget, Factory: c.Factory,
+				// Complex-task Critic work is governed by L1's graph decisions and
+				// task-level budget/loop limits. Give one such bounded analysis the
+				// same five-minute ceiling as a Builder attempt instead of treating it
+				// like a terse read-only lookup.
+				ModelCallTimeout: complexReflectionModelCallTimeout,
 			}}
 			result, reflectErr := reflector.PreReflect(ctx, reflectionRequest, root, evidencePaths, researchTrigger)
 			if result.Transcript != "" {
@@ -1218,7 +1225,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if preReflection != nil {
 		postReflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "post-reflector"),
-			Budget: budget, Factory: c.Factory,
+			Budget: budget, Factory: c.Factory, ModelCallTimeout: complexReflectionModelCallTimeout,
 		}}
 		postReflection, postReflectErr := postReflector.PostReflect(ctx, workspace.Root, canonical.Program, result.Receipt, "pre-reflection.json")
 		if postReflection.Transcript != "" {

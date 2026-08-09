@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
@@ -14,6 +15,12 @@ import (
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
 )
+
+func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T) {
+	if complexReflectionModelCallTimeout != 5*time.Minute {
+		t.Fatalf("complex reflection timeout = %s, want 5m", complexReflectionModelCallTimeout)
+	}
+}
 
 func TestSmallRepositoryEvidenceSupportsNonTechnicalScopeWithoutGrantingIt(t *testing.T) {
 	root := t.TempDir()

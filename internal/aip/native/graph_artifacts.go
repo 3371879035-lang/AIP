@@ -151,6 +151,7 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 	}
 	edges = append(edges,
 		graph.Edge{From: "builder", To: "harness"},
+		graph.Edge{From: "builder", To: "outcome-critic", Condition: "needs_l2_critic"},
 		graph.Edge{From: "harness", To: "outcome-critic", Condition: "needs_l2_critic"},
 		graph.Edge{From: "harness", To: "checker", Condition: "checker_ready"},
 		graph.Edge{From: "outcome-critic", To: "l1-arbitrate", Condition: "critic_completed"},

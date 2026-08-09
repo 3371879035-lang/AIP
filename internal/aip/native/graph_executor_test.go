@@ -122,6 +122,24 @@ func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
 	}
 }
 
+func TestGraphExecutionAdapterRoutesRecoverableBuilderFailureToOutcomeCritic(t *testing.T) {
+	phases := &fakeExecutionPhases{builder: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: 1, StopReason: "worker-error"}, err: errors.New("worker-error")}
+	adapter := &graphExecutionAdapter{session: phases}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder}, graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "rev"})
+	if err != nil || receipt.Signals["needs_l2_critic"] != "true" || receipt.Status != graph.Passed {
+		t.Fatalf("builder failure did not publish to L2: receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.publication.StopReason != "builder-worker-error" {
+		t.Fatalf("builder failure publication=%#v", adapter.publication)
+	}
+}
+
+func TestBuilderFailureKeepsHardHostStops(t *testing.T) {
+	if !builderFailureMustStop("scope-violation") || !builderFailureMustStop("frozen-test-modified") || builderFailureMustStop("worker-error") {
+		t.Fatal("builder failure stop classification is unsafe")
+	}
+}
+
 func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true,

@@ -122,7 +122,17 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		outcome, err := e.session.RunBuilderAttempt(ctx)
 		if err != nil {
 			e.captureResult()
-			return stoppedReceipt(node, phaseStop(outcome, err)), err
+			reason := phaseStop(outcome, err)
+			if builderFailureMustStop(reason) {
+				return stoppedReceipt(node, reason), err
+			}
+			e.publishOutcome(outcome, "builder-"+reason, instance)
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				Signals:    map[string]string{"needs_l2_critic": "true", "builder_failure": "true"},
+				StopReason: reason,
+				Artifacts:  []string{fmt.Sprintf("attempt-%d-worker.jsonl", outcome.Attempt)},
+			}, nil
 		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -447,6 +457,15 @@ func phaseStop(outcome aipruntime.PhaseOutcome, err error) string {
 		return err.Error()
 	}
 	return "execution-phase-failed"
+}
+
+func builderFailureMustStop(reason string) bool {
+	for _, prefix := range []string{"scope-", "frozen-", "budget-", "revision-", "project-snapshot-"} {
+		if strings.HasPrefix(reason, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkerPassed(result aipruntime.ExecutionResult) bool {

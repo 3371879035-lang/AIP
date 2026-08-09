@@ -374,25 +374,38 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		evidencePaths = alignmentEvidence(inspection, req.RawInput)
-		brief = fallbackBrief(req.RawInput, evidencePaths, nil)
-		candidate, alignErr := adapter.AlignIdeaBrief(ctx, req.RawInput, root, evidencePaths, adapter.ReasonixOptions{
-			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner"),
-			Budget: budget, Factory: c.Factory,
-		})
-		if candidate.Transcript != "" {
-			_, _ = store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript))
+		bootstrap, bootstrapEnabled, bootstrapErr := bootstrapExperimentContractFromRequest(req.RawInput)
+		if bootstrapErr != nil {
+			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", bootstrapErr.Error(), false, bootstrapErr)
 		}
-		if alignErr != nil {
-			brief = fallbackBrief(req.RawInput, evidencePaths, alignErr)
-			_, _ = store.WriteJSON("alignment-error.json", struct {
-				Error     string `json:"error"`
-				SessionID string `json:"session_id"`
-			}{Error: alignErr.Error(), SessionID: candidate.SessionID})
+		var alignErr error
+		if bootstrapEnabled {
+			// Exact bootstrap contracts already carry host-validated scope and a
+			// verifier command. Project their semantics once instead of asking L1
+			// to repeat the whole contract into every downstream role context.
+			brief = bootstrapIdeaBrief(req.RawInput, evidencePaths, bootstrap)
 		} else {
-			brief = candidate.Brief
-			brief.ID = "idea-" + shortID(req.RawInput)
-			brief.RawRequest = req.RawInput
-			brief = contract.NormalizeBrief(brief)
+			brief = fallbackBrief(req.RawInput, evidencePaths, nil)
+			candidate, candidateErr := adapter.AlignIdeaBrief(ctx, req.RawInput, root, evidencePaths, adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner"),
+				Budget: budget, Factory: c.Factory,
+			})
+			alignErr = candidateErr
+			if candidate.Transcript != "" {
+				_, _ = store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript))
+			}
+			if alignErr != nil {
+				brief = fallbackBrief(req.RawInput, evidencePaths, alignErr)
+				_, _ = store.WriteJSON("alignment-error.json", struct {
+					Error     string `json:"error"`
+					SessionID string `json:"session_id"`
+				}{Error: alignErr.Error(), SessionID: candidate.SessionID})
+			} else {
+				brief = candidate.Brief
+				brief.ID = "idea-" + shortID(req.RawInput)
+				brief.RawRequest = req.RawInput
+				brief = contract.NormalizeBrief(brief)
+			}
 		}
 		if _, writeErr := store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)

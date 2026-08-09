@@ -91,6 +91,22 @@ func TestBootstrapContractProvidesExactAlignmentEvidence(t *testing.T) {
 	}
 }
 
+func TestBootstrapIdeaBriefKeepsFullContractOutOfGraphFacingSummary(t *testing.T) {
+	request := "Implement a bounded experiment.\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
+	if brief.RawRequest != request || brief.IntentSummary == request || len(brief.Requirements) != 1 {
+		t.Fatalf("bootstrap brief did not separate audit source from compact intent: %#v", brief)
+	}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if frame.Goal != brief.IntentSummary || len(frame.Requirements) != 1 || frame.Requirements[0].Description != brief.IntentSummary {
+		t.Fatalf("bootstrap meaning frame expanded raw contract: %#v", frame)
+	}
+}
+
 func TestFrozenIntentUsesOnlyOneProvenImplementationFileAsScopeFallback(t *testing.T) {
 	root := t.TempDir()
 	for relative, content := range map[string]string{

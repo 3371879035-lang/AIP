@@ -26,6 +26,26 @@ func fallbackBrief(request string, evidence []string, alignErr error) contract.I
 	return contract.NormalizeBrief(brief)
 }
 
+// bootstrapIdeaBrief preserves the complete user contract as RawRequest while
+// keeping its graph-facing intent compact. Exact paths and commands remain in
+// the host-owned bootstrap scope, and the Verifier still receives the original
+// request as provenance rather than four duplicated copies in a Worker view.
+func bootstrapIdeaBrief(request string, evidence []string, bootstrap bootstrapExperimentContract) contract.IdeaBrief {
+	summary := "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command."
+	return contract.NormalizeBrief(contract.IdeaBrief{
+		Version:       contract.Version,
+		ID:            "idea-" + shortID(request),
+		RawRequest:    request,
+		IntentSummary: summary,
+		Requirements:  []string{summary},
+		NonGoals: []string{
+			"do not modify files outside the exact bootstrap scope",
+			"do not install dependencies or claim unverified platform execution",
+		},
+		EvidenceRefs: append(append([]string(nil), evidence...), bootstrap.ReadPaths...),
+	})
+}
+
 func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) contract.IntentDraft {
 	brief = contract.NormalizeBrief(brief)
 	ambiguous := route.Kind == scope.RouteAmbiguousProgramming
@@ -67,6 +87,19 @@ func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, a
 
 func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) semantic.MeaningFrame {
 	brief = contract.NormalizeBrief(brief)
+	if _, enabled, err := bootstrapExperimentContractFromRequest(brief.RawRequest); enabled && err == nil {
+		result := strings.TrimSpace(brief.IntentSummary)
+		frame := semantic.MeaningFrame{
+			ID: brief.ID, RawRequest: brief.RawRequest, Goal: result,
+			ObservableOutcomes: []string{result}, NonGoals: append([]string(nil), brief.NonGoals...),
+			EvidenceRefs: brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise,
+			Requirements: []semantic.MeaningRequirement{{
+				ID: "req-001", Description: result,
+				Semantics: canonicalBehaviorSemantics(result), SourceRefs: []string{"source:user-request"},
+			}},
+		}
+		return semantic.NormalizeMeaningFrame(frame)
+	}
 	if outline, ok := parseExplicitTaskOutline(brief.RawRequest); ok {
 		return explicitMeaningFrame(brief, outline)
 	}

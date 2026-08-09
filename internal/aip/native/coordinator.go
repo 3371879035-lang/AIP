@@ -918,6 +918,25 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				ObservationStarts: observationStarts, Observers: observers,
 			})
 			if criticErr != nil {
+				if mayDeferAcceptanceCritic(assurance, criticErr) {
+					artifact := "evidence/critic/acceptance-critic-deferred.json"
+					if _, writeErr := store.WriteJSON(artifact, struct {
+						Assurance graph.AssuranceLevel `json:"assurance"`
+						Reason    string               `json:"reason"`
+						NextGate  string               `json:"next_gate"`
+					}{
+						Assurance: assurance,
+						Reason:    criticErr.Error(),
+						NextGate:  "harness-and-l2-outcome-critic",
+					}); writeErr != nil {
+						return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+					}
+					return graph.NodeReceipt{
+						NodeID: node.ID, Role: node.Role, Status: graph.Skipped,
+						StopReason: "acceptance-critic-deferred:model-call-timeout",
+						Artifacts:  []string{artifact},
+					}, nil
+				}
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: criticErr.Error()}, criticErr
 			}
 			return graph.NodeReceipt{
@@ -1170,7 +1189,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.
 	if strings.TrimSpace(c.SyntheticProvider) == "" {
 		options := adapter.ReasonixOptions{Model: c.Model, MaxSteps: c.MaxSteps, Budget: budget, Factory: c.Factory}
-		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic")}}
+		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
 		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter")}}
 		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery")}}

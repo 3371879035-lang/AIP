@@ -1,10 +1,13 @@
 package native
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 )
 
@@ -59,5 +62,18 @@ func TestRequiredResearchFailureHasStableStopReason(t *testing.T) {
 	}
 	if got := reflectionFailureReason(reflection.ResearchTrigger{}, errors.New("invalid report")); got != "invalid report" {
 		t.Fatalf("local reflection reason = %q", got)
+	}
+}
+
+func TestAcceptanceCriticTimeoutMayDeferOnlyForReversibleA3Work(t *testing.T) {
+	timeout := fmt.Errorf("model-call-timeout: %w", context.DeadlineExceeded)
+	if !mayDeferAcceptanceCritic(graph.AssuranceA3, timeout) {
+		t.Fatal("A3 model timeout must defer to the Harness and outcome Critic gates")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA4, timeout) {
+		t.Fatal("A4 model timeout must remain a hard stop")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA3, errors.New("invalid critic output")) {
+		t.Fatal("non-timeout Critic failures must remain hard stops")
 	}
 }

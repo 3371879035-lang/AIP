@@ -1,9 +1,12 @@
 package native
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"strings"
 
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 )
 
@@ -49,4 +52,12 @@ func reflectionFailureReason(trigger reflection.ResearchTrigger, err error) stri
 		return "research-unavailable:" + reason
 	}
 	return reason
+}
+
+// mayDeferAcceptanceCritic keeps a missing pre-work counterexample attempt
+// honest without letting an isolated, reversible A3 task stall forever. The definitive
+// L2 Critic still evaluates L3's published outcome after Harness evidence.
+// A4 and every non-timeout failure remain hard stops.
+func mayDeferAcceptanceCritic(assurance graph.AssuranceLevel, err error) bool {
+	return assurance == graph.AssuranceA3 && errors.Is(err, context.DeadlineExceeded)
 }

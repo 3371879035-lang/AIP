@@ -41,6 +41,8 @@ type Coordinator struct {
 	MaxModelCalls int
 	MaxSteps      int
 	Model         string
+	Provider      string
+	Endpoint      string
 	// Profile only changes explanation depth and value-question phrasing. It
 	// never weakens the frozen task, graph template, or verification contract.
 	Profile           graph.UserProfile
@@ -172,6 +174,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 
 	budget := adapter.NewNativeBudgetMeter(c.budgetLimit(), c.modelCallLimit())
+	if err := budget.SetModelIdentity(c.Provider, c.Model, c.Endpoint); err != nil {
+		return fmt.Errorf("freeze AIP model identity: %w", err)
+	}
 	if strings.TrimSpace(c.SyntheticProvider) != "" {
 		budget.MarkSynthetic(c.SyntheticProvider)
 	}

@@ -171,6 +171,9 @@ func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
 
 func TestBudgetMeterProducesHonestRoleCallManifest(t *testing.T) {
 	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3)
+	if err := meter.SetModelIdentity("deepseek", "deepseek-v4-flash", "https://api.deepseek.com/"); err != nil {
+		t.Fatal(err)
+	}
 	if err := meter.BeginRoleCall("verifier", "session-verifier"); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +189,12 @@ func TestBudgetMeterProducesHonestRoleCallManifest(t *testing.T) {
 	if record.Role != "verifier" || record.SessionID != "session-verifier" || !record.OutputRecorded || record.TranscriptSHA256 == "" || record.Cost.Currency != "CNY" {
 		t.Fatalf("call record = %+v", record)
 	}
+	if !manifest.SameIdentity || manifest.Identity.Model != "deepseek-v4-flash" || record.Identity.IdentitySHA256 != manifest.Identity.IdentitySHA256 || manifest.Identity.EndpointSHA256 == "" {
+		t.Fatalf("model identity was not bound to the role call: %+v", manifest)
+	}
+	if err := meter.SetModelIdentity("deepseek", "different-model", "https://api.deepseek.com"); err == nil {
+		t.Fatal("model identity changed after role calls began")
+	}
 	zero := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 3).CallManifest()
 	if !zero.Honest || zero.HasRealCalls || zero.Budget.Calls != 0 {
 		t.Fatalf("zero-call manifest pretended to be an experiment: %+v", zero)
@@ -199,6 +208,19 @@ func TestBudgetMeterProducesHonestRoleCallManifest(t *testing.T) {
 	syntheticManifest := synthetic.CallManifest()
 	if !syntheticManifest.Synthetic || syntheticManifest.Provider != "scripted-provider" || syntheticManifest.HasRealCalls || !syntheticManifest.Honest {
 		t.Fatalf("synthetic calls were presented as real model evidence: %+v", syntheticManifest)
+	}
+}
+
+func TestBudgetMeterRequiresModelIdentityBeforeCalls(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 2)
+	if err := meter.SetModelIdentity("", "model", "https://example.invalid"); err == nil {
+		t.Fatal("empty provider identity was accepted")
+	}
+	if err := meter.SetModelIdentity("provider", "model", "https://example.invalid/v1/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.SetModelIdentity("provider", "model", "https://example.invalid/v1"); err != nil {
+		t.Fatalf("equivalent endpoint identity was not idempotent: %v", err)
 	}
 }
 

@@ -1810,7 +1810,8 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
 			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
-			MaxSteps: maxSteps, Model: entry.Model, Sink: sink,
+			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
+			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
 			WindowsIsolatedFallback: nativeAIPWindowsIsolatedFallback(),
 			MemoryStore:             memory.StoreFor(config.MemoryUserDir(), root),
 		}

@@ -104,17 +104,26 @@ type BudgetMeter struct {
 	callRecords []ModelCallRecord
 	synthetic   bool
 	provider    string
+	identity    ModelCallIdentity
+}
+
+type ModelCallIdentity struct {
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	EndpointSHA256 string `json:"endpoint_sha256,omitempty"`
+	IdentitySHA256 string `json:"identity_sha256"`
 }
 
 type ModelCallRecord struct {
-	Sequence         int            `json:"sequence"`
-	Role             string         `json:"role"`
-	SessionID        string         `json:"session_id,omitempty"`
-	StartedAt        string         `json:"started_at"`
-	CompletedAt      string         `json:"completed_at,omitempty"`
-	Cost             contract.Money `json:"cost"`
-	TranscriptSHA256 string         `json:"transcript_sha256,omitempty"`
-	OutputRecorded   bool           `json:"output_recorded"`
+	Sequence         int               `json:"sequence"`
+	Role             string            `json:"role"`
+	SessionID        string            `json:"session_id,omitempty"`
+	StartedAt        string            `json:"started_at"`
+	CompletedAt      string            `json:"completed_at,omitempty"`
+	Cost             contract.Money    `json:"cost"`
+	TranscriptSHA256 string            `json:"transcript_sha256,omitempty"`
+	OutputRecorded   bool              `json:"output_recorded"`
+	Identity         ModelCallIdentity `json:"identity"`
 }
 
 type ModelCallManifest struct {
@@ -125,6 +134,8 @@ type ModelCallManifest struct {
 	Synthetic    bool                  `json:"synthetic"`
 	HasRealCalls bool                  `json:"has_real_calls"`
 	Honest       bool                  `json:"honest"`
+	Identity     ModelCallIdentity     `json:"identity"`
+	SameIdentity bool                  `json:"same_identity"`
 }
 
 func NewBudgetMeter(maxUSD float64) *BudgetMeter {
@@ -165,6 +176,41 @@ func (b *BudgetMeter) MarkSynthetic(provider string) {
 	b.provider = strings.TrimSpace(provider)
 }
 
+// SetModelIdentity freezes the provider/model/endpoint configuration used by
+// every role call in this run. The endpoint itself is not persisted; its hash
+// is sufficient to prove that isolated role sessions used one configured
+// endpoint without exposing a private gateway URL.
+func (b *BudgetMeter) SetModelIdentity(provider, model, endpoint string) error {
+	if b == nil {
+		return nil
+	}
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if provider == "" || model == "" {
+		return errors.New("AIP model identity requires provider and model")
+	}
+	endpointHash := ""
+	if endpoint != "" {
+		endpointHash, _ = contract.SHA256(endpoint)
+	}
+	identityHash, err := contract.SHA256(provider + "\n" + model + "\n" + endpointHash)
+	if err != nil {
+		return err
+	}
+	identity := ModelCallIdentity{Provider: provider, Model: model, EndpointSHA256: endpointHash, IdentitySHA256: identityHash}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.calls != 0 {
+		return errors.New("AIP model identity cannot change after calls begin")
+	}
+	if b.identity.IdentitySHA256 != "" && b.identity.IdentitySHA256 != identity.IdentitySHA256 {
+		return errors.New("AIP model identity is already frozen")
+	}
+	b.identity = identity
+	return nil
+}
+
 func (b *BudgetMeter) BeginRoleCall(role, sessionID string) error {
 	if b == nil {
 		return nil
@@ -186,6 +232,7 @@ func (b *BudgetMeter) BeginRoleCall(role, sessionID string) error {
 	b.callRecords = append(b.callRecords, ModelCallRecord{
 		Sequence: b.calls, Role: strings.TrimSpace(role), SessionID: strings.TrimSpace(sessionID),
 		StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Cost: contract.Money{Currency: b.limit.Currency},
+		Identity: b.identity,
 	})
 	return nil
 }
@@ -246,7 +293,7 @@ func (b *BudgetMeter) CompleteCall(sessionID, transcript string) {
 
 func (b *BudgetMeter) CallManifest() ModelCallManifest {
 	if b == nil {
-		return ModelCallManifest{Version: "aip.model-calls/v1", Honest: true}
+		return ModelCallManifest{Version: "aip.model-calls/v2", Honest: true}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -255,10 +302,18 @@ func (b *BudgetMeter) CallManifest() ModelCallManifest {
 		CostKnown: b.costKnown, StopReason: b.stopReason,
 	}
 	records := append([]ModelCallRecord(nil), b.callRecords...)
+	sameIdentity := b.identity.IdentitySHA256 != ""
+	for _, record := range records {
+		if record.Identity.IdentitySHA256 != b.identity.IdentitySHA256 {
+			sameIdentity = false
+			break
+		}
+	}
 	return ModelCallManifest{
-		Version: "aip.model-calls/v1", Budget: status, Calls: records,
+		Version: "aip.model-calls/v2", Budget: status, Calls: records,
 		Provider: b.provider, Synthetic: b.synthetic,
 		HasRealCalls: len(records) > 0 && !b.synthetic, Honest: status.Calls == len(records),
+		Identity: b.identity, SameIdentity: sameIdentity,
 	}
 }
 

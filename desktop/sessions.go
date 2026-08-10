@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -944,6 +945,10 @@ type plannerDisplayTurn struct {
 var (
 	sessionPlannerDisplayLockTimeout = 750 * time.Millisecond
 	errCorruptSessionPlannerDisplay  = errors.New("corrupt planner display sidecar")
+	// File locks coordinate separate Reasonix processes. Serialize updates from
+	// this process first so many tabs cannot exhaust the cross-process lock
+	// deadline while competing with each other.
+	sessionPlannerDisplayMu sync.Mutex
 )
 
 // sessionPlannerDisplayUpdateAfterLoad is a subprocess-test seam. Production
@@ -1041,6 +1046,8 @@ func updateSessionPlannerDisplays(dir string, recoverCorrupt bool, mutate func(s
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("planner display directory is empty")
 	}
+	sessionPlannerDisplayMu.Lock()
+	defer sessionPlannerDisplayMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

@@ -45,6 +45,7 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 	result, err := request.Critic.Review(ctx, CriticInput{
 		Intent: request.Intent, Scope: request.Scope, Acceptance: request.Acceptance,
 		AcceptancePlan: request.Plan, AllowedTestPaths: request.AllowedTestPaths,
+		PublicTestPatch: append([]byte(nil), request.PublicPatch...),
 	})
 	if request.ArtifactsDir != "" {
 		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "critic-candidate.json"), result); writeErr != nil {
@@ -62,25 +63,37 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 	if strings.TrimSpace(result.SessionID) == "" {
 		return HiddenOverlayPreparationResult{}, errors.New("critic-session-boundary-invalid")
 	}
-	overlay := FrozenHiddenOverlay{SessionID: result.SessionID}
-	if len(result.HiddenPatch) > 0 {
-		paths, pathErr := patchPaths(result.HiddenPatch)
-		if pathErr != nil || len(paths) == 0 || len(request.AllowedTestPaths) == 0 || !allPathsWithin(paths, request.AllowedTestPaths) {
-			return HiddenOverlayPreparationResult{}, errors.New("critic-hidden-test-scope-invalid")
+	overlay, patchErr := applyCriticPatchCandidate(request, result)
+	if patchErr != nil && strings.Contains(patchErr.Error(), "critic-hidden-test-patch-invalid") {
+		repairer, ok := request.Critic.(CriticPatchRepairPort)
+		if ok {
+			if restoreErr := restoreFrozenWorkspace(request.Workspace, request.PublicPatch); restoreErr != nil {
+				return HiddenOverlayPreparationResult{}, restoreErr
+			}
+			criticInput := CriticInput{
+				Intent: request.Intent, Scope: request.Scope, Acceptance: request.Acceptance,
+				AcceptancePlan: request.Plan, AllowedTestPaths: request.AllowedTestPaths,
+				PublicTestPatch: append([]byte(nil), request.PublicPatch...),
+			}
+			repaired, repairErr := repairer.RepairPatch(ctx, criticInput, result, patchErr.Error())
+			if request.ArtifactsDir != "" {
+				if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "critic-patch-repair-candidate.json"), repaired); writeErr != nil {
+					return HiddenOverlayPreparationResult{}, writeErr
+				}
+			}
+			if repairErr != nil {
+				return HiddenOverlayPreparationResult{}, fmt.Errorf("critic-hidden-test-patch-repair-failed: %w", repairErr)
+			}
+			if err := validateCriticPatchRepairPreservesAuthority(result, repaired); err != nil {
+				return HiddenOverlayPreparationResult{}, err
+			}
+			repaired.Transcript = result.Transcript + repaired.Transcript
+			result = repaired
+			overlay, patchErr = applyCriticPatchCandidate(request, result)
 		}
-		if len(result.HiddenPaths) > 0 && !samePathSet(paths, result.HiddenPaths) {
-			return HiddenOverlayPreparationResult{}, errors.New("critic hidden path evidence does not match patch")
-		}
-		if err := validateCriticCases(request.Intent, result.Cases); err != nil {
-			return HiddenOverlayPreparationResult{}, err
-		}
-		if err := request.Workspace.ApplyPatch(result.HiddenPatch); err != nil {
-			return HiddenOverlayPreparationResult{}, fmt.Errorf("critic-hidden-test-patch-invalid: %w", err)
-		}
-		overlay.Patch = append([]byte(nil), result.HiddenPatch...)
-		overlay.Paths = paths
-		overlay.Cases = append([]contract.BehaviorCase(nil), result.Cases...)
-		overlay.SHA256 = rawSHA256(result.HiddenPatch)
+	}
+	if patchErr != nil {
+		return HiddenOverlayPreparationResult{}, patchErr
 	}
 	if len(result.InteractionCases) > 0 {
 		hiddenPlans, validationErr := validateHiddenInteractionCases(request.Intent, request.Plan, result.InteractionCases)
@@ -131,6 +144,58 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 		}
 	}
 	return prepared, nil
+}
+
+func applyCriticPatchCandidate(request HiddenOverlayPreparationRequest, result CriticResult) (FrozenHiddenOverlay, error) {
+	overlay := FrozenHiddenOverlay{SessionID: result.SessionID}
+	if len(result.HiddenPatch) == 0 {
+		return overlay, nil
+	}
+	paths, pathErr := patchPaths(result.HiddenPatch)
+	if pathErr != nil || len(paths) == 0 || len(request.AllowedTestPaths) == 0 || !allPathsWithin(paths, request.AllowedTestPaths) {
+		return FrozenHiddenOverlay{}, errors.New("critic-hidden-test-scope-invalid")
+	}
+	if len(result.HiddenPaths) > 0 && !samePathSet(paths, result.HiddenPaths) {
+		return FrozenHiddenOverlay{}, errors.New("critic hidden path evidence does not match patch")
+	}
+	if err := validateCriticCases(request.Intent, result.Cases); err != nil {
+		return FrozenHiddenOverlay{}, err
+	}
+	if err := request.Workspace.ApplyPatch(result.HiddenPatch); err != nil {
+		return FrozenHiddenOverlay{}, fmt.Errorf("critic-hidden-test-patch-invalid: %w", err)
+	}
+	overlay.Patch = append([]byte(nil), result.HiddenPatch...)
+	overlay.Paths = paths
+	overlay.Cases = append([]contract.BehaviorCase(nil), result.Cases...)
+	overlay.SHA256 = rawSHA256(result.HiddenPatch)
+	return overlay, nil
+}
+
+func validateCriticPatchRepairPreservesAuthority(original, repaired CriticResult) error {
+	originalAuthority, err := contract.CanonicalJSON(struct {
+		Cases            []contract.BehaviorCase    `json:"cases"`
+		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+	}{original.Cases, original.InteractionCases})
+	if err != nil {
+		return err
+	}
+	repairedAuthority, err := contract.CanonicalJSON(struct {
+		Cases            []contract.BehaviorCase    `json:"cases"`
+		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+	}{repaired.Cases, repaired.InteractionCases})
+	if err != nil {
+		return err
+	}
+	if string(originalAuthority) != string(repairedAuthority) {
+		return errors.New("critic-hidden-test-patch-repair-changed-counterexample")
+	}
+	if len(repaired.HiddenPatch) == 0 {
+		return errors.New("critic-hidden-test-patch-repair-removed-counterexample")
+	}
+	if strings.TrimSpace(repaired.SessionID) == "" || repaired.SessionID == original.SessionID {
+		return errors.New("critic-hidden-test-patch-repair-session-boundary-invalid")
+	}
+	return nil
 }
 
 func validateHiddenInteractionCases(draft contract.IntentDraft, plan contract.AcceptancePlan, hidden []contract.InteractionCase) ([]contract.ObservationPlan, error) {

@@ -592,10 +592,27 @@ func TestVerifierPromptIncludesOnlyApprovedPublicTestSource(t *testing.T) {
 }
 
 func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
-	prompt := criticPrompt(aipruntime.CriticInput{})
-	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence"} {
+	prompt := criticPrompt(aipruntime.CriticInput{PublicTestPatch: []byte("diff --git a/test_feature.py b/test_feature.py\n+# frozen public assertion")})
+	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion"} {
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("critic prompt omitted oracle discipline %q", required)
+		}
+	}
+}
+
+func TestCriticPatchRepairPromptPreservesCounterexampleAndUsesMechanicalEvidence(t *testing.T) {
+	input := aipruntime.CriticInput{
+		Intent: contract.IntentDraft{ID: "intent-1"}, AllowedTestPaths: []string{"tests/test_feature.py"},
+		PublicTestPatch: []byte("diff --git a/tests/test_feature.py b/tests/test_feature.py\n+# frozen public baseline"),
+	}
+	invalid := aipruntime.CriticResult{
+		Cases:       []contract.BehaviorCase{{ID: "edge", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "run", Then: "safe"}},
+		HiddenPatch: []byte("@@ -99 +99 @@"), SessionID: "first-session",
+	}
+	prompt := criticPatchRepairPrompt(input, invalid, "git apply --check failed")
+	for _, want := range []string{"one bounded", "new isolated session", "Preserve cases", "frozen public baseline", "git apply --check failed", "tests/test_feature.py", "Do not return a no-gap claim"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("critic patch repair prompt missing %q:\n%s", want, prompt)
 		}
 	}
 }

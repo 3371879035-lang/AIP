@@ -144,6 +144,7 @@ type CriticInput struct {
 	Acceptance       contract.AcceptanceBundle
 	AcceptancePlan   contract.AcceptancePlan
 	AllowedTestPaths []string
+	PublicTestPatch  []byte
 }
 
 type CriticResult struct {
@@ -160,6 +161,10 @@ type CriticResult struct {
 
 type CriticPort interface {
 	Review(context.Context, CriticInput) (CriticResult, error)
+}
+
+type CriticPatchRepairPort interface {
+	RepairPatch(context.Context, CriticInput, CriticResult, string) (CriticResult, error)
 }
 
 type FailureEvidence struct {

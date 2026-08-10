@@ -594,6 +594,39 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 	return aipruntime.CriticResult{Cases: candidate.Cases, InteractionCases: candidate.InteractionCases, HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: sessionID, Transcript: transcript, Findings: findings, Reproducible: false}, nil
 }
 
+func (c *ReasonixCritic) RepairPatch(ctx context.Context, input aipruntime.CriticInput, invalid aipruntime.CriticResult, validationError string) (aipruntime.CriticResult, error) {
+	if c.Options.Budget != nil {
+		if err := c.Options.Budget.StartError(); err != nil {
+			return aipruntime.CriticResult{}, fmt.Errorf("AIP cannot start critic patch repair: %w", err)
+		}
+	}
+	sink := &captureSink{}
+	policy := checkerPolicy(checker.Input{Scope: input.Scope})
+	ctrl, err := buildController(ctx, input.Scope.ProjectRoot, c.Options, control.AIPRoleCritic, policy, sink)
+	if err != nil {
+		return aipruntime.CriticResult{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	if err := c.Options.Budget.BeginRoleCall("critic-patch-repair", ctrl.SessionPath()); err != nil {
+		return aipruntime.CriticResult{}, err
+	}
+	defer func() { c.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := c.Options.runAIPReadOnlyTurn(ctx, ctrl, criticPatchRepairPrompt(input, invalid, validationError)); err != nil {
+		_ = c.Options.Budget.AddMoney(sink.Money())
+		return aipruntime.CriticResult{}, err
+	}
+	_ = c.Options.Budget.AddMoney(sink.Money())
+	candidate, err := parseCriticCandidate(sink.LastMessage())
+	if err != nil {
+		return aipruntime.CriticResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	return aipruntime.CriticResult{
+		Cases: candidate.Cases, InteractionCases: candidate.InteractionCases,
+		HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL(),
+	}, nil
+}
+
 func (c *ReasonixCritic) repairCandidate(ctx context.Context, input aipruntime.CriticInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error) (criticCandidate, string, string, error) {
 	if c.Options.Budget != nil {
 		if err := c.Options.Budget.StartError(); err != nil {
@@ -1040,7 +1073,8 @@ func criticPrompt(input aipruntime.CriticInput) string {
 		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
 		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
 		AllowedTestPaths []string                  `json:"allowed_test_paths"`
-	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths)})
+		PublicTestPatch  string                    `json:"public_test_patch"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch)})
 	return fmt.Sprintf(`You are the independent AIP Critic operating before Canonical Program compilation.
 Find a counterexample that satisfies the frozen public tests while violating a confirmed requirement or non-goal.
 Do not change requirements, public acceptance, permissions, implementation, or success status.
@@ -1053,6 +1087,29 @@ The Harness, not you, decides whether any finding is reproducible.
 
 Frozen specification:
 %s`, string(specification))
+}
+
+func criticPatchRepairPrompt(input aipruntime.CriticInput, invalid aipruntime.CriticResult, validationError string) string {
+	specification, _ := contract.CanonicalJSON(struct {
+		Intent           contract.IntentDraft      `json:"intent"`
+		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
+		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
+		AllowedTestPaths []string                  `json:"allowed_test_paths"`
+		PublicTestPatch  string                    `json:"public_test_patch"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch)})
+	invalidCandidate, _ := contract.CanonicalJSON(struct {
+		Cases            []contract.BehaviorCase    `json:"cases"`
+		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+		HiddenTestPatch  string                     `json:"hidden_test_patch"`
+	}{invalid.Cases, invalid.InteractionCases, string(invalid.HiddenPatch)})
+	return fmt.Sprintf(`You are performing one bounded AIP AcceptanceCritic patch repair in a new isolated session.
+The prior counterexample is frozen. Preserve cases and interaction_cases exactly. Repair only hidden_test_patch so it applies after the frozen public_test_patch shown in the specification.
+Do not call tools, inspect files, add or remove a counterexample, change requirements, public acceptance, permissions, paths, implementation, or success status. Return one JSON object only.
+The repaired unified diff may touch only allowed_test_paths. Use exact context from public_test_patch. Do not return a no-gap claim.
+Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}
+Frozen specification: %s
+Invalid candidate: %s
+Mechanical validation error: %s`, string(specification), string(invalidCandidate), validationError)
 }
 
 func criticRepairPrompt(input aipruntime.CriticInput, invalidOutput, parseError string) string {

@@ -88,6 +88,9 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	report, err := parseReflectionReport(sink.LastMessage(), reflection.PhasePre, inputHash, "", r.Options.Model)
+	if err == nil {
+		err = reflection.ValidateReport(report, trigger)
+	}
 	if err != nil {
 		repaired, repairSession, repairTranscript, repairErr := r.repairReport(ctx, workspaceRoot, reflection.PhasePre, inputHash, "", sink.LastMessage(), err)
 		transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
@@ -104,9 +107,6 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 		return ReflectionResult{Report: report, SessionID: repairSession, Transcript: transcript}, nil
 	}
 	if err := validateResearchEvidence(report, trigger, sink.JSONL()); err != nil {
-		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	if err := reflection.ValidateReport(report, trigger); err != nil {
 		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	return ReflectionResult{Report: report, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil

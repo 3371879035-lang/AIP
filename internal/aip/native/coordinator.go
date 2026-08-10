@@ -174,7 +174,16 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 
 	budget := adapter.NewNativeBudgetMeter(c.budgetLimit(), c.modelCallLimit())
-	if err := budget.SetModelIdentity(c.Provider, c.Model, c.Endpoint); err != nil {
+	identityProvider, identityModel := c.Provider, c.Model
+	if strings.TrimSpace(c.SyntheticProvider) != "" {
+		if strings.TrimSpace(identityProvider) == "" {
+			identityProvider = c.SyntheticProvider
+		}
+		if strings.TrimSpace(identityModel) == "" {
+			identityModel = "synthetic"
+		}
+	}
+	if err := budget.SetModelIdentity(identityProvider, identityModel, c.Endpoint); err != nil {
 		return fmt.Errorf("freeze AIP model identity: %w", err)
 	}
 	if strings.TrimSpace(c.SyntheticProvider) != "" {

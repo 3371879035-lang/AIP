@@ -175,7 +175,8 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,
 		Evidence: &aipruntime.AttemptEvidencePublication{
-			Attempt: 2, PatchSHA256: "patch", CanonicalDiff: "diff --git a/app.go b/app.go", ChangedPaths: []string{"app.go"}, ScopeValid: true,
+			Attempt: 2, PatchSHA256: "patch", CanonicalDiff: "diff --git a/app.go b/app.go", ChangedPaths: []string{"app.go", "app_test.go"},
+			WorkerChangedPaths: []string{"app.go"}, AcceptancePaths: []string{"app_test.go"}, ScopeValid: true,
 			Commands: []aipruntime.PublicCommandResult{{ID: "test", ExitCode: 1}}, CheckerVerdict: "repair",
 			FailureFingerprint: "fingerprint", StopReason: "verification-failed",
 		},
@@ -195,6 +196,9 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	}
 	if publication.CanonicalDiff != "diff --git a/app.go b/app.go" || publication.DiffTruncated {
 		t.Fatalf("graph publication lost bounded implementation evidence: %#v", publication)
+	}
+	if !slices.Equal(publication.ChangedPaths, []string{"app.go", "app_test.go"}) || !slices.Equal(publication.WorkerChangedPaths, []string{"app.go"}) || !slices.Equal(publication.AcceptancePaths, []string{"app_test.go"}) {
+		t.Fatalf("graph publication lost delivery path provenance: %#v", publication)
 	}
 	serialized := fmt.Sprintf("%#v", publication)
 	if strings.Contains(serialized, "worker") || strings.Contains(serialized, "hidden") {

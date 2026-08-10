@@ -429,6 +429,8 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 		publication.CanonicalDiff = evidence.CanonicalDiff
 		publication.DiffTruncated = evidence.DiffTruncated
 		publication.ChangedPaths = append([]string(nil), evidence.ChangedPaths...)
+		publication.WorkerChangedPaths = append([]string(nil), evidence.WorkerChangedPaths...)
+		publication.AcceptancePaths = append([]string(nil), evidence.AcceptancePaths...)
 		publication.ScopeValid = evidence.ScopeValid
 		publication.ScopeFindings = append([]string(nil), evidence.ScopeFindings...)
 		publication.CheckerVerdict = evidence.CheckerVerdict

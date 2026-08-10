@@ -151,7 +151,23 @@ func bootstrapExperimentDiscovery(inspection aipruntime.ProjectInspection, draft
 			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap create path is not new: %s", path)
 		}
 	}
-	commands := append([]aipruntime.CommandSpec(nil), bootstrap.Commands...)
+	commands := append([]aipruntime.CommandSpec(nil), inspection.Commands...)
+	if len(commands) != len(bootstrap.Commands) {
+		return aipruntime.Discovery{}, true, errors.New("bootstrap inspection commands no longer match the frozen request")
+	}
+	expectedCommands := make(map[string]string, len(bootstrap.Commands))
+	for _, command := range bootstrap.Commands {
+		expectedCommands[command.ID] = command.Command
+	}
+	for _, command := range commands {
+		if expectedCommands[command.ID] != command.Command {
+			return aipruntime.Discovery{}, true, fmt.Errorf("bootstrap command %q changed after toolchain preflight", command.ID)
+		}
+		delete(expectedCommands, command.ID)
+	}
+	if len(expectedCommands) != 0 {
+		return aipruntime.Discovery{}, true, errors.New("bootstrap inspection omitted a frozen verification command")
+	}
 	trustedCommands := make([]scope.TrustedCommand, 0, len(commands))
 	commandIDs := make([]string, 0, len(commands))
 	for _, command := range commands {

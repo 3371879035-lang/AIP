@@ -18,6 +18,8 @@ type L3OutcomePublication struct {
 	DiffTruncated      bool                    `json:"diff_truncated,omitempty"`
 	ProjectPaths       []string                `json:"project_paths,omitempty"`
 	ChangedPaths       []string                `json:"changed_paths,omitempty"`
+	WorkerChangedPaths []string                `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths    []string                `json:"acceptance_paths,omitempty"`
 	ScopeValid         bool                    `json:"scope_valid"`
 	ScopeFindings      []string                `json:"scope_findings,omitempty"`
 	Commands           []PublicCommandEvidence `json:"commands,omitempty"`

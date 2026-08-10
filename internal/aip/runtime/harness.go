@@ -237,6 +237,8 @@ type AttemptEvidencePublication struct {
 	CanonicalDiff      string                `json:"canonical_diff,omitempty"`
 	DiffTruncated      bool                  `json:"diff_truncated,omitempty"`
 	ChangedPaths       []string              `json:"changed_paths,omitempty"`
+	WorkerChangedPaths []string              `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths    []string              `json:"acceptance_paths,omitempty"`
 	ScopeValid         bool                  `json:"scope_valid"`
 	ScopeFindings      []string              `json:"scope_findings,omitempty"`
 	Commands           []PublicCommandResult `json:"commands,omitempty"`
@@ -247,13 +249,19 @@ type AttemptEvidencePublication struct {
 }
 
 func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, diffs ...[]byte) *AttemptEvidencePublication {
+	deliveryPaths := contract.NormalizeStrings(attempt.DeliveryPaths)
+	if len(deliveryPaths) == 0 {
+		deliveryPaths = contract.NormalizeStrings(append(append([]string(nil), attempt.ChangedPaths...), attempt.AcceptancePaths...))
+	}
 	publication := &AttemptEvidencePublication{
-		Attempt:       attempt.Attempt,
-		PatchSHA256:   attempt.PatchSHA256,
-		ChangedPaths:  append([]string(nil), attempt.ChangedPaths...),
-		ScopeValid:    attempt.ScopeValid,
-		ScopeFindings: append([]string(nil), attempt.ScopeFindings...),
-		TechnicalPass: attempt.TechnicalPass,
+		Attempt:            attempt.Attempt,
+		PatchSHA256:        attempt.PatchSHA256,
+		ChangedPaths:       deliveryPaths,
+		WorkerChangedPaths: contract.NormalizeStrings(attempt.ChangedPaths),
+		AcceptancePaths:    contract.NormalizeStrings(attempt.AcceptancePaths),
+		ScopeValid:         attempt.ScopeValid,
+		ScopeFindings:      append([]string(nil), attempt.ScopeFindings...),
+		TechnicalPass:      attempt.TechnicalPass,
 	}
 	if len(diffs) > 0 {
 		publication.CanonicalDiff, publication.DiffTruncated = publicCanonicalDiff(diffs[0])
@@ -333,6 +341,7 @@ type ExecutionRequest struct {
 	FeedbackProvider        func(*FailureEvidence) *FailureEvidence
 	Research                []reflection.ResearchRecord // advisory, attributed external research only
 	Scope                   contract.ScopeProposal      // Delivery scope, including runtime-owned public tests.
+	AcceptanceScope         contract.ScopeProposal      // User-approved scope before Verifier-owned tests become read-only to L3.
 	AuthorityScope          contract.ScopeProposal      // Canonical worker authority before verifier-owned tests.
 	Workspace               Workspace
 	Commands                []CommandSpec
@@ -419,7 +428,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	if request.BudgetUSD <= 0 {
 		request.BudgetUSD = 0.10
 	}
-	assertions, err := checker.Freeze(request.Program, authorityScope, "")
+	assertions, err := freezeCheckerAssertions(request, authorityScope)
 	if err != nil {
 		return ExecutionResult{}, err
 	}
@@ -1028,6 +1037,21 @@ func partitionWorkerAndAcceptancePaths(paths, frozenTestPaths []string) ([]strin
 		}
 	}
 	return worker, acceptance
+}
+
+func freezeCheckerAssertions(request ExecutionRequest, authorityScope contract.ScopeProposal) (contract.AssertionBundle, error) {
+	checkerScope := request.AcceptanceScope
+	if strings.TrimSpace(checkerScope.ID) == "" {
+		checkerScope = authorityScope
+	}
+	assertions, err := checker.Freeze(request.Program, checkerScope, "")
+	if err != nil {
+		return contract.AssertionBundle{}, err
+	}
+	if frozen := strings.TrimSpace(request.Acceptance.ScopeSHA256); frozen != "" && assertions.ScopeSHA256 != frozen {
+		return contract.AssertionBundle{}, errors.New("checker acceptance scope does not match the user-approved frozen scope")
+	}
+	return assertions, nil
 }
 
 // ValidateExecutionCommands binds the runtime verifier list to the approved

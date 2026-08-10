@@ -34,6 +34,7 @@ func TestBootstrapExperimentScopeAllowsOnlyExactNewExperimentFiles(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	inspection.Commands[0].ExecutableOverride = filepath.Join(root, ".toolchains", "python.exe")
 	discovery, err := deriveScopeForFrozenIntent(inspection, contract.IntentDraft{RawRequest: request})
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +44,9 @@ func TestBootstrapExperimentScopeAllowsOnlyExactNewExperimentFiles(t *testing.T)
 	}
 	if !slices.Equal(discovery.Candidate.ReadPaths, []string{"README.md"}) || discovery.Commands[0].ID != "bootstrap-unittest" {
 		t.Fatalf("bootstrap discovery = %#v", discovery)
+	}
+	if discovery.Commands[0].ExecutableOverride != inspection.Commands[0].ExecutableOverride {
+		t.Fatalf("bootstrap discovery lost managed Python pin: %#v", discovery.Commands[0])
 	}
 }
 

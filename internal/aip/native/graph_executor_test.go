@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,7 +175,7 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,
 		Evidence: &aipruntime.AttemptEvidencePublication{
-			Attempt: 2, PatchSHA256: "patch", ChangedPaths: []string{"app.go"}, ScopeValid: true,
+			Attempt: 2, PatchSHA256: "patch", CanonicalDiff: "diff --git a/app.go b/app.go", ChangedPaths: []string{"app.go"}, ScopeValid: true,
 			Commands: []aipruntime.PublicCommandResult{{ID: "test", ExitCode: 1}}, CheckerVerdict: "repair",
 			FailureFingerprint: "fingerprint", StopReason: "verification-failed",
 		},
@@ -192,9 +193,33 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	if len(publication.Commands) != 1 || publication.Commands[0].ID != "test" || publication.CheckerVerdict != "repair" {
 		t.Fatalf("graph publication lost safe command/checker facts: %#v", publication)
 	}
+	if publication.CanonicalDiff != "diff --git a/app.go b/app.go" || publication.DiffTruncated {
+		t.Fatalf("graph publication lost bounded implementation evidence: %#v", publication)
+	}
 	serialized := fmt.Sprintf("%#v", publication)
 	if strings.Contains(serialized, "worker") || strings.Contains(serialized, "hidden") {
 		t.Fatalf("graph publication leaked private execution context: %s", serialized)
+	}
+}
+
+func TestGraphExecutionAdapterReplansThenStopsRepeatedFailure(t *testing.T) {
+	adapter := &graphExecutionAdapter{decisionContext: "L2 method package", critic: graph.L2CriticRecord{Recommendation: "retry_l3", EvidenceIDs: []string{"harness"}}}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
+	outcome := aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true, Evidence: &aipruntime.AttemptEvidencePublication{FailureFingerprint: "same", StopReason: "verification-failed"}}
+	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
+	outcome.Attempt = 2
+	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
+	if adapter.publication.MethodSummary != "L2 method package" || !slices.Contains(adapter.publication.Findings, "repeated-failure-fingerprint") {
+		t.Fatalf("repeated failure lacked method/evidence context: %#v", adapter.publication)
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, instance)
+	if err != nil || receipt.Signals["replan_l2"] != "true" {
+		t.Fatalf("first repeated failure was not escalated from retry to replan: receipt=%#v err=%v", receipt, err)
+	}
+	outcome.Attempt = 3
+	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
+	if _, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, instance); err == nil || adapter.arbitration.Decision != "stop" {
+		t.Fatalf("second repeated failure did not stop: arbitration=%#v err=%v", adapter.arbitration, err)
 	}
 }
 

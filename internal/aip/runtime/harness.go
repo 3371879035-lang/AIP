@@ -102,6 +102,7 @@ type VerifierInput struct {
 	Scope                   contract.ScopeProposal
 	Baseline                []CommandResult
 	AllowedTestPaths        []string
+	Greenfield              bool
 	ObservationCapabilities []ObservationCapability
 	ObservationReferences   []ObservationReference
 }
@@ -228,6 +229,8 @@ type AttemptResult struct {
 type AttemptEvidencePublication struct {
 	Attempt            int                   `json:"attempt"`
 	PatchSHA256        string                `json:"patch_sha256,omitempty"`
+	CanonicalDiff      string                `json:"canonical_diff,omitempty"`
+	DiffTruncated      bool                  `json:"diff_truncated,omitempty"`
 	ChangedPaths       []string              `json:"changed_paths,omitempty"`
 	ScopeValid         bool                  `json:"scope_valid"`
 	ScopeFindings      []string              `json:"scope_findings,omitempty"`
@@ -238,7 +241,7 @@ type AttemptEvidencePublication struct {
 	StopReason         string                `json:"stop_reason,omitempty"`
 }
 
-func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *AttemptEvidencePublication {
+func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, diffs ...[]byte) *AttemptEvidencePublication {
 	publication := &AttemptEvidencePublication{
 		Attempt:       attempt.Attempt,
 		PatchSHA256:   attempt.PatchSHA256,
@@ -246,6 +249,9 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *A
 		ScopeValid:    attempt.ScopeValid,
 		ScopeFindings: append([]string(nil), attempt.ScopeFindings...),
 		TechnicalPass: attempt.TechnicalPass,
+	}
+	if len(diffs) > 0 {
+		publication.CanonicalDiff, publication.DiffTruncated = publicCanonicalDiff(diffs[0])
 	}
 	for _, command := range attempt.Commands {
 		publication.Commands = append(publication.Commands, PublicCommandResult{
@@ -265,6 +271,15 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence) *A
 	}
 	publication.ScopeFindings = contract.NormalizeStrings(publication.ScopeFindings)
 	return publication
+}
+
+const publicCanonicalDiffLimit = 64 * 1024
+
+func publicCanonicalDiff(diff []byte) (string, bool) {
+	if len(diff) <= publicCanonicalDiffLimit {
+		return string(diff), false
+	}
+	return strings.ToValidUTF8(string(diff[:publicCanonicalDiffLimit]), ""), true
 }
 
 const publicCommandDiagnosticLimit = 4096
@@ -870,7 +885,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		mechanicalPass := technical
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil),
+			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil, diff),
 		}); err != nil {
 			return result, err
 		}
@@ -939,7 +954,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		if mechanicalPass {
 			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil),
+				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil, diff),
 			}); err != nil {
 				return result, err
 			}
@@ -981,7 +996,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, nil
 		}
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback),
+			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback, diff),
 		}); err != nil {
 			return result, err
 		}

@@ -71,6 +71,8 @@ type graphExecutionAdapter struct {
 	delivery              graph.L1DeliveryReport
 	recoveryResearch      adapter.OutcomeResearchResult
 	roles                 coupledRolePorts
+	previousFingerprint   string
+	repeatedFailures      int
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
@@ -251,6 +253,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		recommendation := "continue_checker"
 		if e.publication.StopReason != "harness-verified" {
 			recommendation = "retry_l3"
+			if e.repeatedFailures > 0 {
+				recommendation = "replan_l2"
+			}
 		}
 		e.critic = graph.L2CriticRecord{PublicationHash: publicationHash,
 			Targets:  []string{"l3_execution", "l2_decomposition"},
@@ -267,7 +272,8 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l1-arbitration-error"), err
 			}
 			e.arbitration = record
-			decision := record.Decision
+			decision := e.guardNoProgressDecision(record.Decision)
+			e.arbitration.Decision = decision
 			if decision == "retry_l3" && e.publication.Attempt >= 3 {
 				decision = "stop"
 				e.arbitration.Decision = decision
@@ -281,7 +287,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
 				Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
 		}
-		decision := e.critic.Recommendation
+		decision := e.guardNoProgressDecision(e.critic.Recommendation)
 		if !graph.ValidArbitrationDecision(decision) {
 			return stoppedReceipt(node, "invalid-l2-recommendation"), fmt.Errorf("invalid L2 recommendation %q", decision)
 		}
@@ -408,10 +414,13 @@ func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
 func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
 	publication := graph.L3OutcomePublication{
 		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash,
-		Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
+		Attempt: outcome.Attempt, MethodSummary: boundedRoleEvidence(e.decisionContext, 16*1024), StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
+		ProjectPaths: contract.NormalizeStrings(append(append(append([]string{}, e.request.AuthorityScope.ReadPaths...), e.request.AuthorityScope.WritePaths...), e.request.AuthorityScope.CreatePaths...)),
 	}
 	if evidence := outcome.Evidence; evidence != nil {
 		publication.PatchHash = evidence.PatchSHA256
+		publication.CanonicalDiff = evidence.CanonicalDiff
+		publication.DiffTruncated = evidence.DiffTruncated
 		publication.ChangedPaths = append([]string(nil), evidence.ChangedPaths...)
 		publication.ScopeValid = evidence.ScopeValid
 		publication.ScopeFindings = append([]string(nil), evidence.ScopeFindings...)
@@ -432,10 +441,39 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 			publication.Findings = append(publication.Findings, "checker:"+evidence.CheckerVerdict)
 		}
 	}
+	if reason != "harness-verified" && publication.FailureFingerprint != "" {
+		if publication.FailureFingerprint == e.previousFingerprint {
+			e.repeatedFailures++
+			publication.Findings = append(publication.Findings, "repeated-failure-fingerprint")
+		} else {
+			e.repeatedFailures = 0
+		}
+		e.previousFingerprint = publication.FailureFingerprint
+	}
+	publication.Findings = contract.NormalizeStrings(publication.Findings)
 	e.publication = publication
 	if reason != "harness-verified" {
 		e.publishedFeedback = &aipruntime.FailureEvidence{StopReason: reason, Fingerprint: publication.FailureFingerprint, Findings: append([]string(nil), publication.Findings...)}
 	}
+}
+
+func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string {
+	if e.repeatedFailures >= 2 && decision != "ask_user" && decision != "stop" {
+		return "stop"
+	}
+	if e.repeatedFailures == 1 && decision == "retry_l3" {
+		return "replan_l2"
+	}
+	return decision
+}
+
+func boundedRoleEvidence(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	runes := []rune(value)
+	if limit <= 0 || len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
 }
 
 func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {

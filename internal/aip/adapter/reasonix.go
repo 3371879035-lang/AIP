@@ -960,11 +960,12 @@ func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
 	specification, err := contract.CanonicalJSON(struct {
 		Intent                  contract.IntentDraft               `json:"intent"`
 		Scope                   contract.ScopeProposal             `json:"scope"`
+		Greenfield              bool                               `json:"greenfield"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
 		ObservationReferences   []aipruntime.ObservationReference  `json:"observation_references,omitempty"`
-	}{Intent: input.Intent, Scope: input.Scope, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
+	}{Intent: input.Intent, Scope: input.Scope, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
 	if err != nil {
 		return "", err
 	}
@@ -976,7 +977,7 @@ func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
 		}
 	}
 	return fmt.Sprintf(`You are the independent AIP Verifier operating before Canonical Program compilation.
-Do not call tools, run commands, inspect additional files, narrate reasoning, or self-verify. The frozen specification, approved test source, and baseline below are your complete context. Return one JSON object immediately.
+You may use read-only project tools to inspect only the paths authorized by your runtime policy. Do not run commands, modify files, narrate reasoning, or self-verify. The frozen specification, authorized project evidence, approved test source, and baseline are your complete authority. Return one JSON object after inspecting enough relevant evidence to design independent acceptance.
 Do not modify production code, choose implementation, or decide permissions. Use only the confirmed intent, approved evidence labels, existing tests, and real baseline results.
 Every requirement ID in intent.requirements must appear in at least one behavior case, and every behavior case must reference at least one confirmed requirement ID. Do not emit generic baseline cases with an empty requirement_ids array. New or changed behavior must have positive coverage and boundary or negative coverage. Preservation, scope, signature, dependency, and non-goal constraints may be covered by a regression case without a redundant positive case. The complete plan must contain at least one positive case and at least one boundary, negative, or regression case. A case may reference multiple requirement IDs when one observable example proves them together.
 Before returning, mechanically compare the complete requirement ID list with all cases. Do not omit non-functional constraints: represent scope, signature, dependency, and preservation constraints as regression cases with observable evidence.
@@ -984,6 +985,7 @@ Choose exactly one verification mode:
 - generated_failure: the original baseline is green; provide a public unified test diff that makes the old implementation fail.
 - existing_failure: the trusted baseline already fails for the requested behavior; do not invent another test.
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
+When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
 In generated_failure mode, public_test_patch may add only the smallest practical public test whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the patch yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
 When allowed_test_sources is present, it is the exact baseline text for those files. Generate a standard unified diff against that exact text. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged context.
@@ -1009,10 +1011,11 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 		ParseError              string                             `json:"parse_error"`
 		InvalidOutput           string                             `json:"invalid_output"`
 		Intent                  contract.IntentDraft               `json:"confirmed_intent"`
+		Greenfield              bool                               `json:"greenfield"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
-	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities})
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities})
 	if err != nil {
 		return "", err
 	}
@@ -1175,6 +1178,14 @@ func parseVerifierCandidateMessages(messages []string) (verifierCandidate, strin
 }
 
 func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) error {
+	if input.Greenfield {
+		if candidate.Mode != contract.VerificationGeneratedFailure {
+			return errors.New("greenfield verifier must use generated_failure")
+		}
+		if strings.TrimSpace(candidate.PublicTestPatch) == "" {
+			return errors.New("greenfield verifier requires an independent public test patch")
+		}
+	}
 	commandID := ""
 	if len(input.Baseline) > 0 {
 		commandID = input.Baseline[0].ID

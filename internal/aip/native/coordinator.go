@@ -1092,7 +1092,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			Budget: budget, Factory: c.Factory,
 		}}
 	}
-	executionScope, err := scopeWithPublicTests(proposal, workspace.SourceRoot, preparedAcceptance.PublicTestPaths)
+	workerScope := builderScopeWithReadOnlyPublicTests(proposal, preparedAcceptance.PublicTestPaths)
+	executionScope, err := scopeWithPublicTests(workerScope, workspace.SourceRoot, preparedAcceptance.PublicTestPaths)
 	if err != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", err.Error(), false)
 	}
@@ -1103,11 +1104,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var programPath string
 	graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "plan", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var compileErr error
-		canonical, program, projection, compileErr = compileCanonicalExecution(draft, acceptance, proposal)
+		canonical, program, projection, compileErr = compileCanonicalExecution(draft, acceptance, workerScope)
 		if compileErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
 		}
-		taskView, compileErr = aipruntime.NewWorkerTaskView(canonical, preparedAcceptance.Plan, proposal)
+		taskView, compileErr = aipruntime.NewWorkerTaskView(canonical, preparedAcceptance.Plan, workerScope)
 		if compileErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
 		}
@@ -1222,7 +1223,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	executionRequest := aipruntime.ExecutionRequest{
 		Brief: brief, Intent: draft, Acceptance: acceptance, AcceptancePlan: &preparedAcceptance.Plan,
-		Program: program, TaskView: taskView, Scope: executionScope, AuthorityScope: proposal,
+		Program: program, TaskView: taskView, Scope: executionScope, AuthorityScope: workerScope,
 		Workspace: workspace, Commands: discovery.Commands, Worker: selectedWorker, Checker: checkerAgent,
 		DecisionContext:  string(l3DecisionContext),
 		CheckerSessionID: "checker-" + shortID(store.Status.SessionID), Budget: budget, Complexity: complexity.Level,

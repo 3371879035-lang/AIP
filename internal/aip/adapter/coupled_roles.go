@@ -57,7 +57,7 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 	if err != nil {
 		return graph.L2CriticRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", prompt)
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", prompt, publication.ProjectPaths...)
 	if err != nil {
 		return graph.L2CriticRecord{}, session, err
 	}
@@ -68,7 +68,7 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 		if repairPromptErr != nil {
 			return graph.L2CriticRecord{}, session, repairPromptErr
 		}
-		repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic-format-repair", repairPrompt)
+		repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic-format-repair", repairPrompt, publication.ProjectPaths...)
 		if repairErr != nil {
 			return graph.L2CriticRecord{}, repairSession, fmt.Errorf("L2 outcome critic contract repair failed after %v: %w", candidateErr, repairErr)
 		}
@@ -96,7 +96,7 @@ func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, in
 	if invalidOutput != "" || parseError != "" {
 		mode = "Contract repair: preserve the evidence-bound diagnosis and bounded recommendation from invalid_output, but repair the JSON and citations"
 	}
-	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s only this structured L3 outcome and L2 method context. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only and do not call tools:
+	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s the structured L3 outcome, bounded canonical diff, L2 method context, and shared role memory. You may use read-only project tools only for project_paths when the diff or diagnostics require surrounding code. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only:
 {"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","evidence_ids":["exact allowed evidence id"]}
 %s`, mode, string(payload)), nil
 }
@@ -183,9 +183,9 @@ func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace strin
 	return report, nil
 }
 
-func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string) (string, string, error) {
+func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (string, string, error) {
 	sink := &captureSink{}
-	policy := control.AIPPolicySpec{ReadOnly: true}
+	policy := control.AIPPolicySpec{ReadPaths: contract.NormalizeStrings(readPaths), ReadOnly: true}
 	ctrl, err := buildController(ctx, workspace, p, role, policy, sink)
 	if err != nil {
 		return "", "", err

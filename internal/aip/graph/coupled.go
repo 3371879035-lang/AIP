@@ -14,6 +14,9 @@ type L3OutcomePublication struct {
 	Attempt            int                     `json:"attempt"`
 	MethodSummary      string                  `json:"method_summary,omitempty"`
 	PatchHash          string                  `json:"patch_hash,omitempty"`
+	CanonicalDiff      string                  `json:"canonical_diff,omitempty"`
+	DiffTruncated      bool                    `json:"diff_truncated,omitempty"`
+	ProjectPaths       []string                `json:"project_paths,omitempty"`
 	ChangedPaths       []string                `json:"changed_paths,omitempty"`
 	ScopeValid         bool                    `json:"scope_valid"`
 	ScopeFindings      []string                `json:"scope_findings,omitempty"`

@@ -67,3 +67,28 @@ func scopeWithPublicTests(scope contract.ScopeProposal, sourceRoot string, testP
 	}
 	return contract.NormalizeScope(execution), nil
 }
+
+// builderScopeWithReadOnlyPublicTests converts the user-approved delivery
+// scope into L3 authority. Verifier-owned public tests stay visible as normal
+// engineering evidence but are not writable by the Builder that must satisfy
+// them. Hidden overlays never enter this scope.
+func builderScopeWithReadOnlyPublicTests(scope contract.ScopeProposal, testPaths []string) contract.ScopeProposal {
+	excluded := make(map[string]struct{}, len(testPaths))
+	for _, path := range contract.NormalizeStrings(testPaths) {
+		excluded[path] = struct{}{}
+	}
+	filter := func(paths []string) []string {
+		kept := make([]string, 0, len(paths))
+		for _, path := range contract.NormalizeStrings(paths) {
+			if _, isFrozenTest := excluded[path]; !isFrozenTest {
+				kept = append(kept, path)
+			}
+		}
+		return kept
+	}
+	worker := contract.NormalizeScope(scope)
+	worker.WritePaths = filter(worker.WritePaths)
+	worker.CreatePaths = filter(worker.CreatePaths)
+	worker.ReadPaths = append(worker.ReadPaths, contract.NormalizeStrings(testPaths)...)
+	return contract.NormalizeScope(worker)
+}

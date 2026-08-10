@@ -3,8 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -28,6 +30,16 @@ func (v generatedFailureVerifier) Prepare(_ context.Context, input VerifierInput
 		PublicPatch: v.patch,
 		Transcript:  "verifier raw evidence",
 	}, nil
+}
+
+type greenfieldVerifier struct {
+	patch       []byte
+	sawBoundary *bool
+}
+
+func (v greenfieldVerifier) Prepare(ctx context.Context, input VerifierInput) (VerifierResult, error) {
+	*v.sawBoundary = input.Greenfield
+	return (generatedFailureVerifier{patch: v.patch}).Prepare(ctx, input)
 }
 
 type interactionFailureVerifier struct{}
@@ -210,6 +222,40 @@ func TestPrepareAcceptanceRejectsGeneratedFailureWhenOldBaselineAlreadyFails(t *
 		if _, statErr := os.Stat(filepath.Join(artifacts, name)); statErr != nil {
 			t.Fatalf("rejected verifier evidence %s was not preserved: %v", name, statErr)
 		}
+	}
+}
+
+func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPath := "tests/test_feature.sh"
+	command := "sh tests/test_feature.sh"
+	content := "test -f feature.txt"
+	if goruntime.GOOS == "windows" {
+		testPath = "tests/test_feature.ps1"
+		command = "powershell -NoProfile -File tests/test_feature.ps1"
+		content = "if (-not (Test-Path 'feature.txt')) { exit 1 }"
+	}
+	patch := []byte(fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+%s\n", testPath, testPath, testPath, content))
+	sawBoundary := false
+	intent := contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "create the requested feature"}}}
+	scope := contract.ScopeProposal{ID: "scope-1", ProjectRoot: workspace.Root, CreatePaths: []string{"feature.txt", testPath}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow}
+	result, err := PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent: intent, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "acceptance", Command: command}},
+		Verifier: greenfieldVerifier{patch: patch, sawBoundary: &sawBoundary}, AllowedTestPaths: []string{testPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawBoundary || result.Plan.Mode != contract.VerificationGeneratedFailure || len(result.PublicTestPaths) != 1 || result.PublicTestPaths[0] != testPath {
+		t.Fatalf("greenfield acceptance boundary was not frozen independently: saw=%v result=%+v", sawBoundary, result)
+	}
+	if result.OriginalBaseline[0].ExitCode == 0 || result.FrozenBaseline[0].ExitCode == 0 {
+		t.Fatalf("greenfield red evidence was not preserved: original=%+v frozen=%+v", result.OriginalBaseline, result.FrozenBaseline)
 	}
 }
 

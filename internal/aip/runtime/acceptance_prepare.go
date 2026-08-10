@@ -83,9 +83,14 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 			return AcceptancePreparationResult{}, writeErr
 		}
 	}
+	greenfield, err := greenfieldAcceptanceScope(request.Workspace.SourceRoot, request.Scope)
+	if err != nil {
+		return AcceptancePreparationResult{}, err
+	}
 	verified, err := request.Verifier.Prepare(ctx, VerifierInput{
 		Intent: request.Intent, Scope: request.Scope, Baseline: original,
 		AllowedTestPaths:        request.AllowedTestPaths,
+		Greenfield:              greenfield,
 		ObservationCapabilities: observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation),
 		ObservationReferences:   references,
 	})
@@ -152,8 +157,11 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 	frozen := original
 	switch plan.Mode {
 	case contract.VerificationGeneratedFailure:
-		if commandFailed(original, plan.CommandID) {
+		if commandFailed(original, plan.CommandID) && !greenfield {
 			return AcceptancePreparationResult{}, errors.New("generated_failure baseline already fails")
+		}
+		if greenfield && len(paths) == 0 {
+			return AcceptancePreparationResult{}, errors.New("greenfield generated_failure requires an independent public failing test")
 		}
 		if len(paths) == 0 && len(baselineObservations) == 0 {
 			return AcceptancePreparationResult{}, errors.New("generated_failure requires a public failing test or observation")
@@ -183,6 +191,9 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 			}
 		}
 	case contract.VerificationExistingFailure:
+		if greenfield {
+			return AcceptancePreparationResult{}, errors.New("greenfield task cannot use an existing failure")
+		}
 		if !commandFailed(original, plan.CommandID) {
 			return AcceptancePreparationResult{}, errors.New("existing failure is not reproducible")
 		}
@@ -192,6 +203,9 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 		}
 		plan.BaselineFingerprint = fingerprint
 	case contract.VerificationRegressionOnly:
+		if greenfield {
+			return AcceptancePreparationResult{}, errors.New("greenfield task cannot use regression-only verification")
+		}
 		if commandFailed(original, plan.CommandID) {
 			return AcceptancePreparationResult{}, errors.New("regression baseline is not green")
 		}
@@ -234,6 +248,31 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 		}
 	}
 	return result, nil
+}
+
+// greenfieldAcceptanceScope recognizes a pure creation task from Host-owned
+// filesystem facts. A missing target command is expected in this state and
+// must never be mistaken for an existing behavioral oracle.
+func greenfieldAcceptanceScope(sourceRoot string, scope contract.ScopeProposal) (bool, error) {
+	if strings.TrimSpace(sourceRoot) == "" || len(scope.CreatePaths) == 0 || len(scope.WritePaths) != 0 {
+		return false, nil
+	}
+	for _, path := range contract.NormalizeStrings(scope.CreatePaths) {
+		if filepath.IsAbs(path) {
+			return false, fmt.Errorf("greenfield create path must be relative: %s", path)
+		}
+		full := filepath.Join(sourceRoot, filepath.FromSlash(path))
+		rel, err := filepath.Rel(sourceRoot, full)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return false, fmt.Errorf("greenfield create path escapes project: %s", path)
+		}
+		if _, err := os.Lstat(full); err == nil {
+			return false, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func preflightAcceptanceObservers(ctx context.Context, request AcceptancePreparationRequest) error {

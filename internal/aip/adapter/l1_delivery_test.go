@@ -1,0 +1,47 @@
+package adapter
+
+import (
+	"testing"
+
+	"reasonix/internal/aip/graph"
+)
+
+func TestParseL1DeliveryReportUsesHostClassificationAndForecast(t *testing.T) {
+	context := graph.L1DeliveryContext{
+		WorkKind: graph.DeliveryGreenfield,
+		Forecast: graph.DeliveryForecast{CapabilityKey: "new-python", Low: 0.35, High: 0.65, Basis: []string{"new task"}, Assumptions: []string{"runtime available"}, FailureFactors: []string{"API mismatch"}, RecordedBeforeRun: true},
+	}
+	publication := graph.L3OutcomePublication{ChangedPaths: []string{"experiment.py"}, EvidenceIDs: []string{"harness", "checker"}}
+	raw := `{
+		"work_kind":"modification",
+		"summary":"Created the requested experiment.",
+		"modules":[{"name":"experiment","purpose":"run the experiment","files":["experiment.py"],"functions":["train and evaluate"]}],
+		"file_changes":[{"path":"experiment.py","change_kind":"created","purpose":"experiment entrypoint","details":["connects the platform adapter"],"user_impact":["can run a smoke test"]}],
+		"decisions":[{"choice":"isolated experiment","why":"protect the platform","basis":["frozen scope"],"benefits":["reversible"],"drawbacks":["extra entrypoint"],"alternatives":["modify platform"],"risks":["API mismatch"],"mitigations":["smoke test"],"reversibility":"remove the file"}],
+		"pre_run_forecast":{"low":0.99,"high":1,"recorded_before_run":true},
+		"claims":[{"statement":"verified","status":"verified","evidence_ids":["harness","checker"]}],
+		"evidence_ids":["harness","checker"]
+	}`
+	report, err := parseL1DeliveryReport(raw, context, publication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.WorkKind != graph.DeliveryGreenfield || report.Forecast.Low != 0.35 || report.Forecast.High != 0.65 {
+		t.Fatalf("model changed host-owned delivery fields: %#v", report)
+	}
+}
+
+func TestParseL1DeliveryReportRejectsOmittedChangedFile(t *testing.T) {
+	context := graph.L1DeliveryContext{WorkKind: graph.DeliveryGreenfield}
+	publication := graph.L3OutcomePublication{ChangedPaths: []string{"experiment.py", "README.md"}}
+	raw := `{
+		"summary":"Created the experiment.",
+		"modules":[{"name":"experiment","purpose":"run it","files":["experiment.py"],"functions":["train"]}],
+		"file_changes":[{"path":"experiment.py","change_kind":"created","purpose":"entrypoint","details":["runs training"]}],
+		"decisions":[{"choice":"one file","why":"small scope","basis":["task"],"benefits":["simple"],"drawbacks":["limited"],"alternatives":["package"],"risks":["growth"],"mitigations":["refactor later"],"reversibility":"delete it"}],
+		"claims":[],"evidence_ids":[]
+	}`
+	if _, err := parseL1DeliveryReport(raw, context, publication); err == nil {
+		t.Fatal("L1 delivery accepted an omitted changed file")
+	}
+}

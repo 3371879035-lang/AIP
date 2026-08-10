@@ -61,7 +61,7 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(`{"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"the controlled public tests cover this bounded smoke contract"}`))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
-	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
+	case strings.Contains(prompt, "Frozen Builder Context View") || strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
 		chunks = append(chunks, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
 			ID: "scripted-edit-" + p.descriptor.CaseID, Name: "edit_file", Arguments: p.editArguments(),
 		}})

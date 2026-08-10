@@ -27,6 +27,24 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	}
 }
 
+func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
+	tests := []struct {
+		assurance graph.AssuranceLevel
+		want      time.Duration
+	}{
+		{graph.AssuranceA0, 3 * time.Minute},
+		{graph.AssuranceA1, 3 * time.Minute},
+		{graph.AssuranceA2, 5 * time.Minute},
+		{graph.AssuranceA3, 10 * time.Minute},
+		{graph.AssuranceA4, 10 * time.Minute},
+	}
+	for _, test := range tests {
+		if got := verifierModelCallTimeout(test.assurance); got != test.want {
+			t.Fatalf("verifier timeout for %s = %s, want %s", test.assurance, got, test.want)
+		}
+	}
+}
+
 func TestTrustedVerifierTestPathsAcceptExactNewTestFilesOnly(t *testing.T) {
 	paths := []string{
 		"experiments/unified_memory_moe/test_unified_memory_moe.py",

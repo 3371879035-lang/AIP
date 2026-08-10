@@ -1,0 +1,125 @@
+package native
+
+import (
+	"fmt"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/reflection"
+	"reasonix/internal/event"
+)
+
+func buildL1DeliveryContext(task graph.FrozenTask, scope contract.ScopeProposal, forecast *reflection.ModelForecast) graph.L1DeliveryContext {
+	context := graph.L1DeliveryContext{
+		WorkKind:     classifyDeliveryWork(scope),
+		Goal:         task.Goal,
+		Requirements: append([]string(nil), task.Requirements...),
+		NonGoals:     append([]string(nil), task.NonGoals...),
+		WritePaths:   append([]string(nil), scope.WritePaths...),
+		CreatePaths:  append([]string(nil), scope.CreatePaths...),
+	}
+	if forecast != nil {
+		context.Forecast = graph.DeliveryForecast{
+			CapabilityKey:     forecast.CapabilityKey,
+			Model:             forecast.Model,
+			Low:               forecast.Low,
+			High:              forecast.High,
+			Basis:             append([]string(nil), forecast.Basis...),
+			Assumptions:       append([]string(nil), forecast.Assumptions...),
+			FailureFactors:    append([]string(nil), forecast.FailureFactors...),
+			RecordedBeforeRun: forecast.RecordedBeforeRun,
+		}
+	}
+	return context
+}
+
+func classifyDeliveryWork(scope contract.ScopeProposal) graph.DeliveryWorkKind {
+	hasWrites := len(scope.WritePaths) > 0
+	hasCreates := len(scope.CreatePaths) > 0
+	switch {
+	case hasWrites && hasCreates:
+		return graph.DeliveryMixed
+	case hasCreates:
+		return graph.DeliveryGreenfield
+	case hasWrites:
+		return graph.DeliveryModification
+	default:
+		return ""
+	}
+}
+
+func formatL1DeliveryReport(report graph.L1DeliveryReport) string {
+	var lines []string
+	if strings.TrimSpace(report.Summary) != "" {
+		lines = append(lines, report.Summary)
+	}
+	for _, module := range report.Modules {
+		lines = append(lines,
+			"模块："+module.Name,
+			"职责："+module.Purpose,
+			"文件："+strings.Join(module.Files, "、"),
+			"功能："+strings.Join(module.Functions, "；"),
+		)
+	}
+	for _, change := range report.FileChanges {
+		line := fmt.Sprintf("文件 %s（%s）：%s", change.Path, change.ChangeKind, change.Purpose)
+		if len(change.Locations) > 0 {
+			line += "\n位置：" + strings.Join(change.Locations, "、")
+		}
+		line += "\n代码细节：" + strings.Join(change.Details, "；")
+		if len(change.UserImpact) > 0 {
+			line += "\n用户可见影响：" + strings.Join(change.UserImpact, "；")
+		}
+		lines = append(lines, line)
+	}
+	for _, decision := range report.Decisions {
+		lines = append(lines,
+			"方案选择："+decision.Choice,
+			"为什么这样做："+decision.Why,
+			"依据："+strings.Join(decision.Basis, "；"),
+			"好处："+strings.Join(decision.Benefits, "；"),
+			"缺点："+strings.Join(decision.Drawbacks, "；"),
+			"替代方案："+noticeList(decision.Alternatives),
+			"风险："+strings.Join(decision.Risks, "；"),
+			"风险应对："+strings.Join(decision.Mitigations, "；"),
+			"可逆性："+decision.Reversibility,
+		)
+	}
+	if report.Forecast.RecordedBeforeRun {
+		lines = append(lines,
+			fmt.Sprintf("执行前成功预测：%.0f%%-%.0f%%", report.Forecast.Low*100, report.Forecast.High*100),
+			"预测依据："+noticeList(report.Forecast.Basis),
+			"成立假设："+noticeList(report.Forecast.Assumptions),
+			"主要失败因素："+noticeList(report.Forecast.FailureFactors),
+			fmt.Sprintf("历史样本量：%d。该区间是执行前模型判断，不是 Harness 结果，也不改变成功状态。", report.Forecast.HistoricalSamples),
+		)
+	}
+	for _, claim := range report.Claims {
+		lines = append(lines, fmt.Sprintf("结果声明 [%s]：%s（证据：%s）", claim.Status, claim.Statement, noticeList(claim.EvidenceIDs)))
+	}
+	if len(report.Risks) > 0 {
+		lines = append(lines, "剩余风险："+strings.Join(report.Risks, "；"))
+	}
+	if strings.TrimSpace(report.Rollback) != "" {
+		lines = append(lines, "回滚方式："+report.Rollback)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func noticeList(values []string) string {
+	if len(values) == 0 {
+		return "无"
+	}
+	return strings.Join(values, "；")
+}
+
+func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport) {
+	if c.Sink == nil || strings.TrimSpace(report.Summary) == "" {
+		return
+	}
+	c.Sink.Emit(event.Event{
+		Kind: event.Notice, Level: event.LevelInfo, Text: "AIP L1 工程交付说明",
+		Detail: formatL1DeliveryReport(report), Source: "aip-l1",
+	})
+}

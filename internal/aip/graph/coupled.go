@@ -73,13 +73,167 @@ type DeliveryClaim struct {
 	EvidenceIDs []string    `json:"evidence_ids"`
 }
 
+type DeliveryWorkKind string
+
+const (
+	DeliveryGreenfield   DeliveryWorkKind = "greenfield"
+	DeliveryModification DeliveryWorkKind = "modification"
+	DeliveryMixed        DeliveryWorkKind = "mixed"
+)
+
+type DeliveryForecast struct {
+	CapabilityKey     string   `json:"capability_key,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	Low               float64  `json:"low"`
+	High              float64  `json:"high"`
+	Basis             []string `json:"basis,omitempty"`
+	Assumptions       []string `json:"assumptions,omitempty"`
+	FailureFactors    []string `json:"failure_factors,omitempty"`
+	RecordedBeforeRun bool     `json:"recorded_before_run"`
+	HistoricalSamples int      `json:"historical_samples"`
+}
+
+type L1DeliveryContext struct {
+	WorkKind     DeliveryWorkKind `json:"work_kind"`
+	Goal         string           `json:"goal"`
+	Requirements []string         `json:"requirements,omitempty"`
+	NonGoals     []string         `json:"non_goals,omitempty"`
+	WritePaths   []string         `json:"write_paths,omitempty"`
+	CreatePaths  []string         `json:"create_paths,omitempty"`
+	Forecast     DeliveryForecast `json:"pre_run_forecast"`
+}
+
+type DeliveryModule struct {
+	Name        string   `json:"name"`
+	Purpose     string   `json:"purpose"`
+	Files       []string `json:"files"`
+	Functions   []string `json:"functions"`
+	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+}
+
+type DeliveryFileChange struct {
+	Path        string   `json:"path"`
+	ChangeKind  string   `json:"change_kind"`
+	Purpose     string   `json:"purpose"`
+	Locations   []string `json:"locations,omitempty"`
+	Details     []string `json:"details"`
+	UserImpact  []string `json:"user_impact,omitempty"`
+	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+}
+
+type DeliveryDecision struct {
+	Choice        string   `json:"choice"`
+	Why           string   `json:"why"`
+	Basis         []string `json:"basis"`
+	Benefits      []string `json:"benefits"`
+	Drawbacks     []string `json:"drawbacks"`
+	Alternatives  []string `json:"alternatives,omitempty"`
+	Risks         []string `json:"risks"`
+	Mitigations   []string `json:"mitigations"`
+	Reversibility string   `json:"reversibility"`
+	EvidenceIDs   []string `json:"evidence_ids,omitempty"`
+}
+
 // L1DeliveryReport is an evidence-bound explanation for a person. It never
 // owns the ready state: DeliverGate still checks Harness and Checker.
 type L1DeliveryReport struct {
-	Claims      []DeliveryClaim `json:"claims"`
-	Risks       []string        `json:"risks,omitempty"`
-	Rollback    string          `json:"rollback,omitempty"`
-	EvidenceIDs []string        `json:"evidence_ids"`
+	WorkKind    DeliveryWorkKind     `json:"work_kind,omitempty"`
+	Summary     string               `json:"summary,omitempty"`
+	Modules     []DeliveryModule     `json:"modules,omitempty"`
+	FileChanges []DeliveryFileChange `json:"file_changes,omitempty"`
+	Decisions   []DeliveryDecision   `json:"decisions,omitempty"`
+	Forecast    DeliveryForecast     `json:"pre_run_forecast,omitempty"`
+	Claims      []DeliveryClaim      `json:"claims"`
+	Risks       []string             `json:"risks,omitempty"`
+	Rollback    string               `json:"rollback,omitempty"`
+	EvidenceIDs []string             `json:"evidence_ids"`
+}
+
+func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryContext, publication L3OutcomePublication) error {
+	if context.WorkKind == "" {
+		return nil
+	}
+	if report.WorkKind != context.WorkKind || strings.TrimSpace(report.Summary) == "" {
+		return fmt.Errorf("L1 delivery requires the host work kind and a human summary")
+	}
+	if len(report.FileChanges) == 0 {
+		return fmt.Errorf("L1 delivery requires concrete file changes")
+	}
+	if (context.WorkKind == DeliveryGreenfield || context.WorkKind == DeliveryMixed) && len(report.Modules) == 0 {
+		return fmt.Errorf("greenfield L1 delivery requires code modules")
+	}
+	changed := map[string]bool{}
+	for _, path := range publication.ChangedPaths {
+		changed[strings.TrimSpace(path)] = true
+	}
+	allowedEvidence := map[string]bool{}
+	for _, id := range publication.EvidenceIDs {
+		allowedEvidence[strings.TrimSpace(id)] = true
+	}
+	validateEvidence := func(ids []string) error {
+		for _, id := range ids {
+			if !allowedEvidence[strings.TrimSpace(id)] {
+				return fmt.Errorf("L1 delivery referenced unavailable evidence %q", id)
+			}
+		}
+		return nil
+	}
+	validatePath := func(path string) error {
+		path = strings.TrimSpace(path)
+		if path == "" || !changed[path] {
+			return fmt.Errorf("L1 delivery referenced unchanged file %q", path)
+		}
+		return nil
+	}
+	for _, module := range report.Modules {
+		if strings.TrimSpace(module.Name) == "" || strings.TrimSpace(module.Purpose) == "" || len(module.Files) == 0 || len(module.Functions) == 0 {
+			return fmt.Errorf("L1 delivery module is incomplete")
+		}
+		for _, path := range module.Files {
+			if err := validatePath(path); err != nil {
+				return err
+			}
+		}
+		if err := validateEvidence(module.EvidenceIDs); err != nil {
+			return err
+		}
+	}
+	explained := map[string]bool{}
+	for _, change := range report.FileChanges {
+		if err := validatePath(change.Path); err != nil {
+			return err
+		}
+		explained[strings.TrimSpace(change.Path)] = true
+		if strings.TrimSpace(change.ChangeKind) == "" || strings.TrimSpace(change.Purpose) == "" || len(change.Details) == 0 {
+			return fmt.Errorf("L1 delivery file change %q is incomplete", change.Path)
+		}
+		if strings.EqualFold(strings.TrimSpace(change.ChangeKind), "modified") && len(change.Locations) == 0 {
+			return fmt.Errorf("modified file %q requires code locations", change.Path)
+		}
+		if err := validateEvidence(change.EvidenceIDs); err != nil {
+			return err
+		}
+	}
+	for path := range changed {
+		if !explained[path] {
+			return fmt.Errorf("L1 delivery omitted changed file %q", path)
+		}
+	}
+	if len(report.Decisions) == 0 {
+		return fmt.Errorf("L1 delivery requires at least one explained decision")
+	}
+	for _, decision := range report.Decisions {
+		if strings.TrimSpace(decision.Choice) == "" || strings.TrimSpace(decision.Why) == "" || len(decision.Basis) == 0 || len(decision.Benefits) == 0 || len(decision.Drawbacks) == 0 || len(decision.Alternatives) == 0 || len(decision.Risks) == 0 || len(decision.Mitigations) == 0 || strings.TrimSpace(decision.Reversibility) == "" {
+			return fmt.Errorf("L1 delivery decision is missing rationale or tradeoffs")
+		}
+		if err := validateEvidence(decision.EvidenceIDs); err != nil {
+			return err
+		}
+	}
+	if context.Forecast.RecordedBeforeRun && HashJSONOrEmpty(report.Forecast) != HashJSONOrEmpty(context.Forecast) {
+		return fmt.Errorf("L1 delivery changed the host-recorded pre-run forecast")
+	}
+	return nil
 }
 
 // ClaimEvidence is the host-owned minimum evidence available to the final L1

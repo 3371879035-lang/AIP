@@ -77,6 +77,17 @@ type Coordinator struct {
 
 const complexReflectionModelCallTimeout = 10 * time.Minute
 
+func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
+	switch assurance {
+	case graph.AssuranceA3, graph.AssuranceA4:
+		return 10 * time.Minute
+	case graph.AssuranceA2:
+		return 5 * time.Minute
+	default:
+		return 3 * time.Minute
+	}
+}
+
 const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
 
 func applyAcceptanceCriticPreparation(prepared *aipruntime.AcceptancePreparationResult, critic aipruntime.HiddenOverlayPreparationResult, completed bool) aipruntime.FrozenHiddenOverlay {
@@ -895,7 +906,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		Budget: budget, Factory: c.Factory,
 		// A Verifier must produce a structured, mechanically applicable patch;
 		// allow a little more than the short read-only roles, but keep it bounded.
-		ModelCallTimeout: 3 * time.Minute,
+		ModelCallTimeout: verifierModelCallTimeout(assurance),
 	}}
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "baseline", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		if resetErr := workspace.Reset(); resetErr != nil {
@@ -1238,7 +1249,12 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	executionRequest.Experience = experienceContext
 	executionRequest.Research = researchContext
-	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), Interactive: req.Interactive, Ask: req.Ask}
+	var deliveryForecast *reflection.ModelForecast
+	if preReflection != nil {
+		deliveryForecast = &preReflection.Report.Forecast
+	}
+	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast)
+	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), DeliveryContext: deliveryContext, Interactive: req.Interactive, Ask: req.Ask}
 	// Scripted fixtures validate host control flow without pretending a model
 	// produced a real role judgment. Real Reasonix runs use fresh sessions of
 	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.
@@ -1247,7 +1263,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
 		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter")}}
-		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery")}}
+		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery")}, Context: deliveryContext}
 	}
 	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)
 	defer graphExecutor.Close()
@@ -1373,6 +1389,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		}
 	}
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
+	c.emitL1DeliveryReport(graphExecutor.delivery)
 	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
 	// Feedback is deliberately non-blocking. A completed task remains ready or
 	// accepted according to Harness and the user's delivery decision; the offer

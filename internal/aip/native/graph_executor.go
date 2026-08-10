@@ -47,6 +47,7 @@ type coupledRolePorts struct {
 	WorkspaceRoot   string
 	L2Context       string
 	L1Context       string
+	DeliveryContext graph.L1DeliveryContext
 	Interactive     bool
 	Ask             func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
 }
@@ -363,6 +364,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l1-delivery-error"), err
 			}
 			report, downgraded := graph.DowngradeUncorroboratedVerifiedClaims(candidate, e.deliveryClaimEvidence())
+			if err := graph.ValidateDeliveryExplanation(report, e.roles.DeliveryContext, e.publication); err != nil {
+				return stoppedReceipt(node, "l1-delivery-explanation-invalid"), err
+			}
 			if err := graph.ValidateClaimSet(report, e.deliveryClaimEvidence()); err != nil {
 				return stoppedReceipt(node, "l1-delivery-claimset-invalid"), err
 			}

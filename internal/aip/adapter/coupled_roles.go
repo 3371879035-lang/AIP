@@ -18,7 +18,10 @@ import (
 type ReasonixOutcomeCritic struct{ Options ReasonixOptions }
 type ReasonixOutcomeResearcher struct{ Options ReasonixOptions }
 type ReasonixL1Arbiter struct{ Options ReasonixOptions }
-type ReasonixL1DeliveryReporter struct{ Options ReasonixOptions }
+type ReasonixL1DeliveryReporter struct {
+	Options ReasonixOptions
+	Context graph.L1DeliveryContext
+}
 
 // OutcomeResearchResult is the public, attributed result of one bounded
 // recovery-research node. Its transcript remains in the isolated controller
@@ -160,20 +163,73 @@ func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2
 }
 
 func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L1DeliveryReport, error) {
+	prompt, err := l1DeliveryPrompt(publication, p.Context, contextView, "", "")
+	if err != nil {
+		return graph.L1DeliveryReport{}, err
+	}
+	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", prompt)
+	if err != nil {
+		return graph.L1DeliveryReport{}, err
+	}
+	report, reportErr := parseL1DeliveryReport(raw, p.Context, publication)
+	if reportErr == nil {
+		return report, nil
+	}
+	repairPrompt, err := l1DeliveryPrompt(publication, p.Context, contextView, raw, reportErr.Error())
+	if err != nil {
+		return graph.L1DeliveryReport{}, err
+	}
+	repairedRaw, _, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery-contract-repair", repairPrompt)
+	if repairErr != nil {
+		return graph.L1DeliveryReport{}, fmt.Errorf("L1 delivery contract repair failed after %v: %w", reportErr, repairErr)
+	}
+	report, repairReportErr := parseL1DeliveryReport(repairedRaw, p.Context, publication)
+	if repairReportErr != nil {
+		return graph.L1DeliveryReport{}, fmt.Errorf("L1 delivery contract repair remained invalid after %v: %w", reportErr, repairReportErr)
+	}
+	return report, nil
+}
+
+func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext graph.L1DeliveryContext, contextView, invalidOutput, contractError string) (string, error) {
 	payload, err := contract.CanonicalJSON(struct {
-		Publication graph.L3OutcomePublication `json:"publication"`
-		Context     string                     `json:"context_view"`
-	}{publication, contextView})
+		Publication     graph.L3OutcomePublication `json:"publication"`
+		DeliveryContext graph.L1DeliveryContext    `json:"delivery_context"`
+		Context         string                     `json:"context_view"`
+		InvalidOutput   string                     `json:"invalid_output,omitempty"`
+		ContractError   string                     `json:"contract_error,omitempty"`
+	}{publication, deliveryContext, contextView, invalidOutput, contractError})
 	if err != nil {
-		return graph.L1DeliveryReport{}, err
+		return "", err
 	}
-	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", `You are AIP L1 delivery reporter. Explain only the supplied published facts. Never claim unknown results are verified. Hidden test source, Builder transcript, and private reasoning are unavailable. A verified claim must cite both harness and checker. Return JSON only: {"claims":[{"statement":"short fact","status":"verified|partial|unknown|failed","evidence_ids":["harness","checker"]}],"risks":["optional"],"rollback":"optional","evidence_ids":["harness","checker"]}`+"\n"+string(payload))
-	if err != nil {
-		return graph.L1DeliveryReport{}, err
+	mode := "Produce"
+	if invalidOutput != "" || contractError != "" {
+		mode = "Repair invalid_output using contract_error, preserving only facts supported by publication"
 	}
+	return fmt.Sprintf(`You are AIP L1 delivery reporter. %s a user-facing engineering explanation from the supplied published facts and frozen delivery context. Do not ask the user to inspect or compare a diff.
+
+For greenfield work, explain the code modules that were created, each module's function, and the purpose of every changed file. For existing-code modifications, name concrete symbols, functions, classes, sections, or other code locations and explain the code-level and user-visible behavior change. For mixed work, do both.
+
+Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, Builder transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite both harness and checker.
+
+delivery_context.pre_run_forecast is a host-recorded prediction made before execution. Copy it exactly. It is not historical success, does not override Harness, and cannot be revised after seeing the result.
+
+Return one JSON object only with this exact shape:
+{"work_kind":"greenfield|modification|mixed","summary":"plain-language result","modules":[{"name":"module","purpose":"what it does","files":["changed path"],"functions":["behavior or responsibility"],"evidence_ids":["optional exact evidence id"]}],"file_changes":[{"path":"changed path","change_kind":"created|modified","purpose":"why this file exists or changed","locations":["symbol or section; required for modified files"],"details":["concrete code behavior"],"user_impact":["observable effect"],"evidence_ids":["optional exact evidence id"]}],"decisions":[{"choice":"decision","why":"reason","basis":["fact or requirement"],"benefits":["benefit"],"drawbacks":["drawback"],"alternatives":["alternative"],"risks":["risk"],"mitigations":["mitigation"],"reversibility":"how to undo","evidence_ids":["optional exact evidence id"]}],"pre_run_forecast":{"capability_key":"","model":"","low":0,"high":0,"basis":[],"assumptions":[],"failure_factors":[],"recorded_before_run":false,"historical_samples":0},"claims":[{"statement":"fact","status":"verified|partial|unknown|failed","evidence_ids":["harness","checker"]}],"risks":["remaining risk"],"rollback":"rollback method","evidence_ids":["harness","checker"]}
+%s`, mode, string(payload)), nil
+}
+
+func parseL1DeliveryReport(raw string, deliveryContext graph.L1DeliveryContext, publication graph.L3OutcomePublication) (graph.L1DeliveryReport, error) {
 	var report graph.L1DeliveryReport
 	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &report); err != nil {
 		return graph.L1DeliveryReport{}, fmt.Errorf("invalid L1 delivery JSON: %w", err)
+	}
+	// Work classification and the pre-run forecast are host-owned. The model
+	// explains them but cannot reclassify the task or rewrite a prediction after
+	// observing the implementation result.
+	report.WorkKind = deliveryContext.WorkKind
+	report.Forecast = deliveryContext.Forecast
+	if err := graph.ValidateDeliveryExplanation(report, deliveryContext, publication); err != nil {
+		return graph.L1DeliveryReport{}, err
 	}
 	for _, claim := range report.Claims {
 		if claim.Status == graph.ClaimVerified && len(claim.EvidenceIDs) == 0 {

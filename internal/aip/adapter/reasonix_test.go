@@ -131,10 +131,21 @@ func TestL1ArbitrationPromptSeparatesCriticFromEvidenceIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"l2_critic section is advisory analysis, not an Evidence ID", `"allowed_evidence_ids":["checker","harness"]`, "exact values in allowed_evidence_ids"} {
+	for _, want := range []string{"l2_critic section is advisory analysis, not an Evidence ID", `"allowed_evidence_ids":["checker","harness"]`, "exact values in allowed_evidence_ids", "stop stops the entire task", "choose continue_checker if no concrete blocker remains"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("L1 arbitration prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestParseL1ArbitrationRecordRejectsVerifiedStopContradiction(t *testing.T) {
+	publication := graph.L3OutcomePublication{StopReason: "harness-verified", TechnicalPass: true, ScopeValid: true, EvidenceIDs: []string{"harness"}}
+	critic := graph.L2CriticRecord{Recommendation: "continue_checker", EvidenceIDs: []string{"harness"}}
+	if _, err := parseL1ArbitrationRecord(`{"decision":"stop","reason":"task is complete; no action required","evidence_ids":["harness"]}`, publication, critic); err == nil {
+		t.Fatal("L1 parser accepted the run-017 verified-stop contradiction")
+	}
+	if _, err := parseL1ArbitrationRecord(`{"decision":"continue_checker","reason":"verified work needs independent postcheck","evidence_ids":["harness"]}`, publication, critic); err != nil {
+		t.Fatalf("L1 parser rejected the evidence-consistent continuation: %v", err)
 	}
 }
 

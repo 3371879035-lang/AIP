@@ -341,3 +341,30 @@ func ValidArbitrationDecision(value string) bool {
 		return false
 	}
 }
+
+// ValidateArbitrationAgainstEvidence prevents an L1 action token from
+// contradicting the mechanically published state. L1 may still escalate a
+// concern through research, user input, or meta-criticism, but "stop" means
+// stop the whole task and cannot stand in for "stop repairing and continue".
+func ValidateArbitrationAgainstEvidence(record L1ArbitrationRecord, publication L3OutcomePublication, critic L2CriticRecord) error {
+	if !ValidArbitrationDecision(record.Decision) || strings.TrimSpace(record.Reason) == "" {
+		return fmt.Errorf("invalid L1 arbitration decision")
+	}
+	allowedEvidence := make(map[string]bool, len(publication.EvidenceIDs))
+	for _, id := range publication.EvidenceIDs {
+		allowedEvidence[strings.TrimSpace(id)] = true
+	}
+	for _, id := range record.EvidenceIDs {
+		if !allowedEvidence[strings.TrimSpace(id)] {
+			return fmt.Errorf("L1 arbitration referenced unavailable evidence %q", id)
+		}
+	}
+	verified := publication.StopReason == "harness-verified" && publication.TechnicalPass && publication.ScopeValid
+	if record.Decision == "continue_checker" && (!verified || critic.Recommendation != "continue_checker") {
+		return fmt.Errorf("L1 cannot continue to Checker without verified Harness evidence and the Critic continuation recommendation")
+	}
+	if record.Decision == "stop" && verified && critic.Recommendation == "continue_checker" {
+		return fmt.Errorf("L1 stop contradicts verified Harness evidence and the Critic continuation recommendation; use continue_checker or an explicit escalation action")
+	}
+	return nil
+}

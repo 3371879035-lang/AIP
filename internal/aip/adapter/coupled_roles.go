@@ -134,17 +134,42 @@ func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, pub
 	if err != nil {
 		return graph.L1ArbitrationRecord{}, session, err
 	}
+	record, parseErr := parseL1ArbitrationRecord(raw, publication, critic)
+	if parseErr == nil {
+		return record, session, nil
+	}
+	repairPrompt := prompt + fmt.Sprintf(`
+
+Your previous output was invalid: %s
+Invalid output: %s
+Repair the JSON contract once. On a harness-verified publication with l2_critic.recommendation=continue_checker, "stop" means stop the whole task and is contradictory. Use continue_checker when no blocker remains, or use meta_critic, research, or ask_user to identify and resolve a concrete blocker.`, parseErr, raw)
+	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter-contract-repair", repairPrompt)
+	if repairErr != nil {
+		return graph.L1ArbitrationRecord{}, repairSession, fmt.Errorf("L1 arbitration contract repair failed after %v: %w", parseErr, repairErr)
+	}
+	record, repairedParseErr := parseL1ArbitrationRecord(repairedRaw, publication, critic)
+	if repairedParseErr != nil {
+		return graph.L1ArbitrationRecord{}, repairSession, fmt.Errorf("L1 arbitration contract repair remained invalid after %v: %w", parseErr, repairedParseErr)
+	}
+	return record, repairSession, nil
+}
+
+func parseL1ArbitrationRecord(raw string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord) (graph.L1ArbitrationRecord, error) {
 	var candidate l1ArbitrationCandidate
 	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
-		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("invalid L1 arbitration JSON: %w", err)
+		return graph.L1ArbitrationRecord{}, fmt.Errorf("invalid L1 arbitration JSON: %w", err)
 	}
 	if !graph.ValidArbitrationDecision(candidate.Decision) || strings.TrimSpace(candidate.Reason) == "" {
-		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("invalid L1 arbitration decision")
+		return graph.L1ArbitrationRecord{}, fmt.Errorf("invalid L1 arbitration decision")
 	}
 	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
-		return graph.L1ArbitrationRecord{}, session, fmt.Errorf("L1 arbitration referenced unavailable evidence")
+		return graph.L1ArbitrationRecord{}, fmt.Errorf("L1 arbitration referenced unavailable evidence")
 	}
-	return graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), Decision: candidate.Decision, Reason: strings.TrimSpace(candidate.Reason), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs), Context: strings.TrimSpace(candidate.Context)}, session, nil
+	record := graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), Decision: candidate.Decision, Reason: strings.TrimSpace(candidate.Reason), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs), Context: strings.TrimSpace(candidate.Context)}
+	if err := graph.ValidateArbitrationAgainstEvidence(record, publication, critic); err != nil {
+		return graph.L1ArbitrationRecord{}, err
+	}
+	return record, nil
 }
 
 func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (string, error) {
@@ -157,7 +182,7 @@ func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. The l2_critic section is advisory analysis, not an Evidence ID. For evidence_ids, cite only exact values in allowed_evidence_ids. Return JSON only:
+	return fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. The l2_critic section is advisory analysis, not an Evidence ID. For evidence_ids, cite only exact values in allowed_evidence_ids. The decision stop stops the entire task; it never means stop repairing and continue. When Harness is verified and the Critic recommends continue_checker, choose continue_checker if no concrete blocker remains, or choose meta_critic, research, or ask_user to resolve a concrete concern. Return JSON only:
 {"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["exact allowed evidence id"],"l3_advisory_context":"short safe instructions without changing authority"}
 %s`, string(payload)), nil
 }

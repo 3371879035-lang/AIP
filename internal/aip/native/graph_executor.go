@@ -272,6 +272,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			if err != nil {
 				return stoppedReceipt(node, "l1-arbitration-error"), err
 			}
+			if err := graph.ValidateArbitrationAgainstEvidence(record, e.publication, e.critic); err != nil {
+				return stoppedReceipt(node, "l1-arbitration-evidence-conflict"), err
+			}
 			e.arbitration = record
 			decision := e.guardNoProgressDecision(record.Decision)
 			e.arbitration.Decision = decision

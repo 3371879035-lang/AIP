@@ -18,6 +18,7 @@ import (
 	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/semantic"
+	"reasonix/internal/config"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 )
@@ -30,6 +31,27 @@ type semanticSmokeOptions struct {
 	model    string
 	budget   contract.Money
 	aiderBin string
+}
+
+type semanticModelIdentity struct {
+	Provider string
+	Model    string
+	Endpoint string
+}
+
+func semanticModelIdentityFromConfig(cfg *config.Config, modelRef string) (semanticModelIdentity, error) {
+	if cfg == nil {
+		return semanticModelIdentity{}, fmt.Errorf("semantic-smoke model identity requires Reasonix config")
+	}
+	entry, ok := cfg.ResolveModel(strings.TrimSpace(modelRef))
+	if !ok {
+		return semanticModelIdentity{}, fmt.Errorf("semantic-smoke model %q is not configured", modelRef)
+	}
+	endpoint := strings.TrimSpace(entry.ChatURL)
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(entry.BaseURL)
+	}
+	return semanticModelIdentity{Provider: entry.Name, Model: entry.Model, Endpoint: endpoint}, nil
 }
 
 type semanticExperimentSummary struct {
@@ -112,10 +134,21 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 
 	var factory adapter.ControllerFactory
 	var scripted *fileadvisorfixture.ScriptedProvider
+	modelIdentity := semanticModelIdentity{Model: options.model}
 	if options.worker == "mock" {
 		factory, scripted = fileadvisorfixture.NewScriptedFactory(descriptor)
 	} else {
 		factory = legacyAIPFactory{}
+		cfg, configErr := config.LoadForRootReadOnly(sourceRoot)
+		if configErr != nil {
+			fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", configErr)
+			return 1
+		}
+		modelIdentity, err = semanticModelIdentityFromConfig(cfg, options.model)
+		if err != nil {
+			fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", err)
+			return 1
+		}
 	}
 	runtimeWorker := options.worker
 	if runtimeWorker == "mock" {
@@ -123,7 +156,8 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	}
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "s"),
-		Budget: options.budget, MaxModelCalls: 10, MaxSteps: 16, Model: options.model,
+		Budget: options.budget, MaxModelCalls: 10, MaxSteps: 16,
+		Model: modelIdentity.Model, Provider: modelIdentity.Provider, Endpoint: modelIdentity.Endpoint,
 		WorkerKind: runtimeWorker, ToolchainsDir: discoverToolchainsDir(), AiderBin: options.aiderBin, AiderModel: "deepseek/deepseek-v4-flash",
 	}
 	if scripted != nil {
@@ -153,7 +187,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	graphInstance := readSemanticGraphInstance(sessionDir)
 	summary := semanticExperimentSummary{
 		Version: semanticExperimentVersion, CaseID: "json-file-advisor", Profile: options.profile,
-		Worker: options.worker, Model: options.model, Budget: options.budget, Request: descriptor.Request,
+		Worker: options.worker, Model: modelIdentity.Model, Budget: options.budget, Request: descriptor.Request,
 		SourceRoot: sourceRoot, SourceBeforeSHA256: before.SHA256, SourceAfterSHA256: after.SHA256,
 		SourceModified: before.SHA256 != after.SHA256, RunID: status.RunID, State: status.State,
 		Stage: status.Stage, StopReason: status.StopReason, SessionDir: sessionDir,

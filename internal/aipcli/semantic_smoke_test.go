@@ -10,8 +10,22 @@ import (
 	"time"
 
 	"reasonix/internal/aip/fileadvisorfixture"
+	"reasonix/internal/config"
 	"reasonix/internal/event"
 )
+
+func TestSemanticSmokeResolvesFrozenModelIdentityFromReasonixConfig(t *testing.T) {
+	cfg := &config.Config{Providers: []config.ProviderEntry{{
+		Name: "deepseek-flash", BaseURL: "https://api.deepseek.example", Model: "deepseek-v4-flash",
+	}}}
+	identity, err := semanticModelIdentityFromConfig(cfg, "deepseek-v4-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example" {
+		t.Fatalf("identity = %#v", identity)
+	}
+}
 
 func TestParseSemanticSmokeOptions(t *testing.T) {
 	var stderr bytes.Buffer

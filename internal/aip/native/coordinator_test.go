@@ -151,6 +151,15 @@ func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
 	}
 }
 
+func TestL1DeliveryHasBoundedDetailedReportWindow(t *testing.T) {
+	if l1DeliveryModelCallTimeout != 5*time.Minute {
+		t.Fatalf("L1 delivery timeout = %s, want 5m", l1DeliveryModelCallTimeout)
+	}
+	if l1DeliveryModelCallTimeout >= complexReflectionModelCallTimeout {
+		t.Fatalf("L1 delivery timeout = %s must remain below complex reflection timeout %s", l1DeliveryModelCallTimeout, complexReflectionModelCallTimeout)
+	}
+}
+
 func TestTrustedVerifierTestPathsAcceptExactNewTestFilesOnly(t *testing.T) {
 	paths := []string{
 		"experiments/unified_memory_moe/test_unified_memory_moe.py",

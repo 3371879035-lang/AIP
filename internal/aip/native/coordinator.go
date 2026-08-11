@@ -81,7 +81,10 @@ type Coordinator struct {
 	status contract.AIPRunStatus
 }
 
-const complexReflectionModelCallTimeout = 10 * time.Minute
+const (
+	complexReflectionModelCallTimeout = 10 * time.Minute
+	l1DeliveryModelCallTimeout        = 5 * time.Minute
+)
 
 func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
 	switch assurance {
@@ -1325,7 +1328,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
 		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter")}}
-		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery")}, Context: deliveryContext}
+		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery"), ModelCallTimeout: l1DeliveryModelCallTimeout}, Context: deliveryContext}
 	}
 	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)
 	defer graphExecutor.Close()

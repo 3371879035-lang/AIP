@@ -37,6 +37,16 @@ func TestCoordinatorDefaultModelCallLimitSupportsOneCorrectionLoop(t *testing.T)
 	}
 }
 
+func TestExecutionModeDirectiveCannotRouteChatIntoAIP(t *testing.T) {
+	coordinator := &Coordinator{}
+	if coordinator.ShouldHandle("我们先讨论一下这个想法\nAIP 执行模式：完整") {
+		t.Fatal("execution mode directive changed a chat-only request into a programming request")
+	}
+	if !coordinator.ShouldHandle("修复 retry.go 的重试逻辑\nAIP 执行模式：完整") {
+		t.Fatal("programming request lost its AIP route after removing execution mode directive")
+	}
+}
+
 func TestBoundedTaskRootCannotWidenOrEscapeProject(t *testing.T) {
 	root := t.TempDir()
 	nested := filepath.Join(root, "fixture")

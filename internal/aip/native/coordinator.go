@@ -115,8 +115,12 @@ func (c *Coordinator) ShouldHandle(input string) bool {
 // A valid bootstrap contract is an explicit bounded programming request, even
 // if its long safety preamble is otherwise classified as ordinary chat.
 func routeForRequest(input string) (scope.RouteDecision, error) {
-	route := scope.ClassifyRoute(input)
-	if _, enabled, err := bootstrapExperimentContractFromRequest(input); enabled {
+	taskInput, _, splitErr := splitUserAssurancePreference(input)
+	if splitErr != nil {
+		return scope.RouteDecision{}, splitErr
+	}
+	route := scope.ClassifyRoute(taskInput)
+	if _, enabled, err := bootstrapExperimentContractFromRequest(taskInput); enabled {
 		if err != nil {
 			return route, err
 		}
@@ -161,7 +165,12 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if c.Factory == nil {
 		return errors.New("native AIP coordinator has no agent factory")
 	}
-	route, routeErr := routeForRequest(req.RawInput)
+	originalRawInput := req.RawInput
+	taskInput, userAssurance, splitErr := splitUserAssurancePreference(originalRawInput)
+	if splitErr != nil {
+		return splitErr
+	}
+	route, routeErr := routeForRequest(taskInput)
 	if routeErr != nil {
 		return routeErr
 	}
@@ -194,10 +203,12 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if strings.TrimSpace(c.SyntheticProvider) != "" {
 		budget.MarkSynthetic(c.SyntheticProvider)
 	}
-	store, err := aipruntime.NewSessionStore(c.linkedRunHome(req.SessionPath), req.RawInput, root)
+	store, err := aipruntime.NewSessionStore(c.linkedRunHome(req.SessionPath), originalRawInput, root)
 	if err != nil {
 		return err
 	}
+	req.RawInput = taskInput
+	req.Input = taskInput
 	if err := store.SetExperienceHome(c.experienceHome(store.Home)); err != nil {
 		return err
 	}
@@ -745,9 +756,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	assuranceAssessment := assessTaskAssurance(req.RawInput, draft, proposal, discovery.Commands)
 	taskVector := assuranceAssessment.Vector
-	assurance, assuranceErr := taskVector.ResolveAssurance("")
+	assurance, assuranceResolution, assuranceErr := resolveUserAssurancePreference(taskVector, userAssurance)
 	if assuranceErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "assurance", assuranceErr.Error(), false)
+	}
+	assuranceAssessment.UserPreference = userAssurance
+	assuranceAssessment.Resolution = assuranceResolution
+	if userAssurance.Explicit {
+		assuranceAssessment.Signals = append(assuranceAssessment.Signals, "user-execution-mode:"+userAssurance.Mode, "user-assurance-resolution:"+assuranceResolution)
 	}
 	if _, err := store.WriteJSON("task-vector.json", taskVector); err != nil {
 		return err
@@ -756,8 +772,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		return err
 	}
 	if _, err := store.WriteJSON("assurance-level.json", struct {
-		Level graph.AssuranceLevel `json:"level"`
-	}{Level: assurance}); err != nil {
+		Level      graph.AssuranceLevel `json:"level"`
+		Requested  graph.AssuranceLevel `json:"requested,omitempty"`
+		UserMode   string               `json:"user_mode,omitempty"`
+		Resolution string               `json:"resolution"`
+	}{Level: assurance, Requested: userAssurance.Requested, UserMode: userAssurance.Mode, Resolution: assuranceResolution}); err != nil {
 		return err
 	}
 	// L2 is not another product or model. It is a responsibility-scoped view
@@ -796,14 +815,18 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if _, err := store.WriteJSON("method-graph-proposal.json", methodGraphResult); err != nil {
 			return err
 		}
-		if graph.AtLeast(methodGraphResult.Proposal.Assurance, assurance) {
+		if graph.AtLeast(methodGraphResult.Proposal.Assurance, assurance) && methodGraphResult.Proposal.Assurance != assurance {
 			assurance = methodGraphResult.Proposal.Assurance
+			assuranceResolution = "model-raised-assurance"
+			assuranceAssessment.Signals = append(assuranceAssessment.Signals, "model-raised-assurance:"+string(assurance))
 		}
 		// A requested dynamic reflection node is evidence that the task needs
 		// the A3 reflection lane. This is a host-side escalation, never a model
 		// downgrade or a shortcut around the fixed verifier/critic gates.
 		if len(methodGraphResult.Proposal.Delta.AddNodes) > 0 && !graph.AtLeast(assurance, graph.AssuranceA3) {
 			assurance = graph.AssuranceA3
+			assuranceResolution = "model-requested-reflection"
+			assuranceAssessment.Signals = append(assuranceAssessment.Signals, "model-requested-reflection")
 		}
 		requestGraph, graphErr = graph.ApplyMethodProposal(requestGraph, methodGraphResult.Proposal, "method-graph", "reflection")
 		if graphErr != nil {
@@ -825,9 +848,16 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}
 	}
+	assuranceAssessment.Resolution = assuranceResolution
+	if _, err := store.WriteJSON("task-assurance-assessment.json", assuranceAssessment); err != nil {
+		return err
+	}
 	if _, err := store.WriteJSON("assurance-level.json", struct {
-		Level graph.AssuranceLevel `json:"level"`
-	}{Level: assurance}); err != nil {
+		Level      graph.AssuranceLevel `json:"level"`
+		Requested  graph.AssuranceLevel `json:"requested,omitempty"`
+		UserMode   string               `json:"user_mode,omitempty"`
+		Resolution string               `json:"resolution"`
+	}{Level: assurance, Requested: userAssurance.Requested, UserMode: userAssurance.Mode, Resolution: assuranceResolution}); err != nil {
 		return err
 	}
 	requiresReflection := graph.AtLeast(assurance, graph.AssuranceA3)

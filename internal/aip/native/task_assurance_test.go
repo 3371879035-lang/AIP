@@ -129,3 +129,77 @@ func TestAssessTaskAssuranceKeepsDataDeletionAtA4(t *testing.T) {
 		t.Fatalf("data deletion level=%s err=%v, want A4", level, err)
 	}
 }
+
+func TestParseUserAssurancePreference(t *testing.T) {
+	tests := []struct {
+		input string
+		mode  string
+		level graph.AssuranceLevel
+	}{
+		{input: "修复重试逻辑\nAIP 执行模式：轻量", mode: "light", level: graph.AssuranceA0},
+		{input: "AIP execution mode: verified\nadd a status", mode: "verified", level: graph.AssuranceA1},
+		{input: "AIP 模式: 规划", mode: "planned", level: graph.AssuranceA2},
+		{input: "AIP mode: full", mode: "full", level: graph.AssuranceA3},
+		{input: "AIP执行模式：人工复核", mode: "manual", level: graph.AssuranceA4},
+	}
+	for _, test := range tests {
+		preference, err := parseUserAssurancePreference(test.input)
+		if err != nil {
+			t.Fatalf("parse %q: %v", test.input, err)
+		}
+		if !preference.Explicit || preference.Mode != test.mode || preference.Requested != test.level {
+			t.Fatalf("parse %q = %#v, want mode=%s level=%s", test.input, preference, test.mode, test.level)
+		}
+	}
+	if preference, err := parseUserAssurancePreference("ordinary task without a mode"); err != nil || preference.Explicit {
+		t.Fatalf("ordinary request produced a mode: %#v err=%v", preference, err)
+	}
+	if _, err := parseUserAssurancePreference("AIP 执行模式：随便"); err == nil {
+		t.Fatal("unknown explicit AIP execution mode was silently ignored")
+	}
+	if _, err := parseUserAssurancePreference("AIP 执行模式："); err == nil {
+		t.Fatal("empty explicit AIP execution mode was silently ignored")
+	}
+}
+
+func TestSplitUserAssurancePreferenceKeepsModeOutOfTaskSemantics(t *testing.T) {
+	task, preference, err := splitUserAssurancePreference("修复重试逻辑\nAIP 执行模式：完整\n不要改变公开 API")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task != "修复重试逻辑\n不要改变公开 API" {
+		t.Fatalf("task semantics retained execution control: %q", task)
+	}
+	if preference.Requested != graph.AssuranceA3 {
+		t.Fatalf("execution preference was lost: %#v", preference)
+	}
+}
+
+func TestResolveUserAssurancePreferenceCannotLowerHostFloor(t *testing.T) {
+	vector := graph.TaskVector{Novelty: 2}
+	level, disposition, err := resolveUserAssurancePreference(vector, userAssurancePreference{Explicit: true, Mode: "light", Requested: graph.AssuranceA0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level != graph.AssuranceA3 || disposition != "deterministic-floor-retained" {
+		t.Fatalf("light request lowered A3 floor: level=%s disposition=%s", level, disposition)
+	}
+}
+
+func TestResolveUserAssurancePreferenceCanRaiseExecutionDepth(t *testing.T) {
+	vector := graph.TaskVector{}
+	level, disposition, err := resolveUserAssurancePreference(vector, userAssurancePreference{Explicit: true, Mode: "full", Requested: graph.AssuranceA3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level != graph.AssuranceA3 || disposition != "user-raised-assurance" {
+		t.Fatalf("full mode did not activate A3: level=%s disposition=%s", level, disposition)
+	}
+	level, disposition, err = resolveUserAssurancePreference(vector, userAssurancePreference{Explicit: true, Mode: "manual", Requested: graph.AssuranceA4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level != graph.AssuranceA4 || disposition != "user-required-manual-review" {
+		t.Fatalf("manual mode did not activate A4: level=%s disposition=%s", level, disposition)
+	}
+}

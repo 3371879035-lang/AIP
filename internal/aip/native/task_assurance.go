@@ -1,6 +1,8 @@
 package native
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"reasonix/internal/aip/contract"
@@ -20,8 +22,118 @@ func assessTaskVector(draft contract.IntentDraft, proposal contract.ScopeProposa
 // assurance floor. Models may propose a higher level, but neither a model nor
 // a prompt may erase an observed risk signal.
 type taskAssuranceAssessment struct {
-	Vector  graph.TaskVector `json:"task_vector"`
-	Signals []string         `json:"signals"`
+	Vector         graph.TaskVector        `json:"task_vector"`
+	Signals        []string                `json:"signals"`
+	UserPreference userAssurancePreference `json:"user_preference,omitempty"`
+	Resolution     string                  `json:"resolution,omitempty"`
+}
+
+// userAssurancePreference is an explicit user choice about how much of the
+// AIP responsibility graph to run. It is separate from the task vector: a
+// user may ask for more scrutiny, while a request for less scrutiny cannot
+// erase Host-observed risk.
+type userAssurancePreference struct {
+	Explicit  bool                 `json:"explicit"`
+	Mode      string               `json:"mode,omitempty"`
+	Requested graph.AssuranceLevel `json:"requested_assurance,omitempty"`
+}
+
+func parseUserAssurancePreference(rawInput string) (userAssurancePreference, error) {
+	_, preference, err := splitUserAssurancePreference(rawInput)
+	return preference, err
+}
+
+func splitUserAssurancePreference(rawInput string) (string, userAssurancePreference, error) {
+	prefixes := []string{
+		"aip execution mode:",
+		"aip assurance:",
+		"aip mode:",
+		"aip 执行模式:",
+		"aip执行模式:",
+		"aip 模式:",
+	}
+	var selected userAssurancePreference
+	taskLines := make([]string, 0, strings.Count(rawInput, "\n")+1)
+	for _, rawLine := range strings.Split(rawInput, "\n") {
+		line := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(rawLine, "：", ":")))
+		value := ""
+		matched := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(line, prefix) {
+				matched = true
+				value = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+				break
+			}
+		}
+		if !matched {
+			taskLines = append(taskLines, rawLine)
+			continue
+		}
+		if value == "" {
+			return "", userAssurancePreference{}, errors.New("AIP execution mode requires a value")
+		}
+		preference, ok := assurancePreferenceValue(value)
+		if !ok {
+			return "", userAssurancePreference{}, fmt.Errorf("unknown AIP execution mode %q", value)
+		}
+		if selected.Explicit && selected.Requested != preference.Requested {
+			return "", userAssurancePreference{}, fmt.Errorf("conflicting AIP execution modes %q and %q", selected.Mode, preference.Mode)
+		}
+		selected = preference
+	}
+	return strings.TrimSpace(strings.Join(taskLines, "\n")), selected, nil
+}
+
+func assurancePreferenceValue(value string) (userAssurancePreference, bool) {
+	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+	values := map[string]userAssurancePreference{
+		"a0":            {Explicit: true, Mode: "light", Requested: graph.AssuranceA0},
+		"light":         {Explicit: true, Mode: "light", Requested: graph.AssuranceA0},
+		"轻量":            {Explicit: true, Mode: "light", Requested: graph.AssuranceA0},
+		"a1":            {Explicit: true, Mode: "verified", Requested: graph.AssuranceA1},
+		"verified":      {Explicit: true, Mode: "verified", Requested: graph.AssuranceA1},
+		"验收":            {Explicit: true, Mode: "verified", Requested: graph.AssuranceA1},
+		"a2":            {Explicit: true, Mode: "planned", Requested: graph.AssuranceA2},
+		"planned":       {Explicit: true, Mode: "planned", Requested: graph.AssuranceA2},
+		"plan":          {Explicit: true, Mode: "planned", Requested: graph.AssuranceA2},
+		"规划":            {Explicit: true, Mode: "planned", Requested: graph.AssuranceA2},
+		"a3":            {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"full":          {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"complete":      {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"完整":            {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"l1/l2/l3":      {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"完整 l1/l2/l3":   {Explicit: true, Mode: "full", Requested: graph.AssuranceA3},
+		"a4":            {Explicit: true, Mode: "manual", Requested: graph.AssuranceA4},
+		"manual":        {Explicit: true, Mode: "manual", Requested: graph.AssuranceA4},
+		"manual review": {Explicit: true, Mode: "manual", Requested: graph.AssuranceA4},
+		"人工复核":          {Explicit: true, Mode: "manual", Requested: graph.AssuranceA4},
+	}
+	preference, ok := values[value]
+	return preference, ok
+}
+
+func resolveUserAssurancePreference(vector graph.TaskVector, preference userAssurancePreference) (graph.AssuranceLevel, string, error) {
+	floor, err := vector.MinimumAssurance()
+	if err != nil {
+		return "", "", err
+	}
+	if !preference.Explicit {
+		return floor, "host-and-model-selected", nil
+	}
+	if preference.Requested == graph.AssuranceA4 {
+		return graph.AssuranceA4, "user-required-manual-review", nil
+	}
+	if graph.AtLeast(floor, preference.Requested) {
+		if floor == preference.Requested {
+			return floor, "user-request-matched-floor", nil
+		}
+		return floor, "deterministic-floor-retained", nil
+	}
+	resolved, err := vector.ResolveAssurance(preference.Requested)
+	if err != nil {
+		return "", "", err
+	}
+	return resolved, "user-raised-assurance", nil
 }
 
 // assessTaskAssurance includes explicit user-requested external or irreversible

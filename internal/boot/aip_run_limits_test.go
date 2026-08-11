@@ -9,6 +9,14 @@ import (
 	"reasonix/internal/control"
 )
 
+func TestNativeAIPStoreHomeUsesArtifactHomeOverride(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "short-aip-home")
+	t.Setenv("AIP_REASONIX_HOME", want)
+	if got := nativeAIPStoreHome(); got != want {
+		t.Fatalf("native AIP store home = %q, want %q", got, want)
+	}
+}
+
 func TestNativeAIPRunLimitsDefaults(t *testing.T) {
 	t.Setenv("AIP_RUN_BUDGET_CNY", "")
 	t.Setenv("AIP_RUN_MAX_MODEL_CALLS", "")

@@ -24,6 +24,7 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
 	aipnative "reasonix/internal/aip/native"
+	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/capability"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -87,6 +88,14 @@ func nativeAIPRunLimits() (contract.Money, int) {
 	}
 
 	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
+}
+
+func nativeAIPStoreHome() string {
+	home, err := aipruntime.DefaultHome()
+	if err != nil {
+		return ""
+	}
+	return home
 }
 
 // nativeAIPPricingCurrency binds the local model price table to the native
@@ -1809,7 +1818,8 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		}
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,
-			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
+			StoreHome: nativeAIPStoreHome(),
+			Budget:    aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
 			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
 			WindowsIsolatedFallback: nativeAIPWindowsIsolatedFallback(),

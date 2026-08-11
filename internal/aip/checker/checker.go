@@ -165,9 +165,13 @@ Baseline verification output:
 	observationEvidence, _ := contract.CanonicalJSON(input.Observations)
 	return fmt.Sprintf(`You are the independent AIP Checker.
 Review only the confirmed intent, frozen assertions, canonical diff, and harness test output below.
-Do not infer success from worker prose. You have read-only access and must not modify the workspace.
+The evidence below is complete for this review. Do not call tools or inspect workspace files.
+Do not infer success from worker prose and do not modify the workspace.
 
 Intent:
+%s
+
+Frozen acceptance criteria:
 %s
 
 Canonical diff:
@@ -178,7 +182,7 @@ Harness test output:
 
 Runtime observation receipts:
 %s
-`, intentSummary, input.CanonicalDiff, input.TestOutput, string(observationEvidence))
+`, intentSummary, formatAcceptance(input.Acceptance, input.Assertions), input.CanonicalDiff, input.TestOutput, string(observationEvidence))
 }
 
 func formatAcceptance(acceptance contract.AcceptanceBundle, assertions contract.AssertionBundle) string {

@@ -131,12 +131,18 @@ func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, r
 // by one internal AIP role. It is shared with boot.Build so diagnostics and the
 // user-facing native path exercise the same capability boundary.
 func FilterRoleRegistry(base *tool.Registry, role control.AIPRole) *tool.Registry {
+	// Checker judges the frozen task, canonical diff, and Harness evidence that
+	// are projected into its prompt. Filesystem tools would let it reconstruct
+	// Builder context or investigate unapproved repository state.
+	if role == control.AIPRoleChecker {
+		return tool.NewRegistry()
+	}
 	if role == control.AIPRoleReflector {
 		focused := agent.FilterRegistry(base, aipResearchToolNames, append(agent.SubagentMetaTools(), "install_source", "connect_tool_source", "config_write")...)
 		return agent.FilterReadOnlyRegistry(focused)
 	}
 	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write")
-	if role == control.AIPRoleChecker || role == control.AIPRoleAligner || role == control.AIPRoleSpecChecker || role == control.AIPRoleVerifier || role == control.AIPRoleCritic {
+	if role == control.AIPRoleAligner || role == control.AIPRoleSpecChecker || role == control.AIPRoleVerifier || role == control.AIPRoleCritic {
 		focused := agent.FilterRegistry(base, aipReadToolNames, exclude...)
 		return agent.FilterReadOnlyRegistry(focused)
 	}

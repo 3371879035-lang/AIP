@@ -79,7 +79,11 @@ func InspectProjectPaths(root string, paths []string) (ProjectInspection, error)
 	if err != nil {
 		return ProjectInspection{}, err
 	}
-	return ProjectInspection{Root: absRoot, Snapshot: snapshot}, nil
+	commands, err := discoverCommands(absRoot, snapshot.Files)
+	if err != nil {
+		return ProjectInspection{}, err
+	}
+	return ProjectInspection{Root: absRoot, Snapshot: snapshot, Commands: commands}, nil
 }
 
 // DeriveScope turns an aligned request into exact read/write authority. It

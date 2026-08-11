@@ -42,6 +42,47 @@ func TestBoundedTaskRootCannotWidenOrEscapeProject(t *testing.T) {
 	}
 }
 
+func TestExplicitReadPathsFromNaturalLanguageRestriction(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"string_tools.py", "test_string_tools.py", "private_notes.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths, restricted, err := explicitReadPathsFromRequest(root, "only read string_tools.py and test_string_tools.py; only modify string_tools.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restricted || !slices.Equal(paths, []string{"string_tools.py", "test_string_tools.py"}) {
+		t.Fatalf("restricted=%v paths=%v", restricted, paths)
+	}
+	paths, restricted, err = explicitReadPathsFromRequest(root, "\u53ea\u5141\u8bb8\u8bfb\u53d6 string_tools.py \u548c test_string_tools.py\uff0c\u53ea\u5141\u8bb8\u4fee\u6539 string_tools.py")
+	if err != nil || !restricted || !slices.Equal(paths, []string{"string_tools.py", "test_string_tools.py"}) {
+		t.Fatalf("Chinese restriction: restricted=%v paths=%v err=%v", restricted, paths, err)
+	}
+	if paths, restricted, err = explicitReadPathsFromRequest(root, "fix string_tools.py"); err != nil || restricted || len(paths) != 0 {
+		t.Fatalf("ordinary request became restricted: restricted=%v paths=%v err=%v", restricted, paths, err)
+	}
+	if _, restricted, err = explicitReadPathsFromRequest(root, "only read missing.py"); !restricted || err == nil {
+		t.Fatalf("missing explicit evidence did not fail closed: restricted=%v err=%v", restricted, err)
+	}
+}
+
+func TestManagedToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {
+	root := t.TempDir()
+	toolchains := filepath.Join(root, ".toolchains")
+	if err := os.MkdirAll(toolchains, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskRoot := filepath.Join(root, "repo", "samples", "fixture")
+	if err := os.MkdirAll(taskRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Coordinator{}).managedToolchainsDir(taskRoot); got != toolchains {
+		t.Fatalf("managed toolchains dir = %q, want %q", got, toolchains)
+	}
+}
+
 func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
 	tests := []struct {
 		assurance graph.AssuranceLevel

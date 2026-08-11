@@ -257,6 +257,21 @@ func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
 	}
 }
 
+func TestFailedCheckerDoesNotPublishHarnessEvidenceAsCheckerArtifact(t *testing.T) {
+	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{
+		TechnicalPass: true,
+		EvidenceIDs:   []string{"harness"},
+	}}
+	if artifact := adapter.CoupledArtifact("checker"); artifact != nil {
+		t.Fatalf("failed checker published a misleading checker artifact: %#v", artifact)
+	}
+	adapter.publication.CheckerVerdict = "pass"
+	adapter.publication.EvidenceIDs = append(adapter.publication.EvidenceIDs, "checker")
+	if artifact := adapter.CoupledArtifact("checker"); artifact == nil {
+		t.Fatal("passing checker did not publish its coupled evidence")
+	}
+}
+
 func TestGraphExecutionAdapterRequiresManualAcceptanceForA4(t *testing.T) {
 	phases := &fakeExecutionPhases{result: aipruntime.ExecutionResult{
 		State:    contract.StateReady,

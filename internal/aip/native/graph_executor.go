@@ -493,7 +493,12 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 		return e.arbitration
 	case "l1-delivery-report":
 		return e.delivery
-	case "harness", "checker":
+	case "harness":
+		return e.publication
+	case "checker":
+		if strings.TrimSpace(e.publication.CheckerVerdict) == "" {
+			return nil
+		}
 		return e.publication
 	case "outcome-research":
 		return e.recoveryResearch.Report

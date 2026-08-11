@@ -8,6 +8,25 @@ import (
 	"reasonix/internal/aip/contract"
 )
 
+func TestPostcheckPromptUsesFrozenEvidenceWithoutWorkspaceInspection(t *testing.T) {
+	input := Input{
+		Phase:  "postcheck",
+		Intent: contract.IntentDraft{Goal: "normalize labels"},
+		Acceptance: contract.AcceptanceBundle{BehaviorCases: []contract.BehaviorCase{{
+			ID: "behavior-1", Kind: "example", RequirementIDs: []string{"req-1"},
+			Given: "punctuated input", When: "normalize_label runs", Then: "separators collapse",
+		}}},
+		CanonicalDiff: "diff --git a/string_tools.py b/string_tools.py",
+		TestOutput:    "2 passed",
+	}
+	prompt := BuildPrompt(input)
+	for _, required := range []string{"Frozen acceptance criteria:", "behavior behavior-1", "Canonical diff:", "2 passed", "Do not call tools or inspect workspace files"} {
+		if !strings.Contains(prompt, required) {
+			t.Fatalf("postcheck prompt missing %q:\n%s", required, prompt)
+		}
+	}
+}
+
 func TestCheckerInputHasNoWorkerTranscriptField(t *testing.T) {
 	typ := reflect.TypeOf(Input{})
 	for i := 0; i < typ.NumField(); i++ {

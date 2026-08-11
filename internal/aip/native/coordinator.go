@@ -283,11 +283,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if bootstrapContractErr != nil {
 		return bootstrapContractErr
 	}
+	explicitReadPaths, explicitReadRestricted, explicitReadErr := explicitReadPathsFromRequest(root, req.RawInput)
+	restrictedReadPaths := explicitReadPaths
+	if bootstrapEnabled {
+		restrictedReadPaths = bootstrapContract.ReadPaths
+	}
+	restrictedInspection := bootstrapEnabled || explicitReadRestricted
 	inspectStage := "inspect"
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "inspect", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var inspectErr error
-		if bootstrapEnabled {
-			inspection, inspectErr = aipruntime.InspectProjectPaths(root, bootstrapContract.ReadPaths)
+		if explicitReadErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: explicitReadErr.Error()}, explicitReadErr
+		}
+		if restrictedInspection {
+			inspection, inspectErr = aipruntime.InspectProjectPaths(root, restrictedReadPaths)
 		} else {
 			inspection, inspectErr = aipruntime.InspectProject(root)
 		}
@@ -315,8 +324,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 			}
 		}
-		if bootstrapEnabled {
-			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(bootstrapContract.ReadPaths)
+		if restrictedInspection {
+			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(restrictedReadPaths)
 		} else {
 			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
 		}
@@ -340,9 +349,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			preflightDestination := filepath.Join(store.Dir, "preflight-workspace")
 			var preflightWorkspace aipruntime.Workspace
 			var preflightErr error
-			if bootstrapEnabled {
+			if restrictedInspection {
 				preflightDestination = filepath.Join(store.Dir, "preflight-restricted-workspace")
-				preflightWorkspace, preflightErr = aipruntime.PrepareReusableRestrictedIsolatedWorkspace(root, preflightDestination, bootstrapContract.ReadPaths)
+				preflightWorkspace, preflightErr = aipruntime.PrepareReusableRestrictedIsolatedWorkspace(root, preflightDestination, restrictedReadPaths)
 			} else {
 				preflightWorkspace, preflightErr = aipruntime.PrepareReusableIsolatedWorkspace(root, preflightDestination)
 			}
@@ -676,8 +685,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		// Scope owns isolation: no workspace exists until intent and exact
 		// permissions are stable, and the source remains untouched.
 		scopeStopStage = "isolation"
-		if bootstrapEnabled {
-			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), bootstrapContract.ReadPaths)
+		if restrictedInspection {
+			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), restrictedReadPaths)
 		} else {
 			workspace, scopeErr = aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"))
 		}
@@ -1458,6 +1467,19 @@ func (c *Coordinator) managedToolchainsDir(root string) string {
 	}
 	if configured := strings.TrimSpace(os.Getenv("AIP_TOOLCHAINS_HOME")); configured != "" {
 		return configured
+	}
+	if current, err := filepath.Abs(strings.TrimSpace(root)); err == nil {
+		for {
+			candidate := filepath.Join(current, ".toolchains")
+			if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+				return candidate
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				break
+			}
+			current = parent
+		}
 	}
 	return filepath.Join(filepath.Dir(root), ".toolchains")
 }

@@ -259,6 +259,34 @@ func TestInspectProjectDoesNotRequireAnExactWriteScope(t *testing.T) {
 	}
 }
 
+func TestInspectProjectPathsDiscoversCommandsWithoutReadingExtraFiles(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"string_tools.py":      "def normalize_label(value):\n    return value\n",
+		"test_string_tools.py": "def test_label():\n    assert True\n",
+		"private_notes.txt":    "must remain outside the snapshot\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspection, err := InspectProjectPaths(root, []string{"string_tools.py", "test_string_tools.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inspection.Snapshot.Files) != 2 {
+		t.Fatalf("restricted snapshot files = %#v", inspection.Snapshot.Files)
+	}
+	for _, file := range inspection.Snapshot.Files {
+		if file.Path == "private_notes.txt" {
+			t.Fatal("restricted inspection read an undeclared file")
+		}
+	}
+	if len(inspection.Commands) != 1 || inspection.Commands[0].ID != "python-pytest" {
+		t.Fatalf("restricted commands = %#v", inspection.Commands)
+	}
+}
+
 func TestInspectProjectPrefersStructuredStaticVerificationCommand(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{

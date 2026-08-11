@@ -158,6 +158,16 @@ func TestAIPReadOnlyRegistryExcludesWorkflowAndWriteTools(t *testing.T) {
 	}
 }
 
+func TestCheckerRegistryHasNoWorkspaceTools(t *testing.T) {
+	root := t.TempDir()
+	factory := &Factory{ToolNames: []string{"read_file", "grep", "glob", "ls", "code_index", "write_file"}}
+	policy := control.AIPPolicySpec{ReadPaths: []string{"source.go"}, ReadOnly: true}
+	registry := factory.workspaceRegistry(root, policy, control.AIPRoleChecker)
+	if registry.Len() != 0 {
+		t.Fatalf("checker received workspace tools: %v", registry.Names())
+	}
+}
+
 func TestInternalAIPSystemPromptIsFocusedAndStable(t *testing.T) {
 	for _, forbidden := range []string{"todo_write", "complete_step", "skills", "memory"} {
 		if strings.Contains(strings.ToLower(internalAIPSystemPrompt), forbidden) {

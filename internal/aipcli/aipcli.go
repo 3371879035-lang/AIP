@@ -19,11 +19,11 @@ import (
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/forecast"
+	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
-	"reasonix/internal/aip/scope"
 	"reasonix/internal/boot"
 	"reasonix/internal/cli"
+	"reasonix/internal/config"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 	"reasonix/internal/sandbox"
@@ -124,204 +124,62 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
-	store, err := aipruntime.NewSessionStore(home, options.request, projectRoot)
+	before, err := aipruntime.SnapshotProject(projectRoot, nil)
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
-	var budget *adapter.BudgetMeter
-	fail := func(stage string, err error) int {
-		_ = persistRunEvidence(store, budget, "", nil)
-		_ = store.UpdateResult(stage, err.Error(), "", "", 0)
-		if store.Status.State != contract.StateNeedsHumanReview && aipruntime.CanTransition(store.Status.State, contract.StateNeedsHumanReview) {
-			_ = store.Transition(contract.StateNeedsHumanReview, stage+".blocked", "", err.Error())
-		}
-		fmt.Fprintf(streams.Err, "AIP session %s stopped at %s: %v\n", store.Status.SessionID, stage, err)
+	cfg, err := config.LoadForRootReadOnly(projectRoot)
+	if err != nil {
+		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
-	if err := store.Transition(contract.StateAligning, "alignment.started", "", ""); err != nil {
-		return fail("aligning", err)
-	}
-	workspace, err := aipruntime.PrepareIsolatedWorkspace(projectRoot, filepath.Join(store.Dir, "workspace"))
+	identity, err := runModelIdentityFromConfig(cfg, options)
 	if err != nil {
-		return fail("inspect", err)
+		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
+		return 1
 	}
-	if _, err := store.WriteJSON("source-snapshot.json", workspace.SourceSnapshot); err != nil {
-		return fail("inspect", err)
+	coordinator := &native.Coordinator{
+		Factory: legacyAIPFactory{}, ProjectRoot: projectRoot, SessionDir: home, StoreHome: home,
+		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 24,
+		Model: identity.Model, Provider: identity.Provider, Endpoint: identity.Endpoint,
+		WorkerKind: "reasonix", ToolchainsDir: discoverToolchainsDir(), DisableSandbox: !options.sandbox,
 	}
-	discovery, err := aipruntime.DiscoverProject(workspace.Root, options.request)
-	if err != nil {
-		return fail("scope", err)
+	if options.checker == "mechanical" {
+		coordinator.Checker = mechanicalChecker{}
 	}
-	if options.smokeCase != "" {
-		applySmokeVerificationCommands(&discovery)
-	}
-	for i := range discovery.Commands {
-		discovery.Commands[i].EnforceSandbox = options.sandbox
-	}
-	if err := aipruntime.PreflightCommands(ctx, workspace.Root, discovery.Commands); err != nil {
-		return fail("preflight", err)
-	}
-	if !options.sandbox {
-		warning := "UNCONFINED TEST MODE: trusted commands are not OS-sandboxed"
-		fmt.Fprintln(streams.Err, warning)
-		_, _ = store.WriteJSON("unconfined-test-mode.json", map[string]any{"warning": warning, "enabled": true})
-	}
-	if _, err := store.WriteJSON("verification-commands.json", discovery.Commands); err != nil {
-		return fail("inspect", err)
-	}
-	budget = adapter.NewNativeBudgetMeter(options.budget, 8)
-	brief := deterministicBrief(options.request, discovery)
-	if options.worker == "reasonix" {
-		candidate, err := adapter.AlignIdeaBrief(ctx, options.request, workspace.Root, discovery.EvidencePaths, adapter.ReasonixOptions{
-			Model: options.model, MaxSteps: 8, SessionDir: adapter.SessionDir(store.Dir, "aligner"), Budget: budget, Factory: legacyAIPFactory{},
-		})
-		if persistErr := persistRunEvidence(store, budget, "alignment-transcript.jsonl", []byte(candidate.Transcript)); persistErr != nil {
-			return fail("alignment", persistErr)
-		}
-		if err != nil {
-			return fail("alignment", err)
-		}
-		brief = candidate.Brief
-		brief.ID = deterministicBriefID(options.request, discovery.Snapshot.SHA256)
-	}
-	_, err = store.WriteJSON("idea-brief.json", brief)
-	if err != nil {
-		return fail("alignment", err)
-	}
-	proposal, err := scope.Propose(discovery.Trusted, discovery.Candidate)
-	if err != nil {
-		return fail("scope", err)
-	}
-	scopePath, err := store.WriteJSON("scope-proposal.json", proposal)
-	if err != nil {
-		return fail("scope", err)
-	}
-	if err := store.Transition(contract.StateAwaitingScope, "scope.proposed", filepath.Base(scopePath), string(proposal.Risk)); err != nil {
-		return fail("scope", err)
-	}
-	printScope(streams.Out, proposal)
-	if proposal.Risk == contract.ScopeHigh || len(proposal.BlockedReasons) > 0 {
-		return fail("scope", errors.New("high-risk scope is blocked"))
-	}
-	if !options.yes && !confirmScope(streams) {
-		_ = store.Transition(contract.StateRejected, "scope.rejected", "", "user rejected scope")
-		fmt.Fprintln(streams.Out, "Scope rejected; source project was not modified.")
-		return 2
-	}
-	approval, err := scope.Approve(proposal, "cli-user", randomNonce())
-	if err != nil {
-		return fail("scope", err)
-	}
-	approvalPath, err := store.WriteJSON("scope-approval.json", approval)
-	if err != nil {
-		return fail("scope", err)
-	}
-	program, manifest, err := aipruntime.Compile(aipruntime.CompileInput{
-		Brief: brief,
-		Proposal: aipruntime.ChangeProposal{
-			IntentSummary: brief.IntentSummary, Requirements: brief.Requirements, NonGoals: brief.NonGoals,
-			CandidatePaths: proposal.WritePaths, EvidenceRefs: proposal.EvidenceRefs, Unknowns: brief.Unknowns,
-		},
-		Scope: proposal, Approval: approval, CurrentSnapshot: discovery.Snapshot.SHA256,
+	parentSession := filepath.Join(home, "graph-run-"+time.Now().UTC().Format("20060102T150405")+"-"+randomNonce()+".jsonl")
+	runErr := coordinator.Run(ctx, control.AIPRunRequest{
+		RawInput: options.request, WorkspaceRoot: projectRoot, SessionPath: parentSession,
+		Interactive: true, Ask: cliGraphAsk(streams, options.yes),
 	})
-	if err != nil {
-		return fail("compile", err)
+	status := coordinator.Status()
+	after, snapshotErr := aipruntime.SnapshotProject(projectRoot, nil)
+	if snapshotErr != nil && runErr == nil {
+		runErr = snapshotErr
 	}
-	programPath, err := store.WriteJSON("program.json", program)
-	if err != nil {
-		return fail("compile", err)
+	if after.SHA256 != "" && before.SHA256 != after.SHA256 && runErr == nil {
+		runErr = errors.New("native GraphRunner modified the source project before user acceptance")
 	}
-	_, err = store.WriteJSON("program-compile-manifest.json", manifest)
-	if err != nil {
-		return fail("compile", err)
+	sessionDir := findSessionDir(home, status.RunID)
+	fmt.Fprintf(streams.Out, "\nAIP session: %s\nState: %s\nStage: %s\nStop reason: %s\nSource project modified: %t\nArtifacts: %s\n", status.RunID, status.State, status.Stage, status.StopReason, before.SHA256 != after.SHA256, sessionDir)
+	if runErr != nil {
+		fmt.Fprintln(streams.Err, "aip-reasonix run:", runErr)
+		return 1
 	}
-	if err := store.Transition(contract.StateCompiled, "program.compiled", filepath.Base(programPath), manifest.ProgramSHA256); err != nil {
-		return fail("compile", err)
-	}
-	if err := store.Transition(contract.StatePrecheck, "precheck.started", "assertion-bundle.json", ""); err != nil {
-		return fail("precheck", err)
-	}
-	if err := store.Transition(contract.StateExecuting, "execution.started", filepath.Base(approvalPath), ""); err != nil {
-		return fail("execution", err)
-	}
-	var worker aipruntime.Worker
-	if options.worker == "mock" {
-		worker = smokeMockWorker{caseID: options.smokeCase}
-	} else {
-		worker = &adapter.ReasonixWorker{Options: adapter.ReasonixOptions{
-			Model: options.model, MaxSteps: 24, SessionDir: adapter.SessionDir(store.Dir, "worker"), Budget: budget, Factory: legacyAIPFactory{},
-		}}
-	}
-	var checkPort aipruntime.CheckPort = mechanicalChecker{}
-	checkerSessionID := "checker-mechanical"
-	if options.checker == "reasonix" {
-		checkerSessionID = "checker-" + randomNonce()
-		checkPort = &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
-			Model: options.model, MaxSteps: 8, SessionDir: adapter.SessionDir(store.Dir, "checker"), Budget: budget, Factory: legacyAIPFactory{},
-		}}
-	}
-	result, err := aipruntime.Execute(ctx, aipruntime.ExecutionRequest{
-		Brief: brief, Program: program, Scope: proposal, Workspace: workspace, Commands: discovery.Commands,
-		Worker: worker, Checker: checkPort, CheckerSessionID: checkerSessionID,
-		BudgetUSD: options.budgetUSD, Budget: budget, ArtifactsDir: filepath.Join(store.Dir, "artifacts"),
-	})
-	if err != nil {
-		return fail("execution", err)
-	}
-	result.Spent = budget.Status().Spent
-	if result.Spent.Currency == "USD" {
-		result.SpentUSD = result.Spent.Amount
-	} else {
-		result.SpentUSD = 0
-	}
-	_ = store.UpdateBudget(budget.Status())
-	resultPath, err := store.WriteJSON("execution-result.json", result)
-	if err != nil {
-		return fail("execution", err)
-	}
-	if len(result.FinalDiff) > 0 {
-		_, _ = store.Write("delivery.diff", result.FinalDiff)
-	}
-	if result.State == contract.StateReady {
-		if err := store.Transition(contract.StateVerifying, "verification.completed", filepath.Base(resultPath), "tests passed"); err != nil {
-			return fail("verification", err)
-		}
-		if err := store.Transition(contract.StatePostcheck, "postcheck.completed", filepath.Base(resultPath), "checker passed"); err != nil {
-			return fail("postcheck", err)
-		}
-		if err := store.Transition(contract.StateReady, "delivery.ready", "delivery.diff", result.FinalSHA256); err != nil {
-			return fail("delivery", err)
-		}
-	} else {
-		if err := store.Transition(contract.StateNeedsHumanReview, "execution.stopped", filepath.Base(resultPath), result.StopReason); err != nil {
-			return fail("execution", err)
-		}
-	}
-	_ = store.UpdateResult(result.CurrentNode, result.StopReason, manifest.ProgramSHA256, result.FinalSHA256, result.SpentUSD)
-	recordCapability(home, options, proposal, result, manifest.ProgramSHA256)
-	fmt.Fprintf(streams.Out, "\nAIP session: %s\nState: %s\nStop reason: %s\nSource project modified: no\nArtifacts: %s\n", store.Status.SessionID, store.Status.State, result.StopReason, store.Dir)
-	if store.Status.State == contract.StateReady {
+	if status.State == contract.StateReady {
 		fmt.Fprintln(streams.Out, "The verified patch is waiting for user acceptance.")
 		return 0
 	}
 	return 3
 }
 
-func persistRunEvidence(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, artifact string, data []byte) error {
-	if store == nil {
-		return errors.New("AIP session store is unavailable")
+func runModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanticModelIdentity, error) {
+	modelRef := strings.TrimSpace(options.model)
+	if modelRef == "" && cfg != nil {
+		modelRef = strings.TrimSpace(cfg.DefaultModel)
 	}
-	if budget != nil {
-		if err := store.UpdateBudget(budget.Status()); err != nil {
-			return err
-		}
-	}
-	if strings.TrimSpace(artifact) != "" && len(data) > 0 {
-		_, err := store.Write(artifact, data)
-		return err
-	}
-	return nil
+	return configuredModelIdentity(cfg, modelRef, "run")
 }
 
 // legacyAIPFactory keeps the standalone diagnostic command compatible while
@@ -342,23 +200,6 @@ func (legacyAIPFactory) NewAIPController(ctx context.Context, root string, optio
 	return ctrl, nil
 }
 
-func deterministicBrief(request string, discovery aipruntime.Discovery) contract.IdeaBrief {
-	return contract.NormalizeBrief(contract.IdeaBrief{
-		Version: contract.Version, ID: deterministicBriefID(request, discovery.Snapshot.SHA256), RawRequest: request,
-		IntentSummary: strings.TrimSpace(request), Requirements: []string{strings.TrimSpace(request)},
-		NonGoals:     []string{"do not modify files outside approved scope", "do not install dependencies"},
-		EvidenceRefs: append([]string{"snapshot:" + discovery.Snapshot.SHA256}, discovery.EvidencePaths...),
-	})
-}
-
-func deterministicBriefID(request, snapshot string) string {
-	hash, _ := contract.SHA256(struct {
-		Request  string `json:"request"`
-		Snapshot string `json:"snapshot"`
-	}{strings.TrimSpace(request), snapshot})
-	return "idea-" + hash[:16]
-}
-
 func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	fs := flag.NewFlagSet("aip-reasonix run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -377,7 +218,11 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 		fmt.Fprintln(stderr, "usage: aip-reasonix run [flags] \"<request>\"")
 		return runOptions{}, 2
 	}
-	if *worker != "reasonix" && *worker != "mock" || *checkerName != "reasonix" && *checkerName != "mechanical" || *budgetCNY <= 0 || *budgetUSD < 0 {
+	if *worker == "mock" {
+		fmt.Fprintln(stderr, "generic run does not support mock workers; use a fixed smoke command")
+		return runOptions{}, 2
+	}
+	if *worker != "reasonix" || *checkerName != "reasonix" && *checkerName != "mechanical" || *budgetCNY <= 0 || *budgetUSD < 0 {
 		fmt.Fprintln(stderr, "invalid worker, checker, or budget")
 		return runOptions{}, 2
 	}
@@ -589,17 +434,51 @@ func latestSessionAnyLayout(home string) (*aipruntime.SessionStore, error) {
 	return latest, nil
 }
 
-func printScope(out io.Writer, proposal contract.ScopeProposal) {
-	fmt.Fprintf(out, "AIP scope proposal (%s)\nRead:   %s\nWrite:  %s\nCreate: %s\nCommands: %s\n",
-		proposal.Risk, strings.Join(proposal.ReadPaths, ", "), strings.Join(proposal.WritePaths, ", "),
-		strings.Join(proposal.CreatePaths, ", "), strings.Join(proposal.CommandIDs, ", "))
-}
-
-func confirmScope(streams IO) bool {
-	fmt.Fprint(streams.Out, "Approve this isolated scope? [y/N] ")
-	line, _ := bufio.NewReader(streams.In).ReadString('\n')
-	line = strings.ToLower(strings.TrimSpace(line))
-	return line == "y" || line == "yes"
+func cliGraphAsk(streams IO, approveScope bool) func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error) {
+	reader := bufio.NewReader(streams.In)
+	return func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		answers := make([]event.AskAnswer, 0, len(questions))
+		for _, question := range questions {
+			if len(question.Options) == 0 {
+				return nil, fmt.Errorf("AIP question %q has no selectable options", question.ID)
+			}
+			// --yes grants only the exact scope permission represented by this
+			// host-owned question. Delivery remains isolated for the explicit
+			// accept command, and value questions are never answered by the host.
+			if question.ID == "aip-scope" && approveScope || question.ID == "aip-result" {
+				answers = append(answers, event.AskAnswer{QuestionID: question.ID, Selected: []string{question.Options[0].Label}})
+				continue
+			}
+			fmt.Fprintf(streams.Out, "\n%s\n%s\n", question.Header, question.Prompt)
+			for i, option := range question.Options {
+				fmt.Fprintf(streams.Out, "  %d. %s - %s\n", i+1, option.Label, option.Description)
+			}
+			fmt.Fprint(streams.Out, "Select one option: ")
+			line, err := reader.ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			selected := strings.TrimSpace(line)
+			for i, option := range question.Options {
+				if selected == fmt.Sprintf("%d", i+1) || selected == option.Label {
+					selected = option.Label
+					break
+				}
+			}
+			valid := false
+			for _, option := range question.Options {
+				if selected == option.Label {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return nil, fmt.Errorf("AIP question %q was not answered", question.ID)
+			}
+			answers = append(answers, event.AskAnswer{QuestionID: question.ID, Selected: []string{selected}})
+		}
+		return answers, nil
+	}
 }
 
 func randomNonce() string {
@@ -608,17 +487,6 @@ func randomNonce() string {
 		return time.Now().UTC().Format("150405.000000000")
 	}
 	return hex.EncodeToString(data)
-}
-
-func recordCapability(home string, options runOptions, proposal contract.ScopeProposal, result aipruntime.ExecutionResult, programHash string) {
-	record := contract.CapabilityRecord{
-		Version: contract.Version, Protocol: "aip-native-v0.8", Worker: options.worker, Checker: options.checker,
-		Language: smokeLanguage(options.smokeCase), TaskType: smokeTaskType(options.smokeCase), ScopeRisk: string(proposal.Risk),
-		TestCondition: strings.Join(proposal.CommandIDs, ","), TechnicalVerified: result.State == contract.StateReady,
-		ScopeViolation: result.StopReason == "scope-violation", FalseVerification: false,
-		Attempts: len(result.Attempts), StopReason: result.StopReason, RunSHA256: programHash,
-	}
-	_ = forecast.Append(filepath.Join(home, "capability-records.jsonl"), record)
 }
 
 func normalizeIO(streams IO) IO {

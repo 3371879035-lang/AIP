@@ -8,30 +8,64 @@ import (
 	"strings"
 	"testing"
 
-	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
-	"reasonix/internal/aip/scope"
+	"reasonix/internal/config"
+	"reasonix/internal/event"
 	"reasonix/internal/sandbox"
 )
 
-func TestApplySmokeVerificationCommandsSynchronizesContract(t *testing.T) {
-	discovery := aipruntime.Discovery{
-		Trusted:   scope.TrustedContract{Commands: []scope.TrustedCommand{{ID: "python-pytest", Command: "python -m pytest"}}},
-		Candidate: scope.Candidate{CommandIDs: []string{"python-pytest"}},
-		Commands:  []aipruntime.CommandSpec{{ID: "python-pytest", Command: "python -m pytest"}},
+func TestRunAndSmokeResolveFrozenModelIdentityFromReasonixConfig(t *testing.T) {
+	cfg := &config.Config{Providers: []config.ProviderEntry{{
+		Name: "deepseek-flash", ChatURL: "https://api.deepseek.example/chat", Model: "deepseek-v4-flash",
+	}}}
+	for name, resolve := range map[string]func(*config.Config, runOptions) (semanticModelIdentity, error){
+		"run":   runModelIdentityFromConfig,
+		"smoke": smokeModelIdentityFromConfig,
+	} {
+		t.Run(name, func(t *testing.T) {
+			identity, err := resolve(cfg, runOptions{worker: "reasonix", model: "deepseek-v4-flash"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example/chat" {
+				t.Fatalf("identity = %#v", identity)
+			}
+		})
 	}
-	applySmokeVerificationCommands(&discovery)
+	if mock, err := smokeModelIdentityFromConfig(nil, runOptions{worker: "mock", model: "fixture-model"}); err != nil || mock.Model != "fixture-model" || mock.Provider != "" {
+		t.Fatalf("mock identity = %#v err=%v", mock, err)
+	}
+}
 
-	if len(discovery.Commands) != 1 || discovery.Commands[0].ID != "python-unittest" {
-		t.Fatalf("execution commands = %+v", discovery.Commands)
+func TestParseRunOptionsRejectsGenericMockRuntime(t *testing.T) {
+	var stderr bytes.Buffer
+	_, code := parseRunOptions([]string{"--worker", "mock", "change a.py"}, &stderr)
+	if code == 0 || !strings.Contains(stderr.String(), "fixed smoke") {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
-	if len(discovery.Trusted.Commands) != 1 || discovery.Trusted.Commands[0].ID != "python-unittest" {
-		t.Fatalf("trusted commands = %+v", discovery.Trusted.Commands)
+}
+
+func TestCLIGraphAskAutoApprovesOnlyHostOwnedScope(t *testing.T) {
+	var out bytes.Buffer
+	ask := cliGraphAsk(IO{In: strings.NewReader("2\n"), Out: &out, Err: &out}, true)
+	answers, err := ask(context.Background(), []event.AskQuestion{
+		{ID: "aip-scope", Options: []event.AskOption{{Label: "approve"}, {Label: "reject"}}},
+		{ID: "value-choice", Header: "Value", Prompt: "Choose", Options: []event.AskOption{{Label: "first"}, {Label: "second"}}},
+		{ID: "aip-result", Options: []event.AskOption{{Label: "keep"}, {Label: "apply"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(discovery.Candidate.CommandIDs) != 1 || discovery.Candidate.CommandIDs[0] != "python-unittest" {
-		t.Fatalf("candidate command ids = %+v", discovery.Candidate.CommandIDs)
+	want := []string{"approve", "second", "keep"}
+	if len(answers) != len(want) {
+		t.Fatalf("answers = %#v", answers)
+	}
+	for i := range want {
+		if len(answers[i].Selected) != 1 || answers[i].Selected[0] != want[i] {
+			t.Fatalf("answer %d = %#v, want %q", i, answers[i], want[i])
+		}
 	}
 }
 
@@ -66,40 +100,6 @@ func TestRunDispatchesWindowsSandboxHelperInsteadOfNormalCLI(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "unknown command") {
 		t.Fatalf("sandbox helper was routed through the normal CLI: %s", stderr.String())
-	}
-}
-
-func TestPersistRunEvidenceKeepsFailedAlignmentCostAndTranscript(t *testing.T) {
-	home := t.TempDir()
-	store, err := aipruntime.NewSessionStore(home, "request", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 1, Currency: "CNY"}, 8)
-	if err := budget.BeginCall(); err != nil {
-		t.Fatal(err)
-	}
-	if err := budget.AddMoney(contract.Money{Amount: 0.03, Currency: "CNY"}); err != nil {
-		t.Fatal(err)
-	}
-	const transcript = "{\"kind\":6,\"cost\":0.03}\n"
-	if err := persistRunEvidence(store, budget, "alignment-transcript.jsonl", []byte(transcript)); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened, err := aipruntime.OpenSessionStore(home, store.Status.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reopened.Status.Budget.Calls != 1 || reopened.Status.Budget.Spent.Amount != 0.03 || reopened.Status.Budget.Spent.Currency != "CNY" {
-		t.Fatalf("persisted budget = %+v", reopened.Status.Budget)
-	}
-	data, err := os.ReadFile(store.Dir + "/alignment-transcript.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != transcript {
-		t.Fatalf("transcript = %q, want %q", data, transcript)
 	}
 }
 
@@ -196,19 +196,5 @@ func TestSmokeAcceptAndRollbackWriteOnlyAfterExplicitAcceptance(t *testing.T) {
 	}
 	if store.Status.State != contract.StateRolledBack {
 		t.Fatalf("state = %s", store.Status.State)
-	}
-}
-
-func TestRunNeedsExactScope(t *testing.T) {
-	home := t.TempDir()
-	project := t.TempDir()
-	if err := os.WriteFile(project+"/a.py", []byte("x = 1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AIP_REASONIX_HOME", home)
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"run", "--dir", project, "--worker", "mock", "--checker", "mechanical", "--yes", "make it better"}, "test", IO{Out: &stdout, Err: &stderr})
-	if code == 0 || !strings.Contains(stderr.String(), "safe exact write scope") {
-		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 }

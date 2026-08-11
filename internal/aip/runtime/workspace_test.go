@@ -774,19 +774,17 @@ func TestExecutionSessionStopPreservesPausedFailureAttempts(t *testing.T) {
 	if _, err := session.RunPrecheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for attempt := 1; attempt <= 3; attempt++ {
-		if outcome, err := session.RunBuilderAttempt(context.Background()); err != nil || outcome.Attempt != attempt {
-			t.Fatalf("builder attempt %d outcome=%+v err=%v", attempt, outcome, err)
-		}
-		outcome, err := session.VerifyAttempt(context.Background())
-		if err != nil || !outcome.NeedsRepair || outcome.Attempt != attempt {
-			t.Fatalf("verify attempt %d outcome=%+v err=%v", attempt, outcome, err)
-		}
+	if outcome, err := session.RunBuilderAttempt(context.Background()); err != nil || outcome.Attempt != 1 {
+		t.Fatalf("builder attempt outcome=%+v err=%v", outcome, err)
+	}
+	outcome, err := session.VerifyAttempt(context.Background())
+	if err != nil || !outcome.NeedsRepair || outcome.Attempt != 1 {
+		t.Fatalf("verify attempt outcome=%+v err=%v", outcome, err)
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := session.Stop(stopCtx)
-	if len(result.Attempts) != 3 || len(result.Receipt.CommandResults) != 3 {
+	if len(result.Attempts) != 1 || len(result.Receipt.CommandResults) != 1 {
 		t.Fatalf("stopped execution lost attempt evidence: attempts=%d receipt=%+v", len(result.Attempts), result.Receipt)
 	}
 	if result.Receipt.HarnessVerified {

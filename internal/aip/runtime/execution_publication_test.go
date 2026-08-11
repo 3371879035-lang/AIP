@@ -1,24 +1,35 @@
 package runtime
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/semantic"
 )
 
 func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	attempt := AttemptResult{
-		Attempt:          2,
-		PatchSHA256:      "patch-hash",
-		ChangedPaths:     []string{"internal/aip/example.go"},
-		AcceptancePaths:  []string{"internal/aip/example_test.go"},
-		DeliveryPaths:    []string{"internal/aip/example.go", "internal/aip/example_test.go"},
-		ScopeValid:       true,
-		ScopeFindings:    []string{"public finding"},
-		TechnicalPass:    false,
-		Commands:         []CommandResult{{ID: "test", Command: "go test ./...", Executable: "go", ExitCode: 1, Stderr: "API_KEY=super-secret-value\npublic assertion failed", DurationMS: 37}},
-		HiddenCommands:   []CommandResult{{ID: "hidden", Command: "secret test", Stdout: "secret"}},
+		Attempt:         2,
+		PatchSHA256:     "patch-hash",
+		ChangedPaths:    []string{"internal/aip/example.go"},
+		AcceptancePaths: []string{"internal/aip/example_test.go"},
+		DeliveryPaths:   []string{"internal/aip/example.go", "internal/aip/example_test.go"},
+		ScopeValid:      true,
+		ScopeFindings:   []string{"public finding"},
+		TechnicalPass:   false,
+		Commands:        []CommandResult{{ID: "test", Command: "go test ./...", Executable: "go", ExitCode: 1, Stderr: "API_KEY=super-secret-value\npublic assertion failed", DurationMS: 37}},
+		HiddenCommands:  []CommandResult{{ID: "hidden", Command: "secret test", Stdout: "secret"}},
+		Observations: []observation.Receipt{{
+			PlanID: "public-plan", Target: semantic.TargetWindows, Observer: "uia", ObserverVersion: "1", Passed: true, Status: observation.StatusPassed,
+			Cases: []observation.CaseReceipt{{CaseID: "public-case", Passed: true}},
+		}},
+		HiddenObservations: []observation.Receipt{{
+			PlanID: "secret-hidden-plan", Target: semantic.TargetWindows, Observer: "uia", Passed: false,
+			Cases: []observation.CaseReceipt{{CaseID: "secret-hidden-case", StopReason: "secret-hidden-detail"}},
+		}},
 		WorkerTranscript: "attempt-2-worker.jsonl",
 		CheckerReview:    checkReview("repair"),
 	}
@@ -39,6 +50,16 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	}
 	if publication.Commands[0].ID == "hidden" || publication.CheckerVerdict != "repair" {
 		t.Fatalf("hidden result leaked or checker verdict missing: %#v", publication)
+	}
+	if len(publication.Observations) != 1 || publication.Observations[0].PlanID != "public-plan" || publication.Observations[0].CaseCount != 1 || publication.Observations[0].PassedCaseCount != 1 {
+		t.Fatalf("public observation summary missing: %#v", publication.Observations)
+	}
+	encoded, err := json.Marshal(publication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "secret-hidden") || strings.Contains(string(encoded), "public-case") {
+		t.Fatalf("observation publication leaked hidden or case-level evidence: %s", encoded)
 	}
 }
 

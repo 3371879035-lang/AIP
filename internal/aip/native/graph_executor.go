@@ -446,6 +446,13 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 				Diagnostic: command.Diagnostic,
 			})
 		}
+		for _, observed := range evidence.Observations {
+			publication.Observations = append(publication.Observations, graph.PublicObservationEvidence{
+				PlanID: observed.PlanID, Target: string(observed.Target), Observer: observed.Observer, ObserverVersion: observed.ObserverVersion,
+				Status: string(observed.Status), Passed: observed.Passed, ManualReview: observed.ManualReview,
+				CaseCount: observed.CaseCount, PassedCaseCount: observed.PassedCaseCount, StopReason: observed.StopReason,
+			})
+		}
 		if evidence.CheckerVerdict != "" {
 			publication.Findings = append(publication.Findings, "checker:"+evidence.CheckerVerdict)
 		}

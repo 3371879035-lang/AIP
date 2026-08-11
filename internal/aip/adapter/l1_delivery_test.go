@@ -1,10 +1,29 @@
 package adapter
 
 import (
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/graph"
 )
+
+func TestL1DeliveryPromptIncludesPublicRuntimeObservationEvidence(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		Observations: []graph.PublicObservationEvidence{{PlanID: "windows-counter", Target: "windows", Observer: "uia", Status: "passed", Passed: true, CaseCount: 2, PassedCaseCount: 2}},
+	}
+	prompt, err := l1DeliveryPrompt(publication, graph.L1DeliveryContext{}, "context", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"plan_id":"windows-counter"`, `"observer":"uia"`, `"passed_case_count":2`} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("L1 prompt omitted public observation field %s: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "hidden-case") || strings.Contains(prompt, "selector") {
+		t.Fatalf("L1 prompt leaked case-level observation data: %s", prompt)
+	}
+}
 
 func TestParseL1DeliveryReportUsesHostClassificationAndForecast(t *testing.T) {
 	context := graph.L1DeliveryContext{

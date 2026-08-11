@@ -9,26 +9,40 @@ import (
 // lane. It intentionally contains observed results and artifact references,
 // never the Builder transcript or hidden overlay source.
 type L3OutcomePublication struct {
-	TaskHash           string                  `json:"task_hash"`
-	RevisionHash       string                  `json:"revision_hash"`
-	Attempt            int                     `json:"attempt"`
-	MethodSummary      string                  `json:"method_summary,omitempty"`
-	PatchHash          string                  `json:"patch_hash,omitempty"`
-	CanonicalDiff      string                  `json:"canonical_diff,omitempty"`
-	DiffTruncated      bool                    `json:"diff_truncated,omitempty"`
-	ProjectPaths       []string                `json:"project_paths,omitempty"`
-	ChangedPaths       []string                `json:"changed_paths,omitempty"`
-	WorkerChangedPaths []string                `json:"worker_changed_paths,omitempty"`
-	AcceptancePaths    []string                `json:"acceptance_paths,omitempty"`
-	ScopeValid         bool                    `json:"scope_valid"`
-	ScopeFindings      []string                `json:"scope_findings,omitempty"`
-	Commands           []PublicCommandEvidence `json:"commands,omitempty"`
-	CheckerVerdict     string                  `json:"checker_verdict,omitempty"`
-	TechnicalPass      bool                    `json:"technical_pass"`
-	FailureFingerprint string                  `json:"failure_fingerprint,omitempty"`
-	StopReason         string                  `json:"stop_reason,omitempty"`
-	Findings           []string                `json:"findings,omitempty"`
-	EvidenceIDs        []string                `json:"evidence_ids"`
+	TaskHash           string                      `json:"task_hash"`
+	RevisionHash       string                      `json:"revision_hash"`
+	Attempt            int                         `json:"attempt"`
+	MethodSummary      string                      `json:"method_summary,omitempty"`
+	PatchHash          string                      `json:"patch_hash,omitempty"`
+	CanonicalDiff      string                      `json:"canonical_diff,omitempty"`
+	DiffTruncated      bool                        `json:"diff_truncated,omitempty"`
+	ProjectPaths       []string                    `json:"project_paths,omitempty"`
+	ChangedPaths       []string                    `json:"changed_paths,omitempty"`
+	WorkerChangedPaths []string                    `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths    []string                    `json:"acceptance_paths,omitempty"`
+	ScopeValid         bool                        `json:"scope_valid"`
+	ScopeFindings      []string                    `json:"scope_findings,omitempty"`
+	Commands           []PublicCommandEvidence     `json:"commands,omitempty"`
+	Observations       []PublicObservationEvidence `json:"observations,omitempty"`
+	CheckerVerdict     string                      `json:"checker_verdict,omitempty"`
+	TechnicalPass      bool                        `json:"technical_pass"`
+	FailureFingerprint string                      `json:"failure_fingerprint,omitempty"`
+	StopReason         string                      `json:"stop_reason,omitempty"`
+	Findings           []string                    `json:"findings,omitempty"`
+	EvidenceIDs        []string                    `json:"evidence_ids"`
+}
+
+type PublicObservationEvidence struct {
+	PlanID          string `json:"plan_id"`
+	Target          string `json:"target,omitempty"`
+	Observer        string `json:"observer,omitempty"`
+	ObserverVersion string `json:"observer_version,omitempty"`
+	Status          string `json:"status,omitempty"`
+	Passed          bool   `json:"passed"`
+	ManualReview    bool   `json:"manual_review"`
+	CaseCount       int    `json:"case_count"`
+	PassedCaseCount int    `json:"passed_case_count"`
+	StopReason      string `json:"stop_reason,omitempty"`
 }
 
 // PublicCommandEvidence contains the mechanical status of a public command and

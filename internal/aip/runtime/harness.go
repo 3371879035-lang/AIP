@@ -233,20 +233,37 @@ type AttemptResult struct {
 // may inspect between attempts. It intentionally excludes hidden overlays,
 // Builder transcripts and raw command output.
 type AttemptEvidencePublication struct {
-	Attempt            int                   `json:"attempt"`
-	PatchSHA256        string                `json:"patch_sha256,omitempty"`
-	CanonicalDiff      string                `json:"canonical_diff,omitempty"`
-	DiffTruncated      bool                  `json:"diff_truncated,omitempty"`
-	ChangedPaths       []string              `json:"changed_paths,omitempty"`
-	WorkerChangedPaths []string              `json:"worker_changed_paths,omitempty"`
-	AcceptancePaths    []string              `json:"acceptance_paths,omitempty"`
-	ScopeValid         bool                  `json:"scope_valid"`
-	ScopeFindings      []string              `json:"scope_findings,omitempty"`
-	Commands           []PublicCommandResult `json:"commands,omitempty"`
-	CheckerVerdict     string                `json:"checker_verdict,omitempty"`
-	TechnicalPass      bool                  `json:"technical_pass"`
-	FailureFingerprint string                `json:"failure_fingerprint,omitempty"`
-	StopReason         string                `json:"stop_reason,omitempty"`
+	Attempt            int                       `json:"attempt"`
+	PatchSHA256        string                    `json:"patch_sha256,omitempty"`
+	CanonicalDiff      string                    `json:"canonical_diff,omitempty"`
+	DiffTruncated      bool                      `json:"diff_truncated,omitempty"`
+	ChangedPaths       []string                  `json:"changed_paths,omitempty"`
+	WorkerChangedPaths []string                  `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths    []string                  `json:"acceptance_paths,omitempty"`
+	ScopeValid         bool                      `json:"scope_valid"`
+	ScopeFindings      []string                  `json:"scope_findings,omitempty"`
+	Commands           []PublicCommandResult     `json:"commands,omitempty"`
+	Observations       []PublicObservationResult `json:"observations,omitempty"`
+	CheckerVerdict     string                    `json:"checker_verdict,omitempty"`
+	TechnicalPass      bool                      `json:"technical_pass"`
+	FailureFingerprint string                    `json:"failure_fingerprint,omitempty"`
+	StopReason         string                    `json:"stop_reason,omitempty"`
+}
+
+// PublicObservationResult proves that the Harness exercised an approved
+// runtime surface without exposing case steps, selectors, assertion values,
+// hidden counterexamples, or collected runtime output.
+type PublicObservationResult struct {
+	PlanID          string                     `json:"plan_id"`
+	Target          semantic.InteractionTarget `json:"target"`
+	Observer        string                     `json:"observer,omitempty"`
+	ObserverVersion string                     `json:"observer_version,omitempty"`
+	Status          observation.Status         `json:"status"`
+	Passed          bool                       `json:"passed"`
+	ManualReview    bool                       `json:"manual_review"`
+	CaseCount       int                        `json:"case_count"`
+	PassedCaseCount int                        `json:"passed_case_count"`
+	StopReason      string                     `json:"stop_reason,omitempty"`
 }
 
 func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, diffs ...[]byte) *AttemptEvidencePublication {
@@ -271,6 +288,19 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, di
 		publication.Commands = append(publication.Commands, PublicCommandResult{
 			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
 			Diagnostic: publicCommandDiagnostic(command),
+		})
+	}
+	for _, receipt := range attempt.Observations {
+		passedCases := 0
+		for _, observedCase := range receipt.Cases {
+			if observedCase.Passed {
+				passedCases++
+			}
+		}
+		publication.Observations = append(publication.Observations, PublicObservationResult{
+			PlanID: receipt.PlanID, Target: receipt.Target, Observer: receipt.Observer, ObserverVersion: receipt.ObserverVersion,
+			Status: receipt.Status, Passed: receipt.Passed, ManualReview: receipt.ManualReview,
+			CaseCount: len(receipt.Cases), PassedCaseCount: passedCases, StopReason: receipt.StopReason,
 		})
 	}
 	if attempt.CheckerReview.Result.Verdict != "" {

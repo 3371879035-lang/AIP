@@ -272,6 +272,24 @@ func TestFailedCheckerDoesNotPublishHarnessEvidenceAsCheckerArtifact(t *testing.
 	}
 }
 
+func TestPublishOutcomeCarriesOnlyPublicRuntimeObservationSummary(t *testing.T) {
+	adapter := &graphExecutionAdapter{}
+	adapter.publishOutcome(aipruntime.PhaseOutcome{
+		Attempt: 1,
+		Passed:  true,
+		Evidence: &aipruntime.AttemptEvidencePublication{
+			TechnicalPass: true,
+			Observations: []aipruntime.PublicObservationResult{{
+				PlanID: "windows-counter", Observer: "uia", Passed: true, CaseCount: 2, PassedCaseCount: 2,
+			}},
+		},
+	}, "harness-verified", graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"})
+
+	if len(adapter.publication.Observations) != 1 || adapter.publication.Observations[0].PlanID != "windows-counter" || adapter.publication.Observations[0].PassedCaseCount != 2 {
+		t.Fatalf("L1 publication lost public runtime observation evidence: %#v", adapter.publication.Observations)
+	}
+}
+
 func TestGraphExecutionAdapterRequiresManualAcceptanceForA4(t *testing.T) {
 	phases := &fakeExecutionPhases{result: aipruntime.ExecutionResult{
 		State:    contract.StateReady,

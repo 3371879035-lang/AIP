@@ -154,7 +154,6 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 		}
 		frame.Goal = result
 		frame.ObservableOutcomes = []string{result}
-		frame.NonGoals = explicitlyConfirmedStatements(brief.RawRequest, brief.NonGoals)
 		// Alignment can make useful plans, but its decomposition is not user
 		// authority. Freeze exactly what the explicit requester said; later
 		// nodes may use the alignment output only as a candidate explanation.
@@ -162,6 +161,9 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 			ID: "req-001", Description: result,
 			Semantics: canonicalBehaviorSemantics(result), SourceRefs: []string{"source:user-request"},
 		}}
+		for _, boundary := range explicitlyConfirmedStatements(brief.RawRequest, brief.NonGoals) {
+			frame = semantic.ApplyBoundarySelection(frame, boundary, "")
+		}
 		return semantic.NormalizeMeaningFrame(frame)
 	}
 

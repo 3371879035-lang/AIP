@@ -118,8 +118,8 @@ func explicitMeaningFrame(brief contract.IdeaBrief, outline explicitTaskOutline)
 	frame := semantic.MeaningFrame{
 		ID: brief.ID, RawRequest: brief.RawRequest, Goal: outline.Outcome,
 		ObservableOutcomes: []string{outline.Outcome},
-		NonGoals:           []string{outline.Boundary}, PrivacyBoundaries: []string{outline.Privacy},
-		Reversibility: outline.Reversibility, AcceptanceMode: outline.Acceptance,
+		PrivacyBoundaries:  []string{outline.Privacy},
+		Reversibility:      outline.Reversibility, AcceptanceMode: outline.Acceptance,
 		Requirements: []semantic.MeaningRequirement{{
 			ID: "req-001", Description: outline.Outcome,
 			Semantics: canonicalBehaviorSemantics(outline.Outcome), SourceRefs: []string{"source:user-request"},
@@ -128,6 +128,7 @@ func explicitMeaningFrame(brief contract.IdeaBrief, outline explicitTaskOutline)
 		Decisions: decisions, EvidenceRefs: brief.EvidenceRefs,
 		ExplanationLevel: explanationLevel(brief.RawRequest, false),
 	}
+	frame = semantic.ApplyBoundarySelection(frame, outline.Boundary, "unknown-boundary")
 	return semantic.NormalizeMeaningFrame(frame)
 }
 

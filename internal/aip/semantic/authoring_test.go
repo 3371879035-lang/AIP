@@ -1,6 +1,8 @@
 package semantic
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -56,6 +58,43 @@ func TestMeaningFrameProfilesCompileToSameIntentSemantics(t *testing.T) {
 	}
 	if len(auditHashes) != 3 {
 		t.Fatalf("profile audit records were not distinct: %#v", auditHashes)
+	}
+}
+
+func TestApplyMeaningDecisionSplitsMixedBoundaryIntoConstraintsAndRequirements(t *testing.T) {
+	frame := NormalizeMeaningFrame(MeaningFrame{
+		ID: "mixed-boundary", RawRequest: "build an advisor", Goal: "return advice",
+		Requirements: []MeaningRequirement{{
+			ID: "req-001", Description: "return advice",
+			Semantics:  contract.RequirementSemantics{Subject: "intended user", Trigger: "the requested capability is used", ObservableResult: "return advice"},
+			SourceRefs: []string{"source:user-request"},
+		}},
+		Unknowns: []contract.IntentUnknown{{ID: "unknown-boundary", Impact: contract.ImpactHigh}},
+	})
+	selection := "Only use the supplied record; do not scan or move files. Classify JSON as datasets. Missing dates require review."
+	updated, err := ApplyMeaningDecision(frame, contract.GuidanceDecision{
+		QuestionID: "unknown-boundary", Selected: selection, Source: "user",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := updated.NonGoals, []string{"Only use the supplied record", "do not scan or move files"}; !slices.Equal(got, want) {
+		t.Fatalf("non-goals = %#v, want %#v", got, want)
+	}
+	if len(updated.Requirements) != 3 {
+		t.Fatalf("requirements = %#v, want outcome plus two boundary behaviors", updated.Requirements)
+	}
+	joined := updated.Requirements[1].Description + "\n" + updated.Requirements[2].Description
+	if !strings.Contains(joined, "Classify JSON as datasets") || !strings.Contains(joined, "Missing dates require review") {
+		t.Fatalf("positive boundary behavior was not compiled as requirements: %#v", updated.Requirements)
+	}
+	for _, requirement := range updated.Requirements[1:] {
+		if !slices.Contains(requirement.DecisionIDs, "unknown-boundary") || !slices.Contains(requirement.SourceRefs, "source:user-request") {
+			t.Fatalf("boundary requirement lost decision provenance: %#v", requirement)
+		}
+	}
+	if err := ValidateMeaningFrame(updated); err != nil {
+		t.Fatalf("compiled boundary must pass provenance validation: %v", err)
 	}
 }
 

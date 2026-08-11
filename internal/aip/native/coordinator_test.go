@@ -338,7 +338,7 @@ func TestGuidedMeaningDoesNotFreezeModelDecompositionBeforeUserDecision(t *testi
 	if len(explicit.Requirements) != 1 || explicit.Requirements[0].Description != explicitBrief.RawRequest {
 		t.Fatalf("explicit frame froze model requirements: %#v", explicit.Requirements)
 	}
-	if len(explicit.NonGoals) != 1 || explicit.NonGoals[0] != boundary {
+	if !slices.Equal(explicit.NonGoals, []string{"Only a provided in-memory JSON record", "no real files, recursive scan, UI, watcher, deletion, or movement"}) {
 		t.Fatalf("explicit user boundary was not preserved: %#v", explicit.NonGoals)
 	}
 
@@ -491,11 +491,38 @@ acceptance: The automated test covers archive, keep, review, and missing-date ca
 	if len(frame.Unknowns) != 0 || len(frame.Decisions) != 5 {
 		t.Fatalf("outline must resolve its own value choices: unknowns=%#v decisions=%#v", frame.Unknowns, frame.Decisions)
 	}
-	if len(frame.NonGoals) != 1 || frame.NonGoals[0] != "Only use the supplied record; do not scan, move, delete, or write files." {
+	if !slices.Equal(frame.NonGoals, []string{"Only use the supplied record", "do not scan, move, delete, or write files"}) {
 		t.Fatalf("boundary = %#v", frame.NonGoals)
 	}
 	if frame.PrivacyBoundaries[0] != "Persist nothing and make no external access." || frame.Reversibility != "Return advice only; never execute file changes." || frame.AcceptanceMode != "The automated test covers archive, keep, review, and missing-date cases." {
 		t.Fatalf("outline lost a user value choice: %#v", frame)
+	}
+}
+
+func TestExplicitTaskOutlineSplitsFileAdvisorBoundaryBehavior(t *testing.T) {
+	request := `AIP task:
+outcome: Return deterministic advice for one supplied JSON metadata record.
+boundary: Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement. Classify .pdf/.doc/.docx/.txt/.md as documents; .png/.jpg/.jpeg/.webp as images. Missing path or created_on, invalid dates, or missing last_opened_on require review. Important records or records unused for fewer than 30 days are keep; records unused for 365 days or more are archive; other valid records are review.
+privacy: Persist nothing and make no external access.
+reversibility: Return advice only; never execute file changes.
+acceptance: Automated tests cover archive, keep, review, and missing-date cases.`
+	frame := meaningFrameFromBrief(contract.IdeaBrief{ID: "file-advisor", RawRequest: request}, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(frame.NonGoals) != 2 {
+		t.Fatalf("negative boundary clauses = %#v, want only the two scope restrictions", frame.NonGoals)
+	}
+	joinedNonGoals := strings.Join(frame.NonGoals, "\n")
+	if !strings.Contains(joinedNonGoals, "Only a provided in-memory JSON record") || !strings.Contains(joinedNonGoals, "no real files") {
+		t.Fatalf("scope restrictions were not preserved: %#v", frame.NonGoals)
+	}
+	joinedRequirements := make([]string, 0, len(frame.Requirements))
+	for _, requirement := range frame.Requirements {
+		joinedRequirements = append(joinedRequirements, requirement.Description)
+	}
+	joined := strings.Join(joinedRequirements, "\n")
+	for _, expected := range []string{"Classify .pdf/.doc/.docx/.txt/.md as documents", "Missing path or created_on", "Important records", "records unused for 365 days or more"} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("positive boundary rule %q missing from requirements: %#v", expected, frame.Requirements)
+		}
 	}
 }
 

@@ -223,7 +223,7 @@ func ApplyMeaningDecision(frame MeaningFrame, decision contract.GuidanceDecision
 		frame.Goal = decision.Selected
 		frame.ObservableOutcomes = append(frame.ObservableOutcomes, decision.Selected)
 	case "unknown-boundary":
-		frame.NonGoals = append(frame.NonGoals, decision.Selected)
+		frame = ApplyBoundarySelection(frame, decision.Selected, decision.QuestionID)
 	case "unknown-privacy":
 		frame.PrivacyBoundaries = append(frame.PrivacyBoundaries, decision.Selected)
 	case "unknown-reversibility":
@@ -232,6 +232,84 @@ func ApplyMeaningDecision(frame MeaningFrame, decision contract.GuidanceDecision
 		frame.AcceptanceMode = decision.Selected
 	}
 	return NormalizeMeaningFrame(frame), nil
+}
+
+// ApplyBoundarySelection compiles a user-authored boundary into atomic scope
+// restrictions and affirmative behavior requirements. The original wording is
+// retained by the DecisionRecord; this function only creates the semantic view
+// used for coverage and execution.
+func ApplyBoundarySelection(frame MeaningFrame, selection, decisionID string) MeaningFrame {
+	decisionID = strings.TrimSpace(decisionID)
+	requirementIndex := 1
+	usedIDs := make(map[string]bool, len(frame.Requirements))
+	for _, requirement := range frame.Requirements {
+		usedIDs[requirement.ID] = true
+	}
+	for _, unit := range splitBoundaryUnits(selection) {
+		if isBoundaryRestriction(unit) {
+			frame.NonGoals = append(frame.NonGoals, unit)
+			continue
+		}
+		id := ""
+		for id == "" {
+			candidate := fmt.Sprintf("req-boundary-%03d", requirementIndex)
+			requirementIndex++
+			if !usedIDs[candidate] {
+				id = candidate
+				usedIDs[id] = true
+			}
+		}
+		sourceRefs := []string{"source:user-request"}
+		decisionIDs := []string(nil)
+		if decisionID != "" {
+			decisionIDs = append(decisionIDs, decisionID)
+		}
+		frame.Requirements = append(frame.Requirements, MeaningRequirement{
+			ID: id, Description: unit,
+			Semantics: contract.RequirementSemantics{
+				Subject: "intended user", Trigger: "the requested capability is used", ObservableResult: unit,
+			},
+			SourceRefs: sourceRefs, DecisionIDs: decisionIDs,
+		})
+	}
+	return NormalizeMeaningFrame(frame)
+}
+
+func splitBoundaryUnits(value string) []string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, ". ", ".\n")
+	value = strings.NewReplacer(";", "\n", "\u3002", "\n", "\uff1b", "\n").Replace(value)
+	parts := strings.Split(value, "\n")
+	units := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(part), ".;"))
+		if part != "" {
+			units = append(units, part)
+		}
+	}
+	return units
+}
+
+func isBoundaryRestriction(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	for _, prefix := range []string{
+		"only ", "no ", "without ", "limit ", "limited to ", "restrict ", "restricted to ",
+		"\u4ec5", "\u53ea", "\u65e0", "\u9650\u4e8e",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	for _, marker := range []string{
+		"do not", "don't", "must not", "shall not", "should not", "never", "cannot", "can't",
+		"forbidden", "prohibited", "not allowed",
+		"\u4e0d\u8981", "\u4e0d\u5f97", "\u4e0d\u80fd", "\u4e0d\u5e94", "\u7981\u6b62", "\u4e0d\u5141\u8bb8", "\u4e0d\u6267\u884c",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func MeaningFrameSHA256(frame MeaningFrame) (string, error) {

@@ -64,7 +64,7 @@ var ErrUnknownModel = errors.New("unknown model")
 
 const (
 	defaultNativeAIPBudgetCNY     = 0.10
-	defaultNativeAIPMaxModelCalls = 12
+	defaultNativeAIPMaxModelCalls = 24
 	maxNativeAIPBudgetCNY         = 20.0
 	maxNativeAIPMaxModelCalls     = 48
 )

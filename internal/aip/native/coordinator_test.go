@@ -28,6 +28,15 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	}
 }
 
+func TestCoordinatorDefaultModelCallLimitSupportsOneCorrectionLoop(t *testing.T) {
+	if got := (&Coordinator{}).modelCallLimit(); got != 24 {
+		t.Fatalf("default model call limit = %d, want 24", got)
+	}
+	if got := (&Coordinator{MaxModelCalls: 7}).modelCallLimit(); got != 7 {
+		t.Fatalf("explicit model call limit = %d, want 7", got)
+	}
+}
+
 func TestBoundedTaskRootCannotWidenOrEscapeProject(t *testing.T) {
 	root := t.TempDir()
 	nested := filepath.Join(root, "fixture")

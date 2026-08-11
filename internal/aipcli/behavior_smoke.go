@@ -131,7 +131,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	}
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "sessions"),
-		Budget: options.budget, MaxModelCalls: 8, MaxSteps: 16, Model: options.model,
+		Budget: options.budget, MaxModelCalls: 16, MaxSteps: 16, Model: options.model,
 		WorkerKind: "reasonix", ToolchainsDir: toolchainsDir,
 	}
 	if scripted != nil {

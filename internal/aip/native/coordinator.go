@@ -1628,7 +1628,7 @@ func (c *Coordinator) modelCallLimit() int {
 	if c.MaxModelCalls > 0 {
 		return c.MaxModelCalls
 	}
-	return 12
+	return 24
 }
 
 func (c *Coordinator) linkedRunHome(parentSession string) string {

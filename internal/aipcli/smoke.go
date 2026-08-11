@@ -61,7 +61,7 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 		// Keep the session root shallow on Windows. GraphRunner creates its own
 		// per-run directory and then an isolated git workspace beneath it.
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: home, StoreHome: home,
-		Budget: options.budget, MaxModelCalls: 10, MaxSteps: 24, Model: model,
+		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 24, Model: model,
 		WorkerKind: workerKind, ToolchainsDir: discoverToolchainsDir(), DisableSandbox: !options.sandbox,
 	}
 	if options.checker == "mechanical" {

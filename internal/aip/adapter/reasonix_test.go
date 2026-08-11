@@ -732,6 +732,34 @@ func TestVerifierPublicTestPatchPreflightRejectsUnapplicableDiff(t *testing.T) {
 	}
 }
 
+func TestVerifierPublicTestPatchPreflightRejectsUnrequestedWallClockOracle(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "test_app.py"), []byte("def test_baseline():\n    assert True\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arguments := range [][]string{{"init"}, {"add", "test_app.py"}, {"-c", "user.name=AIP", "-c", "user.email=aip@example.invalid", "commit", "-m", "baseline"}} {
+		command := exec.Command("git", arguments...)
+		command.Dir = root
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v: %s", arguments, err, output)
+		}
+	}
+	patch := "diff --git a/test_app.py b/test_app.py\n--- a/test_app.py\n+++ b/test_app.py\n@@ -1,2 +1,5 @@\n+from datetime import date\n+\n def test_baseline():\n     assert True\n+    assert date.today()\n"
+	input := aipruntime.VerifierInput{
+		Intent: contract.IntentDraft{Goal: "return deterministic advice for supplied metadata"},
+		Scope:  contract.ScopeProposal{ProjectRoot: root},
+	}
+	err := preflightVerifierPublicTestPatch(input, verifierCandidate{PublicTestPatch: patch})
+	if err == nil || !isVerifierPatchPreflightError(err) || !strings.Contains(err.Error(), "unrequested wall-clock") {
+		t.Fatalf("wall-clock preflight = %v", err)
+	}
+
+	input.Intent.Goal = "show the current date from the real system clock"
+	if err := preflightVerifierPublicTestPatch(input, verifierCandidate{PublicTestPatch: patch}); err != nil {
+		t.Fatalf("explicit current-date behavior was rejected: %v", err)
+	}
+}
+
 func TestCriticCandidateIsStructuredAndFailsClosed(t *testing.T) {
 	candidate, err := parseCriticCandidate(`{"cases":[{"id":"edge","requirement_ids":["req-1"],"kind":"boundary","given":"edge","when":"run","then":"safe"}],"hidden_test_patch":"diff --git a/test.py b/test.py\n","no_gap_reason":""}`)
 	if err != nil || len(candidate.Cases) != 1 || candidate.HiddenTestPatch == "" || candidate.NoGapReason != "" {

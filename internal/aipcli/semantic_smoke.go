@@ -156,7 +156,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	}
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "s"),
-		Budget: options.budget, MaxModelCalls: 10, MaxSteps: 16,
+		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 16,
 		Model: modelIdentity.Model, Provider: modelIdentity.Provider, Endpoint: modelIdentity.Endpoint,
 		WorkerKind: runtimeWorker, ToolchainsDir: discoverToolchainsDir(), AiderBin: options.aiderBin, AiderModel: "deepseek/deepseek-v4-flash",
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1085,6 +1086,7 @@ Choose exactly one verification mode:
 When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
 In generated_failure mode, public_test_patch may add only the smallest practical public test whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the patch yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
 The public test must be collected and executed by the exact selected Harness command in verification_commands. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
+The public test must be deterministic from the frozen inputs. Unless the confirmed intent explicitly requires the real current date or wall-clock time, do not call ambient clock APIs such as date.today, datetime.now, time.time, Date.now, Instant.now, System.currentTimeMillis, or Get-Date. Use literal boundary dates, the production API's existing injectable reference date or clock, or another frozen input instead.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
 When allowed_test_sources is present, it is the exact baseline text for those files. Generate a standard unified diff against that exact text. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged context.
 Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.
@@ -1119,7 +1121,7 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 	}
 	publicPatchRule := "Preserve public_test_patch exactly."
 	if mayReplacePublicPatch {
-		publicPatchRule = "The public_test_patch failed a mechanical git apply --check. You may replace only that patch with an equivalent standard unified diff against allowed_test_sources. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text."
+		publicPatchRule = "The public_test_patch failed mechanical application, scope, or deterministic-oracle preflight. You may replace only that patch with an equivalent standard unified diff against allowed_test_sources. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text. Unless the confirmed intent explicitly requires real current time, replace ambient wall-clock reads with literal boundary values or an existing injectable reference date or clock."
 	}
 	return fmt.Sprintf(`You are performing one constrained AIP Verifier contract/format repair.
 Do not call tools, inspect files, add requirements, change permissions, alter confirmed expected outcomes, or explain your reasoning. Return one JSON object only.
@@ -1407,7 +1409,7 @@ func validateVerifierRepairPreservesAuthority(original, repaired verifierCandida
 type verifierPatchPreflightError struct{ err error }
 
 func (e *verifierPatchPreflightError) Error() string {
-	return "public_test_patch does not apply to the frozen workspace: " + e.err.Error()
+	return "public_test_patch failed mechanical preflight: " + e.err.Error()
 }
 
 func (e *verifierPatchPreflightError) Unwrap() error { return e.err }
@@ -1423,6 +1425,9 @@ func preflightVerifierPublicTestPatch(input aipruntime.VerifierInput, candidate 
 	if patch == "" || root == "" {
 		return nil
 	}
+	if verifierPatchUsesWallClock(patch) && !verifierIntentAllowsWallClock(input.Intent) {
+		return &verifierPatchPreflightError{err: errors.New("unrequested wall-clock oracle; freeze the reference time in the test or use an existing injectable clock")}
+	}
 	command := exec.Command("git", "apply", "--check", "--recount", "--whitespace=nowarn", "-")
 	command.Dir = root
 	command.Stdin = strings.NewReader(patch + "\n")
@@ -1430,6 +1435,53 @@ func preflightVerifierPublicTestPatch(input aipruntime.VerifierInput, candidate 
 		return &verifierPatchPreflightError{err: fmt.Errorf("git apply --check: %w: %s", err, strings.TrimSpace(string(output)))}
 	}
 	return nil
+}
+
+var verifierWallClockPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bdate\s*\.\s*today\s*\(`),
+	regexp.MustCompile(`(?i)\bdatetime\s*\.\s*(?:today|now)\s*\(`),
+	regexp.MustCompile(`(?i)\btime\s*\.\s*(?:time|now)\s*\(`),
+	regexp.MustCompile(`\bDate\s*\.\s*now\s*\(`),
+	regexp.MustCompile(`\bnew\s+Date\s*\(\s*\)`),
+	regexp.MustCompile(`\bInstant\s*\.\s*now\s*\(`),
+	regexp.MustCompile(`\bSystem\s*\.\s*currentTimeMillis\s*\(`),
+	regexp.MustCompile(`(?i)(?:^|[;&|]\s*)Get-Date(?:\s|$)`),
+}
+
+func verifierPatchUsesWallClock(patch string) bool {
+	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
+			continue
+		}
+		for _, pattern := range verifierWallClockPatterns {
+			if pattern.MatchString(strings.TrimPrefix(line, "+")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func verifierIntentAllowsWallClock(intent contract.IntentDraft) bool {
+	parts := []string{intent.RawRequest, intent.Goal}
+	parts = append(parts, intent.ObservableOutcomes...)
+	parts = append(parts, intent.Examples...)
+	for _, requirement := range intent.Requirements {
+		parts = append(parts, requirement.Description)
+	}
+	for _, decision := range intent.Decisions {
+		parts = append(parts, decision.Selected, decision.Outcome, decision.Rationale)
+	}
+	text := strings.ToLower(strings.Join(parts, "\n"))
+	for _, phrase := range []string{
+		"current time", "current date", "real time", "realtime", "wall clock", "today's date", "today’s date",
+		"当前时间", "当前日期", "实时", "今天日期", "实时时间", "系统时间",
+	} {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 type verifierTestSource struct {

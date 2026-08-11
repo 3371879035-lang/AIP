@@ -332,7 +332,7 @@ type legacyAIPFactory struct{}
 func (legacyAIPFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
 	ctrl, err := boot.Build(ctx, boot.Options{
 		Model: options.Model, MaxSteps: options.MaxSteps, RequireKey: true, Sink: sink,
-		WorkspaceRoot: root, SessionDir: options.SessionDir, AIPRole: role,
+		WorkspaceRoot: root, SessionDir: options.SessionDir, AIPRole: role, AutoPricingCurrency: "CNY",
 	})
 	if err != nil {
 		return nil, err

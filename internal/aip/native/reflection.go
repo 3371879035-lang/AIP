@@ -7,9 +7,12 @@ import (
 	"strings"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 )
+
+const broadAcceptanceCaseThreshold = 4
 
 var dependencyNegationPattern = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|never)\b[^.!?\n]{0,160}\b(?:add|introduce|install)\b[^.!?\n]{0,32}\b(?:dependencies|dependency|packages?)\b`)
 var chineseDependencyNegationPattern = regexp.MustCompile(`(?:不|不要|禁止|不得|不应|无需|仅|只)[^。；，、\n]{0,24}(?:依赖|包|库)`)
@@ -53,6 +56,22 @@ func reflectionFailureReason(trigger reflection.ResearchTrigger, err error) stri
 		return "research-unavailable:" + reason
 	}
 	return reason
+}
+
+// requiresAcceptanceCritic scales the independent CheckGraph without forcing
+// a simple implementation through the full L1/L2/L3 planning chain. High
+// assurance work always receives an adversarial pre-work check. Lower
+// assurance work receives one only when the Verifier has exposed enough
+// distinct behavior boundaries that a single public failing test cannot be
+// credible evidence for the whole frozen acceptance plan.
+func requiresAcceptanceCritic(assurance graph.AssuranceLevel, plan contract.AcceptancePlan) (bool, string) {
+	if graph.AtLeast(assurance, graph.AssuranceA3) {
+		return true, "assurance-route"
+	}
+	if plan.Mode == contract.VerificationGeneratedFailure && len(plan.Cases) >= broadAcceptanceCaseThreshold {
+		return true, "broad-acceptance-route"
+	}
+	return false, "complexity-route-simple"
 }
 
 // mayDeferAcceptanceCritic keeps a missing pre-work counterexample attempt

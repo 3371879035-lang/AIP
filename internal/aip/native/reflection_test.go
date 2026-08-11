@@ -84,6 +84,28 @@ func TestAcceptanceCriticTimeoutMayDeferOnlyForReversibleA3Work(t *testing.T) {
 	}
 }
 
+func TestAcceptanceCriticRoutesByAssuranceOrAcceptanceBreadth(t *testing.T) {
+	compact := contract.AcceptancePlan{
+		Mode:  contract.VerificationGeneratedFailure,
+		Cases: []contract.BehaviorCase{{ID: "positive"}, {ID: "boundary"}},
+	}
+	if required, reason := requiresAcceptanceCritic(graph.AssuranceA1, compact); required || reason != "complexity-route-simple" {
+		t.Fatalf("compact A1 acceptance unexpectedly required Critic: required=%t reason=%q", required, reason)
+	}
+
+	broad := contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure}
+	for _, id := range []string{"positive", "boundary-1", "boundary-2", "negative"} {
+		broad.Cases = append(broad.Cases, contract.BehaviorCase{ID: id})
+	}
+	if required, reason := requiresAcceptanceCritic(graph.AssuranceA1, broad); !required || reason != "broad-acceptance-route" {
+		t.Fatalf("broad A1 acceptance did not require isolated Critic: required=%t reason=%q", required, reason)
+	}
+
+	if required, reason := requiresAcceptanceCritic(graph.AssuranceA3, compact); !required || reason != "assurance-route" {
+		t.Fatalf("A3 acceptance lost the assurance Critic route: required=%t reason=%q", required, reason)
+	}
+}
+
 func TestAcceptanceCriticReasoningLimitMayDeferOnlyForReversibleA3Work(t *testing.T) {
 	limit := fmt.Errorf("critic-error: %w", agent.ErrReasoningByteLimitExceeded)
 	if !mayDeferAcceptanceCritic(graph.AssuranceA3, limit) {

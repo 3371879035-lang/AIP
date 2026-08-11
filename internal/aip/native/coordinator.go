@@ -984,7 +984,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	hiddenOverlay := aipruntime.FrozenHiddenOverlay{}
 	acceptanceCriticDeferred := false
-	if requiresReflection {
+	requiresAcceptanceReview, acceptanceReviewRoute := requiresAcceptanceCritic(assurance, preparedAcceptance.Plan)
+	if requiresAcceptanceReview {
 		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),
 			Budget: budget, Factory: c.Factory,
@@ -1035,6 +1036,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				StopReason: "hidden-counterexample-frozen", Artifacts: []string{"evidence/critic/hidden-overlay.json"},
+				Signals: map[string]string{"route": acceptanceReviewRoute},
 			}, nil
 		}, recordPreparationReceipt, persistPreparationState)
 		if graphErr != nil {
@@ -1044,7 +1046,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		acceptance.HiddenOverlaySHA256 = hiddenOverlay.SHA256
 		acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	} else {
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "acceptance-critic", graph.Skipped, "complexity-route-simple", recordPreparationReceipt, persistPreparationState)
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "acceptance-critic", graph.Skipped, acceptanceReviewRoute, recordPreparationReceipt, persistPreparationState)
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.critic", graphErr.Error(), false)
 		}

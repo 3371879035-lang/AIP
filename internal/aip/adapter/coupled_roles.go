@@ -266,7 +266,7 @@ func parseL1DeliveryReport(raw string, deliveryContext graph.L1DeliveryContext, 
 
 func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (string, string, error) {
 	sink := &captureSink{}
-	policy := control.AIPPolicySpec{ReadPaths: contract.NormalizeStrings(readPaths), ReadOnly: true}
+	policy := structuredReadOnlyPolicy(readPaths)
 	ctrl, err := buildController(ctx, workspace, p, role, policy, sink)
 	if err != nil {
 		return "", "", err
@@ -291,6 +291,11 @@ func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role co
 		}
 	}
 	return sink.LastMessage(), ctrl.SessionPath(), nil
+}
+
+func structuredReadOnlyPolicy(readPaths []string) control.AIPPolicySpec {
+	paths := contract.NormalizeStrings(readPaths)
+	return control.AIPPolicySpec{ReadPaths: paths, ReadOnly: true, NoTools: len(paths) == 0}
 }
 
 func subset(values, allowed []string) bool {

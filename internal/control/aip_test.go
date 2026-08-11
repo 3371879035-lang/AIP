@@ -73,3 +73,14 @@ func TestAIPResearchGateAllowsOnlyReadOnlyWebTools(t *testing.T) {
 		}
 	}
 }
+
+func TestAIPNoToolsGateBlocksEvenReadOnlyTools(t *testing.T) {
+	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{ReadPaths: []string{"source.go"}, ReadOnly: true, NoTools: true})
+	allow, reason, err := gate.Check(context.Background(), "read_file", json.RawMessage(`{"path":"source.go"}`), true)
+	if err != nil || allow {
+		t.Fatalf("no-tools gate allowed read_file: allow=%t reason=%q err=%v", allow, reason, err)
+	}
+	if reason != "blocked by AIP authority: this role has no tool capability" {
+		t.Fatalf("unexpected no-tools reason %q", reason)
+	}
+}

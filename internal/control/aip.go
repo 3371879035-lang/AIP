@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/permission"
+	"reasonix/internal/tool"
 )
 
 // AIPPolicySpec is the runtime-owned authority for one AIP worker or checker.
@@ -19,6 +20,7 @@ type AIPPolicySpec struct {
 	Commands      []string
 	ReadOnly      bool
 	AllowResearch bool
+	NoTools       bool
 }
 
 type aipPermissionGate struct {
@@ -29,6 +31,7 @@ type aipPermissionGate struct {
 	commands      map[string]struct{}
 	readOnly      bool
 	allowResearch bool
+	noTools       bool
 	base          *permission.Gate
 }
 
@@ -49,6 +52,9 @@ func (c *Controller) SetAIPPolicy(spec AIPPolicySpec) {
 	gate := newAIPPermissionGate(c.workspaceRoot, spec)
 	if c.executor != nil {
 		c.executor.SetGate(gate)
+		if spec.NoTools {
+			c.executor.SetTools(tool.NewRegistry())
+		}
 	}
 }
 
@@ -100,6 +106,7 @@ func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
 		write: aipPathSet(root, spec.WritePaths), create: aipPathSet(root, spec.CreatePaths),
 		commands: aipStringSet(spec.Commands), readOnly: spec.ReadOnly,
 		allowResearch: spec.AllowResearch,
+		noTools:       spec.NoTools,
 		base:          permission.NewGate(permission.New("deny", allow, nil, nil), nil),
 	}
 }
@@ -112,6 +119,9 @@ func NewAIPPermissionGate(root string, spec AIPPolicySpec) agent.Gate {
 }
 
 func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
+	if g.noTools {
+		return false, "blocked by AIP authority: this role has no tool capability", nil
+	}
 	if toolName == "web_search" || toolName == "web_fetch" {
 		if !g.readOnly || !g.allowResearch {
 			return false, "blocked by AIP authority: network research was not granted", nil

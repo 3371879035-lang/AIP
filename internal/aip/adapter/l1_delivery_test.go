@@ -67,3 +67,14 @@ func TestParseL1DeliveryReportRejectsOmittedChangedFile(t *testing.T) {
 		t.Fatal("L1 delivery accepted an omitted changed file")
 	}
 }
+
+func TestStructuredReadOnlyPolicyWithProjectedContextHasNoTools(t *testing.T) {
+	modelOnly := structuredReadOnlyPolicy(nil)
+	if !modelOnly.ReadOnly || !modelOnly.NoTools || len(modelOnly.ReadPaths) != 0 {
+		t.Fatalf("model-only structured policy = %#v", modelOnly)
+	}
+	withEvidence := structuredReadOnlyPolicy([]string{"source.go"})
+	if !withEvidence.ReadOnly || withEvidence.NoTools || len(withEvidence.ReadPaths) != 1 {
+		t.Fatalf("evidence-reading structured policy = %#v", withEvidence)
+	}
+}

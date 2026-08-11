@@ -107,6 +107,9 @@ func (f *Factory) NewAIPController(_ context.Context, root string, options adapt
 }
 
 func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, role control.AIPRole) *tool.Registry {
+	if policy.NoTools {
+		return tool.NewRegistry()
+	}
 	writeRoots := rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...))
 	ws := builtin.Workspace{
 		Dir:        root,

@@ -168,6 +168,14 @@ func TestCheckerRegistryHasNoWorkspaceTools(t *testing.T) {
 	}
 }
 
+func TestNoToolsPolicyRemovesToolsFromStructuredRole(t *testing.T) {
+	factory := &Factory{ToolNames: []string{"read_file", "grep", "write_file"}}
+	registry := factory.workspaceRegistry(t.TempDir(), control.AIPPolicySpec{ReadOnly: true, NoTools: true}, control.AIPRoleAligner)
+	if registry.Len() != 0 {
+		t.Fatalf("no-tools structured role received tools: %v", registry.Names())
+	}
+}
+
 func TestInternalAIPSystemPromptIsFocusedAndStable(t *testing.T) {
 	for _, forbidden := range []string{"todo_write", "complete_step", "skills", "memory"} {
 		if strings.Contains(strings.ToLower(internalAIPSystemPrompt), forbidden) {

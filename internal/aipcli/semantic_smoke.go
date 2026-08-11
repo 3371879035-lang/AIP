@@ -40,12 +40,16 @@ type semanticModelIdentity struct {
 }
 
 func semanticModelIdentityFromConfig(cfg *config.Config, modelRef string) (semanticModelIdentity, error) {
+	return configuredModelIdentity(cfg, modelRef, "semantic-smoke")
+}
+
+func configuredModelIdentity(cfg *config.Config, modelRef, caller string) (semanticModelIdentity, error) {
 	if cfg == nil {
-		return semanticModelIdentity{}, fmt.Errorf("semantic-smoke model identity requires Reasonix config")
+		return semanticModelIdentity{}, fmt.Errorf("%s model identity requires Reasonix config", caller)
 	}
 	entry, ok := cfg.ResolveModel(strings.TrimSpace(modelRef))
 	if !ok {
-		return semanticModelIdentity{}, fmt.Errorf("semantic-smoke model %q is not configured", modelRef)
+		return semanticModelIdentity{}, fmt.Errorf("%s model %q is not configured", caller, modelRef)
 	}
 	endpoint := strings.TrimSpace(entry.ChatURL)
 	if endpoint == "" {

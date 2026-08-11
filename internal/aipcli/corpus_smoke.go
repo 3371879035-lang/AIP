@@ -17,6 +17,7 @@ import (
 	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/selfhostfixture"
+	"reasonix/internal/config"
 	"reasonix/internal/control"
 )
 
@@ -49,6 +50,13 @@ type materializedCorpusCase struct {
 	LicenseSHA256      string
 	PriorArt           string
 	NewScriptedFactory func() (adapter.ControllerFactory, recordedScriptedProvider)
+}
+
+func corpusModelIdentityFromConfig(cfg *config.Config, options corpusSmokeOptions) (semanticModelIdentity, error) {
+	if options.worker == "mock" {
+		return semanticModelIdentity{Model: strings.TrimSpace(options.model)}, nil
+	}
+	return configuredModelIdentity(cfg, options.model, "corpus-smoke")
 }
 
 type corpusExperimentSummary struct {
@@ -142,6 +150,19 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
 		return 1
 	}
+	var cfg *config.Config
+	if options.worker != "mock" {
+		cfg, err = config.LoadForRootReadOnly(sourceRoot)
+		if err != nil {
+			fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+			return 1
+		}
+	}
+	modelIdentity, err := corpusModelIdentityFromConfig(cfg, options)
+	if err != nil {
+		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+		return 1
+	}
 
 	var factory adapter.ControllerFactory
 	var scripted recordedScriptedProvider
@@ -159,7 +180,8 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	}
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "s"),
-		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 16, Model: options.model,
+		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 16,
+		Model: modelIdentity.Model, Provider: modelIdentity.Provider, Endpoint: modelIdentity.Endpoint,
 		WorkerKind: runtimeWorker, ToolchainsDir: discoverToolchainsDir(), AiderBin: options.aiderBin, AiderModel: "deepseek/deepseek-v4-flash",
 	}
 	if scripted != nil && options.worker == "mock" {
@@ -188,7 +210,7 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	compiled := readSemanticCompileResult(sessionDir)
 	summary := corpusExperimentSummary{
 		Version: corpusExperimentVersion, CaseID: descriptor.ID, DevelopmentOnly: descriptor.DevelopmentOnly,
-		ExternalEvidence: descriptor.ExternalEvidence, Worker: options.worker, Model: options.model,
+		ExternalEvidence: descriptor.ExternalEvidence, Worker: options.worker, Model: modelIdentity.Model,
 		Budget: options.budget, Request: descriptor.Request, UpstreamRepository: descriptor.UpstreamRepository,
 		UpstreamCommit: descriptor.UpstreamCommit, License: descriptor.License, SourceSHA256: descriptor.SourceSHA256,
 		UpstreamTestSHA256: descriptor.UpstreamTestSHA256, LicenseSHA256: descriptor.LicenseSHA256,

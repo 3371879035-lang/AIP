@@ -9,7 +9,24 @@ import (
 
 	"reasonix/internal/aip/corpusfixture"
 	"reasonix/internal/aip/selfhostfixture"
+	"reasonix/internal/config"
 )
+
+func TestCorpusSmokeResolvesFrozenModelIdentityFromReasonixConfig(t *testing.T) {
+	cfg := &config.Config{Providers: []config.ProviderEntry{{
+		Name: "deepseek-flash", BaseURL: "https://api.deepseek.example", Model: "deepseek-v4-flash",
+	}}}
+	identity, err := corpusModelIdentityFromConfig(cfg, corpusSmokeOptions{worker: "reasonix", model: "deepseek-v4-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example" {
+		t.Fatalf("identity = %#v", identity)
+	}
+	if mock, err := corpusModelIdentityFromConfig(nil, corpusSmokeOptions{worker: "mock", model: "deepseek-v4-flash"}); err != nil || mock.Model != "deepseek-v4-flash" || mock.Provider != "" {
+		t.Fatalf("mock identity = %#v err=%v", mock, err)
+	}
+}
 
 func TestParseCorpusSmokeOptions(t *testing.T) {
 	var stderr bytes.Buffer

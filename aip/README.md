@@ -17,6 +17,8 @@ mainline and the TypeScript compatibility line.
 - The v0.6 schema and golden remain frozen compatibility fixtures.
 - Model output is always a candidate. Scope, commands, state, and success are
   runtime-owned fields.
+- `../docs/AIP_V1_ALPHA_ACCEPTANCE.zh-CN.md` records the verified first-version
+  Alpha boundary, real-run evidence, local build identity, and deferred work.
 
 The upstream source is pinned in `UPSTREAM.lock`. The official `reasonix`
 installation is not overwritten by this fork.

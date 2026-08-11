@@ -88,6 +88,8 @@ func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
 	case graph.AssuranceA3, graph.AssuranceA4:
 		return 10 * time.Minute
 	case graph.AssuranceA2:
+		return 8 * time.Minute
+	case graph.AssuranceA1:
 		return 5 * time.Minute
 	default:
 		return 3 * time.Minute

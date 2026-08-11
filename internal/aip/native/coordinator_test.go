@@ -139,8 +139,8 @@ func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
 		want      time.Duration
 	}{
 		{graph.AssuranceA0, 3 * time.Minute},
-		{graph.AssuranceA1, 3 * time.Minute},
-		{graph.AssuranceA2, 5 * time.Minute},
+		{graph.AssuranceA1, 5 * time.Minute},
+		{graph.AssuranceA2, 8 * time.Minute},
 		{graph.AssuranceA3, 10 * time.Minute},
 		{graph.AssuranceA4, 10 * time.Minute},
 	}

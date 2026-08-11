@@ -949,6 +949,7 @@ var (
 	// this process first so many tabs cannot exhaust the cross-process lock
 	// deadline while competing with each other.
 	sessionPlannerDisplayMu sync.Mutex
+	sessionDisplayMu        sync.Mutex
 )
 
 // sessionPlannerDisplayUpdateAfterLoad is a subprocess-test seam. Production
@@ -1189,6 +1190,8 @@ func updateSessionDisplays(dir string, mutate func(sessionDisplayMap) bool) erro
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("display directory is empty")
 	}
+	sessionDisplayMu.Lock()
+	defer sessionDisplayMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

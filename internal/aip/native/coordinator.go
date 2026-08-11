@@ -1341,6 +1341,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return err
 		},
 	}).Run(ctx, graphInstance)
+	if graphRunErr != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		graphExecutor.stopAndCapture(stopCtx)
+		stopCancel()
+	}
 	result := graphExecutor.result
 	result = finalizeGraphFailure(executionRequest, result, finalGraph, lastExecutionReceipt, graphRunErr)
 	resultPath, err := persistExecutionArtifacts(store, executionRequest, result)

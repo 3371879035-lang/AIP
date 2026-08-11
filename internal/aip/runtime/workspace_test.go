@@ -740,6 +740,60 @@ func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
 	}
 }
 
+func TestExecutionSessionStopPreservesPausedFailureAttempts(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "make app good",
+		Requirements: []contract.Requirement{{ID: "req-001", Description: "app is good"}},
+		Capabilities: []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}},
+		Tasks:        deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:   []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test passes"}},
+		FailurePolicy: contract.FailurePolicy{
+			MaxRepairRounds: 2, StopOnRepeat: false, StopOnScope: true, StopOnBudget: true,
+		},
+	}
+	taskView := WorkerTaskView{Version: "aip.worker-task-view/v1", ProgramID: program.ID, SemanticSHA256: "semantic-hash", GraphSHA256: "graph-hash"}
+	viewForHash := taskView
+	viewForHash.SHA256 = ""
+	taskView.SHA256, _ = contract.SHA256(viewForHash)
+	session := NewExecutionSession(ExecutionRequest{
+		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "still-bad\n"},
+		Checker: &recordingChecker{}, CheckerSessionID: "checker", BudgetUSD: 0.10,
+	})
+	if _, err := session.RunPrecheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		if outcome, err := session.RunBuilderAttempt(context.Background()); err != nil || outcome.Attempt != attempt {
+			t.Fatalf("builder attempt %d outcome=%+v err=%v", attempt, outcome, err)
+		}
+		outcome, err := session.VerifyAttempt(context.Background())
+		if err != nil || !outcome.NeedsRepair || outcome.Attempt != attempt {
+			t.Fatalf("verify attempt %d outcome=%+v err=%v", attempt, outcome, err)
+		}
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := session.Stop(stopCtx)
+	if len(result.Attempts) != 3 || len(result.Receipt.CommandResults) != 3 {
+		t.Fatalf("stopped execution lost attempt evidence: attempts=%d receipt=%+v", len(result.Attempts), result.Receipt)
+	}
+	if result.Receipt.HarnessVerified {
+		t.Fatal("stopped failing execution was marked verified")
+	}
+}
+
 func TestExecuteStopsOnUnauthorizedWrite(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))

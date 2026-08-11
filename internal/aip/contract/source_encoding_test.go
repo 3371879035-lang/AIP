@@ -9,17 +9,22 @@ import (
 	"unicode/utf8"
 )
 
-func TestAIPProductionSourcesAreUTF8WithoutKnownMojibake(t *testing.T) {
+func TestAIPSourcesAreUTF8WithoutKnownMojibake(t *testing.T) {
 	_, current, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate AIP source tree")
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(current), "..", ".."))
 	badFragments := []string{
-		"闇€姹",
-		"缂栫▼",
-		"淇",
-		"姝ヨ繘",
+		"闇" + "€姹",
+		"缂" + "栫▼",
+		"淇" + "",
+		"姝" + "ヨ繘",
+		"锛" + "氭",
+		"銆" + "備",
+		"楠" + "屾敹",
+		"淇" + "濈暀",
+		"鎺" + "ュ彈",
 		string([]rune{utf8.RuneError}),
 	}
 	for _, rel := range []string{"aip", "aipcli"} {
@@ -28,7 +33,7 @@ func TestAIPProductionSourcesAreUTF8WithoutKnownMojibake(t *testing.T) {
 			if walkErr != nil {
 				return walkErr
 			}
-			if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			if entry.IsDir() || filepath.Ext(path) != ".go" {
 				return nil
 			}
 			raw, err := os.ReadFile(path)

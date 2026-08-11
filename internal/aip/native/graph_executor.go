@@ -521,6 +521,19 @@ func (e *graphExecutionAdapter) captureResult() {
 	}
 }
 
+func (e *graphExecutionAdapter) stopAndCapture(ctx context.Context) {
+	if e.session == nil {
+		return
+	}
+	if stoppable, ok := e.session.(interface {
+		Stop(context.Context) aipruntime.ExecutionResult
+	}); ok {
+		e.result = stoppable.Stop(ctx)
+		return
+	}
+	e.captureResult()
+}
+
 func stoppedReceipt(node graph.NodeTemplate, reason string) graph.NodeReceipt {
 	return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reason}
 }

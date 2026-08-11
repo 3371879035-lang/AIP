@@ -16,13 +16,27 @@ import (
 // ScriptedProvider supplies deterministic model candidates while retaining
 // the real Reasonix role sessions, tool boundaries, GraphRunner, and Harness.
 type ScriptedProvider struct {
-	descriptor Descriptor
-	mu         sync.Mutex
-	prompts    []string
+	descriptor           Descriptor
+	requiredMemoryMarker string
+	mu                   sync.Mutex
+	prompts              []string
 }
 
 func NewScriptedFactory(descriptor Descriptor) (*native.Factory, *ScriptedProvider) {
 	backend := &ScriptedProvider{descriptor: descriptor}
+	return &native.Factory{
+		Provider: backend, SystemPrompt: "You are a deterministic AIP smoke role.",
+		ToolNames: []string{"read_file", "edit_file"}, MaxSteps: 4,
+	}, backend
+}
+
+// NewMemorySensitiveFactory is a deterministic experiment provider. Its
+// Builder emits the verified candidate only when the named experience episode
+// is present in the role-safe advisory context. Other role behavior is
+// identical, so a paired run isolates memory presentation rather than changing
+// the frozen task, graph, model identity, or Harness.
+func NewMemorySensitiveFactory(descriptor Descriptor, episodeID string) (*native.Factory, *ScriptedProvider) {
+	backend := &ScriptedProvider{descriptor: descriptor, requiredMemoryMarker: strings.TrimSpace(episodeID)}
 	return &native.Factory{
 		Provider: backend, SystemPrompt: "You are a deterministic AIP smoke role.",
 		ToolNames: []string{"read_file", "edit_file"}, MaxSteps: 4,
@@ -62,8 +76,12 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
 	case strings.Contains(prompt, "Frozen Builder Context View") || strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
+		arguments := p.editArguments()
+		if p.requiredMemoryMarker != "" && !strings.Contains(prompt, p.requiredMemoryMarker) {
+			arguments = p.missingMemoryEditArguments()
+		}
 		chunks = append(chunks, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
-			ID: "scripted-edit-" + p.descriptor.CaseID, Name: "edit_file", Arguments: p.editArguments(),
+			ID: "scripted-edit-" + p.descriptor.CaseID, Name: "edit_file", Arguments: arguments,
 		}})
 	default:
 		return nil, fmt.Errorf("scripted smoke provider received an unrecognized role prompt")
@@ -75,6 +93,14 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 	}
 	close(stream)
 	return stream, nil
+}
+
+func (p *ScriptedProvider) missingMemoryEditArguments() string {
+	return mustJSON(map[string]string{
+		"path":       p.descriptor.ImplementationPath,
+		"old_string": p.descriptor.OriginalSource,
+		"new_string": p.descriptor.OriginalSource + "\n# Candidate did not receive the relevant verified project experience.\n",
+	})
 }
 
 func (p *ScriptedProvider) alignmentJSON() string {

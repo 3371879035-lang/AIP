@@ -226,6 +226,35 @@ func (s *ExecutionSession) Result() ExecutionResult {
 	return s.completion.result
 }
 
+// Stop cancels a graph-controlled execution and waits for the Harness to
+// publish its terminal result. GraphRunner calls this before persisting a
+// graph-level stop so completed Builder attempts and command evidence are not
+// replaced by an empty orchestration envelope.
+func (s *ExecutionSession) Stop(ctx context.Context) ExecutionResult {
+	s.mu.Lock()
+	if s.completion != nil {
+		result := s.completion.result
+		s.mu.Unlock()
+		return result
+	}
+	cancel := s.cancel
+	started := s.started
+	s.mu.Unlock()
+	if !started {
+		return ExecutionResult{}
+	}
+	if cancel != nil {
+		cancel()
+	}
+	select {
+	case completion := <-s.done:
+		s.storeCompletion(completion)
+		return completion.result
+	case <-ctx.Done():
+		return s.Result()
+	}
+}
+
 // SetDecisionContext is deliberately limited to the host-created, audited
 // projection. It cannot change task, scope, acceptance, commands, or the
 // worker identity while an execution session is alive.

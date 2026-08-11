@@ -23,6 +23,16 @@ func (w *hiddenBlindWorker) Execute(ctx context.Context, request WorkerRequest) 
 
 type panicChecker struct{ postCalled bool }
 
+func frozenPatchOverlay(t *testing.T, patch []byte, item contract.BehaviorCase) FrozenHiddenOverlay {
+	t.Helper()
+	cases := []contract.BehaviorCase{item}
+	hash, err := hiddenOverlaySHA256(patch, nil, cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return FrozenHiddenOverlay{SHA256: hash, Paths: []string{"test.ps1"}, Patch: patch, Cases: cases}
+}
+
 func (c *panicChecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
 	if input.Phase == "postcheck" {
 		c.postCalled = true
@@ -43,10 +53,7 @@ func TestHiddenOverlayCatchesFalseGreenWithoutLeakingSourceToWorker(t *testing.T
 	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"public"}, Risk: contract.ScopeLow}
 	hiddenSource := "# secret hidden assertion"
 	hiddenPatch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,2 @@\n+# secret hidden assertion\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n")
-	overlay := FrozenHiddenOverlay{
-		SHA256: rawSHA256(hiddenPatch), Paths: []string{"test.ps1"}, Patch: hiddenPatch,
-		Cases: []contract.BehaviorCase{{ID: "hidden-edge", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"}},
-	}
+	overlay := frozenPatchOverlay(t, hiddenPatch, contract.BehaviorCase{ID: "hidden-edge", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"})
 	worker := &hiddenBlindWorker{}
 	checker := &panicChecker{}
 	result, err := Execute(context.Background(), ExecutionRequest{
@@ -110,10 +117,7 @@ func TestHiddenOverlayUsesShortEphemeralWorkspaceWhenArtifactPathIsDeep(t *testi
 	hiddenPatch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,2 @@\n+# hidden assertion\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n")
 	implementation := []byte("diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-bad\n+good\n")
 	deepArtifacts := filepath.Join(t.TempDir(), strings.Repeat("deep-", 32))
-	overlay := FrozenHiddenOverlay{
-		SHA256: rawSHA256(hiddenPatch), Paths: []string{"test.ps1"}, Patch: hiddenPatch,
-		Cases: []contract.BehaviorCase{{ID: "hidden-edge", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"}},
-	}
+	overlay := frozenPatchOverlay(t, hiddenPatch, contract.BehaviorCase{ID: "hidden-edge", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"})
 	results, passed, err := runHiddenOverlay(context.Background(), ExecutionRequest{
 		Workspace: Workspace{SourceRoot: source}, HiddenOverlay: overlay,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand()}}, ArtifactsDir: deepArtifacts,
@@ -168,10 +172,7 @@ func TestExecuteStopsInvalidHiddenTestBeforeRepairOrChecker(t *testing.T) {
 		t.Fatal(err)
 	}
 	hiddenPatch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,6 @@\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n+[Console]::Error.WriteLine('ERROR: hidden_test')\n+[Console]::Error.WriteLine('Traceback (most recent call last):')\n+[Console]::Error.WriteLine('  File \"C:\\Temp\\w\\test.ps1\", line 2, in hidden_test')\n+[Console]::Error.WriteLine('AttributeError: broken hidden test')\n+[Console]::Error.WriteLine('FAILED (errors=1)')\n+exit 1\n")
-	overlay := FrozenHiddenOverlay{
-		SHA256: rawSHA256(hiddenPatch), Paths: []string{"test.ps1"}, Patch: hiddenPatch,
-		Cases: []contract.BehaviorCase{{ID: "hidden-invalid", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"}},
-	}
+	overlay := frozenPatchOverlay(t, hiddenPatch, contract.BehaviorCase{ID: "hidden-invalid", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "verified", Then: "hidden oracle passes"})
 	program := frozenTestProgram()
 	scope := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow}
 	worker := &hiddenBlindWorker{}

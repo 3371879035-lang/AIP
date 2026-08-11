@@ -10,7 +10,24 @@ import (
 	"time"
 
 	"reasonix/internal/aip/behaviorfixture"
+	"reasonix/internal/config"
 )
+
+func TestBehaviorSmokeResolvesFrozenModelIdentityFromReasonixConfig(t *testing.T) {
+	cfg := &config.Config{Providers: []config.ProviderEntry{{
+		Name: "deepseek-flash", ChatURL: "https://api.deepseek.example/chat", Model: "deepseek-v4-flash",
+	}}}
+	identity, err := behaviorModelIdentityFromConfig(cfg, behaviorSmokeOptions{worker: "reasonix", model: "deepseek-v4-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example/chat" {
+		t.Fatalf("identity = %#v", identity)
+	}
+	if mock, err := behaviorModelIdentityFromConfig(nil, behaviorSmokeOptions{worker: "mock", model: "deepseek-v4-flash"}); err != nil || mock.Model != "deepseek-v4-flash" || mock.Provider != "" {
+		t.Fatalf("mock identity = %#v err=%v", mock, err)
+	}
+}
 
 func TestParseBehaviorSmokeOptionsAcceptsControlledCases(t *testing.T) {
 	var stderr bytes.Buffer

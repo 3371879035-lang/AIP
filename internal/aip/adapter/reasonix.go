@@ -632,9 +632,20 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 	transcript := sink.JSONL()
 	sessionID := ctrl.SessionPath()
 	candidate, candidateErr := parseCriticCandidate(sink.LastMessage())
+	parsedCandidate := candidateErr == nil
+	if candidateErr == nil {
+		candidateErr = validateCriticCandidate(input, candidate)
+	}
 	if candidateErr != nil {
+		original := candidate
 		repaired, repairSession, repairTranscript, repairErr := c.repairCandidate(ctx, input, policy, sink.LastMessage(), candidateErr)
 		transcript += repairTranscript
+		if repairErr == nil && parsedCandidate {
+			repairErr = validateCriticContractRepairPreservesCounterexample(original, repaired)
+		}
+		if repairErr == nil {
+			repairErr = validateCriticCandidate(input, repaired)
+		}
 		if repairErr != nil {
 			return aipruntime.CriticResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("critic contract repair failed after %v: %w", candidateErr, repairErr)
 		}
@@ -1147,7 +1158,7 @@ Find a counterexample that satisfies the frozen public tests while violating a c
 Do not change requirements, public acceptance, permissions, implementation, or success status.
 Reuse approved test helpers and existing project oracles whenever they directly prove the counterexample. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Do not choose or weaken trusted oracle parameters. If no approved semantic oracle or mechanically exact assertion can prove the gap, return an explicit no-gap reason instead of inventing a proxy.
 If a concrete code-test gap exists, return JSON only: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}.
-For a runtime-interaction gap, return an empty hidden_test_patch plus interaction_cases that reuse an existing frozen plan_id and use only its target/start command. Do not add or modify observation plans. Hidden actions and assertions have the same restricted vocabulary as public interactions: no shell, JavaScript, coordinates, external URLs, or new permissions.
+For a runtime-interaction gap, return an empty hidden_test_patch plus interaction_cases that reuse an existing frozen plan_id and use only its target/start command. An interaction may reference a counterexample BehaviorCase returned in the same cases array or an existing frozen BehaviorCase. Do not add or modify observation plans. Hidden actions and assertions have the same restricted vocabulary as public interactions: no shell, JavaScript, coordinates, external URLs, or new permissions.
 The hidden unified diff may touch only allowed_test_paths and must not be copied into public tests.
 If no mechanically testable gap exists, return {"cases":[],"hidden_test_patch":"","no_gap_reason":"..."}.
 The Harness, not you, decides whether any finding is reproducible.
@@ -1192,8 +1203,9 @@ func criticRepairPrompt(input aipruntime.CriticInput, invalidOutput, parseError 
 	}{InvalidOutput: invalidOutput, ParseError: parseError})
 	return fmt.Sprintf(`AIP Critic format repair. Return one valid JSON object only and do not call tools.
 Preserve the intended counterexample when it is mechanically testable from the frozen specification. Do not add requirements, permissions, test paths, observation plans, implementation claims, or success claims. If the malformed output does not contain a mechanically testable gap, return an explicit no-gap reason instead of inventing one.
+When the invalid output is valid JSON but references an unknown requirement_id, behavior_id, or plan_id, replace only requirement_ids, behavior_ids, and plan_id with exact IDs from the candidate cases or frozen specification. Preserve case IDs, actions, selectors, values, assertions, expected results, and hidden_test_patch exactly.
 The hidden_test_patch may touch only allowed_test_paths. Runtime interaction cases must reuse an existing frozen plan_id and its approved target/start command.
-Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}
+Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"invoke","selector":{"automation_id":"..."}}],"assertions":[{"id":"...","kind":"equals","selector":{"automation_id":"..."},"property":"text","expected":"..."}]}],"hidden_test_patch":"...","no_gap_reason":""}
 For no gap: {"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"..."}
 Frozen specification: %s
 Repair input: %s`, string(specification), string(payload))
@@ -1229,6 +1241,95 @@ func parseCriticCandidate(text string) (criticCandidate, error) {
 	value.HiddenTestPatch = patch
 	value.NoGapReason = ""
 	return value, nil
+}
+
+func validateCriticCandidate(input aipruntime.CriticInput, candidate criticCandidate) error {
+	knownRequirements := make(map[string]struct{}, len(input.Intent.Requirements))
+	requirements := make([]contract.Requirement, 0, len(input.Intent.Requirements))
+	for _, requirement := range input.Intent.Requirements {
+		knownRequirements[requirement.ID] = struct{}{}
+		requirements = append(requirements, contract.Requirement{ID: requirement.ID, Description: requirement.Description})
+	}
+	for _, item := range candidate.Cases {
+		if item.ID == "" || item.Given == "" || item.When == "" || item.Then == "" || len(item.RequirementIDs) == 0 {
+			return fmt.Errorf("critic case %q is incomplete", item.ID)
+		}
+		for _, requirementID := range item.RequirementIDs {
+			if _, ok := knownRequirements[requirementID]; !ok {
+				return fmt.Errorf("critic case %q references unknown requirement %q", item.ID, requirementID)
+			}
+		}
+	}
+	if len(candidate.InteractionCases) == 0 {
+		return nil
+	}
+	publicCaseIDs := make(map[string]struct{}, len(input.AcceptancePlan.InteractionCases))
+	for _, item := range input.AcceptancePlan.InteractionCases {
+		publicCaseIDs[item.ID] = struct{}{}
+	}
+	caseIDsByPlan := map[string][]string{}
+	for _, item := range candidate.InteractionCases {
+		if _, exists := publicCaseIDs[item.ID]; exists {
+			return fmt.Errorf("critic hidden interaction duplicates public case %q", item.ID)
+		}
+		caseIDsByPlan[item.PlanID] = append(caseIDsByPlan[item.PlanID], item.ID)
+	}
+	hiddenPlans := make([]contract.ObservationPlan, 0, len(caseIDsByPlan))
+	for _, publicPlan := range input.AcceptancePlan.ObservationPlans {
+		ids := caseIDsByPlan[publicPlan.ID]
+		if len(ids) == 0 {
+			continue
+		}
+		publicPlan.CaseIDs = ids
+		hiddenPlans = append(hiddenPlans, publicPlan)
+		delete(caseIDsByPlan, publicPlan.ID)
+	}
+	if len(caseIDsByPlan) != 0 {
+		return errors.New("critic hidden interaction references an unknown public observation plan")
+	}
+	behaviorCases := append([]contract.BehaviorCase(nil), input.AcceptancePlan.Cases...)
+	behaviorCases = append(behaviorCases, candidate.Cases...)
+	if err := semantic.ValidateContractInteractions(requirements, behaviorCases, candidate.InteractionCases, hiddenPlans); err != nil {
+		return fmt.Errorf("critic hidden interaction is invalid: %w", err)
+	}
+	return nil
+}
+
+func validateCriticContractRepairPreservesCounterexample(original, repaired criticCandidate) error {
+	type authority struct {
+		Cases            []contract.BehaviorCase    `json:"cases"`
+		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
+		HiddenTestPatch  string                     `json:"hidden_test_patch"`
+		NoGapReason      string                     `json:"no_gap_reason"`
+	}
+	normalize := func(candidate criticCandidate) authority {
+		cases := append([]contract.BehaviorCase(nil), candidate.Cases...)
+		for index := range cases {
+			cases[index].RequirementIDs = nil
+		}
+		interactions := append([]contract.InteractionCase(nil), candidate.InteractionCases...)
+		for index := range interactions {
+			interactions[index].RequirementIDs = nil
+			interactions[index].BehaviorIDs = nil
+			interactions[index].PlanID = ""
+		}
+		return authority{
+			Cases: cases, InteractionCases: interactions,
+			HiddenTestPatch: candidate.HiddenTestPatch, NoGapReason: candidate.NoGapReason,
+		}
+	}
+	left, err := contract.CanonicalJSON(normalize(original))
+	if err != nil {
+		return err
+	}
+	right, err := contract.CanonicalJSON(normalize(repaired))
+	if err != nil {
+		return err
+	}
+	if string(left) != string(right) {
+		return errors.New("critic contract repair changed the counterexample instead of only remapping frozen references")
+	}
+	return nil
 }
 
 type verifierCandidate struct {
@@ -1726,12 +1827,29 @@ func decodeModelJSON(text string, target any) error {
 		}
 		text = strings.TrimSuffix(strings.TrimSpace(text), "```")
 	}
-	start := strings.IndexByte(text, '{')
-	end := strings.LastIndexByte(text, '}')
-	if start < 0 || end < start {
-		return errors.New("response contains no JSON object")
+	var lastErr error
+	for end := len(text); end > 0; {
+		start := strings.LastIndexByte(text[:end], '{')
+		if start < 0 {
+			break
+		}
+		decoder := json.NewDecoder(strings.NewReader(text[start:]))
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err == nil && len(raw) > 0 && raw[0] == '{' {
+			if err := decodeStrictJSONObject(string(raw), target); err == nil {
+				return nil
+			} else {
+				lastErr = err
+			}
+		} else if err != nil {
+			lastErr = err
+		}
+		end = start
 	}
-	return decodeStrictJSONObject(text[start:end+1], target)
+	if lastErr != nil {
+		return lastErr
+	}
+	return errors.New("response contains no JSON object")
 }
 
 // decodeModelJSONLenient exists only to preserve the already-recognized

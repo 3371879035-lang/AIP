@@ -103,6 +103,20 @@ func TestDecodeModelJSONPrefersFinalJSONFenceAfterProseBraces(t *testing.T) {
 	}
 }
 
+func TestDecodeModelJSONFindsUnfencedFinalObjectAfterProseBraces(t *testing.T) {
+	var value struct {
+		Cases []contract.BehaviorCase `json:"cases"`
+	}
+	text := "The public samples cover counts {0, 1, 3}.\n" +
+		`{"cases":[{"id":"gap","requirement_ids":["req-1"],"kind":"boundary","given":"x","when":"run","then":"y"}]}`
+	if err := decodeModelJSON(text, &value); err != nil {
+		t.Fatal(err)
+	}
+	if len(value.Cases) != 1 || value.Cases[0].ID != "gap" {
+		t.Fatalf("decoded value = %#v", value)
+	}
+}
+
 func TestBudgetMeterUsesNativeCurrencyAndSharedCallLimit(t *testing.T) {
 	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.10, Currency: "CNY"}, 2)
 	if err := meter.BeginCall(); err != nil {
@@ -636,7 +650,7 @@ func TestVerifierPromptIncludesOnlyApprovedPublicTestSource(t *testing.T) {
 
 func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
 	prompt := criticPrompt(aipruntime.CriticInput{PublicTestPatch: []byte("diff --git a/test_feature.py b/test_feature.py\n+# frozen public assertion")})
-	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion"} {
+	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion", "same cases array", "existing frozen BehaviorCase"} {
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("critic prompt omitted oracle discipline %q", required)
 		}
@@ -777,6 +791,66 @@ func TestCriticCandidateCanProposeHiddenInteractionWithoutNewPlan(t *testing.T) 
 	}
 }
 
+func TestCriticCandidateRejectsUnknownBehaviorReferenceBeforeRuntime(t *testing.T) {
+	input := aipruntime.CriticInput{
+		Intent: contract.IntentDraft{Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "increment once"}}},
+		AcceptancePlan: contract.AcceptancePlan{
+			Cases:            []contract.BehaviorCase{{ID: "increment-once", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "zero", When: "incremented", Then: "one"}},
+			InteractionCases: []contract.InteractionCase{{ID: "public", PlanID: "windows", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"increment-once"}}},
+			ObservationPlans: []contract.ObservationPlan{{ID: "windows", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"public"}}},
+		},
+	}
+	candidate := criticCandidate{InteractionCases: []contract.InteractionCase{{
+		ID: "increment-three", PlanID: "windows", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"case-increment-three"},
+		Actions:    []contract.InteractionAction{{ID: "invoke", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}},
+		Assertions: []contract.InteractionAssertion{{ID: "count", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"}, Expected: "Count: 3"}},
+	}}}
+	if err := validateCriticCandidate(input, candidate); err == nil || !strings.Contains(err.Error(), "unknown behavior") {
+		t.Fatalf("unknown behavior reference was accepted: %v", err)
+	}
+}
+
+func TestCriticCandidateAllowsHiddenInteractionToReferenceItsCounterexampleCase(t *testing.T) {
+	input := aipruntime.CriticInput{
+		Intent: contract.IntentDraft{Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "increment once"}}},
+		AcceptancePlan: contract.AcceptancePlan{
+			Cases:            []contract.BehaviorCase{{ID: "public", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "zero", When: "clicked", Then: "one"}},
+			ObservationPlans: []contract.ObservationPlan{{ID: "windows", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"public-interaction"}}},
+		},
+	}
+	candidate := criticCandidate{
+		Cases: []contract.BehaviorCase{{ID: "hidden-boundary", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "one", When: "clicked", Then: "two"}},
+		InteractionCases: []contract.InteractionCase{{
+			ID: "increment-two", PlanID: "windows", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"hidden-boundary"},
+			Actions:    []contract.InteractionAction{{ID: "invoke", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}},
+			Assertions: []contract.InteractionAssertion{{ID: "count", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"}, Expected: "Count: 2"}},
+		}},
+	}
+	if err := validateCriticCandidate(input, candidate); err != nil {
+		t.Fatalf("critic-owned behavior case was rejected: %v", err)
+	}
+}
+
+func TestCriticContractRepairMayOnlyRemapFrozenReferences(t *testing.T) {
+	original := criticCandidate{InteractionCases: []contract.InteractionCase{{
+		ID: "increment-three", PlanID: "unknown", RequirementIDs: []string{"unknown"}, BehaviorIDs: []string{"unknown"},
+		Actions:    []contract.InteractionAction{{ID: "invoke", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}},
+		Assertions: []contract.InteractionAssertion{{ID: "count", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"}, Expected: "Count: 3"}},
+	}}}
+	repaired := original
+	repaired.InteractionCases = append([]contract.InteractionCase(nil), original.InteractionCases...)
+	repaired.InteractionCases[0].RequirementIDs = []string{"req-1"}
+	repaired.InteractionCases[0].BehaviorIDs = []string{"increment-once"}
+	repaired.InteractionCases[0].PlanID = "windows"
+	if err := validateCriticContractRepairPreservesCounterexample(original, repaired); err != nil {
+		t.Fatalf("reference-only repair was rejected: %v", err)
+	}
+	repaired.InteractionCases[0].Assertions = []contract.InteractionAssertion{{ID: "count", Kind: contract.InteractionEquals, Expected: "Count: 2"}}
+	if err := validateCriticContractRepairPreservesCounterexample(original, repaired); err == nil {
+		t.Fatal("critic repair changed the counterexample assertion")
+	}
+}
+
 func TestCriticFormatRepairPromptFailsClosedWithinFrozenAuthority(t *testing.T) {
 	input := aipruntime.CriticInput{
 		Intent:           contract.IntentDraft{ID: "intent-1"},
@@ -790,6 +864,10 @@ func TestCriticFormatRepairPromptFailsClosedWithinFrozenAuthority(t *testing.T) 
 		"tests/test_feature.py",
 		"invalid character",
 		"explicit no-gap reason",
+		"replace only requirement_ids, behavior_ids, and plan_id",
+		"actions, selectors, values, assertions, expected results, and hidden_test_patch exactly",
+		`"behavior_ids":["..."]`,
+		`"plan_id":"..."`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("critic repair prompt missing %q:\n%s", want, prompt)

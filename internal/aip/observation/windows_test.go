@@ -37,7 +37,7 @@ func (r *fakeWinappRunner) Run(_ context.Context, call CommandInvocation) (Comma
 		if r.inaccessible {
 			return CommandOutput{ExitCode: 1, Stdout: []byte(`{"windows":[]}`)}, nil
 		}
-		return CommandOutput{ExitCode: 0, Stdout: []byte(`{"windows":[{"hwnd":991,"title":"Counter","elements":[]}]}`)}, nil
+		return CommandOutput{ExitCode: 0, Stdout: []byte(`{"windows":[{"hwnd":991,"title":"Counter","elements":[{"type":"Window","name":"Counter","automationId":"CounterWindow","isEnabled":true,"isOffscreen":false}]}]}`)}, nil
 	case strings.Contains(joined, "ui search"):
 		return CommandOutput{ExitCode: 0, Stdout: []byte(`{"matchCount":1}`)}, nil
 	case strings.Contains(joined, "ui get-value"):
@@ -46,6 +46,30 @@ func (r *fakeWinappRunner) Run(_ context.Context, call CommandInvocation) (Comma
 		return CommandOutput{ExitCode: 1, Stderr: []byte(`{"error":"InvokePattern unavailable"}`)}, nil
 	default:
 		return CommandOutput{ExitCode: 0, Stdout: []byte(`{"ok":true}`)}, nil
+	}
+}
+
+func TestWindowsObserverCanAssertAgainstBoundRootWindow(t *testing.T) {
+	runner := &fakeWinappRunner{}
+	observer := NewWindowsObserver(WindowsOptions{
+		Tool:   ToolSpec{Executable: "node", PrefixArgs: []string{"winapp.js"}, Version: "0.3.1"},
+		Runner: runner, Launcher: fakeLauncher{process: &fakeProcess{pid: 92}},
+	})
+	request := windowsObserverRequest(t)
+	request.Cases[0].Actions = nil
+	request.Cases[0].Assertions = []semantic.InteractionAssertion{
+		{ID: "root-exists", Kind: semantic.AssertionExists, Selector: semantic.InteractionSelector{AutomationID: "CounterWindow", Role: "window"}},
+		{ID: "root-name", Kind: semantic.AssertionEquals, Selector: semantic.InteractionSelector{AutomationID: "CounterWindow", Role: "window"}, Property: "name", Expected: "Counter"},
+	}
+	receipt := Run(context.Background(), observer, request)
+	if !receipt.Passed {
+		t.Fatalf("bound root assertions failed: %+v", receipt)
+	}
+	for _, call := range runner.calls {
+		joined := strings.Join(call.Args, " ")
+		if strings.Contains(joined, "ui search CounterWindow") || strings.Contains(joined, "ui get-property CounterWindow") {
+			t.Fatalf("bound root was incorrectly queried as a descendant: %s", joined)
+		}
 	}
 }
 

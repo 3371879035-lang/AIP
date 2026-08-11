@@ -20,9 +20,9 @@ func validateFrozenHiddenOverlay(overlay FrozenHiddenOverlay) error {
 		}
 		return nil
 	}
-	expected, err := hiddenOverlaySHA256(overlay.Patch, overlay.InteractionCases)
+	expected, err := hiddenOverlaySHA256(overlay.Patch, overlay.InteractionCases, overlay.Cases)
 	if err != nil || overlay.SHA256 == "" || expected != overlay.SHA256 {
-		return errors.New("hidden overlay hash does not match frozen patch")
+		return errors.New("hidden overlay hash does not match frozen content")
 	}
 	if len(overlay.Patch) > 0 {
 		paths, err := patchPaths(overlay.Patch)
@@ -32,8 +32,8 @@ func validateFrozenHiddenOverlay(overlay FrozenHiddenOverlay) error {
 		if len(overlay.Cases) == 0 {
 			return errors.New("hidden test overlay requires structured behavior cases")
 		}
-	} else if len(overlay.Paths) > 0 || len(overlay.Cases) > 0 {
-		return errors.New("hidden test metadata exists without a patch")
+	} else if len(overlay.Paths) > 0 {
+		return errors.New("hidden test paths exist without a patch")
 	}
 	if len(overlay.InteractionCases) > 0 && strings.TrimSpace(overlay.ObservationBaselineSHA256) == "" {
 		return errors.New("hidden interaction overlay requires a frozen baseline observation")
@@ -41,14 +41,19 @@ func validateFrozenHiddenOverlay(overlay FrozenHiddenOverlay) error {
 	return nil
 }
 
-func hiddenOverlaySHA256(patch []byte, interactions []contract.InteractionCase) (string, error) {
-	if len(interactions) == 0 {
+func hiddenOverlaySHA256(patch []byte, interactions []contract.InteractionCase, caseSets ...[]contract.BehaviorCase) (string, error) {
+	var cases []contract.BehaviorCase
+	if len(caseSets) > 0 {
+		cases = caseSets[0]
+	}
+	if len(interactions) == 0 && len(cases) == 0 {
 		return rawSHA256(patch), nil
 	}
 	return contract.SHA256(struct {
 		PatchSHA256  string                     `json:"patch_sha256,omitempty"`
+		Cases        []contract.BehaviorCase    `json:"cases,omitempty"`
 		Interactions []contract.InteractionCase `json:"interactions"`
-	}{PatchSHA256: rawSHA256(patch), Interactions: interactions})
+	}{PatchSHA256: rawSHA256(patch), Cases: cases, Interactions: interactions})
 }
 
 func runHiddenOverlay(ctx context.Context, request ExecutionRequest, implementationDiff []byte, attempt int) ([]CommandResult, bool, error) {

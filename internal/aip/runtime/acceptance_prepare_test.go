@@ -63,6 +63,39 @@ func (interactionFailureVerifier) Prepare(_ context.Context, input VerifierInput
 	}, nil
 }
 
+type mixedObservationVerifier struct{}
+
+func (mixedObservationVerifier) Prepare(_ context.Context, input VerifierInput) (VerifierResult, error) {
+	return VerifierResult{
+		SessionID: "independent-mixed-ui-verifier",
+		Plan: contract.AcceptancePlan{
+			IntentID: input.Intent.ID, Mode: contract.VerificationGeneratedFailure, CommandID: "acceptance",
+			Cases: []contract.BehaviorCase{
+				{ID: "requested-change", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive, Given: "old behavior", When: "the new action runs", Then: "the requested result appears"},
+				{ID: "preserved-state", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorRegression, Given: "the app starts", When: "the initial state is observed", Then: "the existing initial state remains"},
+			},
+			InteractionCases: []contract.InteractionCase{
+				{ID: "change", RequirementIDs: []string{"req-001"}, BehaviorIDs: []string{"requested-change"}, PlanID: "change-plan", Actions: []contract.InteractionAction{{ID: "act", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "Action"}}}, Assertions: []contract.InteractionAssertion{{ID: "changed", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "Display"}, Property: "text", Expected: "new"}}},
+				{ID: "preserve", RequirementIDs: []string{"req-001"}, BehaviorIDs: []string{"preserved-state"}, PlanID: "preserve-plan", Assertions: []contract.InteractionAssertion{{ID: "initial", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "Display"}, Property: "text", Expected: "initial"}}},
+			},
+			ObservationPlans: []contract.ObservationPlan{
+				{ID: "change-plan", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"change"}},
+				{ID: "preserve-plan", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"preserve"}},
+			},
+		},
+	}, nil
+}
+
+type mixedBaselineObserver struct{ harnessObserver }
+
+func (mixedBaselineObserver) Execute(_ context.Context, _ observation.Session, interaction semantic.InteractionCase) (observation.CaseReceipt, error) {
+	passed := interaction.ID == "preserve"
+	return observation.CaseReceipt{
+		CaseID: interaction.ID, Passed: passed,
+		Assertions: []observation.AssertionReceipt{{AssertionID: interaction.Assertions[0].ID, Kind: string(interaction.Assertions[0].Kind), Passed: passed}},
+	}, nil
+}
+
 type dualOracleVerifier struct{ patch []byte }
 
 func (v dualOracleVerifier) Prepare(ctx context.Context, input VerifierInput) (VerifierResult, error) {
@@ -296,6 +329,27 @@ func TestPrepareAcceptanceRejectsObservationThatAlreadyPasses(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "verifier-observation-did-not-fail") {
 		t.Fatalf("passing baseline observation was frozen: %v", err)
+	}
+}
+
+func TestPrepareAcceptanceAllowsGeneratedFailureWithPassingPreservationObservation(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "change behavior while preserving initial state"}}},
+		Scope:  contract.ScopeProposal{ID: "scope", ProjectRoot: workspace.Root}, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "acceptance", Command: "git diff --exit-code -- app.txt"}}, Verifier: mixedObservationVerifier{},
+		ObservationStarts: map[string]observation.StartSpec{"start": {CommandID: "start", Executable: "fixture-app"}},
+		Observers:         map[semantic.InteractionTarget]observation.RuntimeObserver{semantic.TargetWindows: mixedBaselineObserver{}},
+	})
+	if err != nil {
+		t.Fatalf("mixed red/green generated acceptance was rejected: %v", err)
+	}
+	if len(result.BaselineObservations) != 2 || result.BaselineObservations[0].Passed || !result.BaselineObservations[1].Passed {
+		t.Fatalf("mixed observation evidence was not preserved: %+v", result.BaselineObservations)
 	}
 }
 

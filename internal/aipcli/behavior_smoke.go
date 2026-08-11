@@ -20,6 +20,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/config"
 	"reasonix/internal/control"
 )
 
@@ -31,6 +32,13 @@ type behaviorSmokeOptions struct {
 	model         string
 	budget        contract.Money
 	toolchainsDir string
+}
+
+func behaviorModelIdentityFromConfig(cfg *config.Config, options behaviorSmokeOptions) (semanticModelIdentity, error) {
+	if options.worker == "mock" {
+		return semanticModelIdentity{Model: strings.TrimSpace(options.model)}, nil
+	}
+	return configuredModelIdentity(cfg, options.model, "behavior-smoke")
 }
 
 type behaviorExperimentSummary struct {
@@ -117,6 +125,19 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
 		return 1
 	}
+	var cfg *config.Config
+	if options.worker != "mock" {
+		cfg, err = config.LoadForRootReadOnly(sourceRoot)
+		if err != nil {
+			fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+			return 1
+		}
+	}
+	modelIdentity, err := behaviorModelIdentityFromConfig(cfg, options)
+	if err != nil {
+		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		return 1
+	}
 
 	var factory adapter.ControllerFactory
 	var scripted *behaviorfixture.ScriptedProvider
@@ -131,7 +152,8 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	}
 	coordinator := &native.Coordinator{
 		Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(experimentRoot, "sessions"),
-		Budget: options.budget, MaxModelCalls: 16, MaxSteps: 16, Model: options.model,
+		Budget: options.budget, MaxModelCalls: 16, MaxSteps: 16,
+		Model: modelIdentity.Model, Provider: modelIdentity.Provider, Endpoint: modelIdentity.Endpoint,
 		WorkerKind: "reasonix", ToolchainsDir: toolchainsDir,
 	}
 	if scripted != nil {
@@ -158,7 +180,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	sessionDir := findSessionDir(experimentRoot, status.RunID)
 	manifest := readModelCallManifest(sessionDir)
 	summary := behaviorExperimentSummary{
-		Version: behaviorExperimentVersion, Kind: options.kind, Worker: options.worker, Model: options.model,
+		Version: behaviorExperimentVersion, Kind: options.kind, Worker: options.worker, Model: modelIdentity.Model,
 		Budget: options.budget, Request: descriptor.Request, SourceRoot: sourceRoot,
 		SourceBeforeSHA256: before.SHA256, SourceAfterSHA256: after.SHA256,
 		SourceModified: before.SHA256 != after.SHA256, RunID: status.RunID, State: status.State,

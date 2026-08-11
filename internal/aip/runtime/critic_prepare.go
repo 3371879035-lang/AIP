@@ -60,6 +60,11 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 	if err != nil {
 		return HiddenOverlayPreparationResult{}, fmt.Errorf("critic-error: %w", err)
 	}
+	if len(result.Cases) > 0 {
+		if err := validateCriticCases(request.Intent, result.Cases); err != nil {
+			return HiddenOverlayPreparationResult{}, err
+		}
+	}
 	if strings.TrimSpace(result.SessionID) == "" {
 		return HiddenOverlayPreparationResult{}, errors.New("critic-session-boundary-invalid")
 	}
@@ -95,8 +100,9 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 	if patchErr != nil {
 		return HiddenOverlayPreparationResult{}, patchErr
 	}
+	overlay.Cases = append([]contract.BehaviorCase(nil), result.Cases...)
 	if len(result.InteractionCases) > 0 {
-		hiddenPlans, validationErr := validateHiddenInteractionCases(request.Intent, request.Plan, result.InteractionCases)
+		hiddenPlans, validationErr := validateHiddenInteractionCases(request.Intent, request.Plan, result.Cases, result.InteractionCases)
 		if validationErr != nil {
 			return HiddenOverlayPreparationResult{}, validationErr
 		}
@@ -110,7 +116,7 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "hidden-observation-baseline.json"), baselineReceipts)
 		}
 	}
-	overlay.SHA256, err = hiddenOverlaySHA256(overlay.Patch, overlay.InteractionCases)
+	overlay.SHA256, err = hiddenOverlaySHA256(overlay.Patch, overlay.InteractionCases, overlay.Cases)
 	if err != nil {
 		return HiddenOverlayPreparationResult{}, err
 	}
@@ -198,7 +204,7 @@ func validateCriticPatchRepairPreservesAuthority(original, repaired CriticResult
 	return nil
 }
 
-func validateHiddenInteractionCases(draft contract.IntentDraft, plan contract.AcceptancePlan, hidden []contract.InteractionCase) ([]contract.ObservationPlan, error) {
+func validateHiddenInteractionCases(draft contract.IntentDraft, plan contract.AcceptancePlan, hiddenBehaviors []contract.BehaviorCase, hidden []contract.InteractionCase) ([]contract.ObservationPlan, error) {
 	publicIDs := map[string]bool{}
 	for _, item := range plan.InteractionCases {
 		publicIDs[item.ID] = true
@@ -227,7 +233,9 @@ func validateHiddenInteractionCases(draft contract.IntentDraft, plan contract.Ac
 	for _, item := range draft.Requirements {
 		requirements = append(requirements, contract.Requirement{ID: item.ID, Description: item.Description})
 	}
-	if err := semantic.ValidateContractInteractions(requirements, plan.Cases, hidden, hiddenPlans); err != nil {
+	behaviorCases := append([]contract.BehaviorCase(nil), plan.Cases...)
+	behaviorCases = append(behaviorCases, hiddenBehaviors...)
+	if err := semantic.ValidateContractInteractions(requirements, behaviorCases, hidden, hiddenPlans); err != nil {
 		return nil, fmt.Errorf("critic hidden interaction is invalid: %w", err)
 	}
 	return hiddenPlans, nil

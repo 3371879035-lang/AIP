@@ -12,10 +12,13 @@ import (
 	"reasonix/internal/aip/semantic"
 )
 
-type interactionCritic struct{ hidden []contract.InteractionCase }
+type interactionCritic struct {
+	cases  []contract.BehaviorCase
+	hidden []contract.InteractionCase
+}
 
 func (c interactionCritic) Review(context.Context, CriticInput) (CriticResult, error) {
-	return CriticResult{SessionID: "independent-critic", InteractionCases: c.hidden}, nil
+	return CriticResult{SessionID: "independent-critic", Cases: c.cases, InteractionCases: c.hidden}, nil
 }
 
 type patchCritic struct{ patch []byte }
@@ -154,5 +157,41 @@ func TestPrepareHiddenOverlayFreezesReproducibleRuntimeCounterexample(t *testing
 	}
 	if err := validateFrozenHiddenOverlay(result.Overlay); err != nil {
 		t.Fatalf("frozen hidden interaction is invalid: %v", err)
+	}
+}
+
+func TestPrepareHiddenOverlayFreezesCriticOwnedBehaviorForRuntimeCounterexample(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := contract.IntentDraft{ID: "intent", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "every invocation advances exactly one"}}}
+	plan := contract.AcceptancePlan{
+		IntentID: "intent", Mode: contract.VerificationGeneratedFailure, CommandID: "test", Frozen: true,
+		Cases: []contract.BehaviorCase{
+			{ID: "public", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "zero", When: "clicked once", Then: "one"},
+			{ID: "public-preserve", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorRegression, Given: "the app starts", When: "observed", Then: "zero remains visible"},
+		},
+		InteractionCases:          []contract.InteractionCase{{ID: "public-click", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"public"}, PlanID: "windows", Actions: []contract.InteractionAction{{ID: "click", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}}, Assertions: []contract.InteractionAssertion{{ID: "one", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"}, Expected: "Count: 1"}}}},
+		ObservationPlans:          []contract.ObservationPlan{{ID: "windows", Target: contract.ObservationWindows, StartCommandID: "start", CaseIDs: []string{"public-click"}}},
+		ObservationBaselineSHA256: "public-baseline",
+	}
+	hiddenCase := contract.BehaviorCase{ID: "hidden-second", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "one", When: "clicked again", Then: "two"}
+	hiddenInteraction := contract.InteractionCase{ID: "hidden-two", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"hidden-second"}, PlanID: "windows", Actions: []contract.InteractionAction{{ID: "click-1", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}, {ID: "click-2", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}}, Assertions: []contract.InteractionAssertion{{ID: "two", Kind: contract.InteractionEquals, Selector: contract.InteractionSelector{AutomationID: "CounterDisplay"}, Expected: "Count: 2"}}}
+	result, err := PrepareHiddenOverlay(context.Background(), HiddenOverlayPreparationRequest{
+		Intent: intent, Plan: plan, Workspace: workspace, Critic: interactionCritic{cases: []contract.BehaviorCase{hiddenCase}, hidden: []contract.InteractionCase{hiddenInteraction}},
+		ArtifactsDir:      filepath.Join(t.TempDir(), "critic"),
+		ObservationStarts: map[string]observation.StartSpec{"start": {CommandID: "start", Executable: "fixture"}},
+		Observers:         map[semantic.InteractionTarget]observation.RuntimeObserver{semantic.TargetWindows: harnessObserver{fail: true}},
+	})
+	if err != nil {
+		t.Fatalf("critic-owned hidden behavior was rejected: %v", err)
+	}
+	if len(result.Overlay.Cases) != 1 || result.Overlay.Cases[0].ID != "hidden-second" || result.Overlay.SHA256 == "" {
+		t.Fatalf("critic-owned behavior was not frozen into the overlay: %+v", result.Overlay)
+	}
+	if err := validateFrozenHiddenOverlay(result.Overlay); err != nil {
+		t.Fatalf("critic-owned hidden overlay is invalid: %v", err)
 	}
 }

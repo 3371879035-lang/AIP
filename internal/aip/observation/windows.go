@@ -36,8 +36,17 @@ type windowsSession struct {
 	request    Request
 	process    ManagedProcess
 	hwnd       uint64
+	root       *windowsRootElement
 	accessible bool
 	cliSeq     int
+}
+
+type windowsRootElement struct {
+	Type         string
+	Name         string
+	AutomationID string
+	Enabled      bool
+	Offscreen    bool
 }
 
 func NewWindowsObserver(options WindowsOptions) *WindowsObserver {
@@ -102,6 +111,7 @@ func (o *WindowsObserver) Start(ctx context.Context, request Request) (Session, 
 				inspect, inspectErr := o.runWinapp(ctx, id, state, "ui", "inspect", "-w", strconv.FormatUint(hwnd, 10), "--depth", "8")
 				if inspectErr == nil && inspect.ExitCode == 0 {
 					state.hwnd = hwnd
+					state.root, _ = parseWindowsRoot(inspect.Stdout, hwnd)
 					state.accessible = true
 					break
 				}
@@ -278,6 +288,9 @@ func (o *WindowsObserver) executeWindowsAssertion(ctx context.Context, sessionID
 		result.Error = err.Error()
 		return result
 	}
+	if root := matchingWindowsRoot(state.root, assertion.Selector); root != nil {
+		return evaluateWindowsRootAssertion(result, root, assertion)
+	}
 	appTarget := windowsAppTarget(state)
 	if assertion.Kind == semantic.AssertionExists || assertion.Kind == semantic.AssertionNotExists {
 		args := append([]string{"ui", "search", target, "--max", "2"}, appTarget...)
@@ -314,6 +327,58 @@ func (o *WindowsObserver) executeWindowsAssertion(ctx context.Context, sessionID
 	actual := parseWinappValue(output.Stdout)
 	if property == "visible" {
 		actual = strconv.FormatBool(!strings.EqualFold(actual, "true"))
+	}
+	result.Actual = actual
+	if assertion.Kind == semantic.AssertionContains {
+		result.Passed = strings.Contains(actual, assertion.Expected)
+	} else {
+		result.Passed = strings.EqualFold(actual, assertion.Expected)
+	}
+	return result
+}
+
+func matchingWindowsRoot(root *windowsRootElement, selector semantic.InteractionSelector) *windowsRootElement {
+	if root == nil {
+		return nil
+	}
+	if selector.AutomationID != "" && !strings.EqualFold(selector.AutomationID, root.AutomationID) {
+		return nil
+	}
+	if selector.Name != "" && !strings.EqualFold(selector.Name, root.Name) {
+		return nil
+	}
+	if selector.AutomationID == "" && selector.Name == "" {
+		return nil
+	}
+	if selector.Role != "" && !strings.EqualFold(selector.Role, root.Type) {
+		return nil
+	}
+	return root
+}
+
+func evaluateWindowsRootAssertion(result AssertionReceipt, root *windowsRootElement, assertion semantic.InteractionAssertion) AssertionReceipt {
+	if assertion.Kind == semantic.AssertionExists || assertion.Kind == semantic.AssertionNotExists {
+		result.Actual = "1"
+		result.Passed = assertion.Kind == semantic.AssertionExists
+		return result
+	}
+	property := assertion.Property
+	if property == "" {
+		property = "value"
+	}
+	var actual string
+	switch property {
+	case "text", "value", "name":
+		actual = root.Name
+	case "role":
+		actual = root.Type
+	case "enabled":
+		actual = strconv.FormatBool(root.Enabled)
+	case "visible":
+		actual = strconv.FormatBool(!root.Offscreen)
+	default:
+		result.Error = "unsupported root UIA property"
+		return result
 	}
 	result.Actual = actual
 	if assertion.Kind == semantic.AssertionContains {
@@ -397,6 +462,68 @@ func parseFirstHWND(data []byte) (uint64, error) {
 	}
 	var text string
 	if err := json.Unmarshal(windows[0].HWND, &text); err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(text, 0, 64)
+}
+
+func parseWindowsRoot(data []byte, hwnd uint64) (*windowsRootElement, error) {
+	type element struct {
+		Type         string `json:"type"`
+		Name         string `json:"name"`
+		AutomationID string `json:"automationId"`
+		IsEnabled    bool   `json:"isEnabled"`
+		IsOffscreen  bool   `json:"isOffscreen"`
+	}
+	type window struct {
+		HWND     json.RawMessage `json:"hwnd"`
+		Title    string          `json:"title"`
+		Elements []element       `json:"elements"`
+	}
+	var envelope struct {
+		Windows []window `json:"windows"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, err
+	}
+	windows := envelope.Windows
+	if len(windows) == 0 {
+		if err := json.Unmarshal(data, &windows); err != nil {
+			return nil, err
+		}
+	}
+	for _, candidate := range windows {
+		candidateHWND, err := parseHWND(candidate.HWND)
+		if err != nil || (hwnd != 0 && candidateHWND != hwnd) {
+			continue
+		}
+		for _, item := range candidate.Elements {
+			if !strings.EqualFold(item.Type, "window") {
+				continue
+			}
+			name := item.Name
+			if name == "" {
+				name = candidate.Title
+			}
+			return &windowsRootElement{
+				Type: item.Type, Name: name, AutomationID: item.AutomationID,
+				Enabled: item.IsEnabled, Offscreen: item.IsOffscreen,
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("winapp inspect returned no bound root window")
+}
+
+func parseHWND(raw json.RawMessage) (uint64, error) {
+	if len(raw) == 0 {
+		return 0, fmt.Errorf("missing hwnd")
+	}
+	var numeric uint64
+	if err := json.Unmarshal(raw, &numeric); err == nil {
+		return numeric, nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
 		return 0, err
 	}
 	return strconv.ParseUint(text, 0, 64)

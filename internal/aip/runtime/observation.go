@@ -161,7 +161,9 @@ func validateHiddenInteractionContract(request ExecutionRequest) error {
 	if len(hiddenByPlan) != 0 {
 		return fmt.Errorf("hidden runtime interaction references an unknown public plan")
 	}
-	if err := semantic.ValidateContractInteractions(request.Program.Requirements, request.AcceptancePlan.Cases, request.HiddenOverlay.InteractionCases, hiddenPlans); err != nil {
+	behaviorCases := append([]contract.BehaviorCase(nil), request.AcceptancePlan.Cases...)
+	behaviorCases = append(behaviorCases, request.HiddenOverlay.Cases...)
+	if err := semantic.ValidateContractInteractions(request.Program.Requirements, behaviorCases, request.HiddenOverlay.InteractionCases, hiddenPlans); err != nil {
 		return fmt.Errorf("hidden runtime interaction is invalid: %w", err)
 	}
 	return nil

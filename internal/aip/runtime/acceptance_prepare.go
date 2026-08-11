@@ -381,6 +381,7 @@ func proveBaselineObservations(ctx context.Context, request AcceptancePreparatio
 		caseByPlan[item.PlanID] = append(caseByPlan[item.PlanID], item)
 	}
 	receipts := make([]observation.Receipt, 0, len(plans))
+	observedFailure := false
 	for index, observationPlan := range plans {
 		observer := request.Observers[observationPlan.Target]
 		start, ok := request.ObservationStarts[observationPlan.StartCommandID]
@@ -406,15 +407,16 @@ func proveBaselineObservations(ctx context.Context, request AcceptancePreparatio
 		}
 		switch plan.Mode {
 		case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure:
-			if receipt.Passed {
-				return nil, "", fmt.Errorf("verifier-observation-did-not-fail: %s", observationPlan.ID)
-			}
+			observedFailure = observedFailure || !receipt.Passed
 		case contract.VerificationRegressionOnly:
 			if !receipt.Passed {
 				return nil, "", fmt.Errorf("regression observation baseline failed: %s", observationPlan.ID)
 			}
 		}
 		receipts = append(receipts, receipt)
+	}
+	if (plan.Mode == contract.VerificationGeneratedFailure || plan.Mode == contract.VerificationExistingFailure) && !observedFailure {
+		return nil, "", errors.New("verifier-observation-did-not-fail: all-plans")
 	}
 	hash, err := observationOutcomeSHA256(receipts)
 	if err != nil {

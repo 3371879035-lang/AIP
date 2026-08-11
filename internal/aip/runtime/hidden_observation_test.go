@@ -90,6 +90,42 @@ func TestHiddenInteractionCanProvideActualPassingEvidence(t *testing.T) {
 	}
 }
 
+func TestHiddenInteractionCanReferenceCriticOwnedBehaviorAtExecutionPrecheck(t *testing.T) {
+	request := interactionExecutionRequest(t, &transitionHarnessObserver{})
+	hiddenBehaviors := []contract.BehaviorCase{{
+		ID: "critic-boundary", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary,
+		Given: "the interaction is repeated", When: "the action completes", Then: "the state changes exactly once",
+	}}
+	hiddenInteractions := []contract.InteractionCase{{
+		ID: "hidden-repeat", RequirementIDs: []string{"req-1"}, BehaviorIDs: []string{"critic-boundary"}, PlanID: "web",
+		Actions:    []contract.InteractionAction{{ID: "secret-open", Kind: contract.InteractionNavigate, Path: "/hidden-repeat"}},
+		Assertions: []contract.InteractionAssertion{{ID: "secret-status", Kind: contract.InteractionExists, Selector: contract.InteractionSelector{Role: "status"}}},
+	}}
+	hash, err := hiddenOverlaySHA256(nil, hiddenInteractions, hiddenBehaviors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.HiddenOverlay = FrozenHiddenOverlay{
+		SHA256: hash, Cases: hiddenBehaviors, InteractionCases: hiddenInteractions,
+		ObservationBaselineSHA256: "frozen-hidden-baseline",
+	}
+	worker := &hiddenBlindWorker{}
+	request.Worker = worker
+	result, err := Execute(context.Background(), request)
+	if err != nil {
+		t.Fatalf("critic-owned hidden behavior was lost before execution: %v", err)
+	}
+	if result.State != contract.StateReady || !result.Receipt.HarnessVerified {
+		t.Fatalf("critic-owned hidden behavior did not reach verified execution: %+v", result)
+	}
+	for _, workerRequest := range worker.requests {
+		encoded, _ := contract.CanonicalJSON(workerRequest)
+		if strings.Contains(string(encoded), "critic-boundary") || strings.Contains(string(encoded), "/hidden-repeat") {
+			t.Fatalf("worker received critic-owned hidden semantics: %s", encoded)
+		}
+	}
+}
+
 func TestHiddenInteractionCannotInjectExternalNavigation(t *testing.T) {
 	request := interactionExecutionRequest(t, &transitionHarnessObserver{})
 	hidden := []contract.InteractionCase{{

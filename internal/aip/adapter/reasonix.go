@@ -1045,15 +1045,24 @@ func specCheckAuthorities(frame semantic.MeaningFrame) ([]string, []string) {
 }
 
 func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
+	type verifierCommand struct {
+		ID      string `json:"id"`
+		Command string `json:"command"`
+	}
+	commands := make([]verifierCommand, 0, len(input.Commands))
+	for _, command := range input.Commands {
+		commands = append(commands, verifierCommand{ID: command.ID, Command: command.Command})
+	}
 	specification, err := contract.CanonicalJSON(struct {
 		Intent                  contract.IntentDraft               `json:"intent"`
 		Scope                   contract.ScopeProposal             `json:"scope"`
 		Greenfield              bool                               `json:"greenfield"`
+		VerificationCommands    []verifierCommand                  `json:"verification_commands"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
 		ObservationReferences   []aipruntime.ObservationReference  `json:"observation_references,omitempty"`
-	}{Intent: input.Intent, Scope: input.Scope, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
+	}{Intent: input.Intent, Scope: input.Scope, Greenfield: input.Greenfield, VerificationCommands: commands, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
 	if err != nil {
 		return "", err
 	}
@@ -1075,6 +1084,7 @@ Choose exactly one verification mode:
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
 When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
 In generated_failure mode, public_test_patch may add only the smallest practical public test whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the patch yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
+The public test must be collected and executed by the exact selected Harness command in verification_commands. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
 When allowed_test_sources is present, it is the exact baseline text for those files. Generate a standard unified diff against that exact text. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged context.
 Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.

@@ -88,7 +88,7 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 		return AcceptancePreparationResult{}, err
 	}
 	verified, err := request.Verifier.Prepare(ctx, VerifierInput{
-		Intent: request.Intent, Scope: request.Scope, Baseline: original,
+		Intent: request.Intent, Scope: request.Scope, Baseline: original, Commands: request.Commands,
 		AllowedTestPaths:        request.AllowedTestPaths,
 		Greenfield:              greenfield,
 		ObservationCapabilities: observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation),

@@ -101,6 +101,7 @@ type VerifierInput struct {
 	Program                 contract.Program // Deprecated: pre-v1 compatibility only.
 	Scope                   contract.ScopeProposal
 	Baseline                []CommandResult
+	Commands                []CommandSpec
 	AllowedTestPaths        []string
 	Greenfield              bool
 	ObservationCapabilities []ObservationCapability
@@ -471,7 +472,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		return result, nil
 	}
 	if request.Verifier != nil {
-		verified, verifyErr := request.Verifier.Prepare(ctx, VerifierInput{Intent: request.Intent, Program: request.Program, Scope: request.Scope, Baseline: baseline})
+		verified, verifyErr := request.Verifier.Prepare(ctx, VerifierInput{Intent: request.Intent, Program: request.Program, Scope: request.Scope, Baseline: baseline, Commands: request.Commands})
 		if verifyErr != nil {
 			setNode(&result, "decide", "blocked", 0)
 			result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-error"

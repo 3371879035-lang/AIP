@@ -554,6 +554,27 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	}
 }
 
+func TestVerifierPromptIncludesExactHarnessTestRunnerWithoutExecutablePath(t *testing.T) {
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "archive old documents"}}},
+		Commands: []aipruntime.CommandSpec{{
+			ID: "python-unittest", Command: "python -B -m unittest discover -s . -p test_*.py -q",
+			ExecutableOverride: `D:\managed\python.exe`,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"verification_commands"`, `"id":"python-unittest"`, `python -B -m unittest discover -s . -p test_*.py -q`, "must be collected and executed by the exact selected Harness command"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("verifier prompt omitted Harness runner evidence %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, `D:\managed\python.exe`) || strings.Contains(prompt, "executable_override") {
+		t.Fatalf("verifier prompt leaked the managed executable path:\n%s", prompt)
+	}
+}
+
 func TestVerifierPromptIncludesHarnessObservationReference(t *testing.T) {
 	prompt, err := verifierPrompt(aipruntime.VerifierInput{
 		Intent:                  contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "login confirms access"}}},

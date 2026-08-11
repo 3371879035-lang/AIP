@@ -128,6 +128,13 @@ func TestPrepareRestrictedWorkspaceCopiesOnlyDeclaredReferences(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(source, "private.txt")); err != nil {
 		t.Fatal("source private file was changed")
 	}
+	hooks, err := os.ReadDir(filepath.Join(workspace.Root, ".git", "hooks"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(hooks) != 0 {
+		t.Fatalf("isolated Git repository copied unnecessary template hooks: %v", hooks)
+	}
 }
 
 func TestPrepareReusableRestrictedWorkspaceReopensOnlyDeclaredSnapshot(t *testing.T) {

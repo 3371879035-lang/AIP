@@ -143,7 +143,9 @@ func prepareIsolatedWorkspace(sourceRoot, destination string, files []string) (W
 	if err != nil {
 		return Workspace{}, err
 	}
-	if err := git(dest, "init", "-q"); err != nil {
+	// The disposable repository does not use Git hook templates. Omitting them
+	// also avoids Windows MAX_PATH failures in deeply nested AIP session homes.
+	if err := git(dest, "init", "-q", "--template="); err != nil {
 		return Workspace{}, err
 	}
 	if err := git(dest, "config", "user.email", "aip-runtime@local.invalid"); err != nil {

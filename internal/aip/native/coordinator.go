@@ -1469,10 +1469,16 @@ func (c *Coordinator) managedToolchainsDir(root string) string {
 		return configured
 	}
 	if current, err := filepath.Abs(strings.TrimSpace(root)); err == nil {
+		firstExisting := ""
 		for {
 			candidate := filepath.Join(current, ".toolchains")
 			if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
-				return candidate
+				if firstExisting == "" {
+					firstExisting = candidate
+				}
+				if hasManagedPython(candidate) {
+					return candidate
+				}
 			}
 			parent := filepath.Dir(current)
 			if parent == current {
@@ -1480,8 +1486,28 @@ func (c *Coordinator) managedToolchainsDir(root string) string {
 			}
 			current = parent
 		}
+		if firstExisting != "" {
+			return firstExisting
+		}
 	}
 	return filepath.Join(filepath.Dir(root), ".toolchains")
+}
+
+func hasManagedPython(toolchainsDir string) bool {
+	pythonName := "python"
+	if runtime.GOOS == "windows" {
+		pythonName += ".exe"
+	}
+	matches, err := filepath.Glob(filepath.Join(toolchainsDir, "python-*-standalone", "python", pythonName))
+	if err != nil {
+		return false
+	}
+	for _, candidate := range matches {
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Coordinator) windowsIsolatedFallbackEnabled() bool {

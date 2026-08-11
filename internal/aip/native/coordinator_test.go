@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +81,36 @@ func TestManagedToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {
 	}
 	if got := (&Coordinator{}).managedToolchainsDir(taskRoot); got != toolchains {
 		t.Fatalf("managed toolchains dir = %q, want %q", got, toolchains)
+	}
+}
+
+func TestManagedToolchainsDirSkipsCloserDirectoryWithoutManagedPython(t *testing.T) {
+	root := t.TempDir()
+	wanted := filepath.Join(root, ".toolchains")
+	pythonName := "python"
+	if runtime.GOOS == "windows" {
+		pythonName += ".exe"
+	}
+	python := filepath.Join(wanted, "python-3.12-standalone", "python", pythonName)
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(python, []byte("managed-python"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	taskRoot := filepath.Join(root, "repo", "samples", "fixture")
+	closer := filepath.Join(root, "repo", ".toolchains")
+	if err := os.MkdirAll(taskRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(closer, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(closer, "aip-reasonix.exe"), []byte("not-python"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Coordinator{}).managedToolchainsDir(taskRoot); got != wanted {
+		t.Fatalf("managed toolchains dir = %q, want Python-capable ancestor %q", got, wanted)
 	}
 }
 

@@ -135,7 +135,11 @@ func TestMemoryUseReceiptsAreAppendOnlyAndRecordHelpfulness(t *testing.T) {
 	if _, err := store.AppendEpisode(episode); err != nil {
 		t.Fatal(err)
 	}
-	receipt := MemoryUseReceipt{ID: "use-1", EpisodeID: episode.ID, Decision: UsePartial, Reason: "only the focused command still applies", Helpfulness: Helped}
+	receipt := MemoryUseReceipt{
+		ID: "use-1", EpisodeID: episode.ID, Decision: UsePartial,
+		Reason: "the controlled treatment recovered while the no-memory baseline failed", Helpfulness: Helped,
+		Comparison: pairedMemoryComparison(episode.ID, false, true),
+	}
 	if _, err := store.RecordUse(receipt); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +153,60 @@ func TestMemoryUseReceiptsAreAppendOnlyAndRecordHelpfulness(t *testing.T) {
 	if len(receipts) != 1 || receipts[0].Helpfulness != Helped {
 		t.Fatalf("use receipts = %#v", receipts)
 	}
+}
+
+func TestMemoryUseCannotClaimHelpfulnessWithoutComparablePair(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "experience"))
+	episode := fixedEpisode("episode-1", "revision-1", "repo-1", true)
+	if _, err := store.AppendEpisode(episode); err != nil {
+		t.Fatal(err)
+	}
+	unsupported := MemoryUseReceipt{ID: "unsupported", EpisodeID: episode.ID, Decision: UseAdopt, Reason: "one run passed", Helpfulness: Helped}
+	if _, err := store.RecordUse(unsupported); err == nil {
+		t.Fatal("unpaired run was allowed to claim that memory helped")
+	}
+	mismatched := MemoryUseReceipt{
+		ID: "mismatched", EpisodeID: episode.ID, Decision: UseAdopt, Reason: "different task pair", Helpfulness: Helped,
+		Comparison: pairedMemoryComparison(episode.ID, false, true),
+	}
+	mismatched.Comparison.Treatment.TaskHash = "different-task"
+	if _, err := store.RecordUse(mismatched); err == nil {
+		t.Fatal("non-comparable pair was allowed to claim that memory helped")
+	}
+}
+
+func TestAssessPairedMemoryUseDistinguishesHelpedMisledAndNeutral(t *testing.T) {
+	for _, item := range []struct {
+		name                string
+		baseline, treatment bool
+		want                Helpfulness
+	}{
+		{name: "helped", baseline: false, treatment: true, want: Helped},
+		{name: "misled", baseline: true, treatment: false, want: Misled},
+		{name: "neutral-pass", baseline: true, treatment: true, want: Neutral},
+		{name: "neutral-fail", baseline: false, treatment: false, want: Neutral},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			comparison := pairedMemoryComparison("episode-1", item.baseline, item.treatment)
+			got, err := AssessMemoryComparison(comparison, "episode-1")
+			if err != nil || got != item.want {
+				t.Fatalf("assessment=%q want=%q err=%v", got, item.want, err)
+			}
+		})
+	}
+}
+
+func pairedMemoryComparison(episodeID string, baselineVerified, treatmentVerified bool) *MemoryComparisonEvidence {
+	base := PairedRunEvidence{
+		TaskHash: "task", RevisionHash: "revision", RepositoryHash: "repository",
+		ExecutionHash: "execution", ModelIdentityHash: "model", Attempts: 1,
+		EvidenceIDs: []string{"baseline-receipt"}, HarnessVerified: baselineVerified,
+	}
+	treatment := base
+	treatment.EvidenceIDs = []string{"treatment-receipt"}
+	treatment.MemoryEpisodeIDs = []string{episodeID}
+	treatment.HarnessVerified = treatmentVerified
+	return &MemoryComparisonEvidence{Baseline: base, Treatment: treatment}
 }
 
 func TestProjectContextExcludesRejectedMemoryAndKeepsFactsSeparate(t *testing.T) {

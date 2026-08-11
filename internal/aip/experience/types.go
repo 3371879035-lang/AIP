@@ -126,16 +126,97 @@ const (
 )
 
 type MemoryUseReceipt struct {
-	Version            string      `json:"version"`
-	ID                 string      `json:"id"`
-	EpisodeID          string      `json:"episode_id"`
-	Decision           UseDecision `json:"decision"`
-	Reason             string      `json:"reason"`
-	CurrentDifferences []string    `json:"current_differences,omitempty"`
-	ProjectedActionIDs []string    `json:"projected_action_ids,omitempty"`
-	OutcomeEvidenceIDs []string    `json:"outcome_evidence_ids,omitempty"`
-	Helpfulness        Helpfulness `json:"helpfulness"`
-	CreatedAt          time.Time   `json:"created_at"`
+	Version            string                    `json:"version"`
+	ID                 string                    `json:"id"`
+	EpisodeID          string                    `json:"episode_id"`
+	Decision           UseDecision               `json:"decision"`
+	Reason             string                    `json:"reason"`
+	CurrentDifferences []string                  `json:"current_differences,omitempty"`
+	ProjectedActionIDs []string                  `json:"projected_action_ids,omitempty"`
+	OutcomeEvidenceIDs []string                  `json:"outcome_evidence_ids,omitempty"`
+	Helpfulness        Helpfulness               `json:"helpfulness"`
+	Comparison         *MemoryComparisonEvidence `json:"comparison,omitempty"`
+	CreatedAt          time.Time                 `json:"created_at"`
+}
+
+// PairedRunEvidence is the minimum mechanical identity and outcome required
+// to compare a no-memory baseline with a memory treatment. It deliberately
+// excludes model explanations: only Host-owned run identities and Harness
+// outcomes may support a helpfulness claim.
+type PairedRunEvidence struct {
+	TaskHash          string   `json:"task_hash"`
+	RevisionHash      string   `json:"revision_hash"`
+	RepositoryHash    string   `json:"repository_hash"`
+	ExecutionHash     string   `json:"execution_hash"`
+	ModelIdentityHash string   `json:"model_identity_hash"`
+	MemoryEpisodeIDs  []string `json:"memory_episode_ids,omitempty"`
+	HarnessVerified   bool     `json:"harness_verified"`
+	Attempts          int      `json:"attempts"`
+	EvidenceIDs       []string `json:"evidence_ids"`
+}
+
+type MemoryComparisonEvidence struct {
+	Baseline  PairedRunEvidence `json:"baseline"`
+	Treatment PairedRunEvidence `json:"treatment"`
+}
+
+func AssessMemoryComparison(comparison *MemoryComparisonEvidence, episodeID string) (Helpfulness, error) {
+	if comparison == nil {
+		return Unknown, errors.New("memory helpfulness requires paired evidence")
+	}
+	episodeID = strings.TrimSpace(episodeID)
+	baseline := normalizePairedRun(comparison.Baseline)
+	treatment := normalizePairedRun(comparison.Treatment)
+	if episodeID == "" || !validPairedRun(baseline) || !validPairedRun(treatment) {
+		return Unknown, errors.New("memory comparison evidence is incomplete")
+	}
+	if baseline.TaskHash != treatment.TaskHash || baseline.RevisionHash != treatment.RevisionHash ||
+		baseline.RepositoryHash != treatment.RepositoryHash || baseline.ExecutionHash != treatment.ExecutionHash ||
+		baseline.ModelIdentityHash != treatment.ModelIdentityHash {
+		return Unknown, errors.New("memory comparison runs are not mechanically comparable")
+	}
+	if !comparisonDiffersOnlyByEpisode(baseline.MemoryEpisodeIDs, treatment.MemoryEpisodeIDs, episodeID) {
+		return Unknown, errors.New("memory comparison did not isolate the claimed episode")
+	}
+	switch {
+	case !baseline.HarnessVerified && treatment.HarnessVerified:
+		return Helped, nil
+	case baseline.HarnessVerified && !treatment.HarnessVerified:
+		return Misled, nil
+	default:
+		return Neutral, nil
+	}
+}
+
+func normalizePairedRun(run PairedRunEvidence) PairedRunEvidence {
+	run.TaskHash = strings.TrimSpace(run.TaskHash)
+	run.RevisionHash = strings.TrimSpace(run.RevisionHash)
+	run.RepositoryHash = strings.TrimSpace(run.RepositoryHash)
+	run.ExecutionHash = strings.TrimSpace(run.ExecutionHash)
+	run.ModelIdentityHash = strings.TrimSpace(run.ModelIdentityHash)
+	run.MemoryEpisodeIDs = normalizeStrings(run.MemoryEpisodeIDs)
+	run.EvidenceIDs = normalizeStrings(run.EvidenceIDs)
+	return run
+}
+
+func validPairedRun(run PairedRunEvidence) bool {
+	return run.TaskHash != "" && run.RevisionHash != "" && run.RepositoryHash != "" &&
+		run.ExecutionHash != "" && run.ModelIdentityHash != "" && run.Attempts > 0 && len(run.EvidenceIDs) > 0
+}
+
+func comparisonDiffersOnlyByEpisode(baseline, treatment []string, episodeID string) bool {
+	want := append(append([]string(nil), baseline...), episodeID)
+	want = normalizeStrings(want)
+	treatment = normalizeStrings(treatment)
+	if len(want) != len(treatment) {
+		return false
+	}
+	for index := range want {
+		if want[index] != treatment[index] {
+			return false
+		}
+	}
+	return true
 }
 
 type PromotionKind string

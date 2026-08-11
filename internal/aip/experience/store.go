@@ -133,6 +133,15 @@ func (s Store) RecordUse(receipt MemoryUseReceipt) (MemoryUseReceipt, error) {
 	if receipt.ID == "" || receipt.EpisodeID == "" || receipt.Reason == "" || !validUseDecision(receipt.Decision) || !validHelpfulness(receipt.Helpfulness) {
 		return MemoryUseReceipt{}, errors.New("memory use receipt requires id, episode id, decision, reason and helpfulness")
 	}
+	if receipt.Helpfulness != Unknown {
+		assessed, err := AssessMemoryComparison(receipt.Comparison, receipt.EpisodeID)
+		if err != nil {
+			return MemoryUseReceipt{}, err
+		}
+		if assessed != receipt.Helpfulness {
+			return MemoryUseReceipt{}, fmt.Errorf("memory helpfulness %q conflicts with paired evidence outcome %q", receipt.Helpfulness, assessed)
+		}
+	}
 	if receipt.CreatedAt.IsZero() {
 		receipt.CreatedAt = time.Now().UTC()
 	}

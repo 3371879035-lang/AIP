@@ -185,6 +185,74 @@ func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testin
 	}
 }
 
+func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
+	configureSandboxPython(t)
+	runRoot, err := os.MkdirTemp("", "ag-memory-reject-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runRoot) })
+	sourceRoot := filepath.Join(runRoot, "src")
+	descriptor, err := smokefixture.Write(sourceRoot, "004")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(parent string) (*native.Coordinator, *smokefixture.ScriptedProvider) {
+		factory, scripted := smokefixture.NewScriptedFactory(descriptor)
+		coordinator := &native.Coordinator{
+			Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(runRoot, "s"),
+			Budget: contract.Money{Amount: 1, Currency: "CNY"}, MaxModelCalls: 8, MaxSteps: 16,
+			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
+		}
+		if err := coordinator.Run(context.Background(), control.AIPRunRequest{
+			RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+		}); err != nil {
+			t.Fatalf("native graph smoke stopped: %v (status=%+v)", err, coordinator.Status())
+		}
+		return coordinator, scripted
+	}
+	first, _ := run(filepath.Join(runRoot, "first.jsonl"))
+	projectKey, err := contract.SHA256(struct {
+		ProjectRoot string `json:"project_root"`
+	}{ProjectRoot: filepath.Clean(sourceRoot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryStore := experience.NewStore(filepath.Join(runRoot, "s", "aip-experience", projectKey[:16]))
+	episodes, err := memoryStore.Episodes()
+	if err != nil || len(episodes) != 1 {
+		t.Fatalf("first run episodes=%#v err=%v", episodes, err)
+	}
+	if _, err := memoryStore.AppendInvalidation(experience.Invalidation{
+		ID: "stale-after-policy-change", EpisodeID: episodes[0].ID,
+		Reason:      "the project policy changed and the old procedure is no longer applicable",
+		EvidenceIDs: []string{"policy-change-revision"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second, scripted := run(filepath.Join(runRoot, "second.jsonl"))
+	sessionDir := findSessionDir(runRoot, second.Status().RunID)
+	data, err := os.ReadFile(filepath.Join(sessionDir, "memory-context.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection experience.ContextProjection
+	if err := json.Unmarshal(data, &projection); err != nil {
+		t.Fatal(err)
+	}
+	if len(projection.Records) != 0 {
+		t.Fatalf("invalidated experience reached Builder context: %#v", projection)
+	}
+	for _, prompt := range scripted.Prompts() {
+		if strings.Contains(prompt, episodes[0].ID) || strings.Contains(prompt, "Relevant project experience (advisory only") {
+			t.Fatalf("invalidated experience leaked into a model prompt: %q", prompt)
+		}
+	}
+	if first.Status().State != contract.StateReady || second.Status().State != contract.StateReady {
+		t.Fatalf("paired invalidation runs did not stay technically independent: first=%s second=%s", first.Status().State, second.Status().State)
+	}
+}
+
 func configureSandboxPython(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "windows" {

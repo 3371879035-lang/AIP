@@ -31,7 +31,11 @@ import (
 type Coordinator struct {
 	Factory     adapter.ControllerFactory
 	ProjectRoot string
-	SessionDir  string
+	// TaskRoot preserves a user-selected directory nested inside ProjectRoot.
+	// Reasonix may keep the Git root for config and memory discovery, but AIP
+	// must not silently widen a nested package task back to the whole repository.
+	TaskRoot   string
+	SessionDir string
 	// StoreHome optionally pins the durable AIP session layout. It is used by
 	// headless diagnostics that must remain addressable by the CLI delivery
 	// commands and avoid deeply nested Windows workspace paths.
@@ -168,6 +172,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if root == "" {
 		root = strings.TrimSpace(c.ProjectRoot)
 	}
+	root = boundedTaskRoot(root, c.TaskRoot)
 	root, err := filepath.Abs(root)
 	if err != nil || root == "" {
 		return errors.New("AIP requires a valid project workspace")
@@ -1427,6 +1432,24 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr
+}
+
+func boundedTaskRoot(projectRoot, taskRoot string) string {
+	projectRoot = strings.TrimSpace(projectRoot)
+	taskRoot = strings.TrimSpace(taskRoot)
+	if taskRoot == "" || projectRoot == "" {
+		return projectRoot
+	}
+	projectAbs, projectErr := filepath.Abs(projectRoot)
+	taskAbs, taskErr := filepath.Abs(taskRoot)
+	if projectErr != nil || taskErr != nil {
+		return projectRoot
+	}
+	rel, err := filepath.Rel(projectAbs, taskAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return projectRoot
+	}
+	return taskAbs
 }
 
 func (c *Coordinator) managedToolchainsDir(root string) string {

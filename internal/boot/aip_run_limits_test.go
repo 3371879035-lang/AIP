@@ -1,6 +1,8 @@
 package boot
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -102,5 +104,20 @@ func TestNativeAIPPricingCurrencyUsesCNYOnlyForNativeUserRole(t *testing.T) {
 	}
 	if got := nativeAIPPricingCurrency(false, "USD"); got != "USD" {
 		t.Fatalf("ordinary CLI pricing currency = %q, want USD", got)
+	}
+}
+
+func TestBoundedNativeAIPTaskRootKeepsNestedLaunchDirectory(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "packages", "target")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := boundedNativeAIPTaskRoot(root, nested); got != nested {
+		t.Fatalf("task root = %q, want nested launch directory %q", got, nested)
+	}
+	outside := t.TempDir()
+	if got := boundedNativeAIPTaskRoot(root, outside); got != root {
+		t.Fatalf("outside launch directory escaped project boundary: %q", got)
 	}
 }

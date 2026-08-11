@@ -27,6 +27,21 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	}
 }
 
+func TestBoundedTaskRootCannotWidenOrEscapeProject(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "fixture")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := boundedTaskRoot(root, nested); got != nested {
+		t.Fatalf("task root = %q, want %q", got, nested)
+	}
+	outside := t.TempDir()
+	if got := boundedTaskRoot(root, outside); got != root {
+		t.Fatalf("task root escaped project: %q", got)
+	}
+}
+
 func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
 	tests := []struct {
 		assurance graph.AssuranceLevel

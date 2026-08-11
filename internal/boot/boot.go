@@ -1808,7 +1808,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
 		}
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
-			Factory: factory, ProjectRoot: root, SessionDir: sessionDir,
+			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,
 			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
 			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
@@ -2142,6 +2142,32 @@ func resolveWorkspaceRoot(explicit string) string {
 		return root
 	}
 	return wd
+}
+
+func nativeAIPTaskRoot(projectRoot string) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return projectRoot
+	}
+	return boundedNativeAIPTaskRoot(projectRoot, wd)
+}
+
+func boundedNativeAIPTaskRoot(projectRoot, candidate string) string {
+	projectRoot = strings.TrimSpace(projectRoot)
+	candidate = strings.TrimSpace(candidate)
+	if projectRoot == "" || candidate == "" {
+		return projectRoot
+	}
+	projectAbs, projectErr := filepath.Abs(projectRoot)
+	candidateAbs, candidateErr := filepath.Abs(candidate)
+	if projectErr != nil || candidateErr != nil {
+		return projectRoot
+	}
+	rel, err := filepath.Rel(projectAbs, candidateAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return projectRoot
+	}
+	return candidateAbs
 }
 
 func normalizeAdditionalDirs(root string, dirs []string) ([]string, error) {

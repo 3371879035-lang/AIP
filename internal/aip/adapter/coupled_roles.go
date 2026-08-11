@@ -234,7 +234,7 @@ func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext gr
 
 For greenfield work, explain the code modules that were created, each module's function, and the purpose of every changed file. For existing-code modifications, name concrete symbols, functions, classes, sections, or other code locations and explain the code-level and user-visible behavior change. For mixed work, do both.
 
-Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, Builder transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite both harness and checker.
+Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Every decision array field must contain at least one non-empty item. When no material alternative, drawback, or risk is supported by the published facts, state that limitation explicitly instead of omitting the field or inventing one. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, Builder transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite both harness and checker.
 
 delivery_context.pre_run_forecast is a host-recorded prediction made before execution. Copy it exactly. It is not historical success, does not override Harness, and cannot be revised after seeing the result.
 

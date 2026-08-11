@@ -23,6 +23,9 @@ func TestL1DeliveryPromptIncludesPublicRuntimeObservationEvidence(t *testing.T) 
 	if strings.Contains(prompt, "hidden-case") || strings.Contains(prompt, "selector") {
 		t.Fatalf("L1 prompt leaked case-level observation data: %s", prompt)
 	}
+	if !strings.Contains(prompt, "Every decision array field must contain at least one non-empty item") {
+		t.Fatalf("L1 prompt did not make the decision tradeoff contract explicit: %s", prompt)
+	}
 }
 
 func TestParseL1DeliveryReportUsesHostClassificationAndForecast(t *testing.T) {

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -238,9 +239,10 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 	if len(report.Decisions) == 0 {
 		return fmt.Errorf("L1 delivery requires at least one explained decision")
 	}
-	for _, decision := range report.Decisions {
-		if strings.TrimSpace(decision.Choice) == "" || strings.TrimSpace(decision.Why) == "" || len(decision.Basis) == 0 || len(decision.Benefits) == 0 || len(decision.Drawbacks) == 0 || len(decision.Alternatives) == 0 || len(decision.Risks) == 0 || len(decision.Mitigations) == 0 || strings.TrimSpace(decision.Reversibility) == "" {
-			return fmt.Errorf("L1 delivery decision is missing rationale or tradeoffs")
+	for index, decision := range report.Decisions {
+		missing := missingDeliveryDecisionFields(decision)
+		if len(missing) > 0 {
+			return fmt.Errorf("L1 delivery decision %d %q is missing required fields: %s", index+1, strings.TrimSpace(decision.Choice), strings.Join(missing, ", "))
 		}
 		if err := validateEvidence(decision.EvidenceIDs); err != nil {
 			return err
@@ -250,6 +252,37 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 		return fmt.Errorf("L1 delivery changed the host-recorded pre-run forecast")
 	}
 	return nil
+}
+
+func missingDeliveryDecisionFields(decision DeliveryDecision) []string {
+	hasText := func(values []string) bool {
+		for _, value := range values {
+			if strings.TrimSpace(value) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	missing := make([]string, 0, 9)
+	if strings.TrimSpace(decision.Choice) == "" {
+		missing = append(missing, "choice")
+	}
+	if strings.TrimSpace(decision.Why) == "" {
+		missing = append(missing, "why")
+	}
+	for name, values := range map[string][]string{
+		"basis": decision.Basis, "benefits": decision.Benefits, "drawbacks": decision.Drawbacks,
+		"alternatives": decision.Alternatives, "risks": decision.Risks, "mitigations": decision.Mitigations,
+	} {
+		if !hasText(values) {
+			missing = append(missing, name)
+		}
+	}
+	if strings.TrimSpace(decision.Reversibility) == "" {
+		missing = append(missing, "reversibility")
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // ClaimEvidence is the host-owned minimum evidence available to the final L1

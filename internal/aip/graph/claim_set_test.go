@@ -1,6 +1,9 @@
 package graph
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateClaimSetRequiresHarnessAndCheckerForVerifiedClaims(t *testing.T) {
 	evidence := []ClaimEvidence{{ID: "harness", Kind: "harness", SupportsVerified: true}, {ID: "checker", Kind: "checker", SupportsVerified: true}}
@@ -70,5 +73,25 @@ func TestValidateDeliveryExplanationRequiresLocationsForExistingCode(t *testing.
 	report.FileChanges[0].Locations = []string{"RetryPolicy.Next"}
 	if err := ValidateDeliveryExplanation(report, context, publication); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestValidateDeliveryExplanationNamesIncompleteDecisionAndFields(t *testing.T) {
+	context := L1DeliveryContext{WorkKind: DeliveryModification, Goal: "add acceptance coverage"}
+	publication := L3OutcomePublication{ChangedPaths: []string{"test_feature.py"}}
+	report := L1DeliveryReport{
+		WorkKind: DeliveryModification, Summary: "Added acceptance coverage.",
+		FileChanges: []DeliveryFileChange{{Path: "test_feature.py", ChangeKind: "modified", Purpose: "verify behavior", Locations: []string{"FeatureAcceptance"}, Details: []string{"adds an acceptance case"}}},
+		Decisions:   []DeliveryDecision{{Choice: "extend the existing test", Why: "reuse the approved runner", Basis: []string{"approved command"}, Benefits: []string{"bounded"}, Drawbacks: []string{"narrow"}, Risks: []string{"hidden branches"}, Mitigations: []string{"run the suite"}, Reversibility: "remove the test class"}},
+	}
+	err := ValidateDeliveryExplanation(report, context, publication)
+	if err == nil {
+		t.Fatal("delivery explanation accepted a decision without alternatives")
+	}
+	message := err.Error()
+	for _, want := range []string{`decision 1`, `extend the existing test`, `alternatives`} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("validation error %q omitted %q", message, want)
+		}
 	}
 }

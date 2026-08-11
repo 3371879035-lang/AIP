@@ -65,7 +65,9 @@ func (p *ScriptedProvider) Stream(_ context.Context, request provider.Request) (
 		chunks = append(chunks, textChunk(`{"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"public interaction already covers the controlled fixture boundary"}`))
 	case strings.Contains(prompt, "independent AIP Checker"):
 		chunks = append(chunks, textChunk(`{"verdict":"pass","findings":[],"evidence_refs":["harness-owned evidence"]}`))
-	case strings.Contains(prompt, "Frozen Worker Task View") || strings.Contains(prompt, "Compatibility execution projection"):
+	case strings.Contains(prompt, "Frozen Builder Context View") ||
+		strings.Contains(prompt, "Frozen Worker Task View") ||
+		strings.Contains(prompt, "Compatibility execution projection"):
 		chunks = append(chunks, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
 			ID: "scripted-edit", Name: "edit_file", Arguments: p.editArguments(),
 		}})
@@ -165,7 +167,8 @@ func lastUserMessage(messages []provider.Message) string {
 
 func hasToolResult(messages []provider.Message) bool {
 	for _, message := range messages {
-		if message.Role == provider.RoleTool {
+		if message.Role == provider.RoleTool &&
+			(message.Name == "edit_file" || message.ToolCallID == "scripted-edit") {
 			return true
 		}
 	}

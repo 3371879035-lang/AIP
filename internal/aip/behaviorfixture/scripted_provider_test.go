@@ -38,7 +38,7 @@ func TestScriptedProviderKeepsRoleOutputsStructured(t *testing.T) {
 func TestScriptedBuilderUsesOneScopedEditThenStopsClaimingEvidence(t *testing.T) {
 	descriptor := windowsDefinition()
 	_, backend := NewScriptedFactory(descriptor)
-	stream, err := backend.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "Frozen Worker Task View"}}})
+	stream, err := backend.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "Frozen Builder Context View"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestScriptedBuilderUsesOneScopedEditThenStopsClaimingEvidence(t *testing.T)
 		t.Fatalf("builder call = %+v", call)
 	}
 	stream, err = backend.Stream(context.Background(), provider.Request{Messages: []provider.Message{
-		{Role: provider.RoleUser, Content: "Frozen Worker Task View"},
+		{Role: provider.RoleUser, Content: "Frozen Builder Context View"},
 		{Role: provider.RoleTool, ToolCallID: "scripted-edit", Content: "edited Program.ps1"},
 	}})
 	if err != nil {
@@ -56,5 +56,27 @@ func TestScriptedBuilderUsesOneScopedEditThenStopsClaimingEvidence(t *testing.T)
 	final := <-stream
 	if final.Type != provider.ChunkText || strings.Contains(strings.ToLower(final.Text), "tests passed") {
 		t.Fatalf("builder final claim = %+v", final)
+	}
+}
+
+func TestScriptedBuilderIgnoresLocalOnlyRecoveryRecords(t *testing.T) {
+	descriptor := webDefinition(4320)
+	_, backend := NewScriptedFactory(descriptor)
+	stream, err := backend.Stream(context.Background(), provider.Request{Messages: []provider.Message{
+		{Role: provider.RoleUser, Content: "Frozen Worker Task View"},
+		{Role: provider.RoleTool},
+		{
+			Role:       provider.RoleTool,
+			Name:       provider.LocalOnlyToolName,
+			ToolCallID: provider.LocalOnlyToolID,
+			LocalOnly:  true,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := <-stream
+	if call.Type != provider.ChunkToolCall || call.ToolCall == nil || call.ToolCall.Name != "edit_file" {
+		t.Fatalf("local-only recovery record suppressed the builder edit: %+v", call)
 	}
 }

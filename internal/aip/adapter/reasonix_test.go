@@ -457,6 +457,21 @@ func TestVerifierCandidateUsesLatestParsableAssistantMessage(t *testing.T) {
 	}
 }
 
+func TestVerifierCandidateAcceptsCompletePublicTestSource(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"old code","when":"checked","then":"new behavior exists"}],"interaction_cases":[],"observation_plans":[],"public_test_path":"test_app.py","public_test_source":"def test_new_behavior():\n    assert app() == 1\n","public_test_patch":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.PublicTestPath != "test_app.py" || candidate.PublicTestSource == "" || candidate.PublicTestPatch != "" {
+		t.Fatalf("source candidate = %+v", candidate)
+	}
+
+	_, err = parseVerifierCandidate(`{"mode":"existing_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"old code","when":"checked","then":"new behavior exists"}],"interaction_cases":[],"observation_plans":[],"public_test_path":"test_app.py","public_test_source":"changed","public_test_patch":""}`)
+	if err == nil || !strings.Contains(err.Error(), "frozen existing oracle") {
+		t.Fatalf("existing_failure accepted replacement source: %v", err)
+	}
+}
+
 func TestVerifierCandidatePreservesPublicInteractionContract(t *testing.T) {
 	candidate, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"login form","when":"submitted","then":"feedback"}],"interaction_cases":[{"id":"login","requirement_ids":["req-1"],"behavior_ids":["positive"],"plan_id":"web","actions":[{"id":"open","kind":"navigate","path":"/"}],"assertions":[{"id":"feedback","kind":"exists","selector":{"role":"status"}}]}],"observation_plans":[{"id":"web","target":"web","start_command_id":"serve","case_ids":["login"],"manual_fallback":true}],"public_test_patch":""}`)
 	if err != nil {
@@ -743,6 +758,62 @@ func TestVerifierPublicTestPatchPreflightRejectsUnapplicableDiff(t *testing.T) {
 	err := preflightVerifierPublicTestPatch(input, candidate)
 	if err == nil || !isVerifierPatchPreflightError(err) || !strings.Contains(err.Error(), "patch does not apply") {
 		t.Fatalf("unapplicable patch preflight = %v", err)
+	}
+}
+
+func TestVerifierMaterializesCompletePublicTestSourceIntoApplicablePatch(t *testing.T) {
+	root := t.TempDir()
+	baseline := "\"\"\"Baseline fixture.\"\"\"\n\nimport unittest\nfrom app import app\n\n\nclass FixtureBaseline(unittest.TestCase):\n    def test_fixture(self):\n        self.assertTrue(callable(app))\n"
+	if err := os.WriteFile(filepath.Join(root, "test_app.py"), []byte(baseline), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arguments := range [][]string{{"init"}, {"add", "test_app.py"}, {"-c", "user.name=AIP", "-c", "user.email=aip@example.invalid", "commit", "-m", "baseline"}} {
+		command := exec.Command("git", arguments...)
+		command.Dir = root
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v: %s", arguments, err, output)
+		}
+	}
+	input := aipruntime.VerifierInput{
+		Scope:            contract.ScopeProposal{ProjectRoot: root},
+		AllowedTestPaths: []string{"test_app.py"},
+	}
+	candidate := verifierCandidate{
+		Mode:             contract.VerificationGeneratedFailure,
+		PublicTestPath:   "test_app.py",
+		PublicTestSource: strings.Replace(baseline, "from app import app\n", "from app import app\n\nFROZEN_EXPECTED = 1\n", 1) + "\nclass NewBehavior(unittest.TestCase):\n    def test_new_behavior(self):\n        self.assertEqual(app(), FROZEN_EXPECTED)\n",
+	}
+	materialized, err := materializeVerifierPublicTestSource(input, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if materialized.PublicTestPath != "" || materialized.PublicTestSource != "" {
+		t.Fatalf("model source remained authoritative after materialization: %+v", materialized)
+	}
+	if !strings.Contains(materialized.PublicTestPatch, "diff --git a/test_app.py b/test_app.py") {
+		t.Fatalf("materialized patch missing trusted path header:\n%s", materialized.PublicTestPatch)
+	}
+	if err := preflightVerifierPublicTestPatch(input, materialized); err != nil {
+		t.Fatalf("host-generated replacement patch did not apply: %v\n%s", err, materialized.PublicTestPatch)
+	}
+}
+
+func TestVerifierRejectsCompleteSourceForUnapprovedPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "test_app.py"), []byte("baseline\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := aipruntime.VerifierInput{
+		Scope:            contract.ScopeProposal{ProjectRoot: root},
+		AllowedTestPaths: []string{"test_app.py"},
+	}
+	_, err := materializeVerifierPublicTestSource(input, verifierCandidate{
+		Mode:             contract.VerificationGeneratedFailure,
+		PublicTestPath:   "../outside.py",
+		PublicTestSource: "changed\n",
+	})
+	if err == nil || !isVerifierPatchPreflightError(err) || !strings.Contains(err.Error(), "approved public test source") {
+		t.Fatalf("unapproved complete source path = %v", err)
 	}
 }
 

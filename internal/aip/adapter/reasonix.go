@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -533,6 +534,9 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	candidate, candidateText, candidateErr := parseVerifierCandidateMessages(sink.Messages())
 	parsedCandidate := candidateErr == nil
 	if candidateErr == nil {
+		candidate, candidateErr = materializeVerifierPublicTestSource(input, candidate)
+	}
+	if candidateErr == nil {
 		candidate = normalizeVerifierCandidate(input, candidate)
 		candidateErr = validateVerifierCandidate(input, candidate)
 		if candidateErr == nil {
@@ -600,6 +604,10 @@ func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime
 	}
 	_ = v.Options.Budget.AddMoney(sink.Money())
 	candidate, _, err := parseVerifierCandidateMessages(sink.Messages())
+	if err != nil {
+		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
+	}
+	candidate, err = materializeVerifierPublicTestSource(input, candidate)
 	if err != nil {
 		return verifierCandidate{}, ctrl.SessionPath(), sink.JSONL(), err
 	}
@@ -1080,9 +1088,9 @@ func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
 	}
 	observationGuidance := "No runtime observation capability is available; interaction_cases and observation_plans must be empty."
 	if len(input.ObservationCapabilities) > 0 {
-		observationGuidance = `Runtime observation is available. When it directly proves the requested user-visible behavior, use that observation as the generated failure and keep public_test_patch empty. Do not add Node, npm, shell, temporary-file, or other runtime dependencies to a public test merely to duplicate an observable UI case.`
+		observationGuidance = `Runtime observation is available. When it directly proves the requested user-visible behavior, use that observation as the generated failure and keep public_test_path, public_test_source, and public_test_patch empty. Do not add Node, npm, shell, temporary-file, or other runtime dependencies to a public test merely to duplicate an observable UI case.`
 		if verifierObservationRequired(input.ObservationCapabilities) {
-			observationGuidance = `Runtime observation is required by the deterministic AIP route because this task changes user-visible UI behavior and the project declares a trusted observer. You must provide an interaction case and observation plan for every capability marked required. Set public_test_patch to an empty string; a source-level patch cannot replace or supplement this evidence.`
+			observationGuidance = `Runtime observation is required by the deterministic AIP route because this task changes user-visible UI behavior and the project declares a trusted observer. You must provide an interaction case and observation plan for every capability marked required. Set public_test_path, public_test_source, and public_test_patch to empty strings; source-level evidence cannot replace or supplement this observation.`
 		}
 	}
 	return fmt.Sprintf(`You are the independent AIP Verifier operating before Canonical Program compilation.
@@ -1091,15 +1099,15 @@ Do not modify production code, choose implementation, or decide permissions. Use
 Every requirement ID in intent.requirements must appear in at least one behavior case, and every behavior case must reference at least one confirmed requirement ID. Do not emit generic baseline cases with an empty requirement_ids array. New or changed behavior must have positive coverage and boundary or negative coverage. Preservation, scope, signature, dependency, and non-goal constraints may be covered by a regression case without a redundant positive case. The complete plan must contain at least one positive case and at least one boundary, negative, or regression case. A case may reference multiple requirement IDs when one observable example proves them together.
 Before returning, mechanically compare the complete requirement ID list with all cases. Do not omit non-functional constraints: represent scope, signature, dependency, and preservation constraints as regression cases with observable evidence.
 Choose exactly one verification mode:
-- generated_failure: the original baseline is green; provide a public unified test diff that makes the old implementation fail.
+- generated_failure: the original baseline is green; provide a public test artifact that makes the old implementation fail.
 - existing_failure: the trusted baseline already fails for the requested behavior; do not invent another test.
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
 When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
-In generated_failure mode, public_test_patch may add only the smallest practical public test whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the patch yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
+In generated_failure mode, add only the smallest practical public test assertion whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the test yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
 The public test must be collected and executed by the exact selected Harness command in verification_commands. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
 The public test must be deterministic from the frozen inputs. Unless the confirmed intent explicitly requires the real current date or wall-clock time, do not call ambient clock APIs such as date.today, datetime.now, time.time, Date.now, Instant.now, System.currentTimeMillis, or Get-Date. Use literal boundary dates, the production API's existing injectable reference date or clock, or another frozen input instead.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
-When allowed_test_sources is present, it is the exact baseline text for those files. Generate a standard unified diff against that exact text. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged context.
+When allowed_test_sources contains the complete baseline for the selected file, prefer public_test_path plus public_test_source: return the complete resulting test file and leave public_test_patch empty. The Host will mechanically compare it with the locked baseline and generate the diff. Use public_test_patch only for a new file or when the selected source is marked truncated. Never set both forms. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged content.
 Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.
 When observation_capabilities is non-empty, you may also define public interaction_cases and observation_plans. You may reference only the listed target and start_command_id. Actions are limited to navigate, invoke, click, fill, set_value, press, and wait. Assertions are limited to exists, not_exists, equals, contains, and property. Use only role/name/test_id/automation_id selectors, loopback-relative navigation paths, and no shell, JavaScript, coordinates, or URLs.
 Actions execute in array order. Every web interaction must begin with navigate and contain it exactly once, before fill, click, press, or invoke. Windows interactions must never use navigate; a Windows case that only checks the state created by launching the trusted start command may have an empty actions array. exists and not_exists are presence-only assertions: omit property and expected. To reject an unwanted value, assert the exact desired value with equals or contains; never combine not_exists with a value assertion for the same selector. Assertion property, when present, must be one of text, value, name, role, enabled, checked, selected, visible, url, or count. For a Windows AccessibleName use the canonical property name, not accessible_name. Do not guess selectors: use runtime observation only when approved evidence supports the exact accessible role/name, test_id, or automation_id. observation_references are Harness-produced facts: when one is present for a target, every selector for that target must exactly match an element in its accessible snapshot. Otherwise provide a public test patch and return empty interaction_cases and observation_plans.
@@ -1114,7 +1122,7 @@ Baseline:
 %s`, observationGuidance, verifierOutputSchema, string(specification), formatVerifierBaseline(input.Baseline)), nil
 }
 
-const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_patch":""}`
+const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_path":"","public_test_source":"","public_test_patch":""}`
 
 func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseError string, allowPublicPatchReplacement ...bool) (string, error) {
 	mayReplacePublicPatch := len(allowPublicPatchReplacement) > 0 && allowPublicPatchReplacement[0]
@@ -1132,14 +1140,14 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 	}
 	publicPatchRule := "Preserve public_test_patch exactly."
 	if mayReplacePublicPatch {
-		publicPatchRule = "The public_test_patch failed mechanical application, scope, or deterministic-oracle preflight. You may replace only that patch with an equivalent standard unified diff against allowed_test_sources. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text. Unless the confirmed intent explicitly requires real current time, replace ambient wall-clock reads with literal boundary values or an existing injectable reference date or clock."
+		publicPatchRule = "The public test failed mechanical application, scope, or deterministic-oracle preflight. You may replace only that test representation. When an allowed_test_sources entry is complete, prefer its path as public_test_path and return the complete resulting file as public_test_source while leaving public_test_patch empty; otherwise return an equivalent standard unified diff. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text. Unless the confirmed intent explicitly requires real current time, replace ambient wall-clock reads with literal boundary values or an existing injectable reference date or clock."
 	}
 	return fmt.Sprintf(`You are performing one constrained AIP Verifier contract/format repair.
 Do not call tools, inspect files, add requirements, change permissions, alter confirmed expected outcomes, or explain your reasoning. Return one JSON object only.
 Preserve every valid behavior case. %s You may add a missing positive, boundary, negative, or regression case only when it directly restates an existing confirmed requirement.
-When an observation capability is marked required, the repaired output must include a matching interaction case and observation plan; a public test patch alone is invalid.
-Every observation plan must contain at least one case_id, every case_id must name an interaction case, and every interaction case must name an existing behavior case and observation plan. If no interaction case is needed because public_test_patch already proves the behavior, return both interaction_cases and observation_plans as empty arrays. Never leave an empty observation plan.
-Actions execute in array order. Every web interaction must begin with navigate exactly once. Windows interactions must not use navigate, and a Windows launch-state assertion may have an empty actions array. exists and not_exists are presence-only: remove property and expected, and never combine not_exists with another assertion for the same selector. Use equals or contains with the desired value instead of trying to express not-equals. Allowed property names are text, value, name, role, enabled, checked, selected, visible, url, and count; canonicalize AccessibleName or accessible_name to name. Do not guess selectors; remove runtime interaction proposals that lack approved selector evidence and preserve the exact public_test_patch instead.
+When an observation capability is marked required, the repaired output must include a matching interaction case and observation plan; source-level public test evidence alone is invalid.
+Every observation plan must contain at least one case_id, every case_id must name an interaction case, and every interaction case must name an existing behavior case and observation plan. If no interaction case is needed because the public test artifact already proves the behavior, return both interaction_cases and observation_plans as empty arrays. Never leave an empty observation plan.
+Actions execute in array order. Every web interaction must begin with navigate exactly once. Windows interactions must not use navigate, and a Windows launch-state assertion may have an empty actions array. exists and not_exists are presence-only: remove property and expected, and never combine not_exists with another assertion for the same selector. Use equals or contains with the desired value instead of trying to express not-equals. Allowed property names are text, value, name, role, enabled, checked, selected, visible, url, and count; canonicalize AccessibleName or accessible_name to name. Do not guess selectors; remove runtime interaction proposals that lack approved selector evidence and preserve the exact source-level public test artifact instead.
 Reshape interaction_cases and observation_plans to the exact schema below and remove every unknown field. Never introduce a new runtime dependency in this repair.
 Exact schema: %s
 Repair input: %s`, publicPatchRule, verifierOutputSchema, string(payload)), nil
@@ -1337,6 +1345,8 @@ type verifierCandidate struct {
 	Cases            []contract.BehaviorCase    `json:"cases"`
 	InteractionCases []contract.InteractionCase `json:"interaction_cases"`
 	ObservationPlans []contract.ObservationPlan `json:"observation_plans"`
+	PublicTestPath   string                     `json:"public_test_path"`
+	PublicTestSource string                     `json:"public_test_source"`
 	PublicTestPatch  string                     `json:"public_test_patch"`
 }
 
@@ -1347,11 +1357,19 @@ func parseVerifierCandidate(text string) (verifierCandidate, error) {
 	}
 	switch value.Mode {
 	case contract.VerificationGeneratedFailure:
-		if strings.TrimSpace(value.PublicTestPatch) == "" && len(value.ObservationPlans) == 0 {
-			return verifierCandidate{}, errors.New("generated_failure requires a public test patch or public observation plan")
+		hasSource := strings.TrimSpace(value.PublicTestPath) != "" || value.PublicTestSource != ""
+		hasPatch := strings.TrimSpace(value.PublicTestPatch) != ""
+		if hasSource && hasPatch {
+			return verifierCandidate{}, errors.New("generated_failure must use either a complete public test source or a public test patch, not both")
+		}
+		if hasSource && (strings.TrimSpace(value.PublicTestPath) == "" || value.PublicTestSource == "") {
+			return verifierCandidate{}, errors.New("complete public test source requires both public_test_path and public_test_source")
+		}
+		if !hasSource && !hasPatch && len(value.ObservationPlans) == 0 {
+			return verifierCandidate{}, errors.New("generated_failure requires a complete public test source, public test patch, or public observation plan")
 		}
 	case contract.VerificationExistingFailure, contract.VerificationRegressionOnly:
-		if strings.TrimSpace(value.PublicTestPatch) != "" {
+		if strings.TrimSpace(value.PublicTestPatch) != "" || strings.TrimSpace(value.PublicTestPath) != "" || value.PublicTestSource != "" {
 			return verifierCandidate{}, errors.New("existing_failure and regression_only must use the frozen existing oracle")
 		}
 	default:
@@ -1461,8 +1479,112 @@ func normalizeVerifierCandidate(input aipruntime.VerifierInput, candidate verifi
 		// oracle. Keeping both lets an untrusted, environment-dependent patch
 		// block otherwise valid user-visible evidence.
 		candidate.PublicTestPatch = ""
+		candidate.PublicTestPath = ""
+		candidate.PublicTestSource = ""
 	}
 	return candidate
+}
+
+const maxVerifierGeneratedTestSourceBytes = 256 * 1024
+
+// materializeVerifierPublicTestSource keeps test design with the Verifier but
+// moves diff syntax and hunk context into the deterministic Host. The complete
+// source is accepted only for an exact, non-truncated baseline already exposed
+// through allowed_test_sources.
+func materializeVerifierPublicTestSource(input aipruntime.VerifierInput, candidate verifierCandidate) (verifierCandidate, error) {
+	path := filepath.ToSlash(filepath.Clean(strings.TrimSpace(candidate.PublicTestPath)))
+	source := candidate.PublicTestSource
+	if (path == "" || path == ".") && source == "" {
+		return candidate, nil
+	}
+	if strings.TrimSpace(candidate.PublicTestPatch) != "" {
+		return candidate, &verifierPatchPreflightError{err: errors.New("complete public test source and public_test_patch cannot both be set")}
+	}
+	if path == "" || path == "." || source == "" {
+		return candidate, &verifierPatchPreflightError{err: errors.New("complete public test source requires public_test_path and non-empty public_test_source")}
+	}
+	if len(source) > maxVerifierGeneratedTestSourceBytes {
+		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("complete public test source exceeds %d bytes", maxVerifierGeneratedTestSourceBytes)}
+	}
+
+	var baseline *verifierTestSource
+	for _, approved := range verifierPublicTestSources(input) {
+		if filepath.ToSlash(filepath.Clean(approved.Path)) == path {
+			copy := approved
+			baseline = &copy
+			break
+		}
+	}
+	if baseline == nil {
+		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("public_test_path %q does not name an approved public test source", path)}
+	}
+	if baseline.Truncated {
+		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("approved public test source %q is truncated; use a standard unified diff", path)}
+	}
+	if source == baseline.Content {
+		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("complete public test source %q is unchanged from the locked baseline", path)}
+	}
+
+	candidate.PublicTestPatch = verifierReplacementPatch(path, baseline.Content, source)
+	candidate.PublicTestPath = ""
+	candidate.PublicTestSource = ""
+	return candidate, nil
+}
+
+func verifierReplacementPatch(path, before, after string) string {
+	oldCount := verifierDiffLineCount(before)
+	newCount := verifierDiffLineCount(after)
+	oldStart, newStart := 1, 1
+	if oldCount == 0 {
+		oldStart = 0
+	}
+	if newCount == 0 {
+		newStart = 0
+	}
+	aPath := verifierQuotedDiffPath("a/" + path)
+	bPath := verifierQuotedDiffPath("b/" + path)
+	var patch strings.Builder
+	fmt.Fprintf(&patch, "diff --git %s %s\n--- %s\n+++ %s\n@@ -%d,%d +%d,%d @@\n", aPath, bPath, aPath, bPath, oldStart, oldCount, newStart, newCount)
+	appendVerifierDiffContent(&patch, '-', before)
+	appendVerifierDiffContent(&patch, '+', after)
+	return patch.String()
+}
+
+func verifierQuotedDiffPath(path string) string {
+	if strings.ContainsAny(path, " \t\r\n\"\\") {
+		return strconv.Quote(path)
+	}
+	return path
+}
+
+func verifierDiffLineCount(content string) int {
+	if content == "" {
+		return 0
+	}
+	count := strings.Count(content, "\n")
+	if !strings.HasSuffix(content, "\n") {
+		count++
+	}
+	return count
+}
+
+func appendVerifierDiffContent(patch *strings.Builder, prefix byte, content string) {
+	if content == "" {
+		return
+	}
+	endsWithNewline := strings.HasSuffix(content, "\n")
+	lines := strings.Split(content, "\n")
+	if endsWithNewline {
+		lines = lines[:len(lines)-1]
+	}
+	for _, line := range lines {
+		patch.WriteByte(prefix)
+		patch.WriteString(line)
+		patch.WriteByte('\n')
+	}
+	if !endsWithNewline {
+		patch.WriteString("\\ No newline at end of file\n")
+	}
 }
 
 func verifierObservationRequired(capabilities []aipruntime.ObservationCapability) bool {

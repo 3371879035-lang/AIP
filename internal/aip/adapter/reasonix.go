@@ -1107,7 +1107,7 @@ In generated_failure mode, add only the smallest practical public test assertion
 The public test must be collected and executed by the exact selected Harness command in verification_commands. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
 The public test must be deterministic from the frozen inputs. Unless the confirmed intent explicitly requires the real current date or wall-clock time, do not call ambient clock APIs such as date.today, datetime.now, time.time, Date.now, Instant.now, System.currentTimeMillis, or Get-Date. Use literal boundary dates, the production API's existing injectable reference date or clock, or another frozen input instead.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
-When allowed_test_sources contains the complete baseline for the selected file, prefer public_test_path plus public_test_source: return the complete resulting test file and leave public_test_patch empty. The Host will mechanically compare it with the locked baseline and generate the diff. Use public_test_patch only for a new file or when the selected source is marked truncated. Never set both forms. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged content.
+Prefer public_test_path plus public_test_source whenever the test source can be returned completely. For an existing file, return the complete resulting file based on allowed_test_sources; for an approved greenfield test path, return the complete new file. The Host will mechanically generate the diff, so leave public_test_patch empty. Use public_test_patch only when an existing selected source is marked truncated. Never set both forms. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged content.
 Reuse approved test helpers and existing project oracles whenever they directly prove a requirement. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Use a trusted baseline fingerprint, canonical structural comparison, or an approved test helper; if none is available, stop rather than inventing a numeric or textual proxy.
 When observation_capabilities is non-empty, you may also define public interaction_cases and observation_plans. You may reference only the listed target and start_command_id. Actions are limited to navigate, invoke, click, fill, set_value, press, and wait. Assertions are limited to exists, not_exists, equals, contains, and property. Use only role/name/test_id/automation_id selectors, loopback-relative navigation paths, and no shell, JavaScript, coordinates, or URLs.
 Actions execute in array order. Every web interaction must begin with navigate and contain it exactly once, before fill, click, press, or invoke. Windows interactions must never use navigate; a Windows case that only checks the state created by launching the trusted start command may have an empty actions array. exists and not_exists are presence-only assertions: omit property and expected. To reject an unwanted value, assert the exact desired value with equals or contains; never combine not_exists with a value assertion for the same selector. Assertion property, when present, must be one of text, value, name, role, enabled, checked, selected, visible, url, or count. For a Windows AccessibleName use the canonical property name, not accessible_name. Do not guess selectors: use runtime observation only when approved evidence supports the exact accessible role/name, test_id, or automation_id. observation_references are Harness-produced facts: when one is present for a target, every selector for that target must exactly match an element in its accessible snapshot. Otherwise provide a public test patch and return empty interaction_cases and observation_plans.
@@ -1489,8 +1489,8 @@ const maxVerifierGeneratedTestSourceBytes = 256 * 1024
 
 // materializeVerifierPublicTestSource keeps test design with the Verifier but
 // moves diff syntax and hunk context into the deterministic Host. The complete
-// source is accepted only for an exact, non-truncated baseline already exposed
-// through allowed_test_sources.
+// source is accepted for an exact, non-truncated baseline already exposed
+// through allowed_test_sources, or for an exact approved greenfield test path.
 func materializeVerifierPublicTestSource(input aipruntime.VerifierInput, candidate verifierCandidate) (verifierCandidate, error) {
 	path := filepath.ToSlash(filepath.Clean(strings.TrimSpace(candidate.PublicTestPath)))
 	source := candidate.PublicTestSource
@@ -1516,7 +1516,13 @@ func materializeVerifierPublicTestSource(input aipruntime.VerifierInput, candida
 		}
 	}
 	if baseline == nil {
-		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("public_test_path %q does not name an approved public test source", path)}
+		if !input.Greenfield || !containsAllStrings(contract.NormalizeStrings(input.AllowedTestPaths), []string{path}) {
+			return candidate, &verifierPatchPreflightError{err: fmt.Errorf("public_test_path %q does not name an approved public test source", path)}
+		}
+		candidate.PublicTestPatch = verifierNewFilePatch(path, source)
+		candidate.PublicTestPath = ""
+		candidate.PublicTestSource = ""
+		return candidate, nil
 	}
 	if baseline.Truncated {
 		return candidate, &verifierPatchPreflightError{err: fmt.Errorf("approved public test source %q is truncated; use a standard unified diff", path)}
@@ -1529,6 +1535,16 @@ func materializeVerifierPublicTestSource(input aipruntime.VerifierInput, candida
 	candidate.PublicTestPath = ""
 	candidate.PublicTestSource = ""
 	return candidate, nil
+}
+
+func verifierNewFilePatch(path, source string) string {
+	newCount := verifierDiffLineCount(source)
+	aPath := verifierQuotedDiffPath("a/" + path)
+	bPath := verifierQuotedDiffPath("b/" + path)
+	var patch strings.Builder
+	fmt.Fprintf(&patch, "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1,%d @@\n", aPath, bPath, bPath, newCount)
+	appendVerifierDiffContent(&patch, '+', source)
+	return patch.String()
 }
 
 func verifierReplacementPatch(path, before, after string) string {

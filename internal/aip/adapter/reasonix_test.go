@@ -663,6 +663,22 @@ func TestVerifierPromptIncludesOnlyApprovedPublicTestSource(t *testing.T) {
 	}
 }
 
+func TestVerifierPromptUsesCompleteSourceForGreenfieldTest(t *testing.T) {
+	prompt, err := verifierPrompt(aipruntime.VerifierInput{
+		Greenfield:       true,
+		Intent:           contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "new behavior"}}},
+		AllowedTestPaths: []string{"experiments/feature/test_feature.py"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"approved greenfield test path", "return the complete new file", "leave public_test_patch empty"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("greenfield verifier prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
 	prompt := criticPrompt(aipruntime.CriticInput{PublicTestPatch: []byte("diff --git a/test_feature.py b/test_feature.py\n+# frozen public assertion")})
 	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion", "same cases array", "existing frozen BehaviorCase"} {
@@ -829,6 +845,37 @@ func TestVerifierMaterializesCompletePublicTestSourceIntoApplicablePatch(t *test
 	}
 	if err := preflightVerifierPublicTestPatch(input, materialized); err != nil {
 		t.Fatalf("host-generated replacement patch did not apply: %v\n%s", err, materialized.PublicTestPatch)
+	}
+}
+
+func TestVerifierMaterializesCompleteSourceForApprovedGreenfieldTest(t *testing.T) {
+	root := t.TempDir()
+	input := aipruntime.VerifierInput{
+		Greenfield:       true,
+		Scope:            contract.ScopeProposal{ProjectRoot: root},
+		AllowedTestPaths: []string{"experiments/feature/test_feature.py"},
+	}
+	candidate := verifierCandidate{
+		Mode:             contract.VerificationGeneratedFailure,
+		PublicTestPath:   "experiments/feature/test_feature.py",
+		PublicTestSource: "import unittest\n\nclass FeatureTest(unittest.TestCase):\n    def test_feature(self):\n        self.fail('not implemented')\n",
+	}
+	materialized, err := materializeVerifierPublicTestSource(input, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if materialized.PublicTestPath != "" || materialized.PublicTestSource != "" {
+		t.Fatalf("greenfield source remained authoritative after materialization: %+v", materialized)
+	}
+	for _, want := range []string{
+		"diff --git a/experiments/feature/test_feature.py b/experiments/feature/test_feature.py",
+		"--- /dev/null",
+		"+++ b/experiments/feature/test_feature.py",
+		"+class FeatureTest",
+	} {
+		if !strings.Contains(materialized.PublicTestPatch, want) {
+			t.Fatalf("greenfield patch missing %q:\n%s", want, materialized.PublicTestPatch)
+		}
 	}
 }
 

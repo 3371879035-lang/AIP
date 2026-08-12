@@ -284,7 +284,11 @@ func (w Workspace) Reset() error {
 	if err := git(w.Root, "reset", "--hard", w.BaselineCommit); err != nil {
 		return err
 	}
-	return git(w.Root, "clean", "-fd")
+	// Verification commands may create ignored caches, coverage files or build
+	// products. They belong to Harness execution, not the next Worker attempt.
+	// This workspace is an AIP-owned isolated copy, so remove ignored artifacts
+	// as well before reapplying the frozen public acceptance patch.
+	return git(w.Root, "clean", "-fdx")
 }
 
 func (w Workspace) Changes() ([]WorkspaceChange, error) {

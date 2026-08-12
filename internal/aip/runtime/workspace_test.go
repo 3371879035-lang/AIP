@@ -218,6 +218,28 @@ type editingWorker struct {
 	content string
 }
 
+func TestWorkspaceResetRemovesIgnoredHarnessArtifacts(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignoredDir := filepath.Join(workspace.Root, "__pycache__")
+	if err := os.MkdirAll(ignoredDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ignored := filepath.Join(ignoredDir, "module.cpython-314.pyc")
+	if err := os.WriteFile(ignored, []byte("harness artifact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ignored); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ignored Harness artifact survived attempt reset: %v", err)
+	}
+}
+
 func (w editingWorker) Execute(_ context.Context, request WorkerRequest) (WorkerResult, error) {
 	err := os.WriteFile(filepath.Join(request.WorkspaceRoot, w.path), []byte(w.content), 0o644)
 	return WorkerResult{SessionID: "worker", CallID: "call"}, err

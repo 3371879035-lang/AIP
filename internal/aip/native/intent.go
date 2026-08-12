@@ -31,8 +31,15 @@ func fallbackBrief(request string, evidence []string, alignErr error) contract.I
 // the host-owned bootstrap scope, and the Verifier still receives the original
 // request as provenance rather than four duplicated copies in a Worker view.
 func bootstrapIdeaBrief(request string, evidence []string, bootstrap bootstrapExperimentContract) contract.IdeaBrief {
-	summary := "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command."
-	requirements := bootstrapSemanticRequirements(request)
+	semantics := parseBootstrapUserSemantics(request)
+	summary := semantics.Goal
+	if summary == "" {
+		summary = "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command."
+	}
+	requirements := semantics.Requirements
+	if len(requirements) == 0 {
+		requirements = []string{summary}
+	}
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version:       contract.Version,
 		ID:            "idea-" + shortID(request),
@@ -47,34 +54,93 @@ func bootstrapIdeaBrief(request string, evidence []string, bootstrap bootstrapEx
 	})
 }
 
-// bootstrapSemanticRequirements carries the user-visible experiment contract
-// into typed requirements exactly once. The raw request remains the audit
-// source, while downstream roles receive these bounded semantic units instead
-// of several copies of the full prose contract.
-func bootstrapSemanticRequirements(request string) []string {
-	paragraphs := strings.FieldsFunc(strings.TrimSpace(request), func(r rune) bool { return r == '\n' })
-	result := make([]string, 0, 3)
-	for _, paragraph := range paragraphs {
-		paragraph = strings.TrimSpace(paragraph)
-		if strings.HasPrefix(paragraph, "Goal:") {
-			result = append(result, strings.TrimSpace(strings.TrimPrefix(paragraph, "Goal:")))
+type bootstrapUserSemantics struct {
+	Goal              string
+	Requirements      []string
+	Rules             []string
+	NonGoals          []string
+	PrivacyBoundaries []string
+	AcceptanceMode    string
+}
+
+// parseBootstrapUserSemantics keeps user-authored semantic units separate from
+// the host-owned path and command contract. It is deliberately conservative:
+// only labelled goals, numbered statements, and explicit boundary or
+// acceptance statements become frozen semantics.
+func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
+	var result bootstrapUserSemantics
+	acceptance := make([]string, 0, 2)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(request, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(strings.ToLower(line), "aip bootstrap ") {
 			continue
 		}
-		if strings.HasPrefix(paragraph, "Write actual implementation code") {
-			result = append(result, paragraph)
+
+		unit, numbered := bootstrapSemanticUnit(line)
+		if goal, ok := bootstrapGoal(unit); ok {
+			if result.Goal == "" {
+				result.Goal = goal
+			}
+			result.Requirements = append(result.Requirements, goal)
+			continue
+		}
+
+		lower := strings.ToLower(unit)
+		explicitBoundary := containsMeaningSignal(lower, []string{
+			"read-only", "never inspect", "private", "do not read", "do not modify", "do not delete", "do not write",
+			"只在", "严禁", "不访问", "不读取", "不修改", "不删除", "不写入", "保留",
+		})
+		explicitAcceptance := containsMeaningSignal(lower, []string{
+			"actual implementation", "run test", "smoke", "honest", "unverified", "mock", "prefill",
+			"真正", "运行测试", "训练", "冒充成功", "预填", "真实",
+		})
+		if numbered || explicitBoundary || explicitAcceptance {
+			result.Requirements = append(result.Requirements, unit)
+		}
+		if numbered {
+			result.Rules = append(result.Rules, unit)
+		}
+		if containsMeaningSignal(lower, []string{
+			"private", "never inspect", "do not read", "external write", "network write",
+			"私人", "隐私", "严禁读取", "不访问", "外网写入",
+		}) {
+			result.PrivacyBoundaries = append(result.PrivacyBoundaries, unit)
+		}
+		if explicitBoundary {
+			result.NonGoals = append(result.NonGoals, unit)
+		}
+		if explicitAcceptance {
+			acceptance = append(acceptance, unit)
 		}
 	}
-	for _, paragraph := range paragraphs {
-		paragraph = strings.TrimSpace(paragraph)
-		if strings.Contains(paragraph, "is read-only") && strings.Contains(paragraph, "Never inspect") {
-			result = append(result, paragraph)
-			break
+	result.Requirements = contract.NormalizeStrings(result.Requirements)
+	result.Rules = contract.NormalizeStrings(result.Rules)
+	result.NonGoals = contract.NormalizeStrings(result.NonGoals)
+	result.PrivacyBoundaries = contract.NormalizeStrings(result.PrivacyBoundaries)
+	result.AcceptanceMode = strings.Join(contract.NormalizeStrings(acceptance), "\n")
+	return result
+}
+
+func bootstrapSemanticUnit(line string) (string, bool) {
+	runes := []rune(strings.TrimSpace(line))
+	index := 0
+	for index < len(runes) && runes[index] >= '0' && runes[index] <= '9' {
+		index++
+	}
+	if index == 0 || index >= len(runes) || !strings.ContainsRune(".、)）", runes[index]) {
+		return strings.TrimSpace(line), false
+	}
+	return strings.TrimSpace(string(runes[index+1:])), true
+}
+
+func bootstrapGoal(unit string) (string, bool) {
+	for _, prefix := range []string{"Goal:", "Goal：", "用户目标:", "用户目标：", "目标:", "目标："} {
+		if strings.HasPrefix(unit, prefix) {
+			goal := strings.TrimSpace(strings.TrimPrefix(unit, prefix))
+			return goal, goal != ""
 		}
 	}
-	if len(result) == 0 {
-		result = append(result, "Implement the bounded bootstrap experiment in the exact approved files, preserve the read-only platform boundary, and verify it with the frozen command.")
-	}
-	return contract.NormalizeStrings(result)
+	return "", false
 }
 
 func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) contract.IntentDraft {
@@ -125,6 +191,7 @@ func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, a
 func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) semantic.MeaningFrame {
 	brief = contract.NormalizeBrief(brief)
 	if _, enabled, err := bootstrapExperimentContractFromRequest(brief.RawRequest); enabled && err == nil {
+		bootstrapSemantics := parseBootstrapUserSemantics(brief.RawRequest)
 		requirements := make([]semantic.MeaningRequirement, 0, len(brief.Requirements))
 		for index, requirement := range brief.Requirements {
 			requirements = append(requirements, semantic.MeaningRequirement{
@@ -135,8 +202,12 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 		frame := semantic.MeaningFrame{
 			ID: brief.ID, RawRequest: brief.RawRequest, Goal: brief.IntentSummary,
 			ObservableOutcomes: append([]string(nil), brief.Requirements...), NonGoals: append([]string(nil), brief.NonGoals...),
-			EvidenceRefs: brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise, Requirements: requirements,
+			Rules:             append([]string(nil), bootstrapSemantics.Rules...),
+			PrivacyBoundaries: append([]string(nil), bootstrapSemantics.PrivacyBoundaries...),
+			AcceptanceMode:    bootstrapSemantics.AcceptanceMode,
+			EvidenceRefs:      brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise, Requirements: requirements,
 		}
+		frame.NonGoals = append(frame.NonGoals, bootstrapSemantics.NonGoals...)
 		return semantic.NormalizeMeaningFrame(frame)
 	}
 	if outline, ok := parseExplicitTaskOutline(brief.RawRequest); ok {

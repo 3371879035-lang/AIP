@@ -250,6 +250,56 @@ func TestBootstrapIdeaBriefKeepsFullContractOutOfGraphFacingSummary(t *testing.T
 	}
 }
 
+func TestBootstrapMeaningFramePreservesChineseExperimentSemantics(t *testing.T) {
+	request := `请从零实现一个受控实验。
+
+用户目标：验证共享结构化记忆、独立即时上下文和动态并行多时间尺度路由能否在平台上真实运行。
+
+1. 严禁读取 D:\private_project；不访问私人文件，也不进行外网写入。
+2. 只在 experiments/unified_memory_moe/ 创建代码；保留 39116 和 44024，不读取、不修改、不删除。
+3. 必须真正编写代码、运行测试和有界训练 smoke，不得用 mock、预填结果或模型自述冒充成功。
+4. L1、L2、L3 和 Critic 共享结构化记忆，但不共享即时上下文。
+5. 运行时必须兼容 action mask、截止时间和安全回退。
+
+AIP bootstrap create paths (exact): experiments/unified_memory_moe/model.py
+AIP bootstrap read paths (exact): README.md
+AIP bootstrap verification: python -m unittest discover -s experiments/unified_memory_moe -p test_*.py -v
+AIP bootstrap smoke: python experiments/unified_memory_moe/run_platform_smoke.py`
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+
+	requirements := make([]string, 0, len(frame.Requirements))
+	for _, requirement := range frame.Requirements {
+		requirements = append(requirements, requirement.Description)
+	}
+	joinedRequirements := strings.Join(requirements, "\n")
+	joinedPrivacy := strings.Join(frame.PrivacyBoundaries, "\n")
+	joinedNonGoals := strings.Join(frame.NonGoals, "\n")
+	joinedRules := strings.Join(frame.Rules, "\n")
+
+	if !strings.Contains(frame.Goal, "验证共享结构化记忆") {
+		t.Fatalf("bootstrap goal lost the user goal: %#v", frame)
+	}
+	for _, want := range []string{"共享结构化记忆", "action mask", "不得用 mock", "保留 39116 和 44024"} {
+		if !strings.Contains(joinedRequirements, want) {
+			t.Fatalf("bootstrap requirements lost %q: %#v", want, frame.Requirements)
+		}
+	}
+	if !strings.Contains(joinedPrivacy, `D:\private_project`) || !strings.Contains(joinedPrivacy, "外网写入") {
+		t.Fatalf("bootstrap privacy boundary was not typed: %#v", frame.PrivacyBoundaries)
+	}
+	if !strings.Contains(joinedNonGoals, "只在 experiments/unified_memory_moe/") || !strings.Contains(joinedNonGoals, "39116") {
+		t.Fatalf("bootstrap non-goals lost the preservation boundary: %#v", frame.NonGoals)
+	}
+	if !strings.Contains(joinedRules, "不共享即时上下文") || !strings.Contains(frame.AcceptanceMode, "不得用 mock") {
+		t.Fatalf("bootstrap rules or acceptance mode were not typed: %#v", frame)
+	}
+}
+
 func TestBootstrapDeliveryNeverWritesBackToCompatibilitySource(t *testing.T) {
 	request := "Goal: bounded experiment\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
 	outcome, err := (&Coordinator{}).awaitDeliveryLegacy(context.Background(), control.AIPRunRequest{RawInput: request, Interactive: true}, nil, nil, aipruntime.Workspace{}, nil, nil)

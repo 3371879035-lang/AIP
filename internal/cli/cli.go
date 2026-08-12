@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"reasonix/internal/agent"
 	"reasonix/internal/boot"
@@ -463,6 +464,7 @@ func runAgent(args []string, version string) int {
 	showThinking := fs.Bool("show-thinking", false, "show thinking text instead of the collapsed thinking marker")
 	metricsPath := fs.String("metrics", "", "write a JSON token/cache/cost summary of the run to this path")
 	dir := fs.String("dir", "", "change to this directory first (project root); config, sandbox and file tools resolve from here")
+	promptFile := fs.String("prompt-file", "", "read the task from a UTF-8 file")
 	cont := registerContinueFlag(fs)
 	resume := fs.String("resume", "", "resume a specific session file (non-interactive; takes precedence over --continue)")
 	copySession := fs.Bool("copy", false, "with --resume/--continue: duplicate the session and continue in the copy (escape hatch when the original is held by another Reasonix process)")
@@ -529,9 +531,10 @@ func runAgent(args []string, version string) int {
 	cfg, _ := config.Load()
 	configureCLIThemeFromConfigForTTYOutput()
 
-	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if prompt == "" {
-		prompt = readStdin()
+	prompt, err := resolveRunPrompt(fs.Args(), *promptFile, readStdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
+		return 2
 	}
 	if prompt == "" {
 		fmt.Fprintln(os.Stderr, i18n.M.UsageRunHint)
@@ -745,6 +748,39 @@ func runAgent(args []string, version string) int {
 		return completion.exitCode
 	}
 	return completion.exitCode
+}
+
+const maxRunPromptFileBytes = 1 << 20
+
+func resolveRunPrompt(args []string, promptFile string, stdin func() string) (string, error) {
+	positional := strings.TrimSpace(strings.Join(args, " "))
+	promptFile = strings.TrimSpace(promptFile)
+	if promptFile != "" && positional != "" {
+		return "", fmt.Errorf("--prompt-file cannot be combined with a positional task")
+	}
+	if promptFile == "" {
+		if positional != "" {
+			return positional, nil
+		}
+		return strings.TrimSpace(stdin()), nil
+	}
+
+	f, err := os.Open(promptFile)
+	if err != nil {
+		return "", fmt.Errorf("read prompt file: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxRunPromptFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read prompt file: %w", err)
+	}
+	if len(raw) > maxRunPromptFileBytes {
+		return "", fmt.Errorf("prompt file exceeds %d bytes", maxRunPromptFileBytes)
+	}
+	if !utf8.Valid(raw) {
+		return "", fmt.Errorf("prompt file must contain valid UTF-8")
+	}
+	return strings.TrimSpace(strings.TrimPrefix(string(raw), "\uFEFF")), nil
 }
 
 // runServe exposes the controller over HTTP+SSE: events stream to the browser,

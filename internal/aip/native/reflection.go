@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
 
@@ -77,7 +78,7 @@ func requiresAcceptanceCritic(assurance graph.AssuranceLevel, plan contract.Acce
 // mayDeferAcceptanceCritic keeps a missing pre-work counterexample attempt
 // honest without letting an isolated, reversible A3 task stall forever. The definitive
 // L2 Critic still evaluates L3's published outcome after Harness evidence.
-// A4 and every non-timeout failure remain hard stops.
+// A4 and semantic/authority failures remain hard stops.
 func mayDeferAcceptanceCritic(assurance graph.AssuranceLevel, err error) bool {
 	if assurance != graph.AssuranceA3 {
 		return false
@@ -86,5 +87,5 @@ func mayDeferAcceptanceCritic(assurance graph.AssuranceLevel, err error) bool {
 	// guard. For a reversible A3 task, treat that exactly like the bounded
 	// pre-work timeout: defer rather than convert a safety guard into a false
 	// human-review dead end. Harness plus the post-work L2 Critic remain required.
-	return errors.Is(err, context.DeadlineExceeded) || agent.IsReasoningByteLimitExceeded(err)
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || agent.IsReasoningByteLimitExceeded(err)
 }

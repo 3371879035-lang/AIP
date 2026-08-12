@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,19 @@ func TestAcceptanceCriticReasoningLimitMayDeferOnlyForReversibleA3Work(t *testin
 	}
 	if mayDeferAcceptanceCritic(graph.AssuranceA4, limit) {
 		t.Fatal("A4 reasoning guard must remain a hard stop")
+	}
+}
+
+func TestAcceptanceCriticTruncatedPatchRepairMayDeferOnlyForReversibleA3Work(t *testing.T) {
+	truncated := fmt.Errorf("critic-hidden-test-patch-repair-failed: %w", io.ErrUnexpectedEOF)
+	if !mayDeferAcceptanceCritic(graph.AssuranceA3, truncated) {
+		t.Fatal("A3 truncated critic patch repair must defer to Harness and outcome Critic")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA4, truncated) {
+		t.Fatal("A4 truncated critic patch repair must remain a hard stop")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA3, errors.New("critic-hidden-test-patch-repair-changed-counterexample")) {
+		t.Fatal("semantic or authority-changing critic repair must remain a hard stop")
 	}
 }
 

@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,6 +181,21 @@ func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
 	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","evidence_ids":["harness"]}`, publication)
 	if err != nil || candidate.Recommendation != "retry_l3" {
 		t.Fatalf("valid outcome critic candidate=%#v err=%v", candidate, err)
+	}
+}
+
+func TestOutcomeCriticContractFallbackPreservesHostEvidence(t *testing.T) {
+	failed := graph.L3OutcomePublication{StopReason: "builder-worker-error", EvidenceIDs: []string{"harness"}}
+	record := fallbackOutcomeCriticRecord(failed, errors.New("invalid JSON"))
+	if record.Recommendation != "retry_l3" || record.PublicationHash != graph.HashJSONOrEmpty(failed) {
+		t.Fatalf("failed fallback = %+v", record)
+	}
+	if len(record.EvidenceIDs) != 1 || record.EvidenceIDs[0] != "harness" {
+		t.Fatalf("fallback changed evidence authority: %+v", record.EvidenceIDs)
+	}
+	verified := graph.L3OutcomePublication{StopReason: "harness-verified", TechnicalPass: true, ScopeValid: true, EvidenceIDs: []string{"harness"}}
+	if got := fallbackOutcomeCriticRecord(verified, errors.New("invalid JSON")).Recommendation; got != "continue_checker" {
+		t.Fatalf("verified fallback recommendation = %q", got)
 	}
 }
 

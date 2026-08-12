@@ -223,6 +223,12 @@ func (w editingWorker) Execute(_ context.Context, request WorkerRequest) (Worker
 	return WorkerResult{SessionID: "worker", CallID: "call"}, err
 }
 
+type failingWorker struct{ err error }
+
+func (w failingWorker) Execute(_ context.Context, _ WorkerRequest) (WorkerResult, error) {
+	return WorkerResult{SessionID: "worker-failed", CallID: "call-failed"}, w.err
+}
+
 type frozenAwareWorker struct{ mutateTest bool }
 
 func (w frozenAwareWorker) Execute(_ context.Context, request WorkerRequest) (WorkerResult, error) {
@@ -737,6 +743,51 @@ func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
 	}
 	if result.State != contract.StateReady || !result.Receipt.HarnessVerified {
 		t.Fatalf("delivery result=%+v", result)
+	}
+}
+
+func TestExecutionSessionPublishesSafeWorkerFailureEvidence(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	program := contract.Program{
+		Version: contract.Version, ID: "program", State: contract.StateCompiled, Outcome: "make app good",
+		Requirements:  []contract.Requirement{{ID: "req-001", Description: "app is good"}},
+		Capabilities:  []contract.Capability{{ID: "cap", WritePaths: []string{"app.txt"}, CommandIDs: []string{"test"}}},
+		Tasks:         deterministicTasks([]string{"req-001"}, "cap"),
+		Assertions:    []contract.Assertion{{ID: "assert-001", RequirementIDs: []string{"req-001"}, Kind: "command", CommandID: "test", Description: "test passes"}},
+		FailurePolicy: contract.FailurePolicy{MaxRepairRounds: 2, StopOnRepeat: true, StopOnScope: true, StopOnBudget: true},
+	}
+	taskView := WorkerTaskView{Version: "aip.worker-task-view/v1", ProgramID: program.ID, SemanticSHA256: "semantic-hash", GraphSHA256: "graph-hash"}
+	viewForHash := taskView
+	viewForHash.SHA256 = ""
+	taskView.SHA256, _ = contract.SHA256(viewForHash)
+	session := NewExecutionSession(ExecutionRequest{
+		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		TaskView: taskView, Worker: failingWorker{err: errors.New("paused after bounded tool-call rounds")},
+		Checker: &recordingChecker{}, CheckerSessionID: "checker", BudgetUSD: 0.10,
+	})
+	defer session.Close()
+	if _, err := session.RunPrecheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := session.RunBuilderAttempt(context.Background())
+	if err == nil || outcome.StopReason != "worker-error" {
+		t.Fatalf("builder failure outcome=%+v err=%v", outcome, err)
+	}
+	if outcome.Attempt != 1 || outcome.Evidence == nil || outcome.Evidence.Attempt != 1 {
+		t.Fatalf("worker failure lost attempt evidence: %+v", outcome)
+	}
+	if got := strings.Join(outcome.Evidence.ScopeFindings, "\n"); !strings.Contains(got, "paused after bounded tool-call rounds") {
+		t.Fatalf("worker failure detail was not safely published: %q", got)
 	}
 }
 

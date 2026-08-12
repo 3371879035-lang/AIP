@@ -303,10 +303,22 @@ func (s *ExecutionSession) waitFor(ctx context.Context, phase ExecutionPhase) (P
 		return outcome, nil
 	case completion := <-s.done:
 		s.storeCompletion(completion)
-		return PhaseOutcome{Phase: phase, StopReason: completion.result.StopReason}, completionError(string(phase), completion)
+		return completedPhaseOutcome(phase, completion.result), completionError(string(phase), completion)
 	case <-ctx.Done():
 		return PhaseOutcome{}, ctx.Err()
 	}
+}
+
+func completedPhaseOutcome(phase ExecutionPhase, result ExecutionResult) PhaseOutcome {
+	outcome := PhaseOutcome{Phase: phase, StopReason: result.StopReason}
+	if phase != PhaseBuilder || len(result.Attempts) == 0 {
+		return outcome
+	}
+	last := result.Attempts[len(result.Attempts)-1]
+	feedback := failureEvidence(result.StopReason, last.Commands, last.ScopeFindings)
+	outcome.Attempt = last.Attempt
+	outcome.Evidence = publishAttemptEvidence(last, feedback)
+	return outcome
 }
 
 func (s *ExecutionSession) waitCompletion(ctx context.Context) (executionCompletion, error) {

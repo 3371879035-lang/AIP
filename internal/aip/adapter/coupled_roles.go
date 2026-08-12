@@ -77,11 +77,33 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 		}
 		candidate, candidateErr = parseOutcomeCriticCandidate(repairedRaw, publication)
 		if candidateErr != nil {
-			return graph.L2CriticRecord{}, repairSession, fmt.Errorf("L2 outcome critic contract repair remained invalid after %v: %w", originalErr, candidateErr)
+			return fallbackOutcomeCriticRecord(publication, fmt.Errorf("initial contract: %v; repaired contract: %w", originalErr, candidateErr)), repairSession, nil
 		}
 		session = repairSession
 	}
 	return graph.L2CriticRecord{PublicationHash: graph.HashJSONOrEmpty(publication), Targets: []string{"l3_execution", "l2_decomposition"}, Findings: contract.NormalizeStrings(candidate.Findings), Alternatives: contract.NormalizeStrings(candidate.Alternatives), Recommendation: candidate.Recommendation, EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs)}, session, nil
+}
+
+// fallbackOutcomeCriticRecord preserves progress when a model completed both
+// critic calls but could not satisfy the JSON contract. It is deliberately
+// conservative: it never declares success, changes evidence, or bypasses L1.
+func fallbackOutcomeCriticRecord(publication graph.L3OutcomePublication, contractErr error) graph.L2CriticRecord {
+	recommendation := "retry_l3"
+	if publication.StopReason == "harness-verified" && publication.TechnicalPass && publication.ScopeValid {
+		recommendation = "continue_checker"
+	}
+	finding := "Host contract fallback: L2 Outcome Critic returned invalid structured output after one repair; preserve the published facts and let L1 arbitrate a bounded continuation."
+	if contractErr != nil {
+		finding += " Contract error: " + strings.TrimSpace(contractErr.Error())
+	}
+	return graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication),
+		Targets:         []string{"l3_execution", "l2_decomposition"},
+		Findings:        []string{finding},
+		Alternatives:    []string{"L1 may stop or select another allowed recovery branch when retrying is unsafe or no longer useful."},
+		Recommendation:  recommendation,
+		EvidenceIDs:     contract.NormalizeStrings(publication.EvidenceIDs),
+	}
 }
 
 func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, invalidOutput, parseError string) (string, error) {

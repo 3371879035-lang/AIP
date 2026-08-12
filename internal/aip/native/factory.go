@@ -153,7 +153,7 @@ func FilterRoleRegistry(base *tool.Registry, role control.AIPRole) *tool.Registr
 }
 
 // RoleMaxSteps keeps structured roles terse while giving the Builder enough
-// bounded editing rounds for exact multi-site changes.
+// bounded editing rounds for exact multi-file changes and one repair pass.
 func RoleMaxSteps(role control.AIPRole, configured, fallback int) int {
 	steps := configured
 	if steps <= 0 {
@@ -162,8 +162,8 @@ func RoleMaxSteps(role control.AIPRole, configured, fallback int) int {
 	if steps <= 0 {
 		steps = 12
 	}
-	if role == control.AIPRoleBuilder && steps < 32 {
-		return 32
+	if role == control.AIPRoleBuilder && steps < 48 {
+		return 48
 	}
 	return steps
 }

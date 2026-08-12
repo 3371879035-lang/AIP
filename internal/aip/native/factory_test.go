@@ -190,11 +190,11 @@ func TestInternalAIPSystemPromptIsFocusedAndStable(t *testing.T) {
 }
 
 func TestAIPRoleMaxStepsGivesBuilderBoundedEditingRoom(t *testing.T) {
-	if got := aipRoleMaxSteps(control.AIPRoleBuilder, 16, 12); got != 32 {
-		t.Fatalf("builder max steps = %d, want 32", got)
+	if got := aipRoleMaxSteps(control.AIPRoleBuilder, 16, 12); got != 48 {
+		t.Fatalf("builder max steps = %d, want 48", got)
 	}
-	if got := aipRoleMaxSteps(control.AIPRoleBuilder, 40, 12); got != 40 {
-		t.Fatalf("explicit larger builder max steps = %d, want 40", got)
+	if got := aipRoleMaxSteps(control.AIPRoleBuilder, 64, 12); got != 64 {
+		t.Fatalf("explicit larger builder max steps = %d, want 64", got)
 	}
 	if got := aipRoleMaxSteps(control.AIPRoleVerifier, 16, 12); got != 16 {
 		t.Fatalf("verifier max steps = %d, want 16", got)

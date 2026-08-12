@@ -130,6 +130,16 @@ func TestAcceptanceCriticTruncatedPatchRepairMayDeferOnlyForReversibleA3Work(t *
 	}
 }
 
+func TestAcceptanceCriticInconclusiveMayDeferOnlyForReversibleA3Work(t *testing.T) {
+	inconclusive := fmt.Errorf("critic-error: %w", aipruntime.ErrAcceptanceCriticInconclusive)
+	if !mayDeferAcceptanceCritic(graph.AssuranceA3, inconclusive) {
+		t.Fatal("A3 inconclusive Critic must defer to Harness and L2 OutcomeCritic")
+	}
+	if mayDeferAcceptanceCritic(graph.AssuranceA4, inconclusive) {
+		t.Fatal("A4 inconclusive Critic must remain a hard stop")
+	}
+}
+
 func TestAcceptanceCriticDeferralArtifactUsesSessionSafeName(t *testing.T) {
 	projectRoot := t.TempDir()
 	store, err := aipruntime.NewSessionStore(projectRoot, "acceptance critic timeout", t.TempDir())

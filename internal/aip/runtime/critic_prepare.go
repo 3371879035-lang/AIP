@@ -13,6 +13,13 @@ import (
 	"reasonix/internal/aip/semantic"
 )
 
+// ErrAcceptanceCriticInconclusive means the bounded Critic produced neither a
+// mechanically testable counterexample nor an explicit no-gap explanation.
+// It is not evidence that no gap exists. Reversible A3 work may defer this
+// missing advisory to the post-Harness L2 OutcomeCritic; higher assurance work
+// must stop.
+var ErrAcceptanceCriticInconclusive = errors.New("acceptance-critic-inconclusive")
+
 type HiddenOverlayPreparationRequest struct {
 	Intent            contract.IntentDraft
 	Scope             contract.ScopeProposal

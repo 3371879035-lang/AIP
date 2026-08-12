@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
+	aipruntime "reasonix/internal/aip/runtime"
 )
 
 const broadAcceptanceCaseThreshold = 4
@@ -87,5 +88,5 @@ func mayDeferAcceptanceCritic(assurance graph.AssuranceLevel, err error) bool {
 	// guard. For a reversible A3 task, treat that exactly like the bounded
 	// pre-work timeout: defer rather than convert a safety guard into a false
 	// human-review dead end. Harness plus the post-work L2 Critic remain required.
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || agent.IsReasoningByteLimitExceeded(err)
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, aipruntime.ErrAcceptanceCriticInconclusive) || agent.IsReasoningByteLimitExceeded(err)
 }

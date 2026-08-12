@@ -947,8 +947,11 @@ func TestCriticCandidateIsStructuredAndFailsClosed(t *testing.T) {
 	if err != nil || len(candidate.Cases) != 1 || candidate.HiddenTestPatch == "" || candidate.NoGapReason != "" {
 		t.Fatalf("critic candidate=%+v err=%v", candidate, err)
 	}
-	if _, err := parseCriticCandidate(`{"cases":[],"hidden_test_patch":"","no_gap_reason":""}`); err == nil {
+	if _, err := parseCriticCandidate(`{"cases":[],"hidden_test_patch":"","no_gap_reason":""}`); !errors.Is(err, aipruntime.ErrAcceptanceCriticInconclusive) {
 		t.Fatal("empty critic output was accepted")
+	}
+	if _, err := parseCriticCandidate(`{"cases":[{"id":"edge","requirement_ids":["req-1"],"kind":"boundary","given":"edge","when":"run","then":"safe"}],"hidden_test_patch":"","no_gap_reason":""}`); err == nil || errors.Is(err, aipruntime.ErrAcceptanceCriticInconclusive) {
+		t.Fatalf("incomplete counterexample must remain a hard semantic failure: %v", err)
 	}
 }
 

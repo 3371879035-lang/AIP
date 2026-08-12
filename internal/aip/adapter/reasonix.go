@@ -655,6 +655,9 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 			repairErr = validateCriticCandidate(input, repaired)
 		}
 		if repairErr != nil {
+			if errors.Is(candidateErr, aipruntime.ErrAcceptanceCriticInconclusive) && errors.Is(repairErr, aipruntime.ErrAcceptanceCriticInconclusive) {
+				return aipruntime.CriticResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("%w: initial and repaired Critic outputs lacked a counterexample or no-gap reason", aipruntime.ErrAcceptanceCriticInconclusive)
+			}
 			return aipruntime.CriticResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("critic contract repair failed after %v: %w", candidateErr, repairErr)
 		}
 		candidate = repaired
@@ -1234,7 +1237,10 @@ func parseCriticCandidate(text string) (criticCandidate, error) {
 	patch := strings.TrimSpace(value.HiddenTestPatch)
 	noGap := strings.TrimSpace(value.NoGapReason)
 	if patch == "" && len(value.InteractionCases) == 0 {
-		if len(value.Cases) != 0 || noGap == "" {
+		if len(value.Cases) == 0 && noGap == "" {
+			return criticCandidate{}, fmt.Errorf("%w: Critic must provide a hidden patch/interaction with cases or an explicit no-gap reason", aipruntime.ErrAcceptanceCriticInconclusive)
+		}
+		if len(value.Cases) != 0 {
 			return criticCandidate{}, errors.New("critic must provide a hidden patch/interaction with cases or an explicit no-gap reason")
 		}
 		value.NoGapReason = noGap

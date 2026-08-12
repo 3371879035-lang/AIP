@@ -488,6 +488,20 @@ func TestVerifierCandidateAcceptsCompletePublicTestSource(t *testing.T) {
 	}
 }
 
+func TestGreenfieldVerifierModeCanBeMechanicallyInferred(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"missing module","when":"tested","then":"feature works"}],"interaction_cases":[],"observation_plans":[],"public_test_path":"test_app.py","public_test_source":"def test_feature(): pass\n","public_test_patch":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate = normalizeVerifierCandidate(aipruntime.VerifierInput{Greenfield: true}, candidate)
+	if candidate.Mode != contract.VerificationGeneratedFailure {
+		t.Fatalf("greenfield mode = %q", candidate.Mode)
+	}
+	if err := validateVerifierCandidate(aipruntime.VerifierInput{Greenfield: false}, verifierCandidate{Cases: candidate.Cases}); err == nil || !strings.Contains(err.Error(), "unsupported verifier mode") {
+		t.Fatalf("non-greenfield missing mode was accepted: %v", err)
+	}
+}
+
 func TestVerifierCandidatePreservesPublicInteractionContract(t *testing.T) {
 	candidate, err := parseVerifierCandidate(`{"mode":"generated_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"login form","when":"submitted","then":"feedback"}],"interaction_cases":[{"id":"login","requirement_ids":["req-1"],"behavior_ids":["positive"],"plan_id":"web","actions":[{"id":"open","kind":"navigate","path":"/"}],"assertions":[{"id":"feedback","kind":"exists","selector":{"role":"status"}}]}],"observation_plans":[{"id":"web","target":"web","start_command_id":"serve","case_ids":["login"],"manual_fallback":true}],"public_test_patch":""}`)
 	if err != nil {

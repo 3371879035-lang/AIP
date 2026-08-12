@@ -1362,6 +1362,10 @@ func parseVerifierCandidate(text string) (verifierCandidate, error) {
 		return verifierCandidate{}, err
 	}
 	switch value.Mode {
+	case "":
+		// An exact greenfield scope has only one legal mode. Preserve the
+		// model-authored cases and test artifact until input-bound Host
+		// normalization can infer generated_failure.
 	case contract.VerificationGeneratedFailure:
 		hasSource := strings.TrimSpace(value.PublicTestPath) != "" || value.PublicTestSource != ""
 		hasPatch := strings.TrimSpace(value.PublicTestPatch) != ""
@@ -1427,6 +1431,11 @@ func parseVerifierCandidateMessages(messages []string) (verifierCandidate, strin
 }
 
 func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) error {
+	switch candidate.Mode {
+	case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure, contract.VerificationRegressionOnly:
+	default:
+		return fmt.Errorf("unsupported verifier mode %q", candidate.Mode)
+	}
 	if input.Greenfield {
 		if candidate.Mode != contract.VerificationGeneratedFailure {
 			return errors.New("greenfield verifier must use generated_failure")
@@ -1468,6 +1477,9 @@ func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifie
 }
 
 func normalizeVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) verifierCandidate {
+	if input.Greenfield && candidate.Mode == "" {
+		candidate.Mode = contract.VerificationGeneratedFailure
+	}
 	for caseIndex := range candidate.InteractionCases {
 		for assertionIndex := range candidate.InteractionCases[caseIndex].Assertions {
 			assertion := &candidate.InteractionCases[caseIndex].Assertions[assertionIndex]

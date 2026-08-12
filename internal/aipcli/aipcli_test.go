@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -89,6 +90,20 @@ func TestRunRegistersWindowsSandboxHelperBeforeEarlyReturn(t *testing.T) {
 	}
 	if !sandbox.HelperDispatchRegistered() {
 		t.Fatal("aipcli.Run returned before registering the Windows sandbox helper")
+	}
+}
+
+func TestStandaloneWindowsIsolatedFallbackMatchesNativeHostDefault(t *testing.T) {
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "")
+	if got := standaloneWindowsIsolatedFallback(true); got != (runtime.GOOS == "windows") {
+		t.Fatalf("default isolated fallback = %t on %s", got, runtime.GOOS)
+	}
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "false")
+	if standaloneWindowsIsolatedFallback(true) {
+		t.Fatal("explicit host opt-out did not disable isolated fallback")
+	}
+	if standaloneWindowsIsolatedFallback(false) {
+		t.Fatal("disabled sandbox unexpectedly enabled isolated fallback")
 	}
 }
 

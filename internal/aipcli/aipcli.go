@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -144,6 +145,7 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 24,
 		Model: identity.Model, Provider: identity.Provider, Endpoint: identity.Endpoint,
 		WorkerKind: "reasonix", ToolchainsDir: discoverToolchainsDir(), DisableSandbox: !options.sandbox,
+		WindowsIsolatedFallback: standaloneWindowsIsolatedFallback(options.sandbox),
 	}
 	if options.checker == "mechanical" {
 		coordinator.Checker = mechanicalChecker{}
@@ -172,6 +174,18 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		return 0
 	}
 	return 3
+}
+
+func standaloneWindowsIsolatedFallback(sandboxRequested bool) bool {
+	if runtime.GOOS != "windows" || !sandboxRequested {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WINDOWS_ISOLATED_FALLBACK"))) {
+	case "0", "false", "no":
+		return false
+	default:
+		return true
+	}
 }
 
 func runModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanticModelIdentity, error) {

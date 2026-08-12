@@ -101,12 +101,14 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 		if err := reflection.ValidateReport(report, trigger); err != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("pre-reflection format repair remained invalid: %w", err)
 		}
-		if err := validateResearchEvidence(report, trigger, sink.JSONL()); err != nil {
+		report, err = bindResearchEvidence(report, trigger, sink.JSONL())
+		if err != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, err
 		}
 		return ReflectionResult{Report: report, SessionID: repairSession, Transcript: transcript}, nil
 	}
-	if err := validateResearchEvidence(report, trigger, sink.JSONL()); err != nil {
+	report, err = bindResearchEvidence(report, trigger, sink.JSONL())
+	if err != nil {
 		return ReflectionResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	return ReflectionResult{Report: report, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
@@ -319,23 +321,37 @@ func decodeObjectOrArray[T any](raw json.RawMessage) ([]T, error) {
 	return []T{one}, nil
 }
 
-func validateResearchEvidence(report reflection.Report, trigger reflection.ResearchTrigger, transcript string) error {
+func bindResearchEvidence(report reflection.Report, trigger reflection.ResearchTrigger, transcript string) (reflection.Report, error) {
 	if !trigger.Required {
-		return nil
+		return report, nil
 	}
 	if !strings.Contains(transcript, `"Name":"web_fetch"`) && !strings.Contains(transcript, `"name":"web_fetch"`) &&
 		!strings.Contains(transcript, `"Name":"web_search"`) && !strings.Contains(transcript, `"name":"web_search"`) {
-		return errors.New("risk-triggered reflection returned research without a recorded network tool call")
+		return reflection.Report{}, errors.New("risk-triggered reflection returned research without a recorded network tool call")
 	}
+	bound := report
+	bound.Research = nil
+	rejected := []string{}
 	for _, record := range report.Research {
+		verified := record
+		verified.Sources = nil
 		for _, source := range record.Sources {
 			encoded, _ := json.Marshal(source.URL)
 			if !strings.Contains(transcript, source.URL) && !strings.Contains(transcript, strings.Trim(string(encoded), `"`)) {
-				return fmt.Errorf("research source %q is absent from tool evidence", source.URL)
+				rejected = append(rejected, "unverified source rejected: "+source.URL)
+				continue
 			}
+			verified.Sources = append(verified.Sources, source)
+		}
+		if len(verified.Sources) > 0 {
+			bound.Research = append(bound.Research, verified)
 		}
 	}
-	return nil
+	if len(bound.Research) == 0 {
+		return reflection.Report{}, errors.New("risk-triggered reflection has no research source backed by recorded network tool evidence")
+	}
+	bound.Research[0].Rejected = contract.NormalizeStrings(append(bound.Research[0].Rejected, rejected...))
+	return bound, nil
 }
 
 func preReflectionPrompt(rawRequest string, evidencePaths []string, trigger reflection.ResearchTrigger, model string) string {

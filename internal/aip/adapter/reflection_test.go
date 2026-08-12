@@ -66,12 +66,36 @@ func TestResearchSourcesMustExistInToolEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	trigger := reflection.ResearchTrigger{Required: true, Reasons: []string{"architecture-decision"}}
-	if err := validateResearchEvidence(report, trigger, `{"tool":{"Name":"web_fetch","Args":"https://other.example"}}`); err == nil {
+	if _, err := bindResearchEvidence(report, trigger, `{"tool":{"Name":"web_fetch","Args":"https://other.example"}}`); err == nil {
 		t.Fatal("unobserved source was accepted")
 	}
 	transcript := `{"tool":{"Name":"web_fetch","Args":"https://example.com/official"}}`
-	if err := validateResearchEvidence(report, trigger, transcript); err != nil {
+	bound, err := bindResearchEvidence(report, trigger, transcript)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(bound.Research) != 1 || len(bound.Research[0].Sources) != 1 {
+		t.Fatalf("verified source was not retained: %+v", bound.Research)
+	}
+}
+
+func TestResearchBindingRejectsUnsupportedSourceWithoutDiscardingVerifiedResearch(t *testing.T) {
+	report, err := parseReflectionReport(validReflectionJSON(), reflection.PhasePre, "input-hash", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Research[0].Sources = append(report.Research[0].Sources, reflection.ResearchSource{
+		URL: "https://unobserved.example/paper", Title: "Unobserved", Kind: "paper", License: "not-stated",
+	})
+	bound, err := bindResearchEvidence(report, reflection.ResearchTrigger{Required: true}, `{"tool":{"Name":"web_fetch","Args":"https://example.com/official"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bound.Research) != 1 || len(bound.Research[0].Sources) != 1 || bound.Research[0].Sources[0].URL != "https://example.com/official" {
+		t.Fatalf("evidence binding retained unsupported source: %+v", bound.Research)
+	}
+	if got := strings.Join(bound.Research[0].Rejected, "\n"); !strings.Contains(got, "https://unobserved.example/paper") {
+		t.Fatalf("unsupported source rejection was not recorded: %q", got)
 	}
 }
 

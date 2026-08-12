@@ -1021,7 +1021,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, nil
 		}
 		if hiddenRequired && !attemptResult.HiddenPassed {
-			feedback = failureEvidence("hidden-verification-failed", nil, hiddenFailureFindings(request.HiddenOverlay))
+			feedback = hiddenFailureEvidence("hidden-verification-failed", attemptResult.HiddenCommands, attemptResult.HiddenObservations, hiddenFailureFindings(request.HiddenOverlay))
 		} else if len(attemptResult.Observations) > 0 && !observationsPass(attemptResult.Observations) {
 			feedback = failureEvidence("runtime-observation-failed", commands, observationFailureFindings(attemptResult.Observations))
 			feedback.Observations = append([]observation.Receipt(nil), attemptResult.Observations...)
@@ -1685,6 +1685,51 @@ func failureEvidence(reason string, commands []CommandResult, findings []string)
 	}{reason, commands, contract.NormalizeStrings(findings)}
 	fingerprint, _ := contract.SHA256(body)
 	return &FailureEvidence{Fingerprint: fingerprint, StopReason: reason, Commands: commands, Findings: body.Findings}
+}
+
+func hiddenFailureEvidence(reason string, commands []CommandResult, observations []observation.Receipt, findings []string) *FailureEvidence {
+	type hiddenCommandFingerprint struct {
+		ID         string `json:"id"`
+		ExitCode   int    `json:"exit_code"`
+		TimedOut   bool   `json:"timed_out"`
+		StdoutHash string `json:"stdout_hash"`
+		StderrHash string `json:"stderr_hash"`
+	}
+	body := struct {
+		Reason       string                     `json:"reason"`
+		Commands     []hiddenCommandFingerprint `json:"commands,omitempty"`
+		Observations string                     `json:"observations_hash,omitempty"`
+		Findings     []string                   `json:"findings"`
+	}{Reason: reason, Findings: contract.NormalizeStrings(findings)}
+	for _, command := range commands {
+		stdoutHash, _ := contract.SHA256(command.Stdout)
+		stderrHash, _ := contract.SHA256(command.Stderr)
+		body.Commands = append(body.Commands, hiddenCommandFingerprint{
+			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut,
+			StdoutHash: stdoutHash, StderrHash: stderrHash,
+		})
+	}
+	if len(observations) > 0 {
+		body.Observations, _ = contract.SHA256(stableHiddenObservations(observations))
+	}
+	fingerprint, _ := contract.SHA256(body)
+	return &FailureEvidence{Fingerprint: fingerprint, StopReason: reason, Findings: body.Findings}
+}
+
+func stableHiddenObservations(receipts []observation.Receipt) []observation.Receipt {
+	stable := make([]observation.Receipt, len(receipts))
+	for i, receipt := range receipts {
+		receipt.ProcessID = 0
+		receipt.WindowHandle = 0
+		receipt.ReceiptSHA256 = ""
+		receipt.Cases = append([]observation.CaseReceipt(nil), receipt.Cases...)
+		for j := range receipt.Cases {
+			receipt.Cases[j].ProcessID = 0
+			receipt.Cases[j].WindowHandle = 0
+		}
+		stable[i] = receipt
+	}
+	return stable
 }
 
 func repeated(previous, current string) bool { return previous != "" && previous == current }

@@ -79,6 +79,32 @@ func TestHiddenOverlayCatchesFalseGreenWithoutLeakingSourceToWorker(t *testing.T
 	}
 }
 
+func TestHiddenFailureFingerprintDistinguishesChangedFailureWithoutPublishingDiagnostics(t *testing.T) {
+	first := hiddenFailureEvidence("hidden-verification-failed", []CommandResult{{
+		ID: "hidden", ExitCode: 1, Stderr: "secret assertion alpha",
+	}}, nil, []string{"hidden verification failed"})
+	same := hiddenFailureEvidence("hidden-verification-failed", []CommandResult{{
+		ID: "hidden", ExitCode: 1, Stderr: "secret assertion alpha",
+	}}, nil, []string{"hidden verification failed"})
+	changed := hiddenFailureEvidence("hidden-verification-failed", []CommandResult{{
+		ID: "hidden", ExitCode: 1, Stderr: "secret assertion beta",
+	}}, nil, []string{"hidden verification failed"})
+
+	if first.Fingerprint == "" || first.Fingerprint != same.Fingerprint {
+		t.Fatalf("equivalent hidden failures did not produce a stable fingerprint: %#v %#v", first, same)
+	}
+	if first.Fingerprint == changed.Fingerprint {
+		t.Fatalf("different hidden failures collapsed to one fingerprint: %q", first.Fingerprint)
+	}
+	encoded, err := contract.CanonicalJSON(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "secret assertion") || len(first.Commands) != 0 {
+		t.Fatalf("hidden diagnostics escaped through failure evidence: %s", encoded)
+	}
+}
+
 func TestExecutionPassesAdvisoryResearchToWorker(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))

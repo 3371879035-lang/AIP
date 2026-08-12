@@ -545,7 +545,7 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	}
 	if candidateErr != nil {
 		original := candidate
-		allowPublicPatchReplacement := isVerifierPatchPreflightError(candidateErr)
+		allowPublicPatchReplacement := isVerifierPublicArtifactRepairError(candidateErr)
 		repaired, repairSession, repairTranscript, repairErr := v.repairCandidate(ctx, input, policy, candidateText, candidateErr, allowPublicPatchReplacement)
 		transcript += repairTranscript
 		if repairErr != nil {
@@ -1140,7 +1140,7 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 	}
 	publicPatchRule := "Preserve public_test_patch exactly."
 	if mayReplacePublicPatch {
-		publicPatchRule = "The public test failed mechanical application, scope, or deterministic-oracle preflight. You may replace only that test representation. When an allowed_test_sources entry is complete, prefer its path as public_test_path and return the complete resulting file as public_test_source while leaving public_test_patch empty; otherwise return an equivalent standard unified diff. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text. Unless the confirmed intent explicitly requires real current time, replace ambient wall-clock reads with literal boundary values or an existing injectable reference date or clock."
+		publicPatchRule = "The public test representation is conflicting, incomplete, or failed mechanical application, scope, or deterministic-oracle preflight. You may replace only that test representation. Choose exactly one public test representation: either set public_test_path and a non-empty public_test_source while leaving public_test_patch empty, or return an equivalent standard unified diff in public_test_patch and clear public_test_path and public_test_source. When an allowed_test_sources entry is complete, prefer the complete-source representation. Keep the mode, every existing behavior case, requirement coverage, expected outcomes, and allowed paths unchanged. Preserve literal source bytes and ASCII punctuation from the supplied baseline text. Unless the confirmed intent explicitly requires real current time, replace ambient wall-clock reads with literal boundary values or an existing injectable reference date or clock."
 	}
 	return fmt.Sprintf(`You are performing one constrained AIP Verifier contract/format repair.
 Do not call tools, inspect files, add requirements, change permissions, alter confirmed expected outcomes, or explain your reasoning. Return one JSON object only.
@@ -1360,10 +1360,10 @@ func parseVerifierCandidate(text string) (verifierCandidate, error) {
 		hasSource := strings.TrimSpace(value.PublicTestPath) != "" || value.PublicTestSource != ""
 		hasPatch := strings.TrimSpace(value.PublicTestPatch) != ""
 		if hasSource && hasPatch {
-			return verifierCandidate{}, errors.New("generated_failure must use either a complete public test source or a public test patch, not both")
+			return verifierCandidate{}, &verifierPublicArtifactRepairError{err: errors.New("generated_failure must use either a complete public test source or a public test patch, not both")}
 		}
 		if hasSource && (strings.TrimSpace(value.PublicTestPath) == "" || value.PublicTestSource == "") {
-			return verifierCandidate{}, errors.New("complete public test source requires both public_test_path and public_test_source")
+			return verifierCandidate{}, &verifierPublicArtifactRepairError{err: errors.New("complete public test source requires both public_test_path and public_test_source")}
 		}
 		if !hasSource && !hasPatch && len(value.ObservationPlans) == 0 {
 			return verifierCandidate{}, errors.New("generated_failure requires a complete public test source, public test patch, or public observation plan")
@@ -1640,6 +1640,17 @@ func (e *verifierPatchPreflightError) Unwrap() error { return e.err }
 func isVerifierPatchPreflightError(err error) bool {
 	var target *verifierPatchPreflightError
 	return errors.As(err, &target)
+}
+
+type verifierPublicArtifactRepairError struct{ err error }
+
+func (e *verifierPublicArtifactRepairError) Error() string { return e.err.Error() }
+
+func (e *verifierPublicArtifactRepairError) Unwrap() error { return e.err }
+
+func isVerifierPublicArtifactRepairError(err error) bool {
+	var representation *verifierPublicArtifactRepairError
+	return errors.As(err, &representation) || isVerifierPatchPreflightError(err)
 }
 
 func preflightVerifierPublicTestPatch(input aipruntime.VerifierInput, candidate verifierCandidate) error {

@@ -741,6 +741,40 @@ func TestVerifierRepairCanReplaceOnlyAnUnapplicablePublicPatch(t *testing.T) {
 	}
 }
 
+func TestVerifierRepairMayResolveMutuallyExclusivePublicTestRepresentations(t *testing.T) {
+	_, parseErr := parseVerifierCandidate(`{
+		"mode":"generated_failure",
+		"cases":[{"id":"case-1","requirement_ids":["req-1"],"kind":"positive","given":"a record","when":"the function runs","then":"it returns advice"}],
+		"interaction_cases":[],
+		"observation_plans":[],
+		"public_test_path":"tests/test_feature.py",
+		"public_test_source":"def test_feature():\n    assert False\n",
+		"public_test_patch":"diff --git a/tests/test_feature.py b/tests/test_feature.py\n"
+	}`)
+	if parseErr == nil {
+		t.Fatal("candidate with both public test representations was accepted")
+	}
+	if !isVerifierPublicArtifactRepairError(parseErr) {
+		t.Fatalf("representation conflict was not classified as repairable: %v", parseErr)
+	}
+	prompt, err := verifierRepairPrompt(aipruntime.VerifierInput{
+		Intent:           contract.IntentDraft{ID: "intent-1"},
+		AllowedTestPaths: []string{"tests/test_feature.py"},
+	}, `{}`, parseErr.Error(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Choose exactly one public test representation",
+		"leaving public_test_patch empty",
+		"clear public_test_path and public_test_source",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("representation repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestVerifierPublicTestPatchPreflightRejectsUnapplicableDiff(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "test.py"), []byte("value = 'baseline'\n"), 0o600); err != nil {

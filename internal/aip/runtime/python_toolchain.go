@@ -23,8 +23,8 @@ type PythonToolchainReceipt struct {
 }
 
 // PinManagedPythonCommands prevents an AIP run from inheriting an arbitrary
-// PATH Python. Managed toolchains win; an explicit AIP_PYTHON is only a
-// fallback when no managed interpreter is present.
+// PATH Python. An explicit absolute AIP_PYTHON selects a project-compatible
+// interpreter; otherwise AIP uses only its isolated managed toolchain.
 func PinManagedPythonCommands(commands []CommandSpec, toolchainsDir string) ([]CommandSpec, []PythonToolchainReceipt, error) {
 	result := append([]CommandSpec(nil), commands...)
 	needsPython := false
@@ -60,6 +60,12 @@ type pythonInterpreter struct {
 }
 
 func managedPython(toolchainsDir string) (pythonInterpreter, error) {
+	if override := strings.TrimSpace(os.Getenv("AIP_PYTHON")); override != "" {
+		if !filepath.IsAbs(override) || !usableFile(override) {
+			return pythonInterpreter{}, errors.New("python-preflight: AIP_PYTHON must name an available absolute executable")
+		}
+		return pythonInterpreter{path: filepath.Clean(override), source: "explicit-aip-python"}, nil
+	}
 	if root := strings.TrimSpace(toolchainsDir); root != "" {
 		matches, err := filepath.Glob(filepath.Join(root, "python-*-standalone", "python", executableForPlatform("python")))
 		if err != nil {
@@ -71,12 +77,6 @@ func managedPython(toolchainsDir string) (pythonInterpreter, error) {
 				return pythonInterpreter{path: filepath.Clean(candidate), source: "managed-toolchain"}, nil
 			}
 		}
-	}
-	if override := strings.TrimSpace(os.Getenv("AIP_PYTHON")); override != "" {
-		if !filepath.IsAbs(override) || !usableFile(override) {
-			return pythonInterpreter{}, errors.New("python-preflight: AIP_PYTHON must name an available absolute executable")
-		}
-		return pythonInterpreter{path: filepath.Clean(override), source: "explicit-aip-python"}, nil
 	}
 	return pythonInterpreter{}, errors.New("python-preflight: no managed Python interpreter is available; install one under .toolchains or set AIP_PYTHON")
 }

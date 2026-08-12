@@ -8,14 +8,13 @@ import (
 	"testing"
 )
 
-func TestPinManagedPythonCommandsPrefersManagedToolchainAndPinsHash(t *testing.T) {
+func TestPinManagedPythonCommandsHonorsExplicitInterpreterAndPinsHash(t *testing.T) {
 	toolchains := t.TempDir()
 	python := filepath.Join(toolchains, "python-3.12-standalone", "python", executableForPlatform("python"))
 	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	data := []byte("managed python")
-	if err := os.WriteFile(python, data, 0o755); err != nil {
+	if err := os.WriteFile(python, []byte("managed python"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	legacy := filepath.Join(t.TempDir(), executableForPlatform("python"))
@@ -28,13 +27,13 @@ func TestPinManagedPythonCommandsPrefersManagedToolchainAndPinsHash(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := commands[0].ExecutableOverride; got != python {
-		t.Fatalf("python override = %q, want managed interpreter %q", got, python)
+	if got := commands[0].ExecutableOverride; got != legacy {
+		t.Fatalf("python override = %q, want explicit interpreter %q", got, legacy)
 	}
-	if len(receipts) != 1 || receipts[0].Source != "managed-toolchain" || receipts[0].Path != python {
-		t.Fatalf("receipt = %+v, want managed toolchain receipt", receipts)
+	if len(receipts) != 1 || receipts[0].Source != "explicit-aip-python" || receipts[0].Path != legacy {
+		t.Fatalf("receipt = %+v, want explicit interpreter receipt", receipts)
 	}
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256([]byte("legacy python"))
 	if got, want := receipts[0].SHA256, hex.EncodeToString(sum[:]); got != want {
 		t.Fatalf("receipt hash = %q, want %q", got, want)
 	}

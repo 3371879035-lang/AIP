@@ -414,6 +414,15 @@ func applyLoopTransition(instance *GraphInstance, node NodeTemplate, receipt Nod
 		if err != nil {
 			return false, err
 		}
+		// A prior conditional outcome may already have skipped downstream
+		// alternatives (for example Checker after a failed Harness). A bounded
+		// retry can change those conditions, so revive skipped descendants of
+		// the loop target while preserving unrelated completed work.
+		for id := range reachable(instance.Template.Edges, target.ID, false) {
+			if instance.State[id].Status == Skipped {
+				reset[id] = struct{}{}
+			}
+		}
 		for id := range reset {
 			state := instance.State[id]
 			state.Status = Pending

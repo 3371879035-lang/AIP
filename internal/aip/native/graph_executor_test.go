@@ -65,6 +65,18 @@ type recordingOutcomeResearcher struct {
 
 type fixedL1DeliveryReporter struct{ report graph.L1DeliveryReport }
 
+type fixedReplanOutcomeCritic struct{}
+
+func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication graph.L3OutcomePublication, _ string) (graph.L2CriticRecord, string, error) {
+	return graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication),
+		Targets:         []string{"l3_execution", "l2_decomposition"},
+		Findings:        []string{"the first decomposition needs revision"},
+		Recommendation:  "replan_l2",
+		EvidenceIDs:     append([]string(nil), publication.EvidenceIDs...),
+	}, "", nil
+}
+
 func (r fixedL1DeliveryReporter) Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error) {
 	return r.report, nil
 }
@@ -154,8 +166,26 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 		if edge.From == "l1-arbitrate" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
 			seen["retry"] = true
 		}
+		if edge.From == "l1-arbitrate" && edge.To == "l2-replan" && edge.Condition == "replan_l2" && !edge.Loop {
+			seen["replan-branch"] = true
+		}
+		if edge.From == "l2-replan" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
+			seen["replan-loop"] = true
+		}
+		if edge.From == "l1-arbitrate" && edge.To == "outcome-research" && edge.Condition == "research" && !edge.Loop {
+			seen["research-branch"] = true
+		}
+		if edge.From == "outcome-research" && edge.To == "outcome-critic" && edge.Condition == "research_completed" && edge.Loop {
+			seen["research-loop"] = true
+		}
+		if edge.From == "l1-arbitrate" && edge.To == "ask-user-recovery" && edge.Condition == "ask_user" && !edge.Loop {
+			seen["ask-branch"] = true
+		}
+		if edge.From == "ask-user-recovery" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
+			seen["ask-loop"] = true
+		}
 	}
-	if !seen["success"] || !seen["failure"] || !seen["retry"] {
+	if !seen["success"] || !seen["failure"] || !seen["retry"] || !seen["replan-branch"] || !seen["replan-loop"] || !seen["research-branch"] || !seen["research-loop"] || !seen["ask-branch"] || !seen["ask-loop"] {
 		t.Fatalf("native graph does not separate builder paths: %#v", template.Edges)
 	}
 }
@@ -401,6 +431,75 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	}
 	if result.State["harness"].Signals["repair"] != "" {
 		t.Fatalf("last harness state unexpectedly retained the repair signal: %#v", result.State["harness"])
+	}
+}
+
+func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) {
+	intent := graphFixtureIntent()
+	acceptance := graphFixtureAcceptance()
+	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := graph.Start(template, graph.GraphSeed{Request: "change one thing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"inspect", "understand", "guidance"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = graph.FreezeTask(instance, frozenTaskSemantics(intent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"freeze-task", "scope", "baseline", "verifier"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "acceptance-critic", graph.Skipped, "simple", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = graph.FreezeAcceptance(instance, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "freeze-acceptance", graph.Passed, "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "plan", graph.Passed, "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	phases := &repairingExecutionPhases{result: aipruntime.ExecutionResult{
+		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
+	}}
+	adapter := &graphExecutionAdapter{session: phases, roles: coupledRolePorts{OutcomeCritic: fixedReplanOutcomeCritic{}}}
+	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatalf("replan branch failed: %v calls=%v", err, phases.calls)
+	}
+	// The graph re-enters precheck, while the execution adapter mechanically
+	// revalidates and preserves the existing isolated repair workspace without
+	// invoking the lower-level precheck phase a second time.
+	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
+	if !reflect.DeepEqual(phases.calls, want) {
+		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
+	}
+	if result.State["l2-replan"].Iterations != 1 || result.State["precheck"].Iterations != 2 || result.State["builder"].Iterations != 2 || result.State["deliver"].Signals["ready"] != "true" {
+		t.Fatalf("replan branch did not retry and deliver: %#v", result.State)
 	}
 }
 

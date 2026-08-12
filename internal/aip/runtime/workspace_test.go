@@ -218,6 +218,23 @@ type editingWorker struct {
 	content string
 }
 
+type runtimeArtifactWorker struct {
+	editingWorker
+}
+
+func (w runtimeArtifactWorker) Execute(ctx context.Context, request WorkerRequest) (WorkerResult, error) {
+	result, err := w.editingWorker.Execute(ctx, request)
+	if err != nil {
+		return result, err
+	}
+	cacheDir := filepath.Join(request.WorkspaceRoot, "__pycache__")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return result, err
+	}
+	err = os.WriteFile(filepath.Join(cacheDir, "app.cpython-314.pyc"), []byte("bytecode"), 0o600)
+	return result, err
+}
+
 func TestWorkspaceResetRemovesIgnoredHarnessArtifacts(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
@@ -237,6 +254,43 @@ func TestWorkspaceResetRemovesIgnoredHarnessArtifacts(t *testing.T) {
 	}
 	if _, err := os.Stat(ignored); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ignored Harness artifact survived attempt reset: %v", err)
+	}
+}
+
+func TestWorkspaceRemovesOnlyKnownWorkerRuntimeArtifacts(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(workspace.Root, "pkg", "__pycache__")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pyc := filepath.Join(cacheDir, "module.cpython-314.pyc")
+	for path, content := range map[string]string{
+		pyc:                                 "bytecode",
+		filepath.Join(cacheDir, "keep.txt"): "not bytecode",
+		filepath.Join(workspace.Root, "other.pyc"): "not in pycache",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := workspace.RemoveKnownRuntimeArtifacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != "pkg/__pycache__/module.cpython-314.pyc" {
+		t.Fatalf("removed artifacts = %#v", removed)
+	}
+	if _, err := os.Stat(pyc); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Python bytecode survived cleanup: %v", err)
+	}
+	for _, path := range []string{filepath.Join(cacheDir, "keep.txt"), filepath.Join(workspace.Root, "other.pyc")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("non-runtime artifact was removed: %s: %v", path, err)
+		}
 	}
 }
 
@@ -642,7 +696,7 @@ func TestExecuteCanonicalTaskCapturesDiffAndChecksOnlyAfterVerification(t *testi
 	result, err := Execute(context.Background(), ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
-		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"}, Checker: reviewer, CheckerSessionID: "checker", BudgetUSD: 0.10,
+		TaskView: taskView, Worker: runtimeArtifactWorker{editingWorker{path: "app.txt", content: "good\n"}}, Checker: reviewer, CheckerSessionID: "checker", BudgetUSD: 0.10,
 		ArtifactsDir: filepath.Join(t.TempDir(), "artifacts"),
 	})
 	if err != nil {
@@ -653,6 +707,9 @@ func TestExecuteCanonicalTaskCapturesDiffAndChecksOnlyAfterVerification(t *testi
 	}
 	if result.NodeResults[5].Kind != "observe" || result.NodeResults[5].Status != "skipped" || result.NodeResults[8].Status != "passed" || result.Attempts[0].PatchArtifact == "" || result.Attempts[0].CommandArtifact == "" {
 		t.Fatalf("node/artifact evidence missing: %+v", result)
+	}
+	if !slices.Equal(result.Attempts[0].RuntimeArtifacts, []string{"__pycache__/app.cpython-314.pyc"}) {
+		t.Fatalf("runtime artifact receipt = %#v", result.Attempts[0].RuntimeArtifacts)
 	}
 	if len(reviewer.inputs) != 1 || reviewer.inputs[0].Phase != "postcheck" {
 		t.Fatalf("canonical checker calls = %#v, want one postcheck after harness verification", reviewer.inputs)

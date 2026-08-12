@@ -212,6 +212,7 @@ type AttemptResult struct {
 	DeliveryPaths      []string                 `json:"delivery_paths,omitempty"`
 	ScopeValid         bool                     `json:"scope_valid"`
 	ScopeFindings      []string                 `json:"scope_findings"`
+	RuntimeArtifacts   []string                 `json:"runtime_artifacts_removed,omitempty"`
 	Commands           []CommandResult          `json:"commands"`
 	HiddenCommands     []CommandResult          `json:"hidden_commands,omitempty"`
 	HiddenObservations []observation.Receipt    `json:"hidden_observations,omitempty"`
@@ -729,6 +730,11 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			result.StopReason = budgetOr("worker-error", request.Budget)
 			return result, nil
 		}
+		removedArtifacts, err := request.Workspace.RemoveKnownRuntimeArtifacts()
+		if err != nil {
+			return result, fmt.Errorf("remove worker runtime artifacts: %w", err)
+		}
+		attemptResult.RuntimeArtifacts = removedArtifacts
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseBuilder, Attempt: attempt, Passed: true}); err != nil {
 			return result, err
 		}

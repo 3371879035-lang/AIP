@@ -291,6 +291,53 @@ func (w Workspace) Reset() error {
 	return git(w.Root, "clean", "-fdx")
 }
 
+// RemoveKnownRuntimeArtifacts removes only untracked Python bytecode files
+// created inside __pycache__ directories. A Worker may legitimately execute
+// its own code while developing, but those interpreter products are not part
+// of the requested patch. All other files remain for normal scope validation.
+func (w Workspace) RemoveKnownRuntimeArtifacts() ([]string, error) {
+	if err := ensureIsolationRoot(w.Root); err != nil {
+		return nil, err
+	}
+	raw, err := gitOutputBytes(w.Root, "-c", "core.quotepath=false", "ls-files", "--others", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, entry := range bytes.Split(raw, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Clean(string(entry)))
+		parts := strings.Split(rel, "/")
+		ext := strings.ToLower(filepath.Ext(rel))
+		if len(parts) < 2 || parts[len(parts)-2] != "__pycache__" || (ext != ".pyc" && ext != ".pyo") {
+			continue
+		}
+		full, err := resolveInside(w.Root, rel)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Lstat(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(full); err != nil {
+			return nil, err
+		}
+		removed = append(removed, rel)
+		_ = os.Remove(filepath.Dir(full))
+	}
+	sort.Strings(removed)
+	return removed, nil
+}
+
 func (w Workspace) Changes() ([]WorkspaceChange, error) {
 	raw, err := gitOutputBytes(w.Root, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {

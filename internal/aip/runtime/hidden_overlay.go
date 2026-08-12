@@ -175,12 +175,12 @@ func prepareEphemeralValidationWorkspace(sourceRoot, prefix string) (Workspace, 
 }
 
 func hiddenFailureFindings(overlay FrozenHiddenOverlay) []string {
-	findings := make([]string, 0, len(overlay.Cases)+len(overlay.InteractionCases))
-	for _, item := range overlay.Cases {
-		findings = append(findings, fmt.Sprintf("hidden-case:%s expected:%s", item.ID, item.Then))
+	if len(overlay.Cases)+len(overlay.InteractionCases) == 0 {
+		return nil
 	}
-	for _, item := range overlay.InteractionCases {
-		findings = append(findings, fmt.Sprintf("hidden-interaction:%s failed", item.ID))
-	}
-	return contract.NormalizeStrings(findings)
+	// Hidden acceptance may influence the mechanical pass/fail signal, but its
+	// identifiers, expectations and counterexample semantics must never become
+	// repair guidance for Builder, L2 Critic or L1. They must generalize from
+	// the frozen public contract instead of iterating against the hidden oracle.
+	return []string{"hidden verification failed; repair the public failures and generalize the implementation to the frozen requirements without hidden-case details"}
 }

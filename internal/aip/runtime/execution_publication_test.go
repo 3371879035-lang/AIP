@@ -63,6 +63,23 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	}
 }
 
+func TestHiddenFailureFindingsDoNotRevealOracleSemantics(t *testing.T) {
+	overlay := FrozenHiddenOverlay{
+		Cases:            []contract.BehaviorCase{{ID: "secret-latest-proposal", Then: "choose the newest unexpired proposal"}},
+		InteractionCases: []contract.InteractionCase{{ID: "secret-action-mask"}},
+	}
+	findings := hiddenFailureFindings(overlay)
+	encoded := strings.Join(findings, "\n")
+	for _, forbidden := range []string{"secret-latest-proposal", "newest unexpired", "secret-action-mask"} {
+		if strings.Contains(encoded, forbidden) {
+			t.Fatalf("hidden oracle leaked %q through repair evidence: %q", forbidden, encoded)
+		}
+	}
+	if !strings.Contains(encoded, "hidden verification failed") {
+		t.Fatalf("hidden failure signal was lost: %q", encoded)
+	}
+}
+
 func TestFreezeCheckerAssertionsUsesUserApprovedScopeBeforeVerifierProjection(t *testing.T) {
 	approved := contract.ScopeProposal{Version: contract.Version, ID: "scope", ProjectRoot: "repo", CreatePaths: []string{"feature.py", "test_feature.py"}}
 	worker := approved

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/checker"
@@ -225,11 +226,13 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	budgetCNY := fs.Float64("budget-cny", 0.10, "whole-session budget in CNY")
 	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
 	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
+	promptFile := fs.String("prompt-file", "", "read the request from a UTF-8 file")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, 2
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: aip-reasonix run [flags] \"<request>\"")
+	request, err := resolveRunRequest(fs.Args(), *promptFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "aip-reasonix run:", err)
 		return runOptions{}, 2
 	}
 	if *worker == "mock" {
@@ -241,7 +244,42 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 		return runOptions{}, 2
 	}
 	limit, legacyUSD := diagnosticBudget(*budgetCNY, *budgetUSD)
-	return runOptions{request: fs.Arg(0), projectDir: *dir, model: *model, worker: *worker, checker: *checkerName, yes: *yes, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed}, 0
+	return runOptions{request: request, projectDir: *dir, model: *model, worker: *worker, checker: *checkerName, yes: *yes, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed}, 0
+}
+
+const maxRunRequestFileBytes = 1 << 20
+
+func resolveRunRequest(args []string, promptFile string) (string, error) {
+	promptFile = strings.TrimSpace(promptFile)
+	if promptFile != "" && len(args) != 0 {
+		return "", fmt.Errorf("--prompt-file cannot be combined with a positional request")
+	}
+	if promptFile == "" {
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+			return "", fmt.Errorf("usage: aip-reasonix run [flags] \"<request>\"")
+		}
+		return strings.TrimSpace(args[0]), nil
+	}
+	f, err := os.Open(promptFile)
+	if err != nil {
+		return "", fmt.Errorf("read prompt file: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxRunRequestFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read prompt file: %w", err)
+	}
+	if len(raw) > maxRunRequestFileBytes {
+		return "", fmt.Errorf("prompt file exceeds %d bytes", maxRunRequestFileBytes)
+	}
+	if !utf8.Valid(raw) {
+		return "", fmt.Errorf("prompt file must contain valid UTF-8")
+	}
+	request := strings.TrimSpace(strings.TrimPrefix(string(raw), "\uFEFF"))
+	if request == "" {
+		return "", fmt.Errorf("prompt file is empty")
+	}
+	return request, nil
 }
 
 func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {

@@ -48,6 +48,44 @@ func TestParseRunOptionsRejectsGenericMockRuntime(t *testing.T) {
 	}
 }
 
+func TestParseRunOptionsReadsUTF8PromptFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.txt")
+	want := "从零创建统一记忆驱动的多时间尺度 MoE 实验。"
+	if err := os.WriteFile(path, append([]byte{0xef, 0xbb, 0xbf}, []byte(want)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	options, code := parseRunOptions([]string{"--prompt-file", path}, &stderr)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+	if options.request != want {
+		t.Fatalf("request = %q, want %q", options.request, want)
+	}
+}
+
+func TestParseRunOptionsRejectsInvalidUTF8PromptFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.txt")
+	if err := os.WriteFile(path, []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if _, code := parseRunOptions([]string{"--prompt-file", path}, &stderr); code == 0 || !strings.Contains(stderr.String(), "UTF-8") {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestParseRunOptionsRejectsPromptFileAndPositionalRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.txt")
+	if err := os.WriteFile(path, []byte("task"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if _, code := parseRunOptions([]string{"--prompt-file", path, "other task"}, &stderr); code == 0 || !strings.Contains(stderr.String(), "cannot be combined") {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}
+
 func TestCLIGraphAskAutoApprovesOnlyHostOwnedScope(t *testing.T) {
 	var out bytes.Buffer
 	ask := cliGraphAsk(IO{In: strings.NewReader("2\n"), Out: &out, Err: &out}, true)

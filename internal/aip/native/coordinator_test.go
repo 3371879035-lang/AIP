@@ -169,6 +169,24 @@ func TestVerifierTimeoutScalesWithAssurance(t *testing.T) {
 	}
 }
 
+func TestCheckerTimeoutScalesWithAssurance(t *testing.T) {
+	tests := []struct {
+		assurance graph.AssuranceLevel
+		want      time.Duration
+	}{
+		{graph.AssuranceA0, 3 * time.Minute},
+		{graph.AssuranceA1, 5 * time.Minute},
+		{graph.AssuranceA2, 8 * time.Minute},
+		{graph.AssuranceA3, 10 * time.Minute},
+		{graph.AssuranceA4, 10 * time.Minute},
+	}
+	for _, test := range tests {
+		if got := checkerModelCallTimeout(test.assurance); got != test.want {
+			t.Fatalf("checker timeout for %s = %s, want %s", test.assurance, got, test.want)
+		}
+	}
+}
+
 func TestL1DeliveryHasBoundedDetailedReportWindow(t *testing.T) {
 	if l1DeliveryModelCallTimeout != 5*time.Minute {
 		t.Fatalf("L1 delivery timeout = %s, want 5m", l1DeliveryModelCallTimeout)

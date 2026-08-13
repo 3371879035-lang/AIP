@@ -101,6 +101,10 @@ func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
 	}
 }
 
+func checkerModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
+	return verifierModelCallTimeout(assurance)
+}
+
 const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
 
 func applyAcceptanceCriticPreparation(prepared *aipruntime.AcceptancePreparationResult, critic aipruntime.HiddenOverlayPreparationResult, completed bool) aipruntime.FrozenHiddenOverlay {
@@ -1167,7 +1171,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if checkerAgent == nil {
 		checkerAgent = &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "checker"),
-			Budget: budget, Factory: c.Factory,
+			Budget: budget, Factory: c.Factory, ModelCallTimeout: checkerModelCallTimeout(assurance),
 		}}
 	}
 	workerScope := builderScopeWithReadOnlyPublicTests(proposal, preparedAcceptance.PublicTestPaths)

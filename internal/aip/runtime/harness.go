@@ -937,6 +937,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		mechanicalPass := technical
 		attemptResult.TechnicalPass = technical
 		var mechanicalFeedback *FailureEvidence
+		var checkerFeedback *FailureEvidence
 		if !technical {
 			mechanicalFeedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
 		}
@@ -998,20 +999,18 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				setNodeArtifact(&result, "review", name)
 			}
 			switch checkResult.Verdict {
-			case "repair":
+			case "repair", "needs_human_review", "blocked":
 				technical = false
-			case "needs_human_review", "blocked":
-				setNode(&result, "review", "blocked", attempt)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, checkResult.Verdict
-				return result, nil
+				checkerFeedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
+				setNode(&result, "review", "failed", attempt)
+			default:
+				setNode(&result, "review", "passed", attempt)
 			}
-			setNode(&result, "review", "passed", attempt)
 		}
 		attemptResult.TechnicalPass = technical
 		if mechanicalPass {
 			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil, diff),
+				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, checkerFeedback, diff),
 			}); err != nil {
 				return result, err
 			}
@@ -1712,6 +1711,13 @@ func attemptFailureEvidence(attempt AttemptResult, overlay FrozenHiddenOverlay) 
 		feedback := failureEvidence("runtime-observation-failed", attempt.Commands, observationFailureFindings(attempt.Observations))
 		feedback.Observations = append([]observation.Receipt(nil), attempt.Observations...)
 		return feedback
+	}
+	checkerResult := attempt.Checker
+	if attempt.CheckerReview.Result.Verdict != "" {
+		checkerResult = attempt.CheckerReview.Result
+	}
+	if checkerResult.Verdict != "" && checkerResult.Verdict != "pass" {
+		return failureEvidence("checker-"+checkerResult.Verdict, attempt.Commands, findingsFromChecker(checkerResult))
 	}
 	return failureEvidence("verification-failed", attempt.Commands, findingsFromChecker(attempt.Checker))
 }

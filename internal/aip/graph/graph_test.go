@@ -482,6 +482,56 @@ func TestRunnerUsesMechanicalRepairLoopBeforeChecker(t *testing.T) {
 	}
 }
 
+type inactiveTargetLoopExecutor struct {
+	targetCalls  int
+	checkerCalls int
+}
+
+func (e *inactiveTargetLoopExecutor) Execute(_ context.Context, node NodeTemplate, _ GraphInstance) (NodeReceipt, error) {
+	receipt := NodeReceipt{NodeID: node.ID, Role: node.Role, Status: Passed}
+	switch node.ID {
+	case "entry":
+		receipt.Signals = map[string]string{"direct": "false", "checker": "true"}
+	case "target":
+		e.targetCalls++
+		receipt.Signals = map[string]string{"continue": "true"}
+	case "checker":
+		e.checkerCalls++
+		if e.checkerCalls == 1 {
+			receipt.Signals = map[string]string{"repair": "true"}
+		}
+	}
+	return receipt, nil
+}
+
+func TestRunnerLoopEdgeActivatesPreviouslyInactiveTarget(t *testing.T) {
+	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "entry", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "entry"}},
+		{ID: "target", Kind: NodeOutcomeCritic, Role: RoleCritic, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleCritic, OutputSchema: "critic"}},
+		{ID: "checker", Kind: NodeChecker, Role: RoleChecker, Contract: PromptContract{Role: RoleChecker, OutputSchema: "review"}},
+	}, Edges: []Edge{
+		{From: "entry", To: "target", Condition: "direct"},
+		{From: "entry", To: "checker", Condition: "checker"},
+		{From: "target", To: "checker", Condition: "continue"},
+		{From: "checker", To: "target", Condition: "repair", Loop: true},
+	}}
+	instance, err := Compile(tpl, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &inactiveTargetLoopExecutor{}
+	result, err := (Runner{Executor: exec}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.targetCalls != 1 || exec.checkerCalls != 2 {
+		t.Fatalf("loop edge did not activate its inactive target: target=%d checker=%d", exec.targetCalls, exec.checkerCalls)
+	}
+	if result.State["target"].Iterations != 1 || result.State["checker"].Iterations != 2 {
+		t.Fatalf("unexpected loop state: %#v", result.State)
+	}
+}
+
 func TestEvidenceAndContextIsolation(t *testing.T) {
 	g := NewEvidenceGraph()
 	if err := g.Add(Evidence{ID: "f1", Kind: EvidenceFact, Summary: "baseline", Source: "harness"}); err != nil {

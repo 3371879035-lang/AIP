@@ -56,6 +56,13 @@ type repairingExecutionPhases struct {
 	result  aipruntime.ExecutionResult
 }
 
+type checkerRepairingExecutionPhases struct {
+	calls      []string
+	attempt    int
+	postchecks int
+	result     aipruntime.ExecutionResult
+}
+
 type recordingOutcomeResearcher struct {
 	called      bool
 	publication graph.L3OutcomePublication
@@ -121,6 +128,47 @@ func (f *repairingExecutionPhases) Result() aipruntime.ExecutionResult { return 
 func (f *repairingExecutionPhases) SetDecisionContext(string)          {}
 func (f *repairingExecutionPhases) Close()                             {}
 
+func (f *checkerRepairingExecutionPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "precheck")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePrecheck, Passed: true}, nil
+}
+
+func (f *checkerRepairingExecutionPhases) RunBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.attempt++
+	f.calls = append(f.calls, "builder")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *checkerRepairingExecutionPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "harness")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *checkerRepairingExecutionPhases) RunPostcheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.postchecks++
+	f.calls = append(f.calls, "checker")
+	if f.postchecks == 1 {
+		return aipruntime.PhaseOutcome{
+			Phase: aipruntime.PhasePostcheck, Attempt: f.attempt, NeedsRepair: true,
+			Evidence: &aipruntime.AttemptEvidencePublication{
+				Attempt: f.attempt, PatchSHA256: "patch-1", ScopeValid: true,
+				CheckerVerdict: "needs_human_review", StopReason: "checker-needs_human_review",
+				ScopeFindings: []string{"training smoke was not executed"}, FailureFingerprint: "checker-fingerprint",
+			},
+		}, nil
+	}
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePostcheck, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *checkerRepairingExecutionPhases) PrepareDelivery(context.Context) (aipruntime.ExecutionResult, error) {
+	f.calls = append(f.calls, "deliver")
+	return f.result, nil
+}
+
+func (f *checkerRepairingExecutionPhases) Result() aipruntime.ExecutionResult { return f.result }
+func (f *checkerRepairingExecutionPhases) SetDecisionContext(string)          {}
+func (f *checkerRepairingExecutionPhases) Close()                             {}
+
 func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1}}
 	adapter := &graphExecutionAdapter{session: phases}
@@ -184,9 +232,31 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 		if edge.From == "ask-user-recovery" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
 			seen["ask-loop"] = true
 		}
+		if edge.From == "checker" && edge.To == "outcome-critic" && edge.Condition == "repair" && edge.Loop {
+			seen["checker-feedback-loop"] = true
+		}
 	}
-	if !seen["success"] || !seen["failure"] || !seen["retry"] || !seen["replan-branch"] || !seen["replan-loop"] || !seen["research-branch"] || !seen["research-loop"] || !seen["ask-branch"] || !seen["ask-loop"] {
+	if !seen["success"] || !seen["failure"] || !seen["retry"] || !seen["replan-branch"] || !seen["replan-loop"] || !seen["research-branch"] || !seen["research-loop"] || !seen["ask-branch"] || !seen["ask-loop"] || !seen["checker-feedback-loop"] {
 		t.Fatalf("native graph does not separate builder paths: %#v", template.Edges)
+	}
+}
+
+func TestGraphExecutionAdapterRoutesCheckerHumanReviewToL2(t *testing.T) {
+	phases := &fakeExecutionPhases{postcheck: aipruntime.PhaseOutcome{
+		Phase: aipruntime.PhasePostcheck, Attempt: 1, NeedsRepair: true,
+		Evidence: &aipruntime.AttemptEvidencePublication{
+			Attempt: 1, PatchSHA256: "patch", ScopeValid: true, TechnicalPass: false,
+			CheckerVerdict: "needs_human_review", StopReason: "checker-needs_human_review",
+			ScopeFindings: []string{"training smoke was not executed"}, FailureFingerprint: "checker-fingerprint",
+		},
+	}}
+	adapter := &graphExecutionAdapter{session: phases}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker}, graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"})
+	if err != nil || receipt.Signals["repair"] != "true" || receipt.Status != graph.Passed {
+		t.Fatalf("checker human review did not enter the L2 recovery lane: receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.publication.CheckerVerdict != "needs_human_review" || adapter.publication.StopReason != "checker-needs_human_review" || adapter.publication.FailureFingerprint != "checker-fingerprint" {
+		t.Fatalf("checker publication lost bounded feedback: %#v", adapter.publication)
 	}
 }
 
@@ -431,6 +501,78 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	}
 	if result.State["harness"].Signals["repair"] != "" {
 		t.Fatalf("last harness state unexpectedly retained the repair signal: %#v", result.State["harness"])
+	}
+}
+
+func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T) {
+	intent := graphFixtureIntent()
+	acceptance := graphFixtureAcceptance()
+	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := graph.Start(template, graph.GraphSeed{Request: "change one thing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"inspect", "understand", "guidance"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = graph.FreezeTask(instance, frozenTaskSemantics(intent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier"} {
+		instance, err = advancePreparedGraphNode(context.Background(), instance, id, graph.Passed, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "acceptance-critic", graph.Skipped, "simple", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = graph.FreezeAcceptance(instance, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "freeze-acceptance", graph.Passed, "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = advancePreparedGraphNode(context.Background(), instance, "plan", graph.Passed, "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	phases := &checkerRepairingExecutionPhases{result: aipruntime.ExecutionResult{
+		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
+	}}
+	adapter := &graphExecutionAdapter{session: phases}
+	var receipts []graph.NodeReceipt
+	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) {
+		receipts = append(receipts, receipt)
+	}}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatalf("checker feedback recovery failed: %v calls=%v publication=%#v receipts=%#v", err, phases.calls, adapter.publication, receipts)
+	}
+	want := []string{"precheck", "builder", "harness", "checker", "builder", "harness", "checker", "deliver"}
+	if !reflect.DeepEqual(phases.calls, want) {
+		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
+	}
+	if result.State["outcome-critic"].Iterations != 1 || result.State["l1-arbitrate"].Iterations != 1 {
+		t.Fatalf("checker feedback bypassed L2/L1: outcome=%#v l1=%#v", result.State["outcome-critic"], result.State["l1-arbitrate"])
+	}
+	if result.State["builder"].Iterations != 2 || result.State["checker"].Iterations != 2 || result.State["deliver"].Signals["ready"] != "true" {
+		t.Fatalf("checker feedback recovery did not reach bounded delivery: %#v", result.State)
 	}
 }
 

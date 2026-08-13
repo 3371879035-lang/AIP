@@ -331,6 +331,18 @@ func (passChecker) Review(_ context.Context, input checker.Input) (contract.Chec
 	return contract.CheckReview{Result: result, ActualSessionID: input.CheckerSessionID}, nil
 }
 
+type humanReviewPostchecker struct{}
+
+func (humanReviewPostchecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
+	result := contract.CheckResult{
+		Version: contract.Version, SessionID: input.CheckerSessionID, CallID: input.CallID, Phase: input.Phase,
+		Verdict: "needs_human_review", Findings: []contract.CheckFinding{{
+			ID: "missing-evidence", Severity: "warning", Summary: "training smoke was not executed", Reproducible: true,
+		}},
+	}
+	return contract.CheckReview{Result: result, ActualSessionID: input.CheckerSessionID}, nil
+}
+
 type recordingChecker struct{ inputs []checker.Input }
 
 func (c *recordingChecker) Review(_ context.Context, input checker.Input) (contract.CheckReview, error) {
@@ -822,6 +834,48 @@ func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
 	}
 	if result.State != contract.StateReady || !result.Receipt.HarnessVerified {
 		t.Fatalf("delivery result=%+v", result)
+	}
+}
+
+func TestExecutionSessionPublishesCheckerHumanReviewForGraphRecovery(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := frozenTestProgram()
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	taskView := WorkerTaskView{Version: "aip.worker-task-view/v1", ProgramID: program.ID, SemanticSHA256: "semantic-hash", GraphSHA256: "graph-hash"}
+	viewForHash := taskView
+	viewForHash.SHA256 = ""
+	taskView.SHA256, _ = contract.SHA256(viewForHash)
+	session := NewExecutionSession(ExecutionRequest{
+		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"},
+		Checker: humanReviewPostchecker{}, CheckerSessionID: "checker", BudgetUSD: 0.10,
+	})
+	defer session.Close()
+
+	if outcome, err := session.RunPrecheck(context.Background()); err != nil || !outcome.Passed {
+		t.Fatalf("precheck outcome=%+v err=%v", outcome, err)
+	}
+	if outcome, err := session.RunBuilderAttempt(context.Background()); err != nil || !outcome.Passed {
+		t.Fatalf("builder outcome=%+v err=%v", outcome, err)
+	}
+	if outcome, err := session.VerifyAttempt(context.Background()); err != nil || !outcome.Passed {
+		t.Fatalf("verify outcome=%+v err=%v", outcome, err)
+	}
+	outcome, err := session.RunPostcheck(context.Background())
+	if err != nil || !outcome.NeedsRepair || outcome.Passed || outcome.Evidence == nil {
+		t.Fatalf("checker feedback did not enter graph recovery: outcome=%+v err=%v", outcome, err)
+	}
+	if outcome.Evidence.CheckerVerdict != "needs_human_review" || outcome.Evidence.StopReason != "checker-needs_human_review" {
+		t.Fatalf("checker feedback lost verdict or stop reason: %+v", outcome.Evidence)
 	}
 }
 

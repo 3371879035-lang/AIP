@@ -474,6 +474,9 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 }
 
 func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string {
+	if decision == "continue_checker" && e.publication.CheckerVerdict != "" && e.publication.CheckerVerdict != "pass" {
+		decision = "retry_l3"
+	}
 	if e.repeatedFailures >= 2 && decision != "ask_user" && decision != "stop" {
 		return "stop"
 	}

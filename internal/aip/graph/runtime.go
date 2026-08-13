@@ -7,6 +7,8 @@ import (
 	"sync"
 )
 
+const loopActivationSignal = "__aip_loop_activated"
+
 type NodeExecutor interface {
 	Execute(context.Context, NodeTemplate, GraphInstance) (NodeReceipt, error)
 }
@@ -313,6 +315,9 @@ func skipInactive(instance GraphInstance) bool {
 		if state.Status != Pending {
 			continue
 		}
+		if state.Signals[loopActivationSignal] == "true" {
+			continue
+		}
 		incoming := false
 		waiting := false
 		active := false
@@ -344,6 +349,10 @@ func runnable(instance GraphInstance) []NodeTemplate {
 	var ready []NodeTemplate
 	for _, node := range instance.Template.Nodes {
 		if instance.State[node.ID].Status != Pending {
+			continue
+		}
+		if instance.State[node.ID].Signals[loopActivationSignal] == "true" {
+			ready = append(ready, node)
 			continue
 		}
 		ok := true
@@ -430,6 +439,9 @@ func applyLoopTransition(instance *GraphInstance, node NodeTemplate, receipt Nod
 			state.Signals = nil
 			instance.State[id] = state
 		}
+		targetState = instance.State[target.ID]
+		targetState.Signals = map[string]string{loopActivationSignal: "true"}
+		instance.State[target.ID] = targetState
 		return true, nil
 	}
 	return false, nil

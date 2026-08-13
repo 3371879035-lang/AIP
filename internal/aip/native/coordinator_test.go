@@ -28,6 +28,15 @@ func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T
 	}
 }
 
+func TestSpecCheckerHasComplexSemanticReviewWindow(t *testing.T) {
+	if specCheckerModelCallTimeout != 10*time.Minute {
+		t.Fatalf("spec checker timeout = %s, want 10m", specCheckerModelCallTimeout)
+	}
+	if specCheckerModelCallTimeout <= 2*time.Minute {
+		t.Fatalf("spec checker timeout = %s must exceed the terse read-only window", specCheckerModelCallTimeout)
+	}
+}
+
 func TestCoordinatorDefaultModelCallLimitSupportsOneCorrectionLoop(t *testing.T) {
 	if got := (&Coordinator{}).modelCallLimit(); got != 24 {
 		t.Fatalf("default model call limit = %d, want 24", got)

@@ -83,6 +83,7 @@ type Coordinator struct {
 
 const (
 	complexReflectionModelCallTimeout = 10 * time.Minute
+	specCheckerModelCallTimeout       = 10 * time.Minute
 	l1DeliveryModelCallTimeout        = 5 * time.Minute
 )
 
@@ -586,7 +587,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		}
 		specChecker := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "spec-checker"),
-			Budget: budget, Factory: c.Factory,
+			Budget: budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
 		}}
 		specCheck, specTranscript, specErr := specChecker.Review(ctx, meaningFrame, root, evidencePaths)
 		if specTranscript != "" {

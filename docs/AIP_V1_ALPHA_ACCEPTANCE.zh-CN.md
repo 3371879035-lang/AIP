@@ -1,6 +1,6 @@
 # AIP 第一版 Alpha 验收记录
 
-本记录说明 `aip-v1-native-integration` 第一版在 2026-08-12 的实际完成边界。模型文字不是成功证据；冻结任务、GraphRunner、Harness、Checker、ClaimSet 和保存于本机的运行收据共同构成机器权威。
+本记录说明 `aip-v1-native-integration` 第一版在 2026-08-13 的实际完成边界。模型文字不是成功证据；冻结任务、GraphRunner、Harness、Checker、ClaimSet 和保存于本机的运行收据共同构成机器权威。
 
 ## 产品定位
 
@@ -17,12 +17,14 @@ L1、L2、L3 是按任务需要实例化的责任视图，不是每个任务都�
 - EvidenceGraph、NodeReceipt、AttemptEvidencePublication、ClaimSet 和四份 Markdown 证据投影。
 - 六类经历记忆、ContextArbiter、焦点/背景/隐藏状态、revision 校验和 MemoryUseReceipt。
 - Web Runtime Observer、Windows UIA/人工降级、隔离 Worker 和锁定 Python 工具链。
+- A4 人工接受门：只有 Harness、Checker、ClaimSet 和补丁快照全部有效时，用户接受才能把已验证补丁写回源项目。
+- 受限源项目快照域：交付只校验冻结时允许读取的路径和本次补丁触及的路径，不会因明确排除的无关文件产生伪失败。
 - `concise/guided/foundational` 只改变解释深度，不改变冻结任务、验收和成功标准。
 - 非阻塞反馈记录的基础类型和入口已保留，但长期用户反馈学习与 Agent 自迭代不属于本次 Alpha 完成声明。
 
 ## 免费验证
 
-以下检查在源码 revision `7f38314789fefbba6c6d0ddb11ce1ffdcd6b5c16` 上通过：
+以下检查在源码 revision `978bc3f12656a2b703a83f7e6878c8cad336aa51` 上通过：
 
 - 根模块 `go test ./... -p 1 -count=1` 和 `go vet ./...`。
 - Desktop Go `go test ./... -p 1 -count=1`。
@@ -48,16 +50,26 @@ L1、L2、L3 是按任务需要实例化的责任视图，不是每个任务都�
 | Web login observer | `20260811T134446.926Z-b50ce619` | ready |
 | Windows UIA counter | `20260811T151015.712Z-5efeac9c` | ready |
 
+另有一项从零开始的真实工程写回实验：
+
+- 目标项目：`D:\WZtrae\hok_env_src`，源 HEAD 保持 `08518fa447fa86f16ffc471771da27536ebda1dd`。
+- AIP Session：`20260813T120520.051Z-0713b7e0`，最终状态 `accepted`，14 次模型调用，成本 CNY 1.12853492。
+- Reasonix 独立生成并写回 `experiments/unified_memory_moe` 下 8 个获批文件；Codex 未替它编写实验代码。
+- 写回后公开测试 9/9 通过；隐藏验证、范围检查、Harness、Checker 和 ClaimSet 均通过。
+- 平台 smoke 完成动作空间与运行时检查，但官方 gamecore SDK 缺少 `hok.hok1v1.lib.interface`，因此状态诚实记录为 `SMOKE_STATUS: LIMITED`，未宣称已经完成大规模训练。
+- PyTorch 公开测试报告一条 requires-grad 张量转 float 的非阻塞警告；该警告未被隐瞒，也不影响本次 9/9 测试结果。
+
 失败历史没有删除或改写。它们继续保存在 `%APPDATA%\aip-reasonix`，用于证明 false-green、错误测试补丁、工具链失败和模型输出损坏会诚实停止，而不是被汇总成成功。
 
 ## 本地 Alpha 构建
 
-- 版本：`v1.19.5-aip-v1.20260812`
+- 版本：`v1.19.5-aip-v1.20260813-final1`
 - 安装目录：`D:\AI编程项目\Reasonix-AIP-v1`
-- 便携包：`D:\AI编程项目\AIP-builds\aip-v1-20260812\Reasonix-AIP-v1-windows-amd64-portable.zip`
-- 便携包 SHA-256：`4C0FFC491981F7B5DD71396947C21754296D4269A7EF0B631E8F287F6F960D8D`
-- 回滚包：`D:\AI编程项目\AIP-builds\aip-v1-20260812\Reasonix-before-AIP-rollback.zip`
-- 回滚包 SHA-256：`CC79DF94C424F0A8F3E3CF298C246938B0002B89798C35FB6AF53122727`
+- 便携包：`D:\AI编程项目\AIP-builds\aip-v1-20260813-final1\Reasonix-AIP-v1-windows-amd64-portable.zip`
+- 便携包 SHA-256：`AE06007FD595FC04FAD442D78909BEF4B33F7E1886499E60DDACED8AEE324B1A`
+- 回滚包：`D:\AI编程项目\AIP-builds\aip-v1-20260813-final1\Reasonix-before-final1-rollback.zip`
+- 回滚包 SHA-256：`EF8C9DDAD1987E961D611ECDB380CEFD80BC657D7CC3BF85E85E118DE1F333AA`
+- 包内三个可执行文件的 SHA-256 已按 `build-manifest.json` 逐项复验；解压后的 Desktop 已在隔离用户目录完成启动 smoke。
 
 该构建是未签名的个人 Alpha 便携包，不冒充官方安装器。原 npm Reasonix、仓库旧 `reasonix.exe`、配置、会话和记忆均未覆盖。
 
@@ -67,6 +79,8 @@ L1、L2、L3 是按任务需要实例化的责任视图，不是每个任务都�
 - 能力获取图和记忆迁移已有权限、类型和确定性测试，但真实跨项目证据仍少于核心编程任务。
 - 用户反馈学习、自动生成 Skill/Loop/Graph 和 Agent 自迭代明确延期；不得用基础记录类型宣称已经实现自我进化。
 - A4 高风险、隐私、不可逆或依赖人工视觉判断的任务不能自动完成用户验收。
+- A4 接受后保存的历史 `stop_reason` 仍保留人工接受门文字；最终权威状态与事件序列已正确变为 `accepted`，这是展示层残留信息，不作为成功依据。
+- 王者荣耀实验只能验证代码、单元测试和无官方 gamecore 时的有限 smoke；完整训练仍依赖外部平台 SDK、Windows 运行环境和许可。
 - 模型成功概率只能引用样本量和历史区间；样本不足时必须说明暂无可靠区间。
 - Windows Alpha 未经过正式代码签名和 NSIS 发布链，首次启动可能受到系统信誉提示。
 

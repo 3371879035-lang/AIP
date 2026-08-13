@@ -30,6 +30,7 @@ type DeliveryReceipt struct {
 	PatchSHA256          string          `json:"patch_sha256"`
 	BeforeSnapshotSHA256 string          `json:"before_snapshot_sha256"`
 	AfterSnapshotSHA256  string          `json:"after_snapshot_sha256"`
+	BaselinePaths        []string        `json:"baseline_paths"`
 	Files                []DeliveryFile  `json:"files"`
 	Verification         []CommandResult `json:"verification"`
 	AppliedAt            string          `json:"applied_at"`
@@ -41,7 +42,8 @@ func ApplyDelivery(ctx context.Context, sourceRoot string, expected ProjectSnaps
 	if err != nil {
 		return DeliveryReceipt{}, err
 	}
-	current, err := SnapshotProject(root, nil)
+	baselinePaths := snapshotPaths(expected)
+	current, err := SnapshotProject(root, baselinePaths)
 	if err != nil {
 		return DeliveryReceipt{}, err
 	}
@@ -60,7 +62,7 @@ func ApplyDelivery(ctx context.Context, sourceRoot string, expected ProjectSnaps
 	}
 	receipt := DeliveryReceipt{
 		Version: contract.Version, SourceRoot: root, BeforeSnapshotSHA256: expected.SHA256,
-		AppliedAt: time.Now().UTC().Format(time.RFC3339Nano), BackupDir: backupDir,
+		BaselinePaths: baselinePaths, AppliedAt: time.Now().UTC().Format(time.RFC3339Nano), BackupDir: backupDir,
 	}
 	patchSum := sha256.Sum256(patch)
 	receipt.PatchSHA256 = hex.EncodeToString(patchSum[:])
@@ -127,7 +129,7 @@ func ApplyDelivery(ctx context.Context, sourceRoot string, expected ProjectSnaps
 		sum := sha256.Sum256(data)
 		receipt.Files[i].AfterSHA256 = hex.EncodeToString(sum[:])
 	}
-	after, err := SnapshotProject(root, nil)
+	after, err := SnapshotProject(root, deliverySnapshotPaths(receipt))
 	if err != nil {
 		_ = restoreDeliveryFiles(root, backupDir, receipt.Files)
 		return DeliveryReceipt{}, err
@@ -141,7 +143,7 @@ func RollbackDelivery(sourceRoot string, receipt DeliveryReceipt) error {
 	if err != nil {
 		return err
 	}
-	current, err := SnapshotProject(root, nil)
+	current, err := SnapshotProject(root, receiptSnapshotPaths(receipt, true))
 	if err != nil {
 		return err
 	}
@@ -151,7 +153,7 @@ func RollbackDelivery(sourceRoot string, receipt DeliveryReceipt) error {
 	if err := restoreDeliveryFiles(root, receipt.BackupDir, receipt.Files); err != nil {
 		return err
 	}
-	restored, err := SnapshotProject(root, nil)
+	restored, err := SnapshotProject(root, receiptSnapshotPaths(receipt, false))
 	if err != nil {
 		return err
 	}
@@ -159,6 +161,35 @@ func RollbackDelivery(sourceRoot string, receipt DeliveryReceipt) error {
 		return errors.New("rollback completed file restoration but snapshot hash does not match baseline")
 	}
 	return nil
+}
+
+func snapshotPaths(snapshot ProjectSnapshot) []string {
+	paths := make([]string, 0, len(snapshot.Files))
+	for _, file := range snapshot.Files {
+		paths = append(paths, file.Path)
+	}
+	return uniqueSorted(paths)
+}
+
+func deliverySnapshotPaths(receipt DeliveryReceipt) []string {
+	paths := append([]string(nil), receipt.BaselinePaths...)
+	for _, file := range receipt.Files {
+		paths = append(paths, file.Path)
+	}
+	return uniqueSorted(paths)
+}
+
+func receiptSnapshotPaths(receipt DeliveryReceipt, includeDeliveryFiles bool) []string {
+	// Receipts created before restricted delivery recorded its snapshot domain
+	// used whole-project snapshots. Preserve that rollback behavior when the
+	// new field is absent.
+	if receipt.BaselinePaths == nil {
+		return nil
+	}
+	if includeDeliveryFiles {
+		return deliverySnapshotPaths(receipt)
+	}
+	return append([]string(nil), receipt.BaselinePaths...)
 }
 
 func patchPaths(patch []byte) ([]string, error) {

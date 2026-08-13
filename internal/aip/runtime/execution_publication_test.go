@@ -117,6 +117,40 @@ func TestPublicCommandDiagnosticIsBoundedAndFailureOnly(t *testing.T) {
 	}
 }
 
+func TestFailureEvidenceFingerprintIgnoresDurationButDistinguishesDiagnostics(t *testing.T) {
+	first := failureEvidence("verification-failed", []CommandResult{{
+		ID: "smoke", ExitCode: 1, DurationMS: 100, Stderr: "module import failed",
+	}}, nil)
+	same := failureEvidence("verification-failed", []CommandResult{{
+		ID: "smoke", ExitCode: 1, DurationMS: 900, Stderr: "module import failed",
+	}}, nil)
+	changed := failureEvidence("verification-failed", []CommandResult{{
+		ID: "smoke", ExitCode: 1, DurationMS: 100, Stderr: "shape mismatch",
+	}}, nil)
+	if first.Fingerprint == "" || first.Fingerprint != same.Fingerprint {
+		t.Fatalf("runtime duration changed an equivalent failure fingerprint: %#v %#v", first, same)
+	}
+	if first.Fingerprint == changed.Fingerprint {
+		t.Fatalf("different public diagnostics collapsed to one fingerprint: %q", first.Fingerprint)
+	}
+}
+
+func TestAttemptFailureEvidenceUsesPublicFailureWhenHiddenVerificationDidNotRun(t *testing.T) {
+	attempt := AttemptResult{
+		HiddenVerification: HiddenVerificationNotRun,
+		Commands:           []CommandResult{{ID: "smoke", ExitCode: 1, Stderr: "public smoke failed"}},
+	}
+	feedback := attemptFailureEvidence(attempt, FrozenHiddenOverlay{SHA256: "hidden"})
+	if feedback.StopReason != "verification-failed" || len(feedback.Commands) != 1 {
+		t.Fatalf("unrun hidden verification masked the public failure: %#v", feedback)
+	}
+	changed := attempt
+	changed.Commands = []CommandResult{{ID: "smoke", ExitCode: 1, Stderr: "different public failure"}}
+	if feedback.Fingerprint == attemptFailureEvidence(changed, FrozenHiddenOverlay{SHA256: "hidden"}).Fingerprint {
+		t.Fatal("different public failures collapsed while hidden verification was not run")
+	}
+}
+
 func checkReview(verdict string) contract.CheckReview {
 	return contract.CheckReview{Result: contract.CheckResult{Verdict: verdict}}
 }

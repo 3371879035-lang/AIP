@@ -935,8 +935,13 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			setNode(&result, "assert", "failed", attempt)
 		}
 		mechanicalPass := technical
+		attemptResult.TechnicalPass = technical
+		var mechanicalFeedback *FailureEvidence
+		if !technical {
+			mechanicalFeedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
+		}
 		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil, diff),
+			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, mechanicalFeedback, diff),
 		}); err != nil {
 			return result, err
 		}
@@ -1003,6 +1008,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			}
 			setNode(&result, "review", "passed", attempt)
 		}
+		attemptResult.TechnicalPass = technical
 		if mechanicalPass {
 			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
 				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, nil, diff),
@@ -1010,7 +1016,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				return result, err
 			}
 		}
-		attemptResult.TechnicalPass = technical
 		result.Attempts = append(result.Attempts, attemptResult)
 		if technical {
 			setNode(&result, "deliver", "passed", attempt)
@@ -1020,13 +1025,10 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			result.FinalSHA256 = diffHash
 			return result, nil
 		}
-		if hiddenRequired && !attemptResult.HiddenPassed {
-			feedback = hiddenFailureEvidence("hidden-verification-failed", attemptResult.HiddenCommands, attemptResult.HiddenObservations, hiddenFailureFindings(request.HiddenOverlay))
-		} else if len(attemptResult.Observations) > 0 && !observationsPass(attemptResult.Observations) {
-			feedback = failureEvidence("runtime-observation-failed", commands, observationFailureFindings(attemptResult.Observations))
-			feedback.Observations = append([]observation.Receipt(nil), attemptResult.Observations...)
+		if !mechanicalPass && mechanicalFeedback != nil {
+			feedback = mechanicalFeedback
 		} else {
-			feedback = failureEvidence("verification-failed", commands, findingsFromChecker(attemptResult.Checker))
+			feedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
 		}
 		if request.ArtifactsDir != "" {
 			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-feedback.json", attempt)), feedback); err != nil {
@@ -1678,13 +1680,40 @@ func allPathsWithin(paths, allowed []string) bool {
 }
 
 func failureEvidence(reason string, commands []CommandResult, findings []string) *FailureEvidence {
+	type commandFingerprint struct {
+		ID         string `json:"id"`
+		ExitCode   int    `json:"exit_code"`
+		TimedOut   bool   `json:"timed_out"`
+		StdoutHash string `json:"stdout_hash"`
+		StderrHash string `json:"stderr_hash"`
+	}
 	body := struct {
-		Reason   string          `json:"reason"`
-		Commands []CommandResult `json:"commands"`
-		Findings []string        `json:"findings"`
-	}{reason, commands, contract.NormalizeStrings(findings)}
+		Reason   string               `json:"reason"`
+		Commands []commandFingerprint `json:"commands"`
+		Findings []string             `json:"findings"`
+	}{Reason: reason, Findings: contract.NormalizeStrings(findings)}
+	for _, command := range commands {
+		stdoutHash, _ := contract.SHA256(command.Stdout)
+		stderrHash, _ := contract.SHA256(command.Stderr)
+		body.Commands = append(body.Commands, commandFingerprint{
+			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut,
+			StdoutHash: stdoutHash, StderrHash: stderrHash,
+		})
+	}
 	fingerprint, _ := contract.SHA256(body)
 	return &FailureEvidence{Fingerprint: fingerprint, StopReason: reason, Commands: commands, Findings: body.Findings}
+}
+
+func attemptFailureEvidence(attempt AttemptResult, overlay FrozenHiddenOverlay) *FailureEvidence {
+	if attempt.HiddenVerification == HiddenVerificationFailed {
+		return hiddenFailureEvidence("hidden-verification-failed", attempt.HiddenCommands, attempt.HiddenObservations, hiddenFailureFindings(overlay))
+	}
+	if len(attempt.Observations) > 0 && !observationsPass(attempt.Observations) {
+		feedback := failureEvidence("runtime-observation-failed", attempt.Commands, observationFailureFindings(attempt.Observations))
+		feedback.Observations = append([]observation.Receipt(nil), attempt.Observations...)
+		return feedback
+	}
+	return failureEvidence("verification-failed", attempt.Commands, findingsFromChecker(attempt.Checker))
 }
 
 func hiddenFailureEvidence(reason string, commands []CommandResult, observations []observation.Receipt, findings []string) *FailureEvidence {

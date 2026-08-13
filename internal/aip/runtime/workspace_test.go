@@ -911,6 +911,9 @@ func TestExecutionSessionStopPreservesPausedFailureAttempts(t *testing.T) {
 	if err != nil || !outcome.NeedsRepair || outcome.Attempt != 1 {
 		t.Fatalf("verify attempt outcome=%+v err=%v", outcome, err)
 	}
+	if outcome.Evidence == nil || outcome.Evidence.FailureFingerprint == "" || outcome.Evidence.StopReason != "verification-failed" {
+		t.Fatalf("verify phase did not publish classified failure evidence: %+v", outcome.Evidence)
+	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := session.Stop(stopCtx)

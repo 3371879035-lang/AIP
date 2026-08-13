@@ -190,7 +190,7 @@ func intentDraftFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, a
 
 func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, alignmentFailed bool) semantic.MeaningFrame {
 	brief = contract.NormalizeBrief(brief)
-	if _, enabled, err := bootstrapExperimentContractFromRequest(brief.RawRequest); enabled && err == nil {
+	if bootstrap, enabled, err := bootstrapExperimentContractFromRequest(brief.RawRequest); enabled && err == nil {
 		bootstrapSemantics := parseBootstrapUserSemantics(brief.RawRequest)
 		requirements := make([]semantic.MeaningRequirement, 0, len(brief.Requirements))
 		for index, requirement := range brief.Requirements {
@@ -208,6 +208,7 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 			EvidenceRefs:      brief.EvidenceRefs, ExplanationLevel: contract.ExplanationConcise, Requirements: requirements,
 		}
 		frame.NonGoals = append(frame.NonGoals, bootstrapSemantics.NonGoals...)
+		frame = applyBootstrapContractSemantics(frame, bootstrap)
 		return semantic.NormalizeMeaningFrame(frame)
 	}
 	if outline, ok := parseExplicitTaskOutline(brief.RawRequest); ok {
@@ -246,6 +247,51 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 		Semantics: canonicalBehaviorSemantics(brief.RawRequest), SourceRefs: []string{"source:user-request"},
 	}}
 	frame.Unknowns = meaningUnknowns(brief.RawRequest, alignmentFailed)
+	return semantic.NormalizeMeaningFrame(frame)
+}
+
+func applyBootstrapContractSemantics(frame semantic.MeaningFrame, bootstrap bootstrapExperimentContract) semantic.MeaningFrame {
+	units := []struct {
+		description string
+		privacy     bool
+		acceptance  bool
+	}{
+		{description: "Create exactly these approved files: " + strings.Join(bootstrap.CreatePaths, ", ")},
+		{description: "Read only these approved project files: " + strings.Join(bootstrap.ReadPaths, ", "), privacy: true},
+	}
+	commands := make([]string, 0, len(bootstrap.Commands))
+	for _, command := range bootstrap.Commands {
+		commands = append(commands, strings.TrimSpace(command.Command))
+	}
+	units = append(units, struct {
+		description string
+		privacy     bool
+		acceptance  bool
+	}{description: "Run exactly these acceptance commands: " + strings.Join(commands, " ; "), acceptance: true})
+
+	for _, unit := range units {
+		if strings.TrimSpace(unit.description) == "" {
+			continue
+		}
+		frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
+			ID:          fmt.Sprintf("req-%03d", len(frame.Requirements)+1),
+			Description: unit.description,
+			Semantics:   canonicalBehaviorSemantics(unit.description),
+			SourceRefs:  []string{"source:user-request"},
+		})
+		frame.ObservableOutcomes = append(frame.ObservableOutcomes, unit.description)
+		frame.Rules = append(frame.Rules, unit.description)
+		if unit.privacy {
+			frame.PrivacyBoundaries = append(frame.PrivacyBoundaries, unit.description)
+			frame.NonGoals = append(frame.NonGoals, "Do not read project files outside the exact bootstrap read paths.")
+		}
+		if unit.acceptance {
+			if frame.AcceptanceMode != "" {
+				frame.AcceptanceMode += "\n"
+			}
+			frame.AcceptanceMode += unit.description
+		}
+	}
 	return semantic.NormalizeMeaningFrame(frame)
 }
 

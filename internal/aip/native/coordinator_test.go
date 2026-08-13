@@ -277,12 +277,43 @@ func TestBootstrapIdeaBriefKeepsFullContractOutOfGraphFacingSummary(t *testing.T
 	for _, requirement := range frame.Requirements {
 		joinedRequirements = append(joinedRequirements, requirement.Description)
 	}
-	if frame.Goal != brief.IntentSummary || len(frame.Requirements) != 3 || !strings.Contains(strings.Join(joinedRequirements, "\n"), "unified-memory") || !strings.Contains(strings.Join(joinedRequirements, "\n"), "Never inspect") {
+	if frame.Goal != brief.IntentSummary || len(frame.Requirements) != 6 || !strings.Contains(strings.Join(joinedRequirements, "\n"), "unified-memory") || !strings.Contains(strings.Join(joinedRequirements, "\n"), "Never inspect") {
 		t.Fatalf("bootstrap meaning frame lost structured semantics: %#v", frame)
 	}
 	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
 	if draft.Goal != brief.IntentSummary || len(draft.Requirements) != 3 || draft.Requirements[0].Description == request {
 		t.Fatalf("bootstrap intent draft re-expanded raw contract: %#v", draft)
+	}
+}
+
+func TestBootstrapMeaningFrameFreezesExactCreatePathsAndCommands(t *testing.T) {
+	request := "Build the bounded experiment.\n" +
+		"AIP bootstrap create paths (exact): experiments/demo/__init__.py, experiments/demo/model.py, experiments/demo/run_platform_smoke.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments/demo -p test_*.py -v\n" +
+		"AIP bootstrap smoke verification: python experiments/demo/run_platform_smoke.py"
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+
+	var descriptions []string
+	for _, requirement := range frame.Requirements {
+		descriptions = append(descriptions, requirement.Description)
+	}
+	joined := strings.Join(descriptions, "\n")
+	for _, want := range []string{
+		"experiments/demo/__init__.py",
+		"experiments/demo/model.py",
+		"experiments/demo/run_platform_smoke.py",
+		"python -m unittest discover -s experiments/demo -p test_*.py -v",
+		"python experiments/demo/run_platform_smoke.py",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("bootstrap MeaningFrame did not freeze %q: %#v", want, frame.Requirements)
+		}
 	}
 }
 

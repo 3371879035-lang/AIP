@@ -97,6 +97,9 @@ func hiddenOverlayExecutionError(results []CommandResult, hiddenPaths, productio
 		if traceContainsPath(output, productionPaths) {
 			continue
 		}
+		if hiddenCallBoundaryContractFailure(lower) {
+			continue
+		}
 		return "hidden test raised an unhandled error before entering an approved production file"
 	}
 	return ""
@@ -108,11 +111,39 @@ func traceContainsPath(output string, paths []string) bool {
 		if !strings.HasPrefix(lowerLine, "file \"") {
 			continue
 		}
+		quoted := strings.TrimPrefix(lowerLine, "file \"")
+		end := strings.Index(quoted, "\"")
+		if end < 0 {
+			continue
+		}
+		tracePath := strings.ReplaceAll(quoted[:end], "\\", "/")
+		traceBase := tracePath
+		if separator := strings.LastIndex(tracePath, "/"); separator >= 0 {
+			traceBase = tracePath[separator+1:]
+		}
 		for _, path := range paths {
 			base := strings.ToLower(filepath.Base(filepath.Clean(path)))
-			if base != "." && base != "" && strings.Contains(lowerLine, base+"\"") {
+			if base != "." && base != "" && traceBase == base {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func hiddenCallBoundaryContractFailure(lowerOutput string) bool {
+	if !strings.Contains(lowerOutput, "typeerror:") {
+		return false
+	}
+	for _, marker := range []string{
+		"required positional argument",
+		"unexpected keyword argument",
+		"required keyword-only argument",
+		"positional arguments but",
+		"multiple values for argument",
+	} {
+		if strings.Contains(lowerOutput, marker) {
+			return true
 		}
 	}
 	return false

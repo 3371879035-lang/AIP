@@ -188,6 +188,42 @@ FAILED (errors=1)
 	}
 }
 
+func TestHiddenOverlayKeepsCallBoundarySignatureMismatchAsImplementationFailure(t *testing.T) {
+	results := []CommandResult{{ExitCode: 1, Stderr: `
+ERROR: test_lifetime (test_runtime.HiddenContract)
+Traceback (most recent call last):
+  File "C:\\Temp\\w\\test_hidden.py", line 42, in test_lifetime
+    process = Process(lifetime_frames=2)
+TypeError: Process.__init__() got an unexpected keyword argument 'lifetime_frames'
+FAILED (errors=1)
+`}}
+	if reason := hiddenOverlayExecutionError(results, []string{"test_hidden.py"}, []string{"runtime.py"}); reason != "" {
+		t.Fatalf("API signature mismatch was misclassified as invalid hidden test: %s", reason)
+	}
+
+	results[0].Stderr = `
+ERROR: test_message (test_runtime.HiddenContract)
+Traceback (most recent call last):
+  File "C:\\Temp\\w\\test_hidden.py", line 51, in test_message
+    process.send({'topic': 'observation'})
+TypeError: Process.send() missing 1 required positional argument: 'message'
+FAILED (errors=1)
+`
+	if reason := hiddenOverlayExecutionError(results, []string{"test_hidden.py"}, []string{"runtime.py"}); reason != "" {
+		t.Fatalf("missing required API argument was misclassified as invalid hidden test: %s", reason)
+	}
+}
+
+func TestTraceContainsPathRequiresExactTracebackBasename(t *testing.T) {
+	output := `  File "C:\\Temp\\w\\test_runtime.py", line 10, in test_api`
+	if traceContainsPath(output, []string{"runtime.py"}) {
+		t.Fatal("test_runtime.py was treated as the production file runtime.py")
+	}
+	if !traceContainsPath(output, []string{"test_runtime.py"}) {
+		t.Fatal("exact traceback basename was not found")
+	}
+}
+
 func TestExecuteStopsInvalidHiddenTestBeforeRepairOrChecker(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("fixture emits a PowerShell unittest-style traceback")

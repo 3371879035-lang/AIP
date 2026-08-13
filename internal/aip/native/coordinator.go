@@ -84,6 +84,7 @@ type Coordinator struct {
 const (
 	complexReflectionModelCallTimeout = 10 * time.Minute
 	specCheckerModelCallTimeout       = 10 * time.Minute
+	l1ArbitrationModelCallTimeout     = 10 * time.Minute
 	l1DeliveryModelCallTimeout        = 5 * time.Minute
 )
 
@@ -1328,7 +1329,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		options := adapter.ReasonixOptions{Model: c.Model, MaxSteps: c.MaxSteps, Budget: budget, Factory: c.Factory}
 		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
-		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter")}}
+		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter"), ModelCallTimeout: l1ArbitrationModelCallTimeout}}
 		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery"), ModelCallTimeout: l1DeliveryModelCallTimeout}, Context: deliveryContext}
 	}
 	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)

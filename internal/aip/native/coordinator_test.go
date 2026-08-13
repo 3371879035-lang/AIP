@@ -37,6 +37,15 @@ func TestSpecCheckerHasComplexSemanticReviewWindow(t *testing.T) {
 	}
 }
 
+func TestL1ArbitrationHasComplexDecisionWindow(t *testing.T) {
+	if l1ArbitrationModelCallTimeout != 10*time.Minute {
+		t.Fatalf("L1 arbitration timeout = %s, want 10m", l1ArbitrationModelCallTimeout)
+	}
+	if l1ArbitrationModelCallTimeout <= 2*time.Minute {
+		t.Fatalf("L1 arbitration timeout = %s must exceed the default role window", l1ArbitrationModelCallTimeout)
+	}
+}
+
 func TestCoordinatorDefaultModelCallLimitSupportsOneCorrectionLoop(t *testing.T) {
 	if got := (&Coordinator{}).modelCallLimit(); got != 24 {
 		t.Fatalf("default model call limit = %d, want 24", got)

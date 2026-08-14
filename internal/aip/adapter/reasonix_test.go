@@ -33,13 +33,17 @@ func TestParseIdeaBriefAcceptsFencedJSONButRequiresIntent(t *testing.T) {
 }
 
 func TestIdeaBriefEvidenceCannotExpandBeyondProvidedProjectContext(t *testing.T) {
-	brief := contract.IdeaBrief{EvidenceRefs: []string{"approved.py"}}
+	brief := contract.IdeaBrief{EvidenceRefs: []string{"source:user-request", "approved.py"}}
 	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err != nil {
 		t.Fatal(err)
 	}
 	brief.EvidenceRefs = append(brief.EvidenceRefs, "unseen-secret.py")
 	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err == nil {
 		t.Fatal("aligner expanded evidence beyond its supplied read context")
+	}
+	brief.EvidenceRefs = []string{"source:invented-authority"}
+	if err := validateIdeaBriefEvidence(brief, []string{"approved.py"}); err == nil {
+		t.Fatal("aligner invented a non-user logical evidence source")
 	}
 }
 

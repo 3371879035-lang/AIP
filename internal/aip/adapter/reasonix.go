@@ -848,7 +848,7 @@ func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidence
 }
 
 func validateIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) error {
-	approved := map[string]bool{}
+	approved := map[string]bool{"source:user-request": true}
 	for _, ref := range contract.NormalizeStrings(allowed) {
 		approved[ref] = true
 	}

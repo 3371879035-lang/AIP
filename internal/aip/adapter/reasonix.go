@@ -1972,13 +1972,38 @@ func addMoney(left, right contract.Money) contract.Money {
 	return left
 }
 
+type ideaBriefRequirements []string
+
+func (requirements *ideaBriefRequirements) UnmarshalJSON(data []byte) error {
+	var stringsOnly []string
+	if err := json.Unmarshal(data, &stringsOnly); err == nil {
+		*requirements = contract.NormalizeStrings(stringsOnly)
+		return nil
+	}
+	var structured []struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(data, &structured); err != nil {
+		return err
+	}
+	values := make([]string, 0, len(structured))
+	for _, item := range structured {
+		if strings.TrimSpace(item.Description) == "" {
+			return errors.New("structured requirement description is empty")
+		}
+		values = append(values, item.Description)
+	}
+	*requirements = contract.NormalizeStrings(values)
+	return nil
+}
+
 func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	var value struct {
-		IntentSummary string   `json:"intent_summary"`
-		Requirements  []string `json:"requirements"`
-		NonGoals      []string `json:"non_goals"`
-		Unknowns      []string `json:"unknowns"`
-		EvidenceRefs  []string `json:"evidence_refs"`
+		IntentSummary string                `json:"intent_summary"`
+		Requirements  ideaBriefRequirements `json:"requirements"`
+		NonGoals      []string              `json:"non_goals"`
+		Unknowns      []string              `json:"unknowns"`
+		EvidenceRefs  []string              `json:"evidence_refs"`
 	}
 	if err := decodeModelJSON(text, &value); err != nil {
 		return contract.IdeaBrief{}, fmt.Errorf("invalid Idea Brief candidate: %w", err)
@@ -1991,7 +2016,7 @@ func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	}
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-candidate", RawRequest: rawRequest,
-		IntentSummary: value.IntentSummary, Requirements: value.Requirements,
+		IntentSummary: value.IntentSummary, Requirements: []string(value.Requirements),
 		NonGoals: value.NonGoals, Unknowns: value.Unknowns, EvidenceRefs: value.EvidenceRefs,
 	}), nil
 }

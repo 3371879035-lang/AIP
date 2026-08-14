@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,6 +121,29 @@ func TestSemanticRepairPromptTreatsFindingsAsTransferDefectsNotNewAuthority(t *t
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("semantic repair prompt missing %q: %s", required, prompt)
 		}
+	}
+}
+
+func TestParseIdeaBriefAcceptsMeaningRequirementObjectsWithoutTrustingExtraFields(t *testing.T) {
+	brief, err := parseIdeaBrief(`{
+		"intent_summary":"run real training",
+		"requirements":[
+			{"id":"invented-id","description":"consume real platform data","source_refs":["invented-source"]},
+			{"description":"save an optimizer checkpoint"}
+		],
+		"non_goals":[],"unknowns":[],"evidence_refs":["README.md"]
+	}`, "authoritative raw request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(brief.Requirements, []string{"consume real platform data", "save an optimizer checkpoint"}) {
+		t.Fatalf("structured requirements = %#v", brief.Requirements)
+	}
+	if brief.RawRequest != "authoritative raw request" || !slices.Equal(brief.EvidenceRefs, []string{"README.md"}) {
+		t.Fatalf("idea brief authority changed: %#v", brief)
+	}
+	if _, err := parseIdeaBrief(`{"intent_summary":"bad","requirements":[{"id":"no-description"}]}`, "raw"); err == nil {
+		t.Fatal("structured requirement without description was accepted")
 	}
 }
 

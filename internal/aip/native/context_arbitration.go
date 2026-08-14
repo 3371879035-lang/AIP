@@ -60,11 +60,19 @@ func responsibilityTokenBudget(items []graph.ContextItem, role graph.Responsibil
 		if item.Invalidated || (item.Bank != graph.ContextGoal && item.Bank != graph.ContextConstraint) || !contextVisibleTo(item, role) {
 			continue
 		}
-		compact := strings.TrimSpace(item.Ambient)
-		if compact == "" {
-			compact = strings.TrimSpace(item.Summary)
+		projection := strings.TrimSpace(item.Ambient)
+		// L1 owns end-to-end direction and L2 owns method selection. They need
+		// the complete frozen contract when making recovery decisions; a compact
+		// cue is insufficient and caused available platform capabilities to be
+		// misclassified as user decisions. L3 receives the full WorkerTaskView at
+		// execution time, so its shared-memory projection may remain compact.
+		if role == graph.ResponsibilityL1 || role == graph.ResponsibilityL2 {
+			projection = strings.TrimSpace(item.Summary)
 		}
-		minimum += max(1, (len([]rune(compact))+3)/4)
+		if projection == "" {
+			projection = strings.TrimSpace(item.Summary)
+		}
+		minimum += max(1, (len([]rune(projection))+3)/4)
 	}
 	return max(baseline, minimum)
 }
@@ -81,8 +89,8 @@ func contextVisibleTo(item graph.ContextItem, role graph.Responsibility) bool {
 func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {
 	all := []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2, graph.ResponsibilityL3}
 	items := []graph.ContextItem{
-		{ID: "context-goal", Bank: graph.ContextGoal, Summary: task.Goal, Ambient: "goal: " + task.Goal, RevisionHash: task.RevisionHash, EvidenceIDs: []string{"frozen-task"}, VisibleTo: all, Relevance: 3},
-		{ID: "context-constraints", Bank: graph.ContextConstraint, Summary: fmt.Sprintf("Approved write paths: %s. Approved commands: %s. Frozen acceptance items: %d.", strings.Join(task.WritePaths, ", "), strings.Join(task.Commands, ", "), len(task.Acceptance)), Ambient: "frozen scope and acceptance", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"scope-approval", "acceptance-plan"}, VisibleTo: all, Relevance: 3},
+		{ID: "context-goal", Bank: graph.ContextGoal, Summary: frozenGoalContext(task), Ambient: "goal: " + task.Goal, RevisionHash: task.RevisionHash, EvidenceIDs: []string{"frozen-task"}, VisibleTo: all, Relevance: 3},
+		{ID: "context-constraints", Bank: graph.ContextConstraint, Summary: frozenConstraintContext(task), Ambient: "frozen scope and acceptance", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"scope-approval", "acceptance-plan"}, VisibleTo: all, Relevance: 3},
 		{ID: "context-state", Bank: graph.ContextTaskState, Summary: fmt.Sprintf("Assurance %s; ambiguity=%d scope=%d novelty=%d verification_gap=%d.", assurance, vector.Ambiguity, vector.Scope, vector.Novelty, vector.VerificationGap), Ambient: "current assurance: " + string(assurance), RevisionHash: task.RevisionHash, EvidenceIDs: []string{"task-vector", "assurance-level"}, VisibleTo: all, Relevance: 2},
 	}
 	if method != nil {
@@ -127,4 +135,34 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 		})
 	}
 	return items
+}
+
+func frozenGoalContext(task graph.FrozenTask) string {
+	parts := []string{"Goal: " + strings.TrimSpace(task.Goal)}
+	if len(task.ObservableOutcomes) > 0 {
+		parts = append(parts, "Observable outcomes:\n- "+strings.Join(task.ObservableOutcomes, "\n- "))
+	}
+	if len(task.Requirements) > 0 {
+		parts = append(parts, "Frozen requirements:\n- "+strings.Join(task.Requirements, "\n- "))
+	}
+	if len(task.Decisions) > 0 {
+		decisions := make([]string, 0, len(task.Decisions))
+		for _, decision := range task.Decisions {
+			decisions = append(decisions, strings.TrimSpace(decision.Question)+": "+strings.TrimSpace(decision.Choice)+" ("+strings.TrimSpace(decision.Reason)+")")
+		}
+		parts = append(parts, "User decisions:\n- "+strings.Join(decisions, "\n- "))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func frozenConstraintContext(task graph.FrozenTask) string {
+	parts := []string{
+		fmt.Sprintf("Approved read paths: %s.", strings.Join(task.ReadPaths, ", ")),
+		fmt.Sprintf("Approved write/create paths: %s.", strings.Join(task.WritePaths, ", ")),
+		fmt.Sprintf("Approved commands: %s. Frozen acceptance items: %d.", strings.Join(task.Commands, ", "), len(task.Acceptance)),
+	}
+	if len(task.NonGoals) > 0 {
+		parts = append(parts, "Frozen non-goals:\n- "+strings.Join(task.NonGoals, "\n- "))
+	}
+	return strings.Join(parts, "\n")
 }

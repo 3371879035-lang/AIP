@@ -40,7 +40,7 @@ const (
 	// Builder work may include a complete implementation plus the first local
 	// verification pass. Keep it bounded, but do not confuse a complex, scoped
 	// A3 implementation with a short read-only lookup.
-	defaultAIPBuilderCallTimeout = 15 * time.Minute
+	defaultAIPBuilderCallTimeout = 30 * time.Minute
 )
 
 func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {

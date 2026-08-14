@@ -24,8 +24,8 @@ func TestModelCallTimeoutStopsTheRoleInsteadOfWaitingIndefinitely(t *testing.T) 
 }
 
 func TestDefaultBuilderTimeoutAllowsBoundedImplementationWork(t *testing.T) {
-	if defaultAIPBuilderCallTimeout != 15*time.Minute {
-		t.Fatalf("builder timeout = %s, want 15m", defaultAIPBuilderCallTimeout)
+	if defaultAIPBuilderCallTimeout != 30*time.Minute {
+		t.Fatalf("builder timeout = %s, want 30m", defaultAIPBuilderCallTimeout)
 	}
 	if defaultAIPBuilderCallTimeout <= defaultAIPReadOnlyCallTimeout {
 		t.Fatalf("builder timeout = %s must exceed read-only timeout %s", defaultAIPBuilderCallTimeout, defaultAIPReadOnlyCallTimeout)

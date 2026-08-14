@@ -1,6 +1,7 @@
 package native
 
 import (
+	"slices"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -64,6 +65,21 @@ func TestFrozenTaskHashIncludesConfirmedGuidanceDecisions(t *testing.T) {
 	}
 	if graph.HashTaskSemantics(first) == graph.HashTaskSemantics(second) {
 		t.Fatal("changing a confirmed guidance decision did not invalidate frozen task semantics")
+	}
+}
+
+func TestBuildGraphArtifactsIncludesApprovedCreatePathsInFrozenWriteAuthority(t *testing.T) {
+	task, _, err := buildGraphArtifacts(
+		graphFixtureIntent(),
+		graphFixtureAcceptance(),
+		contract.ScopeProposal{ReadPaths: []string{"README.md"}, CreatePaths: []string{"experiments/real/train.py"}, CommandIDs: []string{"real-smoke"}},
+		false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(task.WritePaths, []string{"experiments/real/train.py"}) {
+		t.Fatalf("frozen write authority lost create paths: %#v", task.WritePaths)
 	}
 }
 

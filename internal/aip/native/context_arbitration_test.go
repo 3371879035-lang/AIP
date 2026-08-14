@@ -85,3 +85,31 @@ func TestArbitrateResponsibilitiesExpandsOnlyForProtectedLongTaskContext(t *test
 	}
 	t.Fatalf("protected goal missing from L3 view: %#v", views.L3)
 }
+
+func TestArbitrateResponsibilitiesKeepsFrozenRequirementsFocalForL1AndL2(t *testing.T) {
+	task := graph.FrozenTask{
+		TaskID: "task", Goal: "run the real platform experiment",
+		Requirements: []string{
+			"Use the existing pinned Docker image and the running Windows gamecore instead of installing host dependencies.",
+			"Real training must complete; a synthetic fallback is not acceptable.",
+		},
+		NonGoals:     []string{"Do not install dependencies globally."},
+		RevisionHash: "revision", WritePaths: []string{"experiments/real/train.py"}, Commands: []string{"real-smoke"},
+		Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "real training", Kind: "command", Expected: "pass"}},
+	}
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, experience.MemoryReview{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, view := range map[string]graph.ContextArbitrationView{"L1": views.L1, "L2": views.L2} {
+		joined := ""
+		for _, item := range view.Focal {
+			joined += "\n" + item.Summary
+		}
+		for _, want := range []string{"pinned Docker image", "synthetic fallback", "experiments/real/train.py", "Do not install dependencies globally"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("%s context lost frozen decision fact %q: %s", role, want, joined)
+			}
+		}
+	}
+}

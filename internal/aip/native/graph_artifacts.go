@@ -15,7 +15,10 @@ import (
 func buildGraphArtifacts(intent contract.IntentDraft, acceptance contract.AcceptanceBundle, proposal contract.ScopeProposal, complex bool) (graph.FrozenTask, graph.GraphTemplate, error) {
 	task := frozenTaskSemantics(intent)
 	task.ReadPaths = proposal.ReadPaths
-	task.WritePaths = proposal.WritePaths
+	// FrozenTask has one write-authority projection. New files are still
+	// distinct in ScopeProposal/LegacyExecutionProjection, but L1/L2 must not
+	// lose them merely because the task starts from an empty target directory.
+	task.WritePaths = contract.NormalizeStrings(append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...))
 	task.Commands = proposal.CommandIDs
 	task.Acceptance = graphAcceptanceItems(intent, acceptance)
 	if err := task.Validate(); err != nil {

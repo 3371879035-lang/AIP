@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -760,6 +761,27 @@ func TestVerifierFormatRepairPromptIsSinglePurposeAndSchemaBound(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("repair prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestVerifierParseFailureAllowsBoundedPublicArtifactReconstruction(t *testing.T) {
+	parseErr := io.ErrUnexpectedEOF
+	if !verifierRepairMayReplacePublicArtifact(false, parseErr) {
+		t.Fatal("truncated, unparsed verifier output could not reconstruct its missing public test artifact")
+	}
+	if verifierRepairMayReplacePublicArtifact(true, parseErr) {
+		t.Fatal("a parsed verifier candidate gained artifact replacement authority from a format error")
+	}
+	prompt, err := verifierRepairPrompt(aipruntime.VerifierInput{
+		Intent:           contract.IntentDraft{ID: "intent-1"},
+		Greenfield:       true,
+		AllowedTestPaths: []string{"experiments/demo/test_demo.py"},
+	}, `{"mode":"generated_failure","cases":[`, parseErr.Error(), verifierRepairMayReplacePublicArtifact(false, parseErr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Choose exactly one public test representation") || !strings.Contains(prompt, "experiments/demo/test_demo.py") {
+		t.Fatalf("parse repair prompt did not authorize bounded test reconstruction:\n%s", prompt)
 	}
 }
 

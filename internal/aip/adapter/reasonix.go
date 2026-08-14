@@ -545,7 +545,7 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 	}
 	if candidateErr != nil {
 		original := candidate
-		allowPublicPatchReplacement := isVerifierPublicArtifactRepairError(candidateErr)
+		allowPublicPatchReplacement := verifierRepairMayReplacePublicArtifact(parsedCandidate, candidateErr)
 		repaired, repairSession, repairTranscript, repairErr := v.repairCandidate(ctx, input, policy, candidateText, candidateErr, allowPublicPatchReplacement)
 		transcript += repairTranscript
 		if repairErr != nil {
@@ -575,6 +575,13 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 		ObservationPlans:      candidate.ObservationPlans,
 		PublicTestPatchSHA256: hashText(candidate.PublicTestPatch), Frozen: true,
 	}, SessionID: sessionID, Transcript: transcript, PublicPatch: []byte(candidate.PublicTestPatch)}, nil
+}
+
+func verifierRepairMayReplacePublicArtifact(parsedCandidate bool, candidateErr error) bool {
+	// A parse failure did not produce a candidate whose test artifact could be
+	// frozen. The repair session may reconstruct that missing representation,
+	// but only inside the already-approved test paths and confirmed intent.
+	return !parsedCandidate || isVerifierPublicArtifactRepairError(candidateErr)
 }
 
 func (v *ReasonixVerifier) repairCandidate(ctx context.Context, input aipruntime.VerifierInput, policy control.AIPPolicySpec, invalidOutput string, parseErr error, allowPublicPatchReplacement bool) (verifierCandidate, string, string, error) {

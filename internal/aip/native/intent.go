@@ -76,7 +76,7 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 			continue
 		}
 
-		unit, numbered := bootstrapSemanticUnit(line)
+		unit, listed := bootstrapSemanticUnit(line)
 		if goal, ok := bootstrapGoal(unit); ok {
 			if result.Goal == "" {
 				result.Goal = goal
@@ -94,10 +94,10 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 			"actual implementation", "run test", "smoke", "honest", "unverified", "mock", "prefill",
 			"真正", "运行测试", "训练", "冒充成功", "预填", "真实",
 		})
-		if numbered || explicitBoundary || explicitAcceptance {
+		if listed || explicitBoundary || explicitAcceptance {
 			result.Requirements = append(result.Requirements, unit)
 		}
-		if numbered {
+		if listed {
 			result.Rules = append(result.Rules, unit)
 		}
 		if containsMeaningSignal(lower, []string{
@@ -122,7 +122,11 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 }
 
 func bootstrapSemanticUnit(line string) (string, bool) {
-	runes := []rune(strings.TrimSpace(line))
+	line = strings.TrimSpace(line)
+	if len(line) >= 2 && strings.ContainsRune("-*+", rune(line[0])) && (line[1] == ' ' || line[1] == '\t') {
+		return strings.TrimSpace(line[2:]), true
+	}
+	runes := []rune(line)
 	index := 0
 	for index < len(runes) && runes[index] >= '0' && runes[index] <= '9' {
 		index++

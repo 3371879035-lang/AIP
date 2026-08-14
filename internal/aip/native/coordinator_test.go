@@ -328,6 +328,9 @@ func TestBootstrapMeaningFramePreservesChineseExperimentSemantics(t *testing.T) 
 4. L1、L2、L3 和 Critic 共享结构化记忆，但不共享即时上下文。
 5. 运行时必须兼容 action mask、截止时间和安全回退。
 
+真实训练是硬性验收：
+- 使用 Windows 上现有 D:\WZtrae\gamecore、WSL Ubuntu-20.04、Python 3.8 和当前干净 worktree 中的官方 hok_env。
+
 AIP bootstrap create paths (exact): experiments/unified_memory_moe/model.py
 AIP bootstrap read paths (exact): README.md
 AIP bootstrap verification: python -m unittest discover -s experiments/unified_memory_moe -p test_*.py -v
@@ -351,7 +354,7 @@ AIP bootstrap smoke: python experiments/unified_memory_moe/run_platform_smoke.py
 	if !strings.Contains(frame.Goal, "验证共享结构化记忆") {
 		t.Fatalf("bootstrap goal lost the user goal: %#v", frame)
 	}
-	for _, want := range []string{"共享结构化记忆", "action mask", "不得用 mock", "保留 39116 和 44024"} {
+	for _, want := range []string{"共享结构化记忆", "action mask", "不得用 mock", "保留 39116 和 44024", "WSL Ubuntu-20.04", "Python 3.8"} {
 		if !strings.Contains(joinedRequirements, want) {
 			t.Fatalf("bootstrap requirements lost %q: %#v", want, frame.Requirements)
 		}

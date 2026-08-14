@@ -77,6 +77,10 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 		}
 
 		unit, listed := bootstrapSemanticUnit(line)
+		if bootstrapHostContractUnit(unit) {
+			result.Requirements = append(result.Requirements, unit)
+			continue
+		}
 		if goal, ok := bootstrapGoal(unit); ok {
 			if result.Goal == "" {
 				result.Goal = goal
@@ -119,6 +123,17 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 	result.PrivacyBoundaries = contract.NormalizeStrings(result.PrivacyBoundaries)
 	result.AcceptanceMode = strings.Join(contract.NormalizeStrings(acceptance), "\n")
 	return result
+}
+
+// bootstrapHostContractUnit identifies explicit runtime facts supplied by the
+// AIP Host. These facts are not model suggestions: they describe the approved
+// execution environment that downstream roles must use. Keeping them in the
+// frozen requirements prevents semantic repair from dropping an endpoint,
+// pinned runtime, or dependency boundary while the Host still retains all
+// authority over how those values are resolved and enforced.
+func bootstrapHostContractUnit(unit string) bool {
+	lower := strings.ToLower(strings.TrimSpace(unit))
+	return strings.HasPrefix(lower, "aip runtime ") || strings.HasPrefix(lower, "aip dependency boundary:")
 }
 
 func bootstrapSemanticUnit(line string) (string, bool) {

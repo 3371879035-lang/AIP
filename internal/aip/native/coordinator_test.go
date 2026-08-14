@@ -292,6 +292,47 @@ func TestBootstrapIdeaBriefKeepsFullContractOutOfGraphFacingSummary(t *testing.T
 	}
 }
 
+func TestBootstrapIdeaBriefPreservesExplicitHostRuntimeContract(t *testing.T) {
+	request := "Goal: run a bounded real-platform experiment.\n" +
+		"AIP bootstrap create paths (exact): experiments/demo.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments\n" +
+		"AIP runtime platform root (read-only, execution only): use AIP_HOK_PLATFORM_ROOT.\n" +
+		"AIP runtime gamecore endpoint: use AIP_GAMECORE_ADDR.\n" +
+		"AIP runtime container: use AIP_HOK_DOCKER_IMAGE and verify AIP_HOK_DOCKER_DIGEST.\n" +
+		"AIP dependency boundary: do not install runtime dependencies on the Host."
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+
+	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
+	joined := strings.Join(brief.Requirements, "\n")
+	for _, want := range []string{
+		"AIP_HOK_PLATFORM_ROOT",
+		"AIP_GAMECORE_ADDR",
+		"AIP_HOK_DOCKER_IMAGE",
+		"AIP_HOK_DOCKER_DIGEST",
+		"do not install runtime dependencies on the Host",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("bootstrap idea brief lost Host runtime contract %q: %#v", want, brief.Requirements)
+		}
+	}
+
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	descriptions := make([]string, 0, len(frame.Requirements))
+	for _, requirement := range frame.Requirements {
+		descriptions = append(descriptions, requirement.Description)
+	}
+	joined = strings.Join(descriptions, "\n")
+	for _, want := range []string{"AIP_GAMECORE_ADDR", "AIP_HOK_DOCKER_IMAGE", "AIP_HOK_DOCKER_DIGEST"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("bootstrap MeaningFrame lost Host runtime contract %q: %#v", want, frame.Requirements)
+		}
+	}
+}
+
 func TestBootstrapMeaningFrameFreezesExactCreatePathsAndCommands(t *testing.T) {
 	request := "Build the bounded experiment.\n" +
 		"AIP bootstrap create paths (exact): experiments/demo/__init__.py, experiments/demo/model.py, experiments/demo/run_platform_smoke.py\n" +

@@ -92,6 +92,37 @@ func TestSpecCheckerPromptCannotRewriteAuthority(t *testing.T) {
 	}
 }
 
+func TestSemanticRepairPromptTreatsFindingsAsTransferDefectsNotNewAuthority(t *testing.T) {
+	frame := semantic.NormalizeMeaningFrame(semantic.MeaningFrame{
+		ID: "meaning-1", RawRequest: "Build real training and preserve the read-only platform.", Goal: "bounded bootstrap experiment",
+		Requirements: []semantic.MeaningRequirement{{ID: "req-001", Description: "bounded bootstrap experiment", SourceRefs: []string{"source:user-request"}}},
+	})
+	hash, err := semantic.MeaningFrameSHA256(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := semantic.SpecCheckResult{
+		Version: semantic.SpecCheckVersion, MeaningFrameSHA256: hash, Verdict: semantic.SpecCheckNeedsInput,
+		Findings: []semantic.SpecFinding{{ID: "f1", Kind: "omission", Summary: "real training omitted", ClaimRef: "goal", SourceRef: "source:user-request"}},
+	}
+	prompt, err := semanticRepairPrompt(frame.RawRequest, []string{"README.md"}, frame, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"new read-only semantic-repair session",
+		"This is not a request for a new user value decision",
+		"directly supported by the user request",
+		"Do not choose frameworks, algorithms, file scope, acceptance criteria, or implementation details",
+		"real training omitted",
+		"README.md",
+	} {
+		if !strings.Contains(prompt, required) {
+			t.Fatalf("semantic repair prompt missing %q: %s", required, prompt)
+		}
+	}
+}
+
 func TestDecodeModelJSONPrefersFinalJSONFenceAfterProseBraces(t *testing.T) {
 	var value struct {
 		Cases []contract.BehaviorCase `json:"cases"`

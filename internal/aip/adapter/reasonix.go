@@ -746,6 +746,50 @@ func AlignIdeaBriefWithReflection(ctx context.Context, request, workspaceRoot st
 	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, advisory, options)
 }
 
+// RepairIdeaBriefFromSpecCheck gives the Aligner one bounded opportunity to
+// correct a semantic-transfer defect found by the independent SpecChecker.
+// The candidate remains advisory until a fresh SpecChecker session passes it.
+func RepairIdeaBriefFromSpecCheck(ctx context.Context, request, workspaceRoot string, evidencePaths []string, frame semantic.MeaningFrame, check semantic.SpecCheckResult, options ReasonixOptions) (IdeaBriefCandidate, error) {
+	if options.Budget != nil {
+		if err := options.Budget.StartError(); err != nil {
+			return IdeaBriefCandidate{}, fmt.Errorf("AIP cannot start semantic repair call: %w", err)
+		}
+	}
+	sink := &captureSink{}
+	policy := alignmentPolicy(evidencePaths)
+	ctrl, err := buildController(ctx, workspaceRoot, options, control.AIPRoleAligner, policy, sink)
+	if err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	defer ctrl.Close()
+	ctrl.SetAIPPolicy(policy)
+	prompt, err := semanticRepairPrompt(request, evidencePaths, frame, check)
+	if err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	if err := options.Budget.BeginRoleCall("aligner-semantic-repair", ctrl.SessionPath()); err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	defer func() { options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
+	if err := options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
+		money := sink.Money()
+		_ = options.Budget.AddMoney(money)
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	money := sink.Money()
+	if err := options.Budget.AddMoney(money); err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	brief, err := parseIdeaBrief(sink.LastMessage(), request)
+	if err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
+		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
+	return IdeaBriefCandidate{Brief: brief, CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+}
+
 func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
 	if options.Budget != nil {
 		if err := options.Budget.StartError(); err != nil {
@@ -1009,6 +1053,37 @@ Available evidence path labels:
 
 Pre-work reflection:
 %s`, request, paths, advisoryJSON)
+}
+
+func semanticRepairPrompt(request string, evidencePaths []string, frame semantic.MeaningFrame, check semantic.SpecCheckResult) (string, error) {
+	frame = semantic.NormalizeMeaningFrame(frame)
+	frameJSON, err := contract.CanonicalJSON(frame)
+	if err != nil {
+		return "", err
+	}
+	checkJSON, err := contract.CanonicalJSON(check)
+	if err != nil {
+		return "", err
+	}
+	paths, _ := contract.CanonicalJSON(contract.NormalizeStrings(evidencePaths))
+	return fmt.Sprintf(`You are the AIP intent aligner in a new read-only semantic-repair session.
+The independent Specification Checker found transfer defects between the user's source request and the candidate MeaningFrame.
+Repair only those omissions, inventions, or drift. This is not a request for a new user value decision.
+Every retained or added requirement must be directly supported by the user request or an already recorded decision. Preserve correct constraints and remove inventions.
+Do not choose frameworks, algorithms, file scope, acceptance criteria, or implementation details. Do not declare success.
+Return JSON only with keys: intent_summary, requirements, non_goals, unknowns, evidence_refs.
+
+Authoritative user request:
+%s
+
+Current candidate MeaningFrame:
+%s
+
+Independent SpecChecker findings:
+%s
+
+Allowed evidence path labels:
+%s`, request, string(frameJSON), string(checkJSON), string(paths)), nil
 }
 
 func specCheckerPrompt(frame semantic.MeaningFrame) (string, error) {

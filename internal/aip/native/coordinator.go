@@ -608,7 +608,59 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 		}
 		if specCheck.Verdict == semantic.SpecCheckNeedsInput {
-			return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, nil)
+			repairedCandidate, repairErr := adapter.RepairIdeaBriefFromSpecCheck(ctx, req.RawInput, root, evidencePaths, meaningFrame, specCheck, adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner-semantic-repair"),
+				Budget: budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+			})
+			if repairedCandidate.Transcript != "" {
+				_, _ = store.Write("semantic-repair-transcript.jsonl", []byte(repairedCandidate.Transcript))
+			}
+			if repairErr != nil {
+				_, _ = store.WriteJSON("semantic-repair-error.json", struct {
+					Error     string `json:"error"`
+					SessionID string `json:"session_id"`
+				}{Error: repairErr.Error(), SessionID: repairedCandidate.SessionID})
+				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, repairErr)
+			}
+			brief = repairedCandidate.Brief
+			brief.ID = "idea-" + shortID(req.RawInput)
+			brief.RawRequest = req.RawInput
+			brief = contract.NormalizeBrief(brief)
+			if _, writeErr := store.WriteJSON("semantic-repair-idea-brief.json", brief); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+			meaningFrame = meaningFrameFromBrief(brief, route, false)
+			var repairedTechnical []semantic.MeaningRequirement
+			meaningFrame, repairedTechnical = separateVerificationProcessRequirements(meaningFrame)
+			if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
+				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "semantic-repair-invalid", true, validateErr)
+			}
+			if len(repairedTechnical) > 0 {
+				_, _ = store.WriteJSON("technical-verification-constraints.json", repairedTechnical)
+			}
+			if _, writeErr := store.WriteJSON("meaning-frame-repair-01.json", meaningFrame); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+			_, _ = store.WriteJSON("meaning-frame.json", meaningFrame)
+
+			recheck := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "spec-checker-after-semantic-repair"),
+				Budget: budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+			}}
+			specCheck, specTranscript, specErr = recheck.Review(ctx, meaningFrame, root, evidencePaths)
+			if specTranscript != "" {
+				_, _ = store.Write("spec-check-recheck-transcript.jsonl", []byte(specTranscript))
+			}
+			if specErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
+			}
+			if _, writeErr := store.WriteJSON("spec-check-result-repair-01.json", specCheck); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+			_, _ = store.WriteJSON("spec-check-result.json", specCheck)
+			if specCheck.Verdict == semantic.SpecCheckNeedsInput {
+				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input-after-repair", true, nil)
+			}
 		}
 		if specCheck.Verdict != semantic.SpecCheckPass {
 			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", "spec-check-blocked", false, nil)

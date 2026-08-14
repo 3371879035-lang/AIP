@@ -39,6 +39,9 @@ func explicitReadPathsFromRequest(root, request string) ([]string, bool, error) 
 		return nil, false, nil
 	}
 	clause := request[start+markerLength:]
+	if readMarkerDescribesResourceMode(clause) {
+		return nil, false, nil
+	}
 	if end := strings.IndexAny(clause, ";\uff1b\u3002\uff0c\n\r"); end >= 0 {
 		clause = clause[:end]
 	}
@@ -71,4 +74,14 @@ func explicitReadPathsFromRequest(root, request string) ([]string, bool, error) 
 		paths = append(paths, path)
 	}
 	return contract.NormalizeStrings(paths), true, nil
+}
+
+func readMarkerDescribesResourceMode(clause string) bool {
+	clause = strings.ToLower(strings.TrimSpace(clause))
+	for _, continuation := range []string{"\u6216\u8fd0\u884c", "\u6216\u6267\u884c", "or run", "or execute"} {
+		if strings.HasPrefix(clause, continuation) {
+			return true
+		}
+	}
+	return false
 }

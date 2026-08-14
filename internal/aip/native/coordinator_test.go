@@ -104,6 +104,12 @@ func TestExplicitReadPathsFromNaturalLanguageRestriction(t *testing.T) {
 	if _, restricted, err = explicitReadPathsFromRequest(root, "only read missing.py"); !restricted || err == nil {
 		t.Fatalf("missing explicit evidence did not fail closed: restricted=%v err=%v", restricted, err)
 	}
+	if paths, restricted, err = explicitReadPathsFromRequest(root, "D:\\runtime 和许可证只能读取或运行，不能输出许可证内容。"); err != nil || restricted || len(paths) != 0 {
+		t.Fatalf("resource access mode = paths:%v restricted:%v err:%v, want ordinary discovery", paths, restricted, err)
+	}
+	if paths, restricted, err = explicitReadPathsFromRequest(root, "the runtime and license may only read or execute; do not print secrets"); err != nil || restricted || len(paths) != 0 {
+		t.Fatalf("English resource access mode = paths:%v restricted:%v err:%v, want ordinary discovery", paths, restricted, err)
+	}
 }
 
 func TestManagedToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -78,6 +79,9 @@ func TestBootstrapExperimentScopeFreezesBoundedSmokeSeparately(t *testing.T) {
 	}
 	if len(discovery.Commands) != 2 || discovery.Commands[1].Command != "python experiments/demo/run_platform_smoke.py" {
 		t.Fatalf("commands = %#v", discovery.Commands)
+	}
+	if discovery.Commands[1].Timeout != 15*time.Minute {
+		t.Fatalf("bootstrap smoke timeout = %s, want 15m", discovery.Commands[1].Timeout)
 	}
 	if !bootstrapScopeExplicitlyAuthorized(request, contract.ScopeProposal{
 		Risk:        contract.ScopeMedium,

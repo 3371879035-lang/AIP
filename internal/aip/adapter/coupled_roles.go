@@ -16,6 +16,7 @@ import (
 // model as L2 planning and L3 work, but each creates a fresh controller
 // session. Only structured publications cross those responsibility borders.
 type ReasonixOutcomeCritic struct{ Options ReasonixOptions }
+type ReasonixL2Replanner struct{ Options ReasonixOptions }
 type ReasonixOutcomeResearcher struct{ Options ReasonixOptions }
 type ReasonixL1Arbiter struct{ Options ReasonixOptions }
 type ReasonixL1DeliveryReporter struct {
@@ -145,6 +146,78 @@ type l1ArbitrationCandidate struct {
 	Reason      string   `json:"reason"`
 	EvidenceIDs []string `json:"evidence_ids"`
 	Context     string   `json:"l3_advisory_context"`
+}
+
+type l2ReplanCandidate struct {
+	Action       string   `json:"action"`
+	Reason       string   `json:"reason"`
+	Instructions string   `json:"l3_advisory_context"`
+	EvidenceIDs  []string `json:"evidence_ids"`
+}
+
+func (p *ReasonixL2Replanner) Replan(ctx context.Context, workspace string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, contextView string) (graph.L2ReplanRecord, string, error) {
+	prompt, err := l2ReplanPrompt(publication, critic, arbitration, contextView, "", "")
+	if err != nil {
+		return graph.L2ReplanRecord{}, "", err
+	}
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l2-replan", prompt, publication.ProjectPaths...)
+	if err != nil {
+		return graph.L2ReplanRecord{}, session, err
+	}
+	record, parseErr := parseL2ReplanRecord(raw, publication, critic, arbitration)
+	if parseErr == nil {
+		return record, session, nil
+	}
+	repairPrompt, err := l2ReplanPrompt(publication, critic, arbitration, contextView, raw, parseErr.Error())
+	if err != nil {
+		return graph.L2ReplanRecord{}, session, err
+	}
+	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l2-replan-contract-repair", repairPrompt, publication.ProjectPaths...)
+	if repairErr != nil {
+		return graph.L2ReplanRecord{}, repairSession, fmt.Errorf("L2 replan contract repair failed after %v: %w", parseErr, repairErr)
+	}
+	record, repairedParseErr := parseL2ReplanRecord(repairedRaw, publication, critic, arbitration)
+	if repairedParseErr != nil {
+		return graph.L2ReplanRecord{}, repairSession, fmt.Errorf("L2 replan contract repair remained invalid after %v: %w", parseErr, repairedParseErr)
+	}
+	return record, repairSession, nil
+}
+
+func l2ReplanPrompt(publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, contextView, invalidOutput, parseError string) (string, error) {
+	payload, err := contract.CanonicalJSON(struct {
+		Publication        graph.L3OutcomePublication `json:"publication"`
+		Critic             graph.L2CriticRecord       `json:"l2_critic"`
+		Arbitration        graph.L1ArbitrationRecord  `json:"l1_arbitration"`
+		Context            string                     `json:"context_view"`
+		AllowedEvidenceIDs []string                   `json:"allowed_evidence_ids"`
+		InvalidOutput      string                     `json:"invalid_output,omitempty"`
+		ParseError         string                     `json:"parse_error,omitempty"`
+	}{publication, critic, arbitration, contextView, contract.NormalizeStrings(publication.EvidenceIDs), invalidOutput, parseError})
+	if err != nil {
+		return "", err
+	}
+	mode := "Produce"
+	if invalidOutput != "" || parseError != "" {
+		mode = "Repair invalid_output into"
+	}
+	return fmt.Sprintf(`You are AIP L2 replanning after L1 selected replan_l2. %s one bounded recovery decision from the published Harness outcome, L2 Critic, L1 arbitration, and your fresh L2 context. Do not read Builder reasoning or hidden tests. Do not change the frozen task, scope, acceptance, permissions, commands, success criteria, or graph. Choose retry_l3 only when L3 can legally act on the advisory instructions. If the defect is in frozen acceptance or another authority L3 cannot modify, choose stop and explain that a new revision is required. Choose research only for a missing external fact, and ask_user only for a genuine value decision. Evidence IDs must be copied exactly from allowed_evidence_ids. Return one JSON object only:
+{"action":"retry_l3|research|ask_user|stop","reason":"short evidence-bound reason","l3_advisory_context":"bounded executable guidance or empty","evidence_ids":["exact allowed evidence id"]}
+%s`, mode, string(payload)), nil
+}
+
+func parseL2ReplanRecord(raw string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord) (graph.L2ReplanRecord, error) {
+	var candidate l2ReplanCandidate
+	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
+		return graph.L2ReplanRecord{}, fmt.Errorf("invalid L2 replan JSON: %w", err)
+	}
+	record := graph.L2ReplanRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic), ArbitrationHash: graph.HashJSONOrEmpty(arbitration),
+		Action: strings.TrimSpace(candidate.Action), Reason: strings.TrimSpace(candidate.Reason), Instructions: strings.TrimSpace(candidate.Instructions), EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs),
+	}
+	if err := graph.ValidateL2ReplanRecord(record, publication, critic, arbitration); err != nil {
+		return graph.L2ReplanRecord{}, err
+	}
+	return record, nil
 }
 
 func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (graph.L1ArbitrationRecord, string, error) {

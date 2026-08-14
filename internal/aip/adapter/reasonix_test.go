@@ -164,6 +164,19 @@ func TestParseL1ArbitrationRecordRejectsVerifiedStopContradiction(t *testing.T) 
 	}
 }
 
+func TestParseL2ReplanRecordKeepsRecoveryBoundedToPublishedEvidence(t *testing.T) {
+	publication := graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}
+	critic := graph.L2CriticRecord{Recommendation: "replan_l2", EvidenceIDs: []string{"harness"}}
+	arbitration := graph.L1ArbitrationRecord{Decision: "replan_l2", Reason: "replan", EvidenceIDs: []string{"harness"}}
+	record, err := parseL2ReplanRecord(`{"action":"stop","reason":"frozen acceptance needs a new revision","l3_advisory_context":"","evidence_ids":["harness"]}`, publication, critic, arbitration)
+	if err != nil || record.Action != "stop" || record.PublicationHash == "" || record.CriticHash == "" || record.ArbitrationHash == "" {
+		t.Fatalf("record=%#v err=%v", record, err)
+	}
+	if _, err := parseL2ReplanRecord(`{"action":"retry_l3","reason":"try","l3_advisory_context":"edit hidden tests","evidence_ids":["hidden-test"]}`, publication, critic, arbitration); err == nil {
+		t.Fatal("L2 replan accepted unavailable evidence")
+	}
+}
+
 func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
 	publication := graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}
 	prompt, err := outcomeCriticPrompt(publication, "L2 method", `{"evidence_ids":["bootstrap-unittest"]}`, "unavailable evidence")

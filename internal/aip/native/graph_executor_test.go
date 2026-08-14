@@ -74,6 +74,20 @@ type fixedL1DeliveryReporter struct{ report graph.L1DeliveryReport }
 
 type fixedReplanOutcomeCritic struct{}
 
+type recordingL2Replanner struct {
+	called bool
+	record graph.L2ReplanRecord
+}
+
+func (r *recordingL2Replanner) Replan(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, _ string) (graph.L2ReplanRecord, string, error) {
+	r.called = true
+	r.record.PublicationHash = graph.HashJSONOrEmpty(publication)
+	r.record.CriticHash = graph.HashJSONOrEmpty(critic)
+	r.record.ArbitrationHash = graph.HashJSONOrEmpty(arbitration)
+	r.record.EvidenceIDs = append([]string(nil), publication.EvidenceIDs...)
+	return r.record, "l2-replan-session", nil
+}
+
 func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication graph.L3OutcomePublication, _ string) (graph.L2CriticRecord, string, error) {
 	return graph.L2CriticRecord{
 		PublicationHash: graph.HashJSONOrEmpty(publication),
@@ -669,6 +683,26 @@ func TestGraphExecutionAdapterReplanPublishesBoundedContextAndRetries(t *testing
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l2-replan", Kind: graph.NodeDiagnose, Role: graph.RoleAligner}, graph.GraphInstance{})
 	if err != nil || receipt.Signals["retry_l3"] != "true" || !strings.Contains(adapter.decisionContext, "Frozen task") {
 		t.Fatalf("replan receipt=%#v context=%q err=%v", receipt, adapter.decisionContext, err)
+	}
+}
+
+func TestGraphExecutionAdapterReplanUsesFreshL2DecisionInsteadOfBlindRetry(t *testing.T) {
+	replanner := &recordingL2Replanner{record: graph.L2ReplanRecord{
+		Action: "stop",
+		Reason: "the frozen verifier artifact is invalid and L3 has no legal repair",
+	}}
+	adapter := &graphExecutionAdapter{
+		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
+		critic:      graph.L2CriticRecord{Findings: []string{"acceptance artifact is invalid"}, Recommendation: "replan_l2", EvidenceIDs: []string{"harness"}},
+		arbitration: graph.L1ArbitrationRecord{Decision: "replan_l2", Reason: "L2 must decide a bounded recovery", EvidenceIDs: []string{"harness"}},
+		roles:       coupledRolePorts{L2Replanner: replanner, L2Context: "fresh L2 context"},
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l2-replan", Kind: graph.NodeDiagnose, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err == nil || receipt.Status != graph.Blocked || receipt.StopReason != "l2-replan-stop" {
+		t.Fatalf("replan receipt=%#v err=%v", receipt, err)
+	}
+	if !replanner.called || receipt.Signals["retry_l3"] == "true" {
+		t.Fatalf("L2 replanner was bypassed: called=%t receipt=%#v", replanner.called, receipt)
 	}
 }
 

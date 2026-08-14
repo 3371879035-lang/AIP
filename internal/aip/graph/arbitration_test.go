@@ -27,3 +27,20 @@ func TestValidateArbitrationAgainstEvidenceAllowsStopAfterHarnessFailure(t *test
 		t.Fatalf("failed work could not stop: %v", err)
 	}
 }
+
+func TestL2ReplanRecordRejectsChangedInputsAndUnsupportedActions(t *testing.T) {
+	publication := L3OutcomePublication{EvidenceIDs: []string{"harness"}}
+	critic := L2CriticRecord{Recommendation: "replan_l2", EvidenceIDs: []string{"harness"}}
+	arbitration := L1ArbitrationRecord{Decision: "replan_l2", Reason: "replan", EvidenceIDs: []string{"harness"}}
+	valid := L2ReplanRecord{
+		PublicationHash: HashJSONOrEmpty(publication), CriticHash: HashJSONOrEmpty(critic), ArbitrationHash: HashJSONOrEmpty(arbitration),
+		Action: "retry_l3", Reason: "L3 can repair the implementation", EvidenceIDs: []string{"harness"},
+	}
+	if err := ValidateL2ReplanRecord(valid, publication, critic, arbitration); err != nil {
+		t.Fatalf("valid record rejected: %v", err)
+	}
+	valid.Action = "revise_acceptance"
+	if err := ValidateL2ReplanRecord(valid, publication, critic, arbitration); err == nil {
+		t.Fatal("L2 replan gained authority to revise frozen acceptance")
+	}
+}

@@ -31,6 +31,10 @@ type l1ArbiterPort interface {
 	Arbitrate(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, string) (graph.L1ArbitrationRecord, string, error)
 }
 
+type l2ReplannerPort interface {
+	Replan(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, graph.L1ArbitrationRecord, string) (graph.L2ReplanRecord, string, error)
+}
+
 type l1DeliveryPort interface {
 	Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error)
 }
@@ -42,6 +46,7 @@ type outcomeResearchPort interface {
 type coupledRolePorts struct {
 	OutcomeCritic   outcomeCriticPort
 	OutcomeResearch outcomeResearchPort
+	L2Replanner     l2ReplannerPort
 	L1Arbiter       l1ArbiterPort
 	L1Delivery      l1DeliveryPort
 	WorkspaceRoot   string
@@ -69,6 +74,7 @@ type graphExecutionAdapter struct {
 	publication           graph.L3OutcomePublication
 	critic                graph.L2CriticRecord
 	arbitration           graph.L1ArbitrationRecord
+	replan                graph.L2ReplanRecord
 	delivery              graph.L1DeliveryReport
 	recoveryResearch      adapter.OutcomeResearchResult
 	roles                 coupledRolePorts
@@ -315,6 +321,21 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if node.ID != "l2-replan" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 		}
+		if e.roles.L2Replanner != nil {
+			record, _, err := e.roles.L2Replanner.Replan(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.arbitration, e.roles.L2Context)
+			if err != nil {
+				return stoppedReceipt(node, "l2-replan-error"), err
+			}
+			if err := graph.ValidateL2ReplanRecord(record, e.publication, e.critic, e.arbitration); err != nil {
+				return stoppedReceipt(node, "l2-replan-evidence-conflict"), err
+			}
+			e.replan = record
+			if record.Action == "stop" {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l2-replan-stop", OutputHash: graph.HashJSONOrEmpty(record), EvidenceIDs: record.EvidenceIDs}, fmt.Errorf("L2 replan requires a new revision: %s", record.Reason)
+			}
+			e.publishDecisionContext(record.Instructions, e.publishedFeedback)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, OutputHash: graph.HashJSONOrEmpty(record), EvidenceIDs: record.EvidenceIDs, Signals: map[string]string{record.Action: "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+		}
 		context := strings.TrimSpace(fmt.Sprintf("L2 replan after attempt %d. L1 reason: %s. L2 findings: %s. Bounded alternatives: %s. Frozen task, scope, acceptance, permissions, and success criteria remain unchanged.", e.publication.Attempt, e.arbitration.Reason, strings.Join(e.critic.Findings, "; "), strings.Join(e.critic.Alternatives, "; ")))
 		e.publishDecisionContext(context, e.publishedFeedback)
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -501,6 +522,8 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 		return e.critic
 	case "l1-arbitrate":
 		return e.arbitration
+	case "l2-replan":
+		return e.replan
 	case "l1-delivery-report":
 		return e.delivery
 	case "harness":

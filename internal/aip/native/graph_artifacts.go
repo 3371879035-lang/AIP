@@ -159,6 +159,8 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		graph.Edge{From: "l1-arbitrate", To: "outcome-critic", Condition: "meta_critic", Loop: true},
 		graph.Edge{From: "l1-arbitrate", To: "l2-replan", Condition: "replan_l2"},
 		graph.Edge{From: "l2-replan", To: "precheck", Condition: "retry_l3", Loop: true},
+		graph.Edge{From: "l2-replan", To: "outcome-research", Condition: "research"},
+		graph.Edge{From: "l2-replan", To: "ask-user-recovery", Condition: "ask_user"},
 		graph.Edge{From: "l1-arbitrate", To: "outcome-research", Condition: "research"},
 		graph.Edge{From: "outcome-research", To: "outcome-critic", Condition: "research_completed", Loop: true},
 		graph.Edge{From: "l1-arbitrate", To: "ask-user-recovery", Condition: "ask_user"},

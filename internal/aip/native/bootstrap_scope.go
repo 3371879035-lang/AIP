@@ -86,7 +86,7 @@ func bootstrapSmokeCommand(raw string, createPaths []string) (aipruntime.Command
 	if filepath.Ext(target) != ".py" || !slices.Contains(createPaths, target) {
 		return aipruntime.CommandSpec{}, errors.New("bootstrap smoke verification script must be an exact bootstrap create path")
 	}
-	return aipruntime.CommandSpec{ID: "bootstrap-smoke", Command: strings.TrimSpace(raw), Timeout: 45 * time.Second, EnforceSandbox: true}, nil
+	return aipruntime.CommandSpec{ID: "bootstrap-smoke", Command: strings.TrimSpace(raw), Timeout: 15 * time.Minute, EnforceSandbox: true}, nil
 }
 
 func bootstrapPaths(raw string, mustExist bool) ([]string, error) {

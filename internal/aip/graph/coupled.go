@@ -75,6 +75,19 @@ type L1ArbitrationRecord struct {
 	Context         string   `json:"context,omitempty"`
 }
 
+// L2ReplanRecord is produced by a fresh L2 responsibility session after L1
+// has selected replan_l2. It may choose only an already-hosted recovery edge;
+// it cannot change frozen semantics, acceptance, scope, or authority.
+type L2ReplanRecord struct {
+	PublicationHash string   `json:"publication_hash"`
+	CriticHash      string   `json:"critic_hash"`
+	ArbitrationHash string   `json:"arbitration_hash"`
+	Action          string   `json:"action"`
+	Reason          string   `json:"reason"`
+	Instructions    string   `json:"l3_advisory_context,omitempty"`
+	EvidenceIDs     []string `json:"evidence_ids"`
+}
+
 type ClaimStatus string
 
 const (
@@ -389,6 +402,34 @@ func ValidArbitrationDecision(value string) bool {
 	default:
 		return false
 	}
+}
+
+func ValidL2RecoveryAction(value string) bool {
+	switch value {
+	case "retry_l3", "research", "ask_user", "stop":
+		return true
+	default:
+		return false
+	}
+}
+
+func ValidateL2ReplanRecord(record L2ReplanRecord, publication L3OutcomePublication, critic L2CriticRecord, arbitration L1ArbitrationRecord) error {
+	if !ValidL2RecoveryAction(record.Action) || strings.TrimSpace(record.Reason) == "" {
+		return fmt.Errorf("invalid L2 replan action")
+	}
+	if record.PublicationHash != HashJSONOrEmpty(publication) || record.CriticHash != HashJSONOrEmpty(critic) || record.ArbitrationHash != HashJSONOrEmpty(arbitration) {
+		return fmt.Errorf("L2 replan input hashes do not match published inputs")
+	}
+	allowedEvidence := make(map[string]bool, len(publication.EvidenceIDs))
+	for _, id := range publication.EvidenceIDs {
+		allowedEvidence[strings.TrimSpace(id)] = true
+	}
+	for _, id := range record.EvidenceIDs {
+		if !allowedEvidence[strings.TrimSpace(id)] {
+			return fmt.Errorf("L2 replan referenced unavailable evidence %q", id)
+		}
+	}
+	return nil
 }
 
 // ValidateArbitrationAgainstEvidence prevents an L1 action token from

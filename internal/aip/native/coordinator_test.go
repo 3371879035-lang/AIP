@@ -363,6 +363,27 @@ func TestApplyBootstrapContractSemanticsDoesNotDuplicateRepairedRequirements(t *
 	}
 }
 
+func TestBootstrapMeaningFramePreservesUserQuestionPolicyAsRuleAfterRepair(t *testing.T) {
+	request := "我不懂技术选择，这些请你自己决定。只有当选择会改变效果、风险、费用或是否能恢复时才问我。一次只问一个问题，并解释为什么要选、各自的好处、缺点、风险和能不能反悔。\n" +
+		"AIP bootstrap create paths (exact): experiments/demo.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments"
+	_, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+	// Simulate a model semantic repair that accidentally omits the question
+	// policy. The raw user request remains authoritative.
+	repaired := contract.IdeaBrief{ID: "repaired", RawRequest: request, IntentSummary: "完成实验", Requirements: []string{"完成实验"}}
+	frame := meaningFrameFromBrief(repaired, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	joined := strings.Join(frame.Rules, "\n")
+	for _, want := range []string{"才问我", "一次只问一个问题", "能不能反悔"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("bootstrap meaning frame lost user question policy %q after repair: %#v", want, frame.Rules)
+		}
+	}
+}
+
 func TestBootstrapMeaningFrameFreezesExactCreatePathsAndCommands(t *testing.T) {
 	request := "Build the bounded experiment.\n" +
 		"AIP bootstrap create paths (exact): experiments/demo/__init__.py, experiments/demo/model.py, experiments/demo/run_platform_smoke.py\n" +

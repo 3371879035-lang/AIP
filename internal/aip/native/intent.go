@@ -98,10 +98,14 @@ func parseBootstrapUserSemantics(request string) bootstrapUserSemantics {
 			"actual implementation", "run test", "smoke", "honest", "unverified", "mock", "prefill",
 			"真正", "运行测试", "训练", "冒充成功", "预填", "真实",
 		})
+		explicitDecisionRule := containsMeaningSignal(lower, []string{
+			"ask me only", "one question at a time", "explain the choice", "explain the trade-off", "reversible",
+			"才问我", "一次只问一个问题", "为什么要选", "各自的好处", "能不能反悔",
+		})
 		if listed || explicitBoundary || explicitAcceptance {
 			result.Requirements = append(result.Requirements, unit)
 		}
-		if listed {
+		if listed || explicitDecisionRule {
 			result.Rules = append(result.Rules, unit)
 		}
 		if containsMeaningSignal(lower, []string{

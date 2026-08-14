@@ -23,6 +23,33 @@ func TestModelCallTimeoutStopsTheRoleInsteadOfWaitingIndefinitely(t *testing.T) 
 	}
 }
 
+func TestModelCallTimeoutDoesNotTrustDownstreamCancellation(t *testing.T) {
+	options := ReasonixOptions{ModelCallTimeout: 20 * time.Millisecond}
+	block := make(chan struct{})
+	finished := make(chan struct{})
+	defer func() {
+		close(block)
+		select {
+		case <-finished:
+		case <-time.After(time.Second):
+			t.Fatal("blocked downstream call did not finish after test release")
+		}
+	}()
+
+	started := time.Now()
+	err := options.runModelCall(context.Background(), time.Minute, func(context.Context) error {
+		defer close(finished)
+		<-block // Simulate a provider or proxy layer that ignores ctx cancellation.
+		return nil
+	})
+	if !strings.Contains(err.Error(), "model-call-timeout after 20ms") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("host timeout trusted a non-cooperative downstream call: %s", elapsed)
+	}
+}
+
 func TestDefaultBuilderTimeoutAllowsBoundedImplementationWork(t *testing.T) {
 	if defaultAIPBuilderCallTimeout != 30*time.Minute {
 		t.Fatalf("builder timeout = %s, want 30m", defaultAIPBuilderCallTimeout)

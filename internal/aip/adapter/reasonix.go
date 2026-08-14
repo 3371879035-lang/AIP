@@ -44,15 +44,23 @@ const (
 )
 
 func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
-	return o.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, func(callCtx context.Context) error {
+	err := o.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, func(callCtx context.Context) error {
 		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
 	})
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		ctrl.Cancel()
+	}
+	return err
 }
 
 func (o ReasonixOptions) runAIPBuilderTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
-	return o.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
+	err := o.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
 		return ctrl.RunTurn(callCtx, prompt)
 	})
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		ctrl.Cancel()
+	}
+	return err
 }
 
 func (o ReasonixOptions) runModelCall(ctx context.Context, fallback time.Duration, run func(context.Context) error) error {
@@ -62,11 +70,22 @@ func (o ReasonixOptions) runModelCall(ctx context.Context, fallback time.Duratio
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	err := run(callCtx)
-	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("model-call-timeout after %s: %w", timeout, callCtx.Err())
+	result := make(chan error, 1)
+	go func() {
+		result <- run(callCtx)
+	}()
+	select {
+	case err := <-result:
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("model-call-timeout after %s: %w", timeout, callCtx.Err())
+		}
+		return err
+	case <-callCtx.Done():
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("model-call-timeout after %s: %w", timeout, callCtx.Err())
+		}
+		return callCtx.Err()
 	}
-	return err
 }
 
 // ControllerFactory is supplied by boot so AIP workers reuse the already

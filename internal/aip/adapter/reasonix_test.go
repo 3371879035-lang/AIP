@@ -523,6 +523,23 @@ func TestVerifierCandidatePreservesMechanicallyRelevantMode(t *testing.T) {
 	}
 }
 
+func TestVerifierCandidateAcceptsBehaviorCasesAliasWithoutWeakeningCases(t *testing.T) {
+	candidate, err := parseVerifierCandidate(`{"mode":"existing_failure","behavior_cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"input","when":"checked","then":"result"}],"public_test_patch":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidate.Cases) != 1 || candidate.Cases[0].ID != "positive" || len(candidate.BehaviorCasesAlias) != 0 {
+		t.Fatalf("behavior_cases alias was not normalized: %+v", candidate)
+	}
+}
+
+func TestVerifierCandidateRejectsConflictingBehaviorCaseAliases(t *testing.T) {
+	_, err := parseVerifierCandidate(`{"mode":"existing_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"input","when":"checked","then":"one"}],"behavior_cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"input","when":"checked","then":"two"}],"public_test_patch":""}`)
+	if err == nil || !strings.Contains(err.Error(), "must not conflict") {
+		t.Fatalf("conflicting behavior case aliases were accepted: %v", err)
+	}
+}
+
 func TestVerifierCandidateUsesLatestParsableAssistantMessage(t *testing.T) {
 	messages := []string{
 		"Now producing the final output.\n```json\n" +

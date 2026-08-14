@@ -333,6 +333,36 @@ func TestBootstrapIdeaBriefPreservesExplicitHostRuntimeContract(t *testing.T) {
 	}
 }
 
+func TestApplyBootstrapContractSemanticsDoesNotDuplicateRepairedRequirements(t *testing.T) {
+	request := "Goal: run a bounded experiment.\n" +
+		"AIP bootstrap create paths (exact): experiments/demo.py\n" +
+		"AIP bootstrap read paths (exact): README.md\n" +
+		"AIP bootstrap verification: python -m unittest discover -s experiments"
+	bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request)
+	if err != nil || !enabled {
+		t.Fatalf("bootstrap parse err=%v enabled=%t", err, enabled)
+	}
+	brief := bootstrapIdeaBrief(request, []string{"README.md"}, bootstrap)
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	repaired := contract.IdeaBrief{
+		ID: brief.ID, RawRequest: request, IntentSummary: brief.IntentSummary,
+		Requirements: make([]string, 0, len(frame.Requirements)),
+	}
+	for _, requirement := range frame.Requirements {
+		repaired.Requirements = append(repaired.Requirements, requirement.Description)
+	}
+	frame = meaningFrameFromBrief(repaired, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	counts := map[string]int{}
+	for _, requirement := range frame.Requirements {
+		counts[requirement.Description]++
+	}
+	for description, count := range counts {
+		if count != 1 {
+			t.Fatalf("bootstrap requirement duplicated after semantic repair: %q count=%d", description, count)
+		}
+	}
+}
+
 func TestBootstrapMeaningFrameFreezesExactCreatePathsAndCommands(t *testing.T) {
 	request := "Build the bounded experiment.\n" +
 		"AIP bootstrap create paths (exact): experiments/demo/__init__.py, experiments/demo/model.py, experiments/demo/run_platform_smoke.py\n" +

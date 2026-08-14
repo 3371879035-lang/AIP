@@ -292,12 +292,14 @@ func applyBootstrapContractSemantics(frame semantic.MeaningFrame, bootstrap boot
 		if strings.TrimSpace(unit.description) == "" {
 			continue
 		}
-		frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
-			ID:          fmt.Sprintf("req-%03d", len(frame.Requirements)+1),
-			Description: unit.description,
-			Semantics:   canonicalBehaviorSemantics(unit.description),
-			SourceRefs:  []string{"source:user-request"},
-		})
+		if !meaningFrameHasRequirement(frame, unit.description) {
+			frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
+				ID:          fmt.Sprintf("req-%03d", len(frame.Requirements)+1),
+				Description: unit.description,
+				Semantics:   canonicalBehaviorSemantics(unit.description),
+				SourceRefs:  []string{"source:user-request"},
+			})
+		}
 		frame.ObservableOutcomes = append(frame.ObservableOutcomes, unit.description)
 		frame.Rules = append(frame.Rules, unit.description)
 		if unit.privacy {
@@ -312,6 +314,16 @@ func applyBootstrapContractSemantics(frame semantic.MeaningFrame, bootstrap boot
 		}
 	}
 	return semantic.NormalizeMeaningFrame(frame)
+}
+
+func meaningFrameHasRequirement(frame semantic.MeaningFrame, description string) bool {
+	want := strings.TrimSpace(description)
+	for _, requirement := range frame.Requirements {
+		if strings.TrimSpace(requirement.Description) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func separateVerificationProcessRequirements(frame semantic.MeaningFrame) (semantic.MeaningFrame, []semantic.MeaningRequirement) {

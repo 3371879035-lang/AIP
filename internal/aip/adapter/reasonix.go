@@ -1448,19 +1448,32 @@ func validateCriticContractRepairPreservesCounterexample(original, repaired crit
 }
 
 type verifierCandidate struct {
-	Mode             contract.VerificationMode  `json:"mode"`
-	Cases            []contract.BehaviorCase    `json:"cases"`
-	InteractionCases []contract.InteractionCase `json:"interaction_cases"`
-	ObservationPlans []contract.ObservationPlan `json:"observation_plans"`
-	PublicTestPath   string                     `json:"public_test_path"`
-	PublicTestSource string                     `json:"public_test_source"`
-	PublicTestPatch  string                     `json:"public_test_patch"`
+	Mode               contract.VerificationMode  `json:"mode"`
+	Cases              []contract.BehaviorCase    `json:"cases"`
+	BehaviorCasesAlias []contract.BehaviorCase    `json:"behavior_cases,omitempty"`
+	InteractionCases   []contract.InteractionCase `json:"interaction_cases"`
+	ObservationPlans   []contract.ObservationPlan `json:"observation_plans"`
+	PublicTestPath     string                     `json:"public_test_path"`
+	PublicTestSource   string                     `json:"public_test_source"`
+	PublicTestPatch    string                     `json:"public_test_patch"`
 }
 
 func parseVerifierCandidate(text string) (verifierCandidate, error) {
 	var value verifierCandidate
 	if err := decodeModelJSON(text, &value); err != nil {
 		return verifierCandidate{}, err
+	}
+	if len(value.BehaviorCasesAlias) > 0 {
+		if len(value.Cases) == 0 {
+			value.Cases = append([]contract.BehaviorCase(nil), value.BehaviorCasesAlias...)
+		} else {
+			cases, _ := contract.CanonicalJSON(value.Cases)
+			alias, _ := contract.CanonicalJSON(value.BehaviorCasesAlias)
+			if string(cases) != string(alias) {
+				return verifierCandidate{}, errors.New("cases and behavior_cases must not conflict")
+			}
+		}
+		value.BehaviorCasesAlias = nil
 	}
 	switch value.Mode {
 	case "":

@@ -155,7 +155,7 @@ func AttachObservationCommands(discovery *Discovery, starts map[string]observati
 func RequestNeedsRuntimeObservation(request string) bool {
 	lower := stripNegatedObservationClauses(strings.ToLower(request))
 	for _, marker := range []string{
-		"web", "website", "page", "button", "form", "login", "ui", "window", "windows", "winforms", "wpf", "electron",
+		"web", "website", "page", "button", "form", "login", "ui", "window", "winforms", "wpf", "electron",
 	} {
 		if containsASCIIWord(lower, marker) {
 			return true
@@ -211,7 +211,7 @@ func stripNegatedObservationClauses(value string) string {
 }
 
 func explicitlyNegatesObservation(clause string) bool {
-	markers := []string{"web", "website", "page", "button", "form", "login", "ui", "window", "windows", "winforms", "wpf", "electron"}
+	markers := []string{"web", "website", "page", "button", "form", "login", "ui", "window", "winforms", "wpf", "electron"}
 	for _, negation := range []string{"no ", "without ", "do not ", "don't ", "must not ", "never "} {
 		position := strings.LastIndex(clause, negation)
 		if position < 0 {

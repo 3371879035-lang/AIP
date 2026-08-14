@@ -92,6 +92,7 @@ func TestRequestNeedsRuntimeObservationDoesNotTreatBuildAsUIToken(t *testing.T) 
 	for _, request := range []string{
 		"Build me a standard-library-only file advice tool",
 		"Return deterministic age and unused information",
+		"Train against the existing Windows gamecore from WSL; do not build a UI.",
 		"Only an in-memory record; no real files, recursive scan, UI, watcher, deletion, or movement.",
 		"只返回建议，不做界面，也不要点击任何按钮。",
 	} {

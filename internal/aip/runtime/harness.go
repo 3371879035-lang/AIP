@@ -139,13 +139,24 @@ type VerifierPort interface {
 }
 
 type CriticInput struct {
-	Intent           contract.IntentDraft
-	Program          contract.Program // Deprecated: pre-v1 compatibility only.
-	Scope            contract.ScopeProposal
-	Acceptance       contract.AcceptanceBundle
-	AcceptancePlan   contract.AcceptancePlan
-	AllowedTestPaths []string
-	PublicTestPatch  []byte
+	Intent            contract.IntentDraft
+	Program           contract.Program // Deprecated: pre-v1 compatibility only.
+	Scope             contract.ScopeProposal
+	Acceptance        contract.AcceptanceBundle
+	AcceptancePlan    contract.AcceptancePlan
+	AllowedTestPaths  []string
+	PublicTestPatch   []byte
+	PublicTestSources []CriticTestSource
+}
+
+// CriticTestSource is the Host-captured state of an approved public test file
+// after the frozen public acceptance patch has been applied. It lets the
+// Critic design a complete hidden test while the Host owns diff syntax.
+type CriticTestSource struct {
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	SHA256    string `json:"sha256"`
+	Truncated bool   `json:"truncated"`
 }
 
 type CriticResult struct {

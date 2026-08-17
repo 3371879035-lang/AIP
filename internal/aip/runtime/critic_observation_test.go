@@ -36,6 +36,15 @@ type repairingPatchCritic struct {
 	repairs     int
 }
 
+type sourceCapturingCritic struct {
+	sources []CriticTestSource
+}
+
+func (c *sourceCapturingCritic) Review(_ context.Context, input CriticInput) (CriticResult, error) {
+	c.sources = append([]CriticTestSource(nil), input.PublicTestSources...)
+	return CriticResult{SessionID: "independent-critic", Findings: []string{"no mechanically testable gap"}}, nil
+}
+
 func (c *repairingPatchCritic) Review(context.Context, CriticInput) (CriticResult, error) {
 	return patchCritic{patch: c.patch}.Review(context.Background(), CriticInput{})
 }
@@ -94,6 +103,31 @@ func TestPrepareHiddenOverlayRepairsUnapplicablePatchOnce(t *testing.T) {
 	}
 	if critic.repairs != 1 || result.Overlay.SessionID != "independent-critic-repair" || string(result.Overlay.Patch) != string(validRepair) {
 		t.Fatalf("bounded repair was not frozen: repairs=%d overlay=%+v", critic.repairs, result.Overlay)
+	}
+}
+
+func TestPrepareHiddenOverlayPublishesPostPublicTestSourceToCritic(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicPatch := []byte("diff --git a/test.ps1 b/test.ps1\n--- a/test.ps1\n+++ b/test.ps1\n@@ -1 +1,2 @@\n if ((Get-Content app.txt -Raw).Trim() -ne 'good') { exit 1 }\n+# frozen public acceptance\n")
+	critic := &sourceCapturingCritic{}
+	_, err = PrepareHiddenOverlay(context.Background(), HiddenOverlayPreparationRequest{
+		Intent: contract.IntentDraft{ID: "intent", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "app works"}}},
+		Plan: contract.AcceptancePlan{
+			IntentID: "intent", Mode: contract.VerificationRegressionOnly, CommandID: "test", Frozen: true,
+			Cases: []contract.BehaviorCase{{ID: "public", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "app", When: "checked", Then: "it works"}},
+		},
+		Workspace: workspace, PublicPatch: publicPatch, AllowedTestPaths: []string{"test.ps1"}, Critic: critic,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(critic.sources) != 1 || critic.sources[0].Path != "test.ps1" || critic.sources[0].Truncated ||
+		!strings.Contains(critic.sources[0].Content, "frozen public acceptance") || critic.sources[0].SHA256 == "" {
+		t.Fatalf("Critic did not receive the Host-captured post-public source: %+v", critic.sources)
 	}
 }
 

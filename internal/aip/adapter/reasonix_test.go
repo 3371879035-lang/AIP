@@ -1080,6 +1080,60 @@ func TestCriticCandidateIsStructuredAndFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCriticMaterializesCompleteHiddenTestSourceIntoApplicablePatch(t *testing.T) {
+	baseline := "def test_public_behavior():\n    assert feature() == 'public'\n"
+	input := aipruntime.CriticInput{
+		AllowedTestPaths: []string{"tests/test_feature.py"},
+		PublicTestSources: []aipruntime.CriticTestSource{{
+			Path: "tests/test_feature.py", Content: baseline,
+		}},
+	}
+	candidate, err := parseCriticCandidate(`{"cases":[{"id":"edge","requirement_ids":["req-1"],"kind":"boundary","given":"edge","when":"run","then":"safe"}],"interaction_cases":[],"hidden_test_path":"tests/test_feature.py","hidden_test_source":"def test_public_behavior():\n    assert feature() == 'public'\n\ndef test_hidden_boundary():\n    assert feature('edge') == 'safe'\n","hidden_test_patch":"","no_gap_reason":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	materialized, err := materializeCriticHiddenTestSource(input, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if materialized.HiddenTestPath != "" || materialized.HiddenTestSource != "" {
+		t.Fatalf("model source remained authoritative after materialization: %+v", materialized)
+	}
+	if !strings.Contains(materialized.HiddenTestPatch, "diff --git a/tests/test_feature.py b/tests/test_feature.py") ||
+		!strings.Contains(materialized.HiddenTestPatch, "+def test_hidden_boundary():") {
+		t.Fatalf("host-generated hidden patch is incomplete:\n%s", materialized.HiddenTestPatch)
+	}
+}
+
+func TestCriticCompleteHiddenTestSourceCannotEscapeApprovedSnapshot(t *testing.T) {
+	input := aipruntime.CriticInput{
+		AllowedTestPaths:  []string{"tests/test_feature.py"},
+		PublicTestSources: []aipruntime.CriticTestSource{{Path: "tests/test_feature.py", Content: "def test_public(): pass\n"}},
+	}
+	_, err := materializeCriticHiddenTestSource(input, criticCandidate{
+		HiddenTestPath: "tests/test_other.py", HiddenTestSource: "def test_hidden(): pass\n",
+	})
+	if err == nil || !strings.Contains(err.Error(), "approved public test source") {
+		t.Fatalf("unapproved complete hidden source was accepted: %v", err)
+	}
+}
+
+func TestCriticCompleteHiddenTestSourceCannotRewriteFrozenPublicTest(t *testing.T) {
+	input := aipruntime.CriticInput{
+		AllowedTestPaths: []string{"tests/test_feature.py"},
+		PublicTestSources: []aipruntime.CriticTestSource{{
+			Path: "tests/test_feature.py", Content: "def test_public():\n    assert feature() == 'public'\n",
+		}},
+	}
+	_, err := materializeCriticHiddenTestSource(input, criticCandidate{
+		HiddenTestPath:   "tests/test_feature.py",
+		HiddenTestSource: "def test_public():\n    assert feature() == 'weakened'\n\ndef test_hidden():\n    assert feature('edge') == 'safe'\n",
+	})
+	if err == nil || !strings.Contains(err.Error(), "must preserve every frozen public line") {
+		t.Fatalf("Critic rewrote frozen public acceptance: %v", err)
+	}
+}
+
 func TestCriticCandidateCanProposeHiddenInteractionWithoutNewPlan(t *testing.T) {
 	candidate, err := parseCriticCandidate(`{"cases":[],"interaction_cases":[{"id":"hidden-empty","requirement_ids":["req-1"],"behavior_ids":["boundary"],"plan_id":"web","actions":[{"id":"open","kind":"navigate","path":"/empty"}],"assertions":[{"id":"status","kind":"contains","selector":{"role":"status"},"expected":"Empty"}]}],"hidden_test_patch":"","no_gap_reason":""}`)
 	if err != nil || len(candidate.InteractionCases) != 1 || candidate.InteractionCases[0].PlanID != "web" {

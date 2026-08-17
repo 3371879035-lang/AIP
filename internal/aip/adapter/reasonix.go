@@ -668,6 +668,9 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 	candidate, candidateErr := parseCriticCandidate(sink.LastMessage())
 	parsedCandidate := candidateErr == nil
 	if candidateErr == nil {
+		candidate, candidateErr = materializeCriticHiddenTestSource(input, candidate)
+	}
+	if candidateErr == nil {
 		candidateErr = validateCriticCandidate(input, candidate)
 	}
 	if candidateErr != nil {
@@ -725,6 +728,10 @@ func (c *ReasonixCritic) RepairPatch(ctx context.Context, input aipruntime.Criti
 	if err != nil {
 		return aipruntime.CriticResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
+	candidate, err = materializeCriticHiddenTestSource(input, candidate)
+	if err != nil {
+		return aipruntime.CriticResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	}
 	return aipruntime.CriticResult{
 		Cases: candidate.Cases, InteractionCases: candidate.InteractionCases,
 		HiddenPatch: []byte(candidate.HiddenTestPatch), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL(),
@@ -754,6 +761,9 @@ func (c *ReasonixCritic) repairCandidate(ctx context.Context, input aipruntime.C
 	}
 	_ = c.Options.Budget.AddMoney(sink.Money())
 	candidate, err := parseCriticCandidate(sink.LastMessage())
+	if err == nil {
+		candidate, err = materializeCriticHiddenTestSource(input, candidate)
+	}
 	return candidate, ctrl.SessionPath(), sink.JSONL(), err
 }
 
@@ -1259,20 +1269,22 @@ Repair input: %s`, publicPatchRule, verifierOutputSchema, string(payload)), nil
 
 func criticPrompt(input aipruntime.CriticInput) string {
 	specification, _ := contract.CanonicalJSON(struct {
-		Intent           contract.IntentDraft      `json:"intent"`
-		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
-		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
-		AllowedTestPaths []string                  `json:"allowed_test_paths"`
-		PublicTestPatch  string                    `json:"public_test_patch"`
-	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch)})
+		Intent            contract.IntentDraft          `json:"intent"`
+		Acceptance        contract.AcceptanceBundle     `json:"acceptance"`
+		Plan              contract.AcceptancePlan       `json:"acceptance_plan"`
+		AllowedTestPaths  []string                      `json:"allowed_test_paths"`
+		PublicTestPatch   string                        `json:"public_test_patch"`
+		PublicTestSources []aipruntime.CriticTestSource `json:"public_test_sources,omitempty"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch), input.PublicTestSources})
 	return fmt.Sprintf(`You are the independent AIP Critic operating before Canonical Program compilation.
 Find a counterexample that satisfies the frozen public tests while violating a confirmed requirement or non-goal.
 Do not change requirements, public acceptance, permissions, implementation, or success status.
 Reuse approved test helpers and existing project oracles whenever they directly prove the counterexample. For exact implementation preservation, never substitute arbitrary line counts, AST node counts, statement counts, or keyword presence for semantic equivalence. Do not choose or weaken trusted oracle parameters. If no approved semantic oracle or mechanically exact assertion can prove the gap, return an explicit no-gap reason instead of inventing a proxy.
-If a concrete code-test gap exists, return JSON only: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}.
+If a concrete code-test gap exists, prefer hidden_test_path plus the complete resulting hidden_test_source for a non-truncated public_test_sources entry and leave hidden_test_patch empty. The Host will mechanically generate the diff. Use hidden_test_patch only when the selected public source is truncated. Never set both forms.
+Return JSON only: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_path":"...","hidden_test_source":"...","hidden_test_patch":"","no_gap_reason":""}.
 For a runtime-interaction gap, return an empty hidden_test_patch plus interaction_cases that reuse an existing frozen plan_id and use only its target/start command. An interaction may reference a counterexample BehaviorCase returned in the same cases array or an existing frozen BehaviorCase. Do not add or modify observation plans. Hidden actions and assertions have the same restricted vocabulary as public interactions: no shell, JavaScript, coordinates, external URLs, or new permissions.
 The hidden unified diff may touch only allowed_test_paths and must not be copied into public tests.
-If no mechanically testable gap exists, return {"cases":[],"hidden_test_patch":"","no_gap_reason":"..."}.
+If no mechanically testable gap exists, return {"cases":[],"hidden_test_path":"","hidden_test_source":"","hidden_test_patch":"","no_gap_reason":"..."}.
 The Harness, not you, decides whether any finding is reproducible.
 
 Frozen specification:
@@ -1281,22 +1293,23 @@ Frozen specification:
 
 func criticPatchRepairPrompt(input aipruntime.CriticInput, invalid aipruntime.CriticResult, validationError string) string {
 	specification, _ := contract.CanonicalJSON(struct {
-		Intent           contract.IntentDraft      `json:"intent"`
-		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
-		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
-		AllowedTestPaths []string                  `json:"allowed_test_paths"`
-		PublicTestPatch  string                    `json:"public_test_patch"`
-	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch)})
+		Intent            contract.IntentDraft          `json:"intent"`
+		Acceptance        contract.AcceptanceBundle     `json:"acceptance"`
+		Plan              contract.AcceptancePlan       `json:"acceptance_plan"`
+		AllowedTestPaths  []string                      `json:"allowed_test_paths"`
+		PublicTestPatch   string                        `json:"public_test_patch"`
+		PublicTestSources []aipruntime.CriticTestSource `json:"public_test_sources,omitempty"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), string(input.PublicTestPatch), input.PublicTestSources})
 	invalidCandidate, _ := contract.CanonicalJSON(struct {
 		Cases            []contract.BehaviorCase    `json:"cases"`
 		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
 		HiddenTestPatch  string                     `json:"hidden_test_patch"`
 	}{invalid.Cases, invalid.InteractionCases, string(invalid.HiddenPatch)})
-	return fmt.Sprintf(`You are performing one bounded AIP AcceptanceCritic patch repair in a new isolated session.
+	return fmt.Sprintf(`You are performing one bounded AIP AcceptanceCritic artifact repair in a new isolated session.
 The prior counterexample is frozen. Preserve cases and interaction_cases exactly. Repair only hidden_test_patch so it applies after the frozen public_test_patch shown in the specification.
 Do not call tools, inspect files, add or remove a counterexample, change requirements, public acceptance, permissions, paths, implementation, or success status. Return one JSON object only.
-The repaired unified diff may touch only allowed_test_paths. Use exact context from public_test_patch. Do not return a no-gap claim.
-Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_patch":"...","no_gap_reason":""}
+Prefer hidden_test_path plus a complete resulting hidden_test_source for a non-truncated public_test_sources entry and clear hidden_test_patch; the Host will generate the diff. Otherwise the repaired unified diff may touch only allowed_test_paths. Do not return a no-gap claim or both source and patch forms.
+Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[],"hidden_test_path":"...","hidden_test_source":"...","hidden_test_patch":"","no_gap_reason":""}
 Frozen specification: %s
 Invalid candidate: %s
 Mechanical validation error: %s`, string(specification), string(invalidCandidate), validationError)
@@ -1304,21 +1317,22 @@ Mechanical validation error: %s`, string(specification), string(invalidCandidate
 
 func criticRepairPrompt(input aipruntime.CriticInput, invalidOutput, parseError string) string {
 	specification, _ := contract.CanonicalJSON(struct {
-		Intent           contract.IntentDraft      `json:"intent"`
-		Acceptance       contract.AcceptanceBundle `json:"acceptance"`
-		Plan             contract.AcceptancePlan   `json:"acceptance_plan"`
-		AllowedTestPaths []string                  `json:"allowed_test_paths"`
-	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths)})
+		Intent            contract.IntentDraft          `json:"intent"`
+		Acceptance        contract.AcceptanceBundle     `json:"acceptance"`
+		Plan              contract.AcceptancePlan       `json:"acceptance_plan"`
+		AllowedTestPaths  []string                      `json:"allowed_test_paths"`
+		PublicTestSources []aipruntime.CriticTestSource `json:"public_test_sources,omitempty"`
+	}{input.Intent, input.Acceptance, input.AcceptancePlan, contract.NormalizeStrings(input.AllowedTestPaths), input.PublicTestSources})
 	payload, _ := contract.CanonicalJSON(struct {
 		InvalidOutput string `json:"invalid_output"`
 		ParseError    string `json:"parse_error"`
 	}{InvalidOutput: invalidOutput, ParseError: parseError})
 	return fmt.Sprintf(`AIP Critic format repair. Return one valid JSON object only and do not call tools.
 Preserve the intended counterexample when it is mechanically testable from the frozen specification. Do not add requirements, permissions, test paths, observation plans, implementation claims, or success claims. If the malformed output does not contain a mechanically testable gap, return an explicit no-gap reason instead of inventing one.
-When the invalid output is valid JSON but references an unknown requirement_id, behavior_id, or plan_id, replace only requirement_ids, behavior_ids, and plan_id with exact IDs from the candidate cases or frozen specification. Preserve case IDs, actions, selectors, values, assertions, expected results, and hidden_test_patch exactly.
-The hidden_test_patch may touch only allowed_test_paths. Runtime interaction cases must reuse an existing frozen plan_id and its approved target/start command.
-Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"invoke","selector":{"automation_id":"..."}}],"assertions":[{"id":"...","kind":"equals","selector":{"automation_id":"..."},"property":"text","expected":"..."}]}],"hidden_test_patch":"...","no_gap_reason":""}
-For no gap: {"cases":[],"interaction_cases":[],"hidden_test_patch":"","no_gap_reason":"..."}
+When the invalid output is valid JSON but references an unknown requirement_id, behavior_id, or plan_id, replace only requirement_ids, behavior_ids, and plan_id with exact IDs from the candidate cases or frozen specification. Preserve case IDs, actions, selectors, values, assertions, expected results, and hidden_test_patch exactly. A complete hidden source representation must preserve the same hidden test artifact exactly.
+For source-level counterexamples, prefer hidden_test_path plus complete hidden_test_source from a non-truncated public_test_sources entry and leave hidden_test_patch empty. Never set both forms. Runtime interaction cases must reuse an existing frozen plan_id and its approved target/start command.
+Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"invoke","selector":{"automation_id":"..."}}],"assertions":[{"id":"...","kind":"equals","selector":{"automation_id":"..."},"property":"text","expected":"..."}]}],"hidden_test_path":"","hidden_test_source":"","hidden_test_patch":"...","no_gap_reason":""}
+For no gap: {"cases":[],"interaction_cases":[],"hidden_test_path":"","hidden_test_source":"","hidden_test_patch":"","no_gap_reason":"..."}
 Frozen specification: %s
 Repair input: %s`, string(specification), string(payload))
 }
@@ -1327,6 +1341,8 @@ type criticCandidate struct {
 	Cases            []contract.BehaviorCase    `json:"cases"`
 	InteractionCases []contract.InteractionCase `json:"interaction_cases"`
 	HiddenTestPatch  string                     `json:"hidden_test_patch"`
+	HiddenTestPath   string                     `json:"hidden_test_path"`
+	HiddenTestSource string                     `json:"hidden_test_source"`
 	NoGapReason      string                     `json:"no_gap_reason"`
 }
 
@@ -1336,8 +1352,17 @@ func parseCriticCandidate(text string) (criticCandidate, error) {
 		return criticCandidate{}, err
 	}
 	patch := strings.TrimSpace(value.HiddenTestPatch)
+	path := strings.TrimSpace(value.HiddenTestPath)
+	source := value.HiddenTestSource
+	hasSource := path != "" || source != ""
+	if hasSource && patch != "" {
+		return criticCandidate{}, errors.New("critic must use either a complete hidden test source or a hidden test patch, not both")
+	}
+	if hasSource && (path == "" || source == "") {
+		return criticCandidate{}, errors.New("complete hidden test source requires hidden_test_path and non-empty hidden_test_source")
+	}
 	noGap := strings.TrimSpace(value.NoGapReason)
-	if patch == "" && len(value.InteractionCases) == 0 {
+	if patch == "" && !hasSource && len(value.InteractionCases) == 0 {
 		if len(value.Cases) == 0 && noGap == "" {
 			return criticCandidate{}, fmt.Errorf("%w: Critic must provide a hidden patch/interaction with cases or an explicit no-gap reason", aipruntime.ErrAcceptanceCriticInconclusive)
 		}
@@ -1350,12 +1375,80 @@ func parseCriticCandidate(text string) (criticCandidate, error) {
 	if noGap != "" {
 		return criticCandidate{}, errors.New("critic evidence cannot include a no-gap claim")
 	}
-	if patch != "" && len(value.Cases) == 0 {
-		return criticCandidate{}, errors.New("critic hidden patch requires behavior cases")
+	if (patch != "" || hasSource) && len(value.Cases) == 0 {
+		return criticCandidate{}, errors.New("critic hidden test requires behavior cases")
 	}
 	value.HiddenTestPatch = patch
+	value.HiddenTestPath = path
 	value.NoGapReason = ""
 	return value, nil
+}
+
+func materializeCriticHiddenTestSource(input aipruntime.CriticInput, candidate criticCandidate) (criticCandidate, error) {
+	path := filepath.ToSlash(filepath.Clean(strings.TrimSpace(candidate.HiddenTestPath)))
+	source := candidate.HiddenTestSource
+	if (path == "" || path == ".") && source == "" {
+		return candidate, nil
+	}
+	if strings.TrimSpace(candidate.HiddenTestPatch) != "" {
+		return candidate, errors.New("complete hidden test source and hidden_test_patch cannot both be set")
+	}
+	if path == "" || path == "." || source == "" {
+		return candidate, errors.New("complete hidden test source requires hidden_test_path and non-empty hidden_test_source")
+	}
+	if len(source) > maxVerifierGeneratedTestSourceBytes {
+		return candidate, fmt.Errorf("complete hidden test source exceeds %d bytes", maxVerifierGeneratedTestSourceBytes)
+	}
+	var baseline *aipruntime.CriticTestSource
+	for _, approved := range input.PublicTestSources {
+		if filepath.ToSlash(filepath.Clean(approved.Path)) == path {
+			copy := approved
+			baseline = &copy
+			break
+		}
+	}
+	if baseline == nil {
+		return candidate, fmt.Errorf("hidden_test_path %q does not name an approved public test source", path)
+	}
+	if baseline.Truncated {
+		return candidate, fmt.Errorf("approved public test source %q is truncated; use a standard unified diff", path)
+	}
+	if source == baseline.Content {
+		return candidate, fmt.Errorf("complete hidden test source %q is unchanged from the frozen public test", path)
+	}
+	if !preservesFrozenLinesByInsertion(baseline.Content, source) {
+		return candidate, fmt.Errorf("complete hidden test source %q must preserve every frozen public line and may only insert hidden test content", path)
+	}
+	candidate.HiddenTestPatch = verifierReplacementPatch(path, baseline.Content, source)
+	candidate.HiddenTestPath = ""
+	candidate.HiddenTestSource = ""
+	return candidate, nil
+}
+
+func preservesFrozenLinesByInsertion(before, after string) bool {
+	lineUnits := func(content string) []string {
+		if content == "" {
+			return nil
+		}
+		units := strings.SplitAfter(content, "\n")
+		if units[len(units)-1] == "" {
+			units = units[:len(units)-1]
+		}
+		return units
+	}
+	frozen := lineUnits(before)
+	result := lineUnits(after)
+	next := 0
+	for _, line := range frozen {
+		for next < len(result) && result[next] != line {
+			next++
+		}
+		if next == len(result) {
+			return false
+		}
+		next++
+	}
+	return true
 }
 
 func validateCriticCandidate(input aipruntime.CriticInput, candidate criticCandidate) error {
@@ -1415,6 +1508,8 @@ func validateCriticContractRepairPreservesCounterexample(original, repaired crit
 		Cases            []contract.BehaviorCase    `json:"cases"`
 		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
 		HiddenTestPatch  string                     `json:"hidden_test_patch"`
+		HiddenTestPath   string                     `json:"hidden_test_path"`
+		HiddenTestSource string                     `json:"hidden_test_source"`
 		NoGapReason      string                     `json:"no_gap_reason"`
 	}
 	normalize := func(candidate criticCandidate) authority {
@@ -1430,7 +1525,8 @@ func validateCriticContractRepairPreservesCounterexample(original, repaired crit
 		}
 		return authority{
 			Cases: cases, InteractionCases: interactions,
-			HiddenTestPatch: candidate.HiddenTestPatch, NoGapReason: candidate.NoGapReason,
+			HiddenTestPatch: candidate.HiddenTestPatch, HiddenTestPath: candidate.HiddenTestPath,
+			HiddenTestSource: candidate.HiddenTestSource, NoGapReason: candidate.NoGapReason,
 		}
 	}
 	left, err := contract.CanonicalJSON(normalize(original))

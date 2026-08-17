@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -48,11 +51,16 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 	if err := restoreFrozenWorkspace(request.Workspace, request.PublicPatch); err != nil {
 		return HiddenOverlayPreparationResult{}, err
 	}
+	publicTestSources, err := captureCriticTestSources(request.Workspace.Root, request.AllowedTestPaths)
+	if err != nil {
+		return HiddenOverlayPreparationResult{}, err
+	}
 	defer func() { _ = request.Workspace.Reset() }()
 	result, err := request.Critic.Review(ctx, CriticInput{
 		Intent: request.Intent, Scope: request.Scope, Acceptance: request.Acceptance,
 		AcceptancePlan: request.Plan, AllowedTestPaths: request.AllowedTestPaths,
-		PublicTestPatch: append([]byte(nil), request.PublicPatch...),
+		PublicTestPatch:   append([]byte(nil), request.PublicPatch...),
+		PublicTestSources: publicTestSources,
 	})
 	if request.ArtifactsDir != "" {
 		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "critic-candidate.json"), result); writeErr != nil {
@@ -85,7 +93,8 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 			criticInput := CriticInput{
 				Intent: request.Intent, Scope: request.Scope, Acceptance: request.Acceptance,
 				AcceptancePlan: request.Plan, AllowedTestPaths: request.AllowedTestPaths,
-				PublicTestPatch: append([]byte(nil), request.PublicPatch...),
+				PublicTestPatch:   append([]byte(nil), request.PublicPatch...),
+				PublicTestSources: publicTestSources,
 			}
 			repaired, repairErr := repairer.RepairPatch(ctx, criticInput, result, patchErr.Error())
 			if request.ArtifactsDir != "" {
@@ -157,6 +166,42 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 		}
 	}
 	return prepared, nil
+}
+
+const maxCriticTestSourceBytes = 256 * 1024
+
+func captureCriticTestSources(root string, allowedPaths []string) ([]CriticTestSource, error) {
+	var sources []CriticTestSource
+	for _, path := range contract.NormalizeStrings(allowedPaths) {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		full, err := resolveInside(root, clean)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Lstat(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("critic public test source %q is not a regular file", clean)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		truncated := len(data) > maxCriticTestSourceBytes
+		if truncated {
+			data = data[:maxCriticTestSourceBytes]
+		}
+		sources = append(sources, CriticTestSource{
+			Path: clean, Content: string(data), SHA256: hex.EncodeToString(sum[:]), Truncated: truncated,
+		})
+	}
+	return sources, nil
 }
 
 func applyCriticPatchCandidate(request HiddenOverlayPreparationRequest, result CriticResult) (FrozenHiddenOverlay, error) {

@@ -37,6 +37,21 @@ func TestSpecCheckerHasComplexSemanticReviewWindow(t *testing.T) {
 	}
 }
 
+func TestSpecCheckTransferDefectsGetOneSemanticRepairBeforeStopping(t *testing.T) {
+	finding := semantic.SpecFinding{ID: "omission-1", Kind: "omission", Summary: "user behavior was omitted", ClaimRef: "goal", SourceRef: "source:user-request"}
+	for _, verdict := range []semantic.SpecCheckVerdict{semantic.SpecCheckNeedsInput, semantic.SpecCheckBlocked} {
+		if !specCheckRequiresSemanticRepair(semantic.SpecCheckResult{Verdict: verdict, Findings: []semantic.SpecFinding{finding}}) {
+			t.Fatalf("verdict %s with a concrete transfer defect skipped semantic repair", verdict)
+		}
+	}
+	if specCheckRequiresSemanticRepair(semantic.SpecCheckResult{Verdict: semantic.SpecCheckPass}) {
+		t.Fatal("passing spec check triggered semantic repair")
+	}
+	if specCheckRequiresSemanticRepair(semantic.SpecCheckResult{Verdict: semantic.SpecCheckBlocked}) {
+		t.Fatal("finding-free blocked verdict triggered an unguided rewrite")
+	}
+}
+
 func TestL1ArbitrationHasComplexDecisionWindow(t *testing.T) {
 	if l1ArbitrationModelCallTimeout != 10*time.Minute {
 		t.Fatalf("L1 arbitration timeout = %s, want 10m", l1ArbitrationModelCallTimeout)

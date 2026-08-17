@@ -607,7 +607,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if _, writeErr := store.WriteJSON("spec-check-result.json", specCheck); writeErr != nil {
 			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 		}
-		if specCheck.Verdict == semantic.SpecCheckNeedsInput {
+		if specCheckRequiresSemanticRepair(specCheck) {
 			repairedCandidate, repairErr := adapter.RepairIdeaBriefFromSpecCheck(ctx, req.RawInput, root, evidencePaths, meaningFrame, specCheck, adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "aligner-semantic-repair"),
 				Budget: budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
@@ -1554,6 +1554,13 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr
+}
+
+func specCheckRequiresSemanticRepair(result semantic.SpecCheckResult) bool {
+	if len(result.Findings) == 0 {
+		return false
+	}
+	return result.Verdict == semantic.SpecCheckNeedsInput || result.Verdict == semantic.SpecCheckBlocked
 }
 
 func boundedTaskRoot(projectRoot, taskRoot string) string {

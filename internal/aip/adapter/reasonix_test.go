@@ -1182,6 +1182,7 @@ func TestCriticCandidateAllowsHiddenInteractionToReferenceItsCounterexampleCase(
 }
 
 func TestCriticContractRepairMayOnlyRemapFrozenReferences(t *testing.T) {
+	input := aipruntime.CriticInput{}
 	original := criticCandidate{InteractionCases: []contract.InteractionCase{{
 		ID: "increment-three", PlanID: "unknown", RequirementIDs: []string{"unknown"}, BehaviorIDs: []string{"unknown"},
 		Actions:    []contract.InteractionAction{{ID: "invoke", Kind: contract.InteractionInvoke, Selector: contract.InteractionSelector{AutomationID: "IncrementButton"}}},
@@ -1192,12 +1193,39 @@ func TestCriticContractRepairMayOnlyRemapFrozenReferences(t *testing.T) {
 	repaired.InteractionCases[0].RequirementIDs = []string{"req-1"}
 	repaired.InteractionCases[0].BehaviorIDs = []string{"increment-once"}
 	repaired.InteractionCases[0].PlanID = "windows"
-	if err := validateCriticContractRepairPreservesCounterexample(original, repaired); err != nil {
+	if err := validateCriticContractRepairPreservesCounterexample(input, original, repaired); err != nil {
 		t.Fatalf("reference-only repair was rejected: %v", err)
 	}
 	repaired.InteractionCases[0].Assertions = []contract.InteractionAssertion{{ID: "count", Kind: contract.InteractionEquals, Expected: "Count: 2"}}
-	if err := validateCriticContractRepairPreservesCounterexample(original, repaired); err == nil {
+	if err := validateCriticContractRepairPreservesCounterexample(input, original, repaired); err == nil {
 		t.Fatal("critic repair changed the counterexample assertion")
+	}
+}
+
+func TestCriticContractRepairMayRestoreFrozenLinesButNotChangeHiddenInsertion(t *testing.T) {
+	const path = "tests/test_feature.py"
+	const public = "def test_public():\n    assert feature() == 'public'\n"
+	const hidden = "\ndef test_hidden_boundary():\n    assert feature('edge') == 'safe'\n"
+	input := aipruntime.CriticInput{PublicTestSources: []aipruntime.CriticTestSource{{Path: path, Content: public}}}
+	original := criticCandidate{
+		Cases:            []contract.BehaviorCase{{ID: "edge", RequirementIDs: []string{"unknown"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "run", Then: "safe"}},
+		HiddenTestPath:   path,
+		HiddenTestSource: "def test_public():\n    assert feature() == 'weakened'\n" + hidden,
+	}
+	repaired := original
+	repaired.Cases = append([]contract.BehaviorCase(nil), original.Cases...)
+	repaired.Cases[0].RequirementIDs = []string{"req-1"}
+	repaired.HiddenTestSource = public + hidden
+	if err := validateCriticContractRepairPreservesCounterexample(input, original, repaired); err != nil {
+		t.Fatalf("frozen-line restoration was rejected: %v", err)
+	}
+	if _, err := materializeCriticHiddenTestSource(input, repaired); err != nil {
+		t.Fatalf("validated repair did not materialize: %v", err)
+	}
+
+	repaired.HiddenTestSource = public + "\ndef test_hidden_boundary():\n    assert feature('edge') == 'weakened'\n"
+	if err := validateCriticContractRepairPreservesCounterexample(input, original, repaired); err == nil {
+		t.Fatal("critic repair changed the hidden assertion")
 	}
 }
 
@@ -1216,6 +1244,8 @@ func TestCriticFormatRepairPromptFailsClosedWithinFrozenAuthority(t *testing.T) 
 		"explicit no-gap reason",
 		"replace only requirement_ids, behavior_ids, and plan_id",
 		"actions, selectors, values, assertions, expected results, and hidden_test_patch exactly",
+		"restore every frozen public line exactly",
+		"retaining every pure inserted hidden line",
 		`"behavior_ids":["..."]`,
 		`"plan_id":"..."`,
 	} {

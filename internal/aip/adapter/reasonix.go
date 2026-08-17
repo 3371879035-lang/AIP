@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	udiff "github.com/aymanbagabas/go-udiff"
+
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/intent"
@@ -678,7 +680,10 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 		repaired, repairSession, repairTranscript, repairErr := c.repairCandidate(ctx, input, policy, sink.LastMessage(), candidateErr)
 		transcript += repairTranscript
 		if repairErr == nil && parsedCandidate {
-			repairErr = validateCriticContractRepairPreservesCounterexample(original, repaired)
+			repairErr = validateCriticContractRepairPreservesCounterexample(input, original, repaired)
+		}
+		if repairErr == nil {
+			repaired, repairErr = materializeCriticHiddenTestSource(input, repaired)
 		}
 		if repairErr == nil {
 			repairErr = validateCriticCandidate(input, repaired)
@@ -761,9 +766,6 @@ func (c *ReasonixCritic) repairCandidate(ctx context.Context, input aipruntime.C
 	}
 	_ = c.Options.Budget.AddMoney(sink.Money())
 	candidate, err := parseCriticCandidate(sink.LastMessage())
-	if err == nil {
-		candidate, err = materializeCriticHiddenTestSource(input, candidate)
-	}
 	return candidate, ctrl.SessionPath(), sink.JSONL(), err
 }
 
@@ -1329,7 +1331,7 @@ func criticRepairPrompt(input aipruntime.CriticInput, invalidOutput, parseError 
 	}{InvalidOutput: invalidOutput, ParseError: parseError})
 	return fmt.Sprintf(`AIP Critic format repair. Return one valid JSON object only and do not call tools.
 Preserve the intended counterexample when it is mechanically testable from the frozen specification. Do not add requirements, permissions, test paths, observation plans, implementation claims, or success claims. If the malformed output does not contain a mechanically testable gap, return an explicit no-gap reason instead of inventing one.
-When the invalid output is valid JSON but references an unknown requirement_id, behavior_id, or plan_id, replace only requirement_ids, behavior_ids, and plan_id with exact IDs from the candidate cases or frozen specification. Preserve case IDs, actions, selectors, values, assertions, expected results, and hidden_test_patch exactly. A complete hidden source representation must preserve the same hidden test artifact exactly.
+When the invalid output is valid JSON but references an unknown requirement_id, behavior_id, or plan_id, replace only requirement_ids, behavior_ids, and plan_id with exact IDs from the candidate cases or frozen specification. Preserve case IDs, actions, selectors, values, assertions, expected results, and hidden_test_patch exactly. A complete hidden source representation must restore every frozen public line exactly while retaining every pure inserted hidden line, including assertions, unchanged at the same frozen position.
 For source-level counterexamples, prefer hidden_test_path plus complete hidden_test_source from a non-truncated public_test_sources entry and leave hidden_test_patch empty. Never set both forms. Runtime interaction cases must reuse an existing frozen plan_id and its approved target/start command.
 Exact schema: {"cases":[{"id":"...","requirement_ids":["..."],"kind":"boundary|negative","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"invoke","selector":{"automation_id":"..."}}],"assertions":[{"id":"...","kind":"equals","selector":{"automation_id":"..."},"property":"text","expected":"..."}]}],"hidden_test_path":"","hidden_test_source":"","hidden_test_patch":"...","no_gap_reason":""}
 For no gap: {"cases":[],"interaction_cases":[],"hidden_test_path":"","hidden_test_source":"","hidden_test_patch":"","no_gap_reason":"..."}
@@ -1503,13 +1505,10 @@ func validateCriticCandidate(input aipruntime.CriticInput, candidate criticCandi
 	return nil
 }
 
-func validateCriticContractRepairPreservesCounterexample(original, repaired criticCandidate) error {
+func validateCriticContractRepairPreservesCounterexample(input aipruntime.CriticInput, original, repaired criticCandidate) error {
 	type authority struct {
 		Cases            []contract.BehaviorCase    `json:"cases"`
 		InteractionCases []contract.InteractionCase `json:"interaction_cases"`
-		HiddenTestPatch  string                     `json:"hidden_test_patch"`
-		HiddenTestPath   string                     `json:"hidden_test_path"`
-		HiddenTestSource string                     `json:"hidden_test_source"`
 		NoGapReason      string                     `json:"no_gap_reason"`
 	}
 	normalize := func(candidate criticCandidate) authority {
@@ -1524,9 +1523,7 @@ func validateCriticContractRepairPreservesCounterexample(original, repaired crit
 			interactions[index].PlanID = ""
 		}
 		return authority{
-			Cases: cases, InteractionCases: interactions,
-			HiddenTestPatch: candidate.HiddenTestPatch, HiddenTestPath: candidate.HiddenTestPath,
-			HiddenTestSource: candidate.HiddenTestSource, NoGapReason: candidate.NoGapReason,
+			Cases: cases, InteractionCases: interactions, NoGapReason: candidate.NoGapReason,
 		}
 	}
 	left, err := contract.CanonicalJSON(normalize(original))
@@ -1540,7 +1537,103 @@ func validateCriticContractRepairPreservesCounterexample(original, repaired crit
 	if string(left) != string(right) {
 		return errors.New("critic contract repair changed the counterexample instead of only remapping frozen references")
 	}
+	if err := validateCriticArtifactRepair(input, original, repaired); err != nil {
+		return fmt.Errorf("critic contract repair changed the counterexample instead of only remapping frozen references: %w", err)
+	}
 	return nil
+}
+
+type criticSourceInsertion struct {
+	Offset int    `json:"offset"`
+	Text   string `json:"text"`
+}
+
+func validateCriticArtifactRepair(input aipruntime.CriticInput, original, repaired criticCandidate) error {
+	originalSource := strings.TrimSpace(original.HiddenTestPath) != "" || original.HiddenTestSource != ""
+	repairedSource := strings.TrimSpace(repaired.HiddenTestPath) != "" || repaired.HiddenTestSource != ""
+	switch {
+	case originalSource:
+		if !repairedSource || strings.TrimSpace(repaired.HiddenTestPatch) != "" {
+			return errors.New("complete hidden source changed representation")
+		}
+		if filepath.ToSlash(filepath.Clean(original.HiddenTestPath)) != filepath.ToSlash(filepath.Clean(repaired.HiddenTestPath)) {
+			return errors.New("complete hidden source changed path")
+		}
+		originalInsertions, err := criticPureSourceInsertions(input, original.HiddenTestPath, original.HiddenTestSource)
+		if err != nil {
+			return err
+		}
+		repairedInsertions, err := criticPureSourceInsertions(input, repaired.HiddenTestPath, repaired.HiddenTestSource)
+		if err != nil {
+			return err
+		}
+		left, err := contract.CanonicalJSON(originalInsertions)
+		if err != nil {
+			return err
+		}
+		right, err := contract.CanonicalJSON(repairedInsertions)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(left, right) {
+			return errors.New("complete hidden source changed inserted hidden content")
+		}
+	case strings.TrimSpace(original.HiddenTestPatch) != "":
+		if repairedSource || strings.TrimSpace(original.HiddenTestPatch) != strings.TrimSpace(repaired.HiddenTestPatch) {
+			return errors.New("hidden test patch changed")
+		}
+	default:
+		if repairedSource || strings.TrimSpace(repaired.HiddenTestPatch) != "" {
+			return errors.New("repair added a hidden test artifact")
+		}
+	}
+	return nil
+}
+
+// criticPureSourceInsertions accounts for one proposed line per replaced
+// frozen line, then retains only the remaining model-added line units. A
+// repair may restore modified public lines, but must keep these additions at
+// the same frozen offset.
+func criticPureSourceInsertions(input aipruntime.CriticInput, path, source string) ([]criticSourceInsertion, error) {
+	normalizedPath := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+	var baseline *aipruntime.CriticTestSource
+	for _, approved := range input.PublicTestSources {
+		if filepath.ToSlash(filepath.Clean(approved.Path)) == normalizedPath {
+			copy := approved
+			baseline = &copy
+			break
+		}
+	}
+	if baseline == nil || baseline.Truncated {
+		return nil, errors.New("complete hidden source lacks an untruncated frozen baseline")
+	}
+	var insertions []criticSourceInsertion
+	for _, edit := range udiff.Lines(baseline.Content, source) {
+		newLines := criticSourceLineUnits(edit.New)
+		replacedLines := criticSourceLineUnits(baseline.Content[edit.Start:edit.End])
+		drop := len(replacedLines)
+		if drop > len(newLines) {
+			drop = len(newLines)
+		}
+		if drop < len(newLines) {
+			insertions = append(insertions, criticSourceInsertion{Offset: edit.End, Text: strings.Join(newLines[drop:], "")})
+		}
+	}
+	if len(insertions) == 0 {
+		return nil, errors.New("complete hidden source has no independently preservable insertion")
+	}
+	return insertions, nil
+}
+
+func criticSourceLineUnits(content string) []string {
+	if content == "" {
+		return nil
+	}
+	units := strings.SplitAfter(content, "\n")
+	if units[len(units)-1] == "" {
+		units = units[:len(units)-1]
+	}
+	return units
 }
 
 type verifierCandidate struct {

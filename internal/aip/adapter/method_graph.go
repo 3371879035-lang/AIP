@@ -17,12 +17,16 @@ import (
 // identities, edges, permissions, and all authority-bearing graph sections.
 type ReasonixMethodPlanner struct{ Options ReasonixOptions }
 
+var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
+
 type MethodGraphResult struct {
-	Proposal       graph.MethodGraphProposal
-	Rationale      []string
-	CapabilityNeed string
-	SessionID      string
-	Transcript     string
+	Proposal          graph.MethodGraphProposal
+	Rationale         []string
+	CapabilityNeed    string
+	SessionID         string
+	Transcript        string
+	Degraded          bool
+	DegradationReason string
 }
 
 type methodGraphCandidate struct {
@@ -67,9 +71,15 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 	}
 	result, err := parseMethodGraphCandidate(sink.LastMessage(), vector)
 	if err != nil {
+		if !errors.Is(err, ErrMethodGraphFormat) {
+			return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+		}
 		repaired, repairSession, repairTranscript, repairErr := p.repairProposal(ctx, workspaceRoot, sink.LastMessage(), err, vector)
 		transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
 		if repairErr != nil {
+			if errors.Is(repairErr, ErrMethodGraphFormat) {
+				return fallbackMethodGraphResult(vector, repairSession, transcript, err, repairErr)
+			}
 			return MethodGraphResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("method graph format repair remained invalid after %v: %w", err, repairErr)
 		}
 		repaired.SessionID = repairSession
@@ -87,6 +97,32 @@ func completeMethodGraphResult(result MethodGraphResult, sessionID, transcript s
 	result.SessionID = sessionID
 	result.Transcript = transcript
 	return result
+}
+
+// fallbackMethodGraphResult is deliberately narrower than a general planner
+// fallback. It is valid only after two syntactically unusable model replies.
+// The host keeps its fixed graph and deterministic assurance floor, and adds
+// no model-proposed nodes, capabilities, permissions, or alternatives.
+func fallbackMethodGraphResult(vector graph.TaskVector, sessionID, transcript string, initialErr, repairErr error) (MethodGraphResult, error) {
+	if !errors.Is(initialErr, ErrMethodGraphFormat) || !errors.Is(repairErr, ErrMethodGraphFormat) {
+		return MethodGraphResult{}, fmt.Errorf("method graph fallback requires two format failures: initial=%v repair=%v", initialErr, repairErr)
+	}
+	floor, err := vector.MinimumAssurance()
+	if err != nil {
+		return MethodGraphResult{}, err
+	}
+	const reason = "host fixed method graph retained after two model JSON format failures"
+	return MethodGraphResult{
+		Proposal: graph.MethodGraphProposal{
+			Vector:    vector,
+			Assurance: floor,
+			Delta:     graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: reason},
+		},
+		SessionID:         sessionID,
+		Transcript:        transcript,
+		Degraded:          true,
+		DegradationReason: reason,
+	}, nil
 }
 
 func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoot, invalidOutput string, parseErr error, vector graph.TaskVector) (MethodGraphResult, string, string, error) {
@@ -163,7 +199,7 @@ Frozen task and deterministic task vector:
 func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraphResult, error) {
 	var candidate methodGraphCandidate
 	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &candidate); err != nil {
-		return MethodGraphResult{}, fmt.Errorf("invalid method graph JSON: %w", err)
+		return MethodGraphResult{}, fmt.Errorf("%w: invalid method graph JSON: %v", ErrMethodGraphFormat, err)
 	}
 	if strings.TrimSpace(candidate.Reason) == "" {
 		return MethodGraphResult{}, errors.New("method graph reason is required")

@@ -1,6 +1,9 @@
 package adapter
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,6 +83,55 @@ func TestParseMethodGraphCandidateAcceptsOneFencedJSONObject(t *testing.T) {
 	result, err := parseMethodGraphCandidate("```json\n{\"assurance\":\"A2\",\"alternatives\":[],\"nodes\":[],\"capability_need\":\"\",\"reason\":\"cross-file change\"}\n```", graph.TaskVector{Scope: 2})
 	if err != nil || result.Proposal.Assurance != graph.AssuranceA2 {
 		t.Fatalf("fenced method graph = %+v err=%v", result, err)
+	}
+}
+
+func TestParseMethodGraphCandidateClassifiesOnlyJSONShapeAsFormatFailure(t *testing.T) {
+	_, err := parseMethodGraphCandidate("The task needs a careful plan.", graph.TaskVector{Scope: 2})
+	if !errors.Is(err, ErrMethodGraphFormat) {
+		t.Fatalf("plain prose error = %v, want method graph format classification", err)
+	}
+
+	_, err = parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":["builder"],"reason":"bypass"}`, graph.TaskVector{Scope: 2})
+	if err == nil || errors.Is(err, ErrMethodGraphFormat) {
+		t.Fatalf("authority violation must remain a semantic hard failure: %v", err)
+	}
+}
+
+func TestMethodGraphFallbackUsesHostFloorWithoutOptionalAuthority(t *testing.T) {
+	formatErr := fmt.Errorf("first output: %w", ErrMethodGraphFormat)
+	result, err := fallbackMethodGraphResult(
+		graph.TaskVector{Novelty: 2},
+		"repair-session.jsonl",
+		"combined transcript",
+		formatErr,
+		fmt.Errorf("repair output: %w", ErrMethodGraphFormat),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Degraded || result.DegradationReason == "" {
+		t.Fatalf("fallback degradation was not explicit: %+v", result)
+	}
+	if result.Proposal.Assurance != graph.AssuranceA3 || result.Proposal.Alternatives != 0 {
+		t.Fatalf("fallback did not use deterministic floor: %+v", result.Proposal)
+	}
+	if len(result.Proposal.Delta.AddNodes) != 0 || len(result.Proposal.Delta.AddEdges) != 0 || result.CapabilityNeed != "" {
+		t.Fatalf("fallback manufactured optional authority: %+v", result)
+	}
+	if result.SessionID != "repair-session.jsonl" || result.Transcript != "combined transcript" {
+		t.Fatalf("fallback dropped model-call evidence: %+v", result)
+	}
+}
+
+func TestMethodGraphFallbackDoesNotMaskOperationalOrSemanticFailure(t *testing.T) {
+	formatErr := fmt.Errorf("first output: %w", ErrMethodGraphFormat)
+	if _, err := fallbackMethodGraphResult(graph.TaskVector{Scope: 2}, "session", "transcript", formatErr, context.DeadlineExceeded); err == nil {
+		t.Fatal("model timeout was converted into a host fallback")
+	}
+	semanticErr := errors.New("method graph requested unsupported node kind builder")
+	if _, err := fallbackMethodGraphResult(graph.TaskVector{Scope: 2}, "session", "transcript", formatErr, semanticErr); err == nil {
+		t.Fatal("semantic authority violation was converted into a host fallback")
 	}
 }
 

@@ -863,10 +863,22 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: planErr.Error()}, planErr
 			}
 			methodGraphResult = &result
+			stopReason := "bounded-method-graph-proposed"
+			signals := map[string]string{
+				"requested_assurance": string(result.Proposal.Assurance),
+				"alternatives":        fmt.Sprintf("%d", result.Proposal.Alternatives),
+				"reflection_nodes":    fmt.Sprintf("%d", len(result.Proposal.Delta.AddNodes)),
+				"degraded":            "false",
+			}
+			if result.Degraded {
+				stopReason = "host-method-graph-fallback-after-format-failure"
+				signals["degraded"] = "true"
+				signals["degradation_reason"] = result.DegradationReason
+			}
 			return graph.NodeReceipt{
-				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "bounded-method-graph-proposed",
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: stopReason,
 				Artifacts: []string{"method-graph-proposal.json"},
-				Signals:   map[string]string{"requested_assurance": string(result.Proposal.Assurance), "alternatives": fmt.Sprintf("%d", result.Proposal.Alternatives), "reflection_nodes": fmt.Sprintf("%d", len(result.Proposal.Delta.AddNodes))},
+				Signals:   signals,
 			}, nil
 		}, recordPreparationReceipt, persistPreparationState)
 		if graphErr != nil {

@@ -79,6 +79,15 @@ type recordingL2Replanner struct {
 	record graph.L2ReplanRecord
 }
 
+type fixedL1Arbiter struct{ record graph.L1ArbitrationRecord }
+
+func (a fixedL1Arbiter) Arbitrate(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, _ string) (graph.L1ArbitrationRecord, string, error) {
+	a.record.PublicationHash = graph.HashJSONOrEmpty(publication)
+	a.record.CriticHash = graph.HashJSONOrEmpty(critic)
+	a.record.EvidenceIDs = append([]string(nil), publication.EvidenceIDs...)
+	return a.record, "l1-arbiter-session", nil
+}
+
 func (r *recordingL2Replanner) Replan(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, _ string) (graph.L2ReplanRecord, string, error) {
 	r.called = true
 	r.record.PublicationHash = graph.HashJSONOrEmpty(publication)
@@ -722,6 +731,86 @@ func TestGraphExecutionAdapterResearchUsesOnlyPublishedOutcomeAndReturnsToL2(t *
 	}
 	if !strings.Contains(adapter.roles.L2Context, "https://example.test/reference") || !strings.Contains(adapter.roles.L2Context, "frozen authority") {
 		t.Fatalf("research was not republished as an advisory L2 context: %q", adapter.roles.L2Context)
+	}
+}
+
+func TestGraphExecutionAdapterAttemptLimitPublishesActualStopReason(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		Attempt: 3, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
+	}
+	critic := graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication), Recommendation: "retry_l3", EvidenceIDs: []string{"harness"},
+	}
+	adapter := &graphExecutionAdapter{
+		publication: publication,
+		critic:      critic,
+		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
+			Decision: "retry_l3", Reason: "retry L3 with the corrected runtime", Context: "retry L3 now",
+		}}},
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err == nil || receipt.Status != graph.Blocked || receipt.StopReason != "l1-stop" {
+		t.Fatalf("attempt limit receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.arbitration.Decision != "stop" {
+		t.Fatalf("decision=%q, want stop", adapter.arbitration.Decision)
+	}
+	if adapter.arbitration.ProposedDecision != "retry_l3" || adapter.arbitration.HostOverrideReason == "" {
+		t.Fatalf("host override did not preserve the model proposal and mechanical reason: %#v", adapter.arbitration)
+	}
+	if strings.Contains(strings.ToLower(adapter.arbitration.Reason), "retry") || strings.Contains(strings.ToLower(adapter.arbitration.Context), "retry") {
+		t.Fatalf("host stop retained contradictory retry explanation: %#v", adapter.arbitration)
+	}
+}
+
+func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToBoundedResearch(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
+		Commands: []graph.PublicCommandEvidence{{
+			ID: "real-training-smoke", ExitCode: 2,
+			Diagnostic: `dependency: image python3 cannot import torch: ModuleNotFoundError("No module named 'torch'")`,
+		}},
+	}
+	critic := graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication), Recommendation: "retry_l3", EvidenceIDs: []string{"harness"},
+	}
+	adapter := &graphExecutionAdapter{
+		publication: publication,
+		critic:      critic,
+		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
+			Decision: "retry_l3", Reason: "retry with another interpreter", Context: "retry L3",
+		}}},
+	}
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["research"] != "true" {
+		t.Fatalf("capability gap receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.arbitration.Decision != "research" || adapter.arbitration.ProposedDecision != "retry_l3" {
+		t.Fatalf("capability gap was not raised to bounded research: %#v", adapter.arbitration)
+	}
+	if !strings.Contains(strings.ToLower(adapter.arbitration.HostOverrideReason), "capability") {
+		t.Fatalf("capability override lacks an auditable reason: %#v", adapter.arbitration)
+	}
+
+	adapter.recoveryResearchCompleted = true
+	receipt, err = adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err != nil || receipt.Signals["retry_l3"] != "true" {
+		t.Fatalf("completed capability research was forced into a loop: receipt=%#v err=%v", receipt, err)
+	}
+
+	resumed := &graphExecutionAdapter{
+		publication: publication,
+		critic:      critic,
+		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
+			Decision: "retry_l3", Reason: "retry after bounded research", Context: "bounded repair",
+		}}},
+	}
+	instance := graph.GraphInstance{State: map[string]graph.GraphState{
+		"outcome-research": {Status: graph.Passed, Iterations: 1, Signals: map[string]string{"research_completed": "true"}},
+	}}
+	receipt, err = resumed.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, instance)
+	if err != nil || receipt.Signals["retry_l3"] != "true" {
+		t.Fatalf("resumed graph forgot completed capability research: receipt=%#v err=%v", receipt, err)
 	}
 }
 

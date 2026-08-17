@@ -67,12 +67,14 @@ type L2CriticRecord struct {
 }
 
 type L1ArbitrationRecord struct {
-	PublicationHash string   `json:"publication_hash"`
-	CriticHash      string   `json:"critic_hash"`
-	Decision        string   `json:"decision"`
-	Reason          string   `json:"reason"`
-	EvidenceIDs     []string `json:"evidence_ids"`
-	Context         string   `json:"context,omitempty"`
+	PublicationHash    string   `json:"publication_hash"`
+	CriticHash         string   `json:"critic_hash"`
+	Decision           string   `json:"decision"`
+	ProposedDecision   string   `json:"proposed_decision,omitempty"`
+	Reason             string   `json:"reason"`
+	HostOverrideReason string   `json:"host_override_reason,omitempty"`
+	EvidenceIDs        []string `json:"evidence_ids"`
+	Context            string   `json:"context,omitempty"`
 }
 
 // L2ReplanRecord is produced by a fresh L2 responsibility session after L1

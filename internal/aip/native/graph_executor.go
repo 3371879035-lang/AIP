@@ -62,24 +62,25 @@ type coupledRolePorts struct {
 // no longer advance to the next phase without GraphRunner scheduling that
 // node.
 type graphExecutionAdapter struct {
-	request               aipruntime.ExecutionRequest
-	precheckRuns          int
-	session               executionPhases
-	result                aipruntime.ExecutionResult
-	requireManualDelivery bool
-	outcomeReviewRequired bool
-	decisionContext       string
-	publishedFeedback     *aipruntime.FailureEvidence
-	repairSessionReady    bool
-	publication           graph.L3OutcomePublication
-	critic                graph.L2CriticRecord
-	arbitration           graph.L1ArbitrationRecord
-	replan                graph.L2ReplanRecord
-	delivery              graph.L1DeliveryReport
-	recoveryResearch      adapter.OutcomeResearchResult
-	roles                 coupledRolePorts
-	previousFingerprint   string
-	repeatedFailures      int
+	request                   aipruntime.ExecutionRequest
+	precheckRuns              int
+	session                   executionPhases
+	result                    aipruntime.ExecutionResult
+	requireManualDelivery     bool
+	outcomeReviewRequired     bool
+	decisionContext           string
+	publishedFeedback         *aipruntime.FailureEvidence
+	repairSessionReady        bool
+	publication               graph.L3OutcomePublication
+	critic                    graph.L2CriticRecord
+	arbitration               graph.L1ArbitrationRecord
+	replan                    graph.L2ReplanRecord
+	delivery                  graph.L1DeliveryReport
+	recoveryResearch          adapter.OutcomeResearchResult
+	recoveryResearchCompleted bool
+	roles                     coupledRolePorts
+	previousFingerprint       string
+	repeatedFailures          int
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
@@ -114,6 +115,9 @@ func (e *graphExecutionAdapter) Close() {
 }
 
 func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	if state, ok := instance.State["outcome-research"]; ok && state.Iterations > 0 && state.Signals["research_completed"] == "true" {
+		e.recoveryResearchCompleted = true
+	}
 	needsExecutionSession := node.Kind == graph.NodePrecheck || node.Kind == graph.NodeBuilder || node.Kind == graph.NodeHarness || node.Kind == graph.NodeChecker || node.Kind == graph.NodeDeliver
 	if needsExecutionSession && e.session == nil {
 		return stoppedReceipt(node, "execution-session-missing"), fmt.Errorf("execution session is missing")
@@ -282,37 +286,32 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l1-arbitration-evidence-conflict"), err
 			}
 			e.arbitration = record
-			decision := e.guardNoProgressDecision(record.Decision)
-			e.arbitration.Decision = decision
-			if decision == "retry_l3" && e.publication.Attempt >= 3 {
-				decision = "stop"
-				e.arbitration.Decision = decision
-			}
+			e.arbitration = e.applyHostArbitrationGuards(e.arbitration)
+			decision := e.arbitration.Decision
 			if decision == "stop" {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 					OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s", decision)
 			}
-			e.publishDecisionContext(record.Context, e.publishedFeedback)
+			e.publishDecisionContext(e.arbitration.Context, e.publishedFeedback)
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
 				Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
 		}
-		decision := e.guardNoProgressDecision(e.critic.Recommendation)
-		if !graph.ValidArbitrationDecision(decision) {
-			return stoppedReceipt(node, "invalid-l2-recommendation"), fmt.Errorf("invalid L2 recommendation %q", decision)
-		}
-		if decision == "retry_l3" && e.publication.Attempt >= 3 {
-			decision = "stop"
+		proposed := e.critic.Recommendation
+		if !graph.ValidArbitrationDecision(proposed) {
+			return stoppedReceipt(node, "invalid-l2-recommendation"), fmt.Errorf("invalid L2 recommendation %q", proposed)
 		}
 		criticHash := graph.HashJSONOrEmpty(e.critic)
-		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", decision, e.publication.Attempt, e.publication.EvidenceIDs)
+		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", proposed, e.publication.Attempt, e.publication.EvidenceIDs)
 		e.arbitration = graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: criticHash,
-			Decision: decision, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
+			Decision: proposed, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
+		e.arbitration = e.applyHostArbitrationGuards(e.arbitration)
+		decision := e.arbitration.Decision
 		if decision == "stop" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
 				OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs}, fmt.Errorf("L1 arbitration requires %s at attempt %d", decision, e.publication.Attempt)
 		}
-		e.publishDecisionContext(context, e.publishedFeedback)
+		e.publishDecisionContext(e.arbitration.Context, e.publishedFeedback)
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(e.arbitration), EvidenceIDs: e.arbitration.EvidenceIDs,
 			Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
@@ -353,6 +352,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return stoppedReceipt(node, "l1-research-failed"), err
 		}
 		e.recoveryResearch = result
+		e.recoveryResearchCompleted = true
 		researchContext := strings.TrimSpace(fmt.Sprintf("L2 recovery research (advisory, sourced, and unable to change frozen authority): %s", stringOrJSON(result.Report.Research)))
 		e.roles.L2Context = strings.TrimSpace(e.roles.L2Context + "\n" + researchContext)
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -505,6 +505,61 @@ func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string 
 		return "replan_l2"
 	}
 	return decision
+}
+
+func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1ArbitrationRecord) graph.L1ArbitrationRecord {
+	proposed := record.Decision
+	decision := e.guardNoProgressDecision(proposed)
+	overrideReason := ""
+	if decision != proposed {
+		switch {
+		case e.repeatedFailures >= 2:
+			overrideReason = "Host stopped the task after the same failure fingerprint repeated without progress."
+		case e.repeatedFailures == 1 && proposed == "retry_l3":
+			overrideReason = "Host requires L2 replanning because the same failure fingerprint repeated once."
+		case proposed == "continue_checker":
+			overrideReason = "Host rejected Checker continuation because the published Checker verdict is not pass."
+		default:
+			overrideReason = "Host replaced the proposed action to enforce the frozen recovery policy."
+		}
+	}
+	if decision == "retry_l3" && e.publication.Attempt >= 3 {
+		decision = "stop"
+		overrideReason = "Host stopped the task after the maximum of three Builder attempts; no further L3 attempt is authorized."
+	}
+	if !e.recoveryResearchCompleted && runtimeCapabilityGap(e.publication) && (decision == "retry_l3" || decision == "replan_l2") {
+		decision = "research"
+		overrideReason = "Host requires one bounded capability research pass because Harness evidence shows that the selected runtime lacks a required execution capability."
+	}
+	if overrideReason == "" {
+		record.Decision = decision
+		return record
+	}
+	record.ProposedDecision = proposed
+	record.Decision = decision
+	record.Reason = overrideReason
+	record.HostOverrideReason = overrideReason
+	record.Context = fmt.Sprintf("Host-enforced decision=%s; attempt=%d; evidence=%v.", decision, e.publication.Attempt, e.publication.EvidenceIDs)
+	return record
+}
+
+func runtimeCapabilityGap(publication graph.L3OutcomePublication) bool {
+	for _, command := range publication.Commands {
+		diagnostic := strings.ToLower(strings.TrimSpace(command.Diagnostic))
+		if diagnostic == "" {
+			continue
+		}
+		explicitClass := strings.Contains(diagnostic, "dependency:") || strings.Contains(diagnostic, "capability:")
+		missingRuntime := strings.Contains(diagnostic, "modulenotfounderror") ||
+			strings.Contains(diagnostic, "no module named") ||
+			strings.Contains(diagnostic, "cannot import") ||
+			strings.Contains(diagnostic, "command not found") ||
+			strings.Contains(diagnostic, "executable not found")
+		if explicitClass && missingRuntime {
+			return true
+		}
+	}
+	return false
 }
 
 func boundedRoleEvidence(value string, limit int) string {

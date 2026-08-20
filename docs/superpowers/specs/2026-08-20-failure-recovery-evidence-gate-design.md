@@ -52,6 +52,29 @@ All routes back to L3 are guarded by the same Builder attempt ledger. Once the
 ledger or graph loop capacity is exhausted, L1/L2 cannot route to `precheck`.
 The Host creates an accurate terminal L1 delivery report instead.
 
+## MoE Replay Closure
+
+The bounded real MoE replay exposed a third recovery class: the selected
+frozen Python environment did not contain a required dependency. This is not a
+code defect and is not safely repaired by generic web research, because the
+frozen task did not authorize installing dependencies or changing the runtime.
+For a sufficient `dependency` or `platform` assessment, the Host now routes
+both `retry_l3` and direct `research` proposals to `ask_user`. The user may
+stop or create a new revision; the current run never spends another Builder
+attempt on environment work outside its frozen authority.
+
+The Harness records target lifecycle before applying the Verifier's frozen
+public acceptance patch. A test expected to be created therefore remains
+`expected-absent-at-baseline`, rather than being mistaken for a pre-existing
+project regression. Public `attempt-N-commands.json` and
+`attempt-N-feedback.json` are redacted projections containing independent
+stdout/stderr streams and safe runtime receipts. Their raw counterparts remain
+Host-private execution state and are not injected into any role ContextView.
+
+Terminal L1 delivery reports distinguish Worker implementation files from
+Verifier-owned frozen acceptance assets. The latter explain what AIP checked;
+they are never represented as code written by L3.
+
 ## Verification
 
 Regression tests cover mixed stdout/stderr diagnostics, redaction, safe

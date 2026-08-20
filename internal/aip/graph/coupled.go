@@ -228,16 +228,17 @@ type DeliveryDecision struct {
 // L1DeliveryReport is an evidence-bound explanation for a person. It never
 // owns the ready state: DeliverGate still checks Harness and Checker.
 type L1DeliveryReport struct {
-	WorkKind    DeliveryWorkKind     `json:"work_kind,omitempty"`
-	Summary     string               `json:"summary,omitempty"`
-	Modules     []DeliveryModule     `json:"modules,omitempty"`
-	FileChanges []DeliveryFileChange `json:"file_changes,omitempty"`
-	Decisions   []DeliveryDecision   `json:"decisions,omitempty"`
-	Forecast    DeliveryForecast     `json:"pre_run_forecast,omitempty"`
-	Claims      []DeliveryClaim      `json:"claims"`
-	Risks       []string             `json:"risks,omitempty"`
-	Rollback    string               `json:"rollback,omitempty"`
-	EvidenceIDs []string             `json:"evidence_ids"`
+	WorkKind           DeliveryWorkKind     `json:"work_kind,omitempty"`
+	Summary            string               `json:"summary,omitempty"`
+	Modules            []DeliveryModule     `json:"modules,omitempty"`
+	FileChanges        []DeliveryFileChange `json:"file_changes,omitempty"`
+	VerificationAssets []DeliveryFileChange `json:"verification_assets,omitempty"`
+	Decisions          []DeliveryDecision   `json:"decisions,omitempty"`
+	Forecast           DeliveryForecast     `json:"pre_run_forecast,omitempty"`
+	Claims             []DeliveryClaim      `json:"claims"`
+	Risks              []string             `json:"risks,omitempty"`
+	Rollback           string               `json:"rollback,omitempty"`
+	EvidenceIDs        []string             `json:"evidence_ids"`
 }
 
 func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryContext, publication L3OutcomePublication) error {
@@ -247,15 +248,15 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 	if report.WorkKind != context.WorkKind || strings.TrimSpace(report.Summary) == "" {
 		return fmt.Errorf("L1 delivery requires the host work kind and a human summary")
 	}
-	if len(report.FileChanges) == 0 {
-		return fmt.Errorf("L1 delivery requires concrete file changes")
+	workerChanged, acceptanceChanged := deliveryChangedPathSets(publication)
+	if len(workerChanged) > 0 && len(report.FileChanges) == 0 {
+		return fmt.Errorf("L1 delivery requires concrete Worker file changes")
 	}
-	if (context.WorkKind == DeliveryGreenfield || context.WorkKind == DeliveryMixed) && len(report.Modules) == 0 {
+	if len(acceptanceChanged) > 0 && len(report.VerificationAssets) == 0 {
+		return fmt.Errorf("L1 delivery requires the Verifier-owned acceptance assets to be explained separately")
+	}
+	if (context.WorkKind == DeliveryGreenfield || context.WorkKind == DeliveryMixed) && len(workerChanged) > 0 && len(report.Modules) == 0 {
 		return fmt.Errorf("greenfield L1 delivery requires code modules")
-	}
-	changed := map[string]bool{}
-	for _, path := range publication.ChangedPaths {
-		changed[strings.TrimSpace(path)] = true
 	}
 	allowedEvidence := map[string]bool{}
 	for _, id := range publication.EvidenceIDs {
@@ -269,10 +270,10 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 		}
 		return nil
 	}
-	validatePath := func(path string) error {
+	validatePath := func(path string, allowed map[string]bool, kind string) error {
 		path = strings.TrimSpace(path)
-		if path == "" || !changed[path] {
-			return fmt.Errorf("L1 delivery referenced unchanged file %q", path)
+		if path == "" || !allowed[path] {
+			return fmt.Errorf("L1 delivery referenced unavailable %s %q", kind, path)
 		}
 		return nil
 	}
@@ -281,7 +282,7 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 			return fmt.Errorf("L1 delivery module is incomplete")
 		}
 		for _, path := range module.Files {
-			if err := validatePath(path); err != nil {
+			if err := validatePath(path, workerChanged, "Worker file"); err != nil {
 				return err
 			}
 		}
@@ -291,7 +292,7 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 	}
 	explained := map[string]bool{}
 	for _, change := range report.FileChanges {
-		if err := validatePath(change.Path); err != nil {
+		if err := validatePath(change.Path, workerChanged, "Worker file"); err != nil {
 			return err
 		}
 		explained[strings.TrimSpace(change.Path)] = true
@@ -305,9 +306,30 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 			return err
 		}
 	}
-	for path := range changed {
+	for path := range workerChanged {
 		if !explained[path] {
-			return fmt.Errorf("L1 delivery omitted changed file %q", path)
+			return fmt.Errorf("L1 delivery omitted Worker file %q", path)
+		}
+	}
+	verificationExplained := map[string]bool{}
+	for _, asset := range report.VerificationAssets {
+		if err := validatePath(asset.Path, acceptanceChanged, "Verifier acceptance asset"); err != nil {
+			return err
+		}
+		verificationExplained[strings.TrimSpace(asset.Path)] = true
+		if strings.TrimSpace(asset.ChangeKind) == "" || strings.TrimSpace(asset.Purpose) == "" || len(asset.Details) == 0 {
+			return fmt.Errorf("L1 delivery verification asset %q is incomplete", asset.Path)
+		}
+		if strings.EqualFold(strings.TrimSpace(asset.ChangeKind), "modified") && len(asset.Locations) == 0 {
+			return fmt.Errorf("modified verification asset %q requires code locations", asset.Path)
+		}
+		if err := validateEvidence(asset.EvidenceIDs); err != nil {
+			return err
+		}
+	}
+	for path := range acceptanceChanged {
+		if !verificationExplained[path] {
+			return fmt.Errorf("L1 delivery omitted Verifier acceptance asset %q", path)
 		}
 	}
 	if len(report.Decisions) == 0 {
@@ -326,6 +348,29 @@ func ValidateDeliveryExplanation(report L1DeliveryReport, context L1DeliveryCont
 		return fmt.Errorf("L1 delivery changed the host-recorded pre-run forecast")
 	}
 	return nil
+}
+
+func deliveryChangedPathSets(publication L3OutcomePublication) (map[string]bool, map[string]bool) {
+	acceptance := map[string]bool{}
+	for _, path := range publication.AcceptancePaths {
+		if path = strings.TrimSpace(path); path != "" {
+			acceptance[path] = true
+		}
+	}
+	worker := map[string]bool{}
+	for _, path := range publication.WorkerChangedPaths {
+		if path = strings.TrimSpace(path); path != "" {
+			worker[path] = true
+		}
+	}
+	if len(worker) == 0 {
+		for _, path := range publication.ChangedPaths {
+			if path = strings.TrimSpace(path); path != "" && !acceptance[path] {
+				worker[path] = true
+			}
+		}
+	}
+	return worker, acceptance
 }
 
 func missingDeliveryDecisionFields(decision DeliveryDecision) []string {
@@ -577,8 +622,10 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	}
 	if strings.Contains(combined, "no module named") || strings.Contains(combined, "modulenotfounderror") || strings.Contains(combined, "cannot import") || strings.Contains(combined, "command not found") || strings.Contains(combined, "executable not found") {
 		assessment.FailureClass = FailureDependency
-		assessment.RecommendedAction = "research"
+		assessment.RecommendedAction = "ask_user"
 		assessment.CodeChangeRequired = false
+		assessment.CompetingExplanations = []string{"required runtime dependency is absent", "the frozen runtime selection does not match the task environment"}
+		assessment.MissingDiscriminatingEvidence = []string{"user decision to permit a runtime or dependency revision"}
 		return assessment
 	}
 	if strings.Contains(combined, "no such file or directory") || strings.Contains(combined, "file not found") || strings.Contains(combined, "cannot find the path") {

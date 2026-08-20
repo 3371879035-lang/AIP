@@ -59,6 +59,29 @@ func TestValidateDeliveryExplanationRequiresGreenfieldModulesAndRealChangedFiles
 	}
 }
 
+func TestValidateDeliveryExplanationSeparatesVerifierAcceptanceAssets(t *testing.T) {
+	context := L1DeliveryContext{WorkKind: DeliveryGreenfield, Goal: "create helper", CreatePaths: []string{"helper.py", "test_helper.py"}}
+	publication := L3OutcomePublication{
+		ChangedPaths:       []string{"helper.py", "test_helper.py"},
+		WorkerChangedPaths: []string{"helper.py"},
+		AcceptancePaths:    []string{"test_helper.py"},
+	}
+	report := L1DeliveryReport{
+		WorkKind: DeliveryGreenfield, Summary: "Created the helper and its frozen acceptance asset.",
+		Modules:            []DeliveryModule{{Name: "helper", Purpose: "provide the requested behavior", Files: []string{"helper.py"}, Functions: []string{"normalize input"}}},
+		FileChanges:        []DeliveryFileChange{{Path: "helper.py", ChangeKind: "created", Purpose: "implementation", Details: []string{"adds normalize"}}},
+		VerificationAssets: []DeliveryFileChange{{Path: "test_helper.py", ChangeKind: "created", Purpose: "Verifier acceptance", Details: []string{"checks normalize"}}},
+		Decisions:          []DeliveryDecision{{Choice: "small module", Why: "bounded scope", Basis: []string{"frozen task"}, Benefits: []string{"simple"}, Drawbacks: []string{"narrow"}, Alternatives: []string{"inline implementation"}, Risks: []string{"edge cases"}, Mitigations: []string{"tests"}, Reversibility: "delete the new file"}},
+	}
+	if err := ValidateDeliveryExplanation(report, context, publication); err != nil {
+		t.Fatal(err)
+	}
+	report.FileChanges = append(report.FileChanges, DeliveryFileChange{Path: "test_helper.py", ChangeKind: "created", Purpose: "incorrect ownership", Details: []string{"acceptance"}})
+	if err := ValidateDeliveryExplanation(report, context, publication); err == nil {
+		t.Fatal("delivery explanation treated a Verifier acceptance asset as Worker code")
+	}
+}
+
 func TestValidateDeliveryExplanationRequiresLocationsForExistingCode(t *testing.T) {
 	context := L1DeliveryContext{WorkKind: DeliveryModification, Goal: "fix retry"}
 	publication := L3OutcomePublication{ChangedPaths: []string{"retry.go"}}

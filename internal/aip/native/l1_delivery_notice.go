@@ -73,6 +73,17 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport) string {
 		}
 		lines = append(lines, line)
 	}
+	for _, asset := range report.VerificationAssets {
+		line := fmt.Sprintf("验收资产 %s（%s）：%s", asset.Path, asset.ChangeKind, asset.Purpose)
+		if len(asset.Locations) > 0 {
+			line += "\n位置：" + strings.Join(asset.Locations, "、")
+		}
+		line += "\n验证细节：" + strings.Join(asset.Details, "；")
+		if len(asset.UserImpact) > 0 {
+			line += "\n验收含义：" + strings.Join(asset.UserImpact, "；")
+		}
+		lines = append(lines, line)
+	}
 	for _, decision := range report.Decisions {
 		lines = append(lines,
 			"方案选择："+decision.Choice,

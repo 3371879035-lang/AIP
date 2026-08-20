@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -124,6 +125,28 @@ func TestBuildTerminalL1DeliveryReportIsHonestAndRetainsCandidateEvidence(t *tes
 	}
 	if err := graph.ValidateClaimSet(report, []graph.ClaimEvidence{{ID: "harness", Kind: "harness", SupportsVerified: true}}); err != nil {
 		t.Fatalf("terminal report made an invalid evidence claim: %v", err)
+	}
+}
+
+func TestBuildTerminalL1DeliveryReportSeparatesWorkerAndAcceptancePaths(t *testing.T) {
+	context := graph.L1DeliveryContext{
+		WorkKind: graph.DeliveryGreenfield, Goal: "create a bounded experiment",
+		CreatePaths: []string{"experiments/train.py", "experiments/test_train.py"},
+	}
+	result := aipruntime.ExecutionResult{State: contract.StateNeedsHumanReview}
+	publication := graph.L3OutcomePublication{
+		Attempt:            1,
+		ChangedPaths:       []string{"experiments/train.py", "experiments/test_train.py"},
+		WorkerChangedPaths: []string{"experiments/train.py"},
+		AcceptancePaths:    []string{"experiments/test_train.py"},
+		EvidenceIDs:        []string{"harness"},
+	}
+	report := buildTerminalL1DeliveryReport(context, result, publication, graph.GraphInstance{}, graph.NodeReceipt{}, nil)
+	if len(report.FileChanges) != 1 || report.FileChanges[0].Path != "experiments/train.py" {
+		t.Fatalf("terminal report treated verifier acceptance as Builder code: %#v", report.FileChanges)
+	}
+	if len(report.VerificationAssets) != 1 || report.VerificationAssets[0].Path != "experiments/test_train.py" || !strings.Contains(report.VerificationAssets[0].Purpose, "Verifier") {
+		t.Fatalf("terminal report did not explain the verifier-owned acceptance asset: %#v", report.VerificationAssets)
 	}
 }
 

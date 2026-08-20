@@ -78,6 +78,22 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	if strings.Contains(string(encoded), "secret-hidden") || strings.Contains(string(encoded), "public-case") || strings.Contains(string(encoded), "private-workspace") || strings.Contains(string(encoded), "super-secret-value") {
 		t.Fatalf("observation publication leaked hidden or case-level evidence: %s", encoded)
 	}
+	publicFailure := publicFailureEvidence(&FailureEvidence{
+		Fingerprint: "failure-hash", StopReason: "verification-failed", Commands: attempt.Commands,
+		Findings: []string{"failed under D:\\AI编程项目\\private-workspace", "API_KEY=super-secret-value"},
+	})
+	encoded, err = json.Marshal(publicFailure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"private-workspace", "super-secret-value", "D:\\AI编程项目"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("public failure artifact leaked %q: %s", forbidden, encoded)
+		}
+	}
+	if !strings.Contains(string(encoded), "No module named 'hok.common'") || !strings.Contains(string(encoded), "public assertion failed") {
+		t.Fatalf("public failure artifact lost independently useful output: %s", encoded)
+	}
 }
 
 func TestHiddenFailureFindingsDoNotRevealOracleSemantics(t *testing.T) {

@@ -79,9 +79,9 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		}
 	}
 	evidenceIDs := contract.NormalizeStrings(publication.EvidenceIDs)
-	paths := terminalDeliveryPaths(result, publication)
-	changes := make([]graph.DeliveryFileChange, 0, len(paths))
-	for _, path := range paths {
+	workerPaths, acceptancePaths := terminalDeliveryPaths(result, publication)
+	changes := make([]graph.DeliveryFileChange, 0, len(workerPaths))
+	for _, path := range workerPaths {
 		kind := "modified"
 		if containsDeliveryPath(context.CreatePaths, path) {
 			kind = "created"
@@ -98,8 +98,26 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 			EvidenceIDs: append([]string(nil), evidenceIDs...),
 		})
 	}
+	verificationAssets := make([]graph.DeliveryFileChange, 0, len(acceptancePaths))
+	for _, path := range acceptancePaths {
+		kind := "modified"
+		if containsDeliveryPath(context.CreatePaths, path) {
+			kind = "created"
+		}
+		verificationAssets = append(verificationAssets, graph.DeliveryFileChange{
+			Path:       path,
+			ChangeKind: kind,
+			Purpose:    "Verifier 冻结的验收资产，不属于 L3 实现代码",
+			Details: []string{
+				"用于验证冻结任务的可观察行为",
+				"当前终止原因：" + reason,
+			},
+			UserImpact:  []string{"该验收资产说明 AIP 检查了什么，但不表示目标功能已经通过验证"},
+			EvidenceIDs: append([]string(nil), evidenceIDs...),
+		})
+	}
 	modules := []graph.DeliveryModule{}
-	created := terminalCreatedPaths(context.CreatePaths, paths)
+	created := terminalCreatedPaths(context.CreatePaths, workerPaths)
 	if len(created) > 0 {
 		modules = append(modules, graph.DeliveryModule{
 			Name:        "未验证候选模块",
@@ -114,9 +132,9 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		Status:      graph.ClaimFailed,
 		EvidenceIDs: append([]string(nil), evidenceIDs...),
 	}}
-	if len(paths) > 0 {
+	if len(workerPaths) > 0 || len(acceptancePaths) > 0 {
 		claims = append(claims, graph.DeliveryClaim{
-			Statement:   "最新候选代码已保留，可在不改变冻结任务的前提下继续诊断或新建修订。",
+			Statement:   "最新候选实现与验收资产已保留，可在不改变冻结任务的前提下继续诊断或新建修订。",
 			Status:      graph.ClaimPartial,
 			EvidenceIDs: append([]string(nil), evidenceIDs...),
 		})
@@ -127,10 +145,11 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		})
 	}
 	return graph.L1DeliveryReport{
-		WorkKind:    context.WorkKind,
-		Summary:     "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。",
-		Modules:     modules,
-		FileChanges: changes,
+		WorkKind:           context.WorkKind,
+		Summary:            "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。",
+		Modules:            modules,
+		FileChanges:        changes,
+		VerificationAssets: verificationAssets,
 		Decisions: []graph.DeliveryDecision{{
 			Choice:        "停止当前运行并保留证据",
 			Why:           "Host 根据图状态和 Harness 结果停止，不能通过模型说明覆盖技术事实。",
@@ -193,16 +212,40 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 	}
 }
 
-func terminalDeliveryPaths(result aipruntime.ExecutionResult, publication graph.L3OutcomePublication) []string {
-	paths := append([]string(nil), publication.ChangedPaths...)
+func terminalDeliveryPaths(result aipruntime.ExecutionResult, publication graph.L3OutcomePublication) (workerPaths, acceptancePaths []string) {
+	acceptance := map[string]bool{}
+	addAcceptance := func(paths []string) {
+		for _, path := range paths {
+			if path = strings.TrimSpace(path); path != "" {
+				acceptance[path] = true
+			}
+		}
+	}
+	addAcceptance(publication.AcceptancePaths)
+	for _, attempt := range result.Attempts {
+		addAcceptance(attempt.AcceptancePaths)
+	}
+
+	for path := range acceptance {
+		acceptancePaths = append(acceptancePaths, path)
+	}
+	worker := append([]string(nil), publication.WorkerChangedPaths...)
+	if len(worker) == 0 {
+		worker = append(worker, publication.ChangedPaths...)
+	}
 	for _, checkpoint := range result.CandidateCheckpoints {
-		paths = append(paths, checkpoint.ChangedPaths...)
+		worker = append(worker, checkpoint.ChangedPaths...)
 	}
 	for _, attempt := range result.Attempts {
-		paths = append(paths, attempt.DeliveryPaths...)
-		paths = append(paths, attempt.ChangedPaths...)
+		worker = append(worker, attempt.DeliveryPaths...)
+		worker = append(worker, attempt.ChangedPaths...)
 	}
-	return contract.NormalizeStrings(paths)
+	for _, path := range worker {
+		if path = strings.TrimSpace(path); path != "" && !acceptance[path] {
+			workerPaths = append(workerPaths, path)
+		}
+	}
+	return contract.NormalizeStrings(workerPaths), contract.NormalizeStrings(acceptancePaths)
 }
 
 func terminalCreatedPaths(createPaths, paths []string) []string {

@@ -409,15 +409,16 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if node.ID != "ask-user-recovery" || !e.roles.Interactive || e.roles.Ask == nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-ask-user-unavailable", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 requested user input but no interactive Ask channel is available")
 		}
-		answers, err := e.roles.Ask(ctx, []event.AskQuestion{{
-			ID: "aip-recovery-choice", Header: "AIP 下一步", Prompt: "当前冻结目标、范围和验收不变。是否按 L1/L2 的受限修正建议再试一次？",
-			Options: []event.AskOption{
-				{Label: "继续受限修正", Description: "只在已批准范围内再尝试一次，并继续使用真实验证。"},
-				{Label: "停止并人工复核", Description: "不再自动修改；保留证据，之后可提出新需求修订。"},
-			},
-		}})
+		question, requiresRevision := e.recoveryAskQuestion()
+		answers, err := e.roles.Ask(ctx, []event.AskQuestion{question})
 		if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-ask-user-unanswered", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 recovery question was not answered")
+		}
+		if requiresRevision {
+			if answers[0].Selected[0] == "创建新修订后继续" {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-user-revision-required", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("user approved a new revision for the frozen runtime or dependency environment")
+			}
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-user-requested-stop", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("user declined a new revision after L1 recovery question")
 		}
 		if answers[0].Selected[0] != "继续受限修正" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-user-requested-stop", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("user requested stop after L1 recovery question")
@@ -581,6 +582,12 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 			overrideReason = reason
 		}
 	}
+	if decision == "research" {
+		if replacement, reason := e.runtimeAuthorityRecoveryAction(); replacement != "" {
+			decision = replacement
+			overrideReason = reason
+		}
+	}
 	if decision == "inspect_runtime" {
 		if stopReason := e.outcomeInspectionStopReason(); stopReason != "" {
 			decision = "stop"
@@ -594,8 +601,8 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 		}
 	}
 	if !e.recoveryResearchCompleted && runtimeCapabilityGap(e.publication) && (decision == "retry_l3" || decision == "replan_l2") {
-		decision = "research"
-		overrideReason = "Host requires one bounded capability research pass because Harness evidence shows that the selected runtime lacks a required execution capability."
+		decision = "ask_user"
+		overrideReason = "Host requires a user-approved frozen task revision before changing or researching the selected runtime or dependency environment."
 	}
 	if overrideReason == "" {
 		record.Decision = decision
@@ -618,6 +625,12 @@ func (e *graphExecutionAdapter) applyHostL2RecoveryGuards(record graph.L2ReplanR
 	overrideReason := ""
 	if action == "retry_l3" {
 		if replacement, reason := e.nonCodeRecoveryAction(); replacement != "" {
+			action = replacement
+			overrideReason = reason
+		}
+	}
+	if action == "research" {
+		if replacement, reason := e.runtimeAuthorityRecoveryAction(); replacement != "" {
 			action = replacement
 			overrideReason = reason
 		}
@@ -662,7 +675,7 @@ func (e *graphExecutionAdapter) nonCodeRecoveryAction() (string, string) {
 	}
 	switch assessment.FailureClass {
 	case graph.FailureDependency, graph.FailurePlatform:
-		return "research", "Host rejected another code change because the published failure assessment identifies a runtime capability or dependency problem."
+		return "ask_user", "Host rejected another code change because the published failure assessment identifies a runtime capability or dependency problem that requires a user-approved frozen task revision."
 	case graph.FailureRuntimePath:
 		return "inspect_runtime", "Host requires runtime-path evidence inspection before authorizing a code change."
 	case graph.FailureUserValue:
@@ -671,6 +684,56 @@ func (e *graphExecutionAdapter) nonCodeRecoveryAction() (string, string) {
 		return "stop", "Host stopped recovery because the published failure assessment identifies frozen acceptance rather than an L3 code defect."
 	default:
 		return "stop", "Host stopped recovery because the published failure assessment does not justify another code change."
+	}
+}
+
+// runtimeAuthorityRecoveryAction prevents an L1 or L2 request for generic
+// research from becoming a silent environment change. A frozen task that does
+// not authorize dependency or platform changes has no legal automatic repair
+// path for those failures; the user must create a new revision first.
+func (e *graphExecutionAdapter) runtimeAuthorityRecoveryAction() (string, string) {
+	if e.runtimeAuthorityAssessment() == nil {
+		return "", ""
+	}
+	return "ask_user", "Host requires a user-approved frozen task revision before changing or researching the runtime or dependency environment."
+}
+
+func (e *graphExecutionAdapter) recoveryAskQuestion() (event.AskQuestion, bool) {
+	if e.runtimeAuthorityAssessment() != nil {
+		return event.AskQuestion{
+			ID:     "aip-recovery-choice",
+			Header: "AIP 运行环境需要决定",
+			Prompt: "Harness 已确认当前冻结环境缺少运行所需的依赖或平台能力；当前任务不允许安装依赖、切换运行时或改变环境。是否创建新修订，明确授权 AIP 处理该环境问题？",
+			Options: []event.AskOption{
+				{Label: "创建新修订后继续", Description: "当前运行会停止；新修订需要重新冻结范围、验收和运行环境后才可执行。"},
+				{Label: "停止并人工复核", Description: "不改动冻结环境；保留候选、日志和证据供之后决定。"},
+			},
+		}, true
+	}
+	return event.AskQuestion{
+		ID:     "aip-recovery-choice",
+		Header: "AIP 下一步",
+		Prompt: "当前冻结目标、范围和验收不变。是否按 L1/L2 的受限修正建议再试一次？",
+		Options: []event.AskOption{
+			{Label: "继续受限修正", Description: "只在已批准范围内再尝试一次，并继续使用真实验证。"},
+			{Label: "停止并人工复核", Description: "不再自动修改；保留证据，之后可提出新需求修订。"},
+		},
+	}, false
+}
+
+func (e *graphExecutionAdapter) runtimeAuthorityAssessment() *graph.FailureEvidenceAssessment {
+	assessment := e.critic.Assessment
+	if assessment == nil {
+		assessment = graph.FallbackFailureEvidenceAssessment(e.publication, "retry_l3")
+	}
+	if assessment == nil || !assessment.EvidenceSufficient || assessment.CodeChangeRequired {
+		return nil
+	}
+	switch assessment.FailureClass {
+	case graph.FailureDependency, graph.FailurePlatform:
+		return assessment
+	default:
+		return nil
 	}
 }
 

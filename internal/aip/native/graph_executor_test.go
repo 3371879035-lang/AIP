@@ -637,6 +637,36 @@ func TestGraphExecutionAdapterRequiresInspectionBeforeUnjustifiedBuilderRetry(t 
 	}
 }
 
+func TestGraphExecutionAdapterRoutesSufficientDependencyFailureToUserDecision(t *testing.T) {
+	adapter := &graphExecutionAdapter{
+		request:     aipruntime.ExecutionRequest{AttemptLedger: graph.NewBuilderAttemptLedger(3)},
+		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
+		critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
+			FailureClass: graph.FailureDependency, EvidenceSufficient: true,
+			RecommendedAction: "ask_user", CodeChangeRequired: false, EvidenceIDs: []string{"harness"},
+		}},
+	}
+	got := adapter.applyHostArbitrationGuards(graph.L1ArbitrationRecord{
+		Decision: "research", Reason: "look up a dependency", EvidenceIDs: []string{"harness"},
+	}, graph.GraphInstance{})
+	if got.Decision != "ask_user" || got.ProposedDecision != "research" || !strings.Contains(got.HostOverrideReason, "frozen task") {
+		t.Fatalf("Host allowed an unapproved dependency failure into recovery research: %#v", got)
+	}
+}
+
+func TestGraphExecutionAdapterRequiresNewRevisionForFrozenDependencyEnvironment(t *testing.T) {
+	adapter := &graphExecutionAdapter{critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
+		FailureClass: graph.FailureDependency, EvidenceSufficient: true, RecommendedAction: "ask_user", CodeChangeRequired: false,
+	}}}
+	question, requiresRevision := adapter.recoveryAskQuestion()
+	if !requiresRevision || question.ID != "aip-recovery-choice" || len(question.Options) != 2 {
+		t.Fatalf("dependency recovery did not require a bounded user revision: %#v requires_revision=%t", question, requiresRevision)
+	}
+	if question.Options[0].Label != "创建新修订后继续" || strings.Contains(question.Prompt, "继续受限修正") {
+		t.Fatalf("dependency recovery offered an unauthorized code retry: %#v", question)
+	}
+}
+
 func TestGraphExecutionAdapterStopsL2RetryWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
 	ledger := graph.NewBuilderAttemptLedger(1)
 	if _, ok := ledger.Reserve("initial-builder"); !ok {
@@ -1027,7 +1057,7 @@ func TestGraphExecutionAdapterAttemptLimitPublishesActualStopReason(t *testing.T
 	}
 }
 
-func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToBoundedResearch(t *testing.T) {
+func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToUserRevision(t *testing.T) {
 	publication := graph.L3OutcomePublication{
 		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
 		Commands: []graph.PublicCommandEvidence{{
@@ -1046,35 +1076,18 @@ func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToBoundedResearch(t *t
 		}}},
 	}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
-	if err != nil || receipt.Status != graph.Passed || receipt.Signals["research"] != "true" {
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["ask_user"] != "true" {
 		t.Fatalf("capability gap receipt=%#v err=%v", receipt, err)
 	}
-	if adapter.arbitration.Decision != "research" || adapter.arbitration.ProposedDecision != "retry_l3" {
-		t.Fatalf("capability gap was not raised to bounded research: %#v", adapter.arbitration)
+	if adapter.arbitration.Decision != "ask_user" || adapter.arbitration.ProposedDecision != "retry_l3" {
+		t.Fatalf("capability gap was not routed to a user-authorized revision: %#v", adapter.arbitration)
 	}
-	if !strings.Contains(strings.ToLower(adapter.arbitration.HostOverrideReason), "capability") {
-		t.Fatalf("capability override lacks an auditable reason: %#v", adapter.arbitration)
+	if !strings.Contains(strings.ToLower(adapter.arbitration.HostOverrideReason), "frozen task revision") {
+		t.Fatalf("capability override lacks the frozen-authority reason: %#v", adapter.arbitration)
 	}
-
-	adapter.recoveryResearchCompleted = true
-	receipt, err = adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
-	if err != nil || receipt.Signals["retry_l3"] != "true" {
-		t.Fatalf("completed capability research was forced into a loop: receipt=%#v err=%v", receipt, err)
-	}
-
-	resumed := &graphExecutionAdapter{
-		publication: publication,
-		critic:      critic,
-		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
-			Decision: "retry_l3", Reason: "retry after bounded research", Context: "bounded repair",
-		}}},
-	}
-	instance := graph.GraphInstance{State: map[string]graph.GraphState{
-		"outcome-research": {Status: graph.Passed, Iterations: 1, Signals: map[string]string{"research_completed": "true"}},
-	}}
-	receipt, err = resumed.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, instance)
-	if err != nil || receipt.Signals["retry_l3"] != "true" {
-		t.Fatalf("resumed graph forgot completed capability research: receipt=%#v err=%v", receipt, err)
+	question, requiresRevision := adapter.recoveryAskQuestion()
+	if !requiresRevision || question.Options[0].Label != "创建新修订后继续" {
+		t.Fatalf("Host fallback classification did not preserve the required user revision: %#v", question)
 	}
 }
 

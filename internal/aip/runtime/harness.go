@@ -70,6 +70,16 @@ type PublicCommandResult struct {
 	RuntimeEnvironment *graph.PublicRuntimeEnvironmentEvidence `json:"runtime_environment,omitempty"`
 }
 
+// PublicFailureEvidence is the redacted failure record allowed to leave the
+// Harness boundary. The richer FailureEvidence remains Host-private because it
+// can contain raw command output, executable paths, and runtime internals.
+type PublicFailureEvidence struct {
+	Fingerprint string                `json:"fingerprint"`
+	StopReason  string                `json:"stop_reason"`
+	Commands    []PublicCommandResult `json:"commands,omitempty"`
+	Findings    []string              `json:"findings,omitempty"`
+}
+
 type WorkerRequest struct {
 	Program    contract.Program
 	TaskView   WorkerTaskView
@@ -322,13 +332,7 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, di
 	if len(diffs) > 0 {
 		publication.CanonicalDiff, publication.DiffTruncated = publicCanonicalDiff(diffs[0])
 	}
-	for _, command := range attempt.Commands {
-		publication.Commands = append(publication.Commands, PublicCommandResult{
-			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
-			Stdout: publicCommandOutput(command, command.Stdout), Stderr: publicCommandOutput(command, command.Stderr),
-			RuntimeEnvironment: graph.PublicRuntimeEnvironmentProjection(command.RuntimeEnvironment),
-		})
-	}
+	publication.Commands = publicCommandResults(attempt.Commands)
 	for _, receipt := range attempt.Observations {
 		passedCases := 0
 		for _, observedCase := range receipt.Cases {
@@ -363,6 +367,36 @@ func publicCanonicalDiff(diff []byte) (string, bool) {
 		return string(diff), false
 	}
 	return strings.ToValidUTF8(string(diff[:publicCanonicalDiffLimit]), ""), true
+}
+
+func publicCommandResults(commands []CommandResult) []PublicCommandResult {
+	public := make([]PublicCommandResult, 0, len(commands))
+	for _, command := range commands {
+		public = append(public, PublicCommandResult{
+			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
+			Stdout: publicCommandOutput(command, command.Stdout), Stderr: publicCommandOutput(command, command.Stderr),
+			RuntimeEnvironment: graph.PublicRuntimeEnvironmentProjection(command.RuntimeEnvironment),
+		})
+	}
+	return public
+}
+
+func publicFailureEvidence(feedback *FailureEvidence) *PublicFailureEvidence {
+	if feedback == nil {
+		return nil
+	}
+	findings := make([]string, 0, len(feedback.Findings))
+	for _, finding := range feedback.Findings {
+		if finding = strings.TrimSpace(redactPublicCommandOutput(finding)); finding != "" {
+			findings = append(findings, finding)
+		}
+	}
+	return &PublicFailureEvidence{
+		Fingerprint: feedback.Fingerprint,
+		StopReason:  feedback.StopReason,
+		Commands:    publicCommandResults(feedback.Commands),
+		Findings:    contract.NormalizeStrings(findings),
+	}
 }
 
 const publicCommandOutputLimit = 2048
@@ -532,16 +566,21 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 	}
 	setNode(&result, "inspect", "running", 0)
-	if err := restoreFrozenWorkspace(request.Workspace, request.FrozenPublicPatch); err != nil {
-		return ExecutionResult{}, fmt.Errorf("restore frozen acceptance: %w", err)
-	}
-	frozenTestHashes, err := hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
-	if err != nil {
-		return ExecutionResult{}, fmt.Errorf("freeze acceptance files: %w", err)
+	if err := request.Workspace.Reset(); err != nil {
+		return ExecutionResult{}, fmt.Errorf("restore frozen baseline: %w", err)
 	}
 	targetLifecycle, err := buildTargetLifecycle(request.Workspace.Root, request.Scope)
 	if err != nil {
 		return ExecutionResult{}, fmt.Errorf("build target lifecycle: %w", err)
+	}
+	if len(bytes.TrimSpace(request.FrozenPublicPatch)) > 0 {
+		if err := request.Workspace.ApplyPatch(request.FrozenPublicPatch); err != nil {
+			return ExecutionResult{}, fmt.Errorf("apply frozen acceptance: %w", err)
+		}
+	}
+	frozenTestHashes, err := hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
+	if err != nil {
+		return ExecutionResult{}, fmt.Errorf("freeze acceptance files: %w", err)
 	}
 	result.TargetLifecycle = targetLifecycle
 	if request.ArtifactsDir != "" {
@@ -916,7 +955,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		attemptResult.Commands = commands
 		if request.ArtifactsDir != "" {
 			name := fmt.Sprintf("attempt-%d-commands.json", attempt)
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), commands); err != nil {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), publicCommandResults(commands)); err != nil {
 				return result, err
 			}
 			attemptResult.CommandArtifact = name
@@ -1127,7 +1166,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			feedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
 		}
 		if request.ArtifactsDir != "" {
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-feedback.json", attempt)), feedback); err != nil {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-feedback.json", attempt)), publicFailureEvidence(feedback)); err != nil {
 				return result, err
 			}
 		}
@@ -1471,9 +1510,10 @@ func PreflightCommands(ctx context.Context, workspaceRoot string, commands []Com
 	}
 	probeCommand := "echo aip-sandbox-preflight"
 	if runtime.GOOS == "windows" {
-		// Do not rely on the legacy echo alias inside the AppContainer probe.
-		// The ordinary command runner already selects PowerShell on Windows.
-		probeCommand = "Write-Output aip-sandbox-preflight"
+		// Do not rely on a PowerShell alias or cmdlet module inside the
+		// AppContainer probe. The .NET console call is available before module
+		// autoloading, so it tests the sandbox boundary rather than module access.
+		probeCommand = "[Console]::Out.WriteLine('aip-sandbox-preflight')"
 	}
 	probe, err := runCommand(ctx, workspaceRoot, CommandSpec{
 		ID: "aip-sandbox-preflight", Command: probeCommand,

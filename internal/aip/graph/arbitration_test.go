@@ -84,7 +84,7 @@ func TestFallbackFailureEvidenceAssessmentReadsBothCommandStreams(t *testing.T) 
 		}},
 	}
 	assessment := FallbackFailureEvidenceAssessment(publication, "retry_l3")
-	if assessment.FailureClass != FailureDependency || assessment.RecommendedAction != "research" || assessment.CodeChangeRequired {
+	if assessment.FailureClass != FailureDependency || assessment.RecommendedAction != "ask_user" || assessment.CodeChangeRequired {
 		t.Fatalf("MoE dependency root cause was not preserved across streams: %#v", assessment)
 	}
 

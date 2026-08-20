@@ -50,6 +50,10 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 				Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(runRoot, "s"),
 				Budget: contract.Money{Amount: 1, Currency: "CNY"}, MaxModelCalls: 8, MaxSteps: 16,
 				Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
+				// Match the host-owned production CLI policy on Windows: commands run
+				// only in an AIP source snapshot when the native AppContainer path is
+				// not the selected confinement mechanism.
+				WindowsIsolatedFallback: runtime.GOOS == "windows",
 			}
 			parent := filepath.Join(runRoot, "p.jsonl")
 			runErr := coordinator.Run(context.Background(), control.AIPRunRequest{

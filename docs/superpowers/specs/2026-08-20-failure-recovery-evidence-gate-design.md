@@ -42,6 +42,12 @@ safe runtime receipt. It then returns to Outcome Critic. It does not invoke a
 model or consume a Builder attempt. An identical inspection input is never
 repeated, and each failed attempt permits at most two inspections.
 
+An inspection receipt is an event, not a durable dependency. When a later loop
+restarts one of its consumers for a new Builder attempt, GraphRunner resets the
+event-only node together with that consumer. The receipt remains in the
+evidence store for audit, but its old signal cannot wake Outcome Critic during
+the new attempt.
+
 All routes back to L3 are guarded by the same Builder attempt ledger. Once the
 ledger or graph loop capacity is exhausted, L1/L2 cannot route to `precheck`.
 The Host creates an accurate terminal L1 delivery report instead.
@@ -52,5 +58,9 @@ Regression tests cover mixed stdout/stderr diagnostics, redaction, safe
 environment projection, graph traversal through `outcome-inspect`, inspection
 limits, Builder ledger enforcement, and terminal reports. Replay fixtures model
 the Guided MoE missing-module failure and the Expert MoE exhausted-replan
-failure. A later bounded real rerun is permitted only after free regression
-tests pass.
+failure. Windows native-graph smoke tests explicitly use the same host-owned
+isolated-workspace fallback as the production CLI, rather than relying on a
+transient AppContainer probe. This keeps commands confined to an AIP source
+snapshot and records the weaker confinement mode; it does not turn a failed
+preflight into success. A later bounded real rerun is permitted only after free
+regression tests pass.

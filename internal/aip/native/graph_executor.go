@@ -78,6 +78,9 @@ type graphExecutionAdapter struct {
 	delivery                  graph.L1DeliveryReport
 	recoveryResearch          adapter.OutcomeResearchResult
 	recoveryResearchCompleted bool
+	inspection                graph.OutcomeInspectionReceipt
+	inspectionCounts          map[int]int
+	inspectionInputs          map[string]struct{}
 	roles                     coupledRolePorts
 	previousFingerprint       string
 	repeatedFailures          int
@@ -130,6 +133,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	}
 	switch node.Kind {
 	case graph.NodePrecheck:
+		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+			return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped recovery before precheck: %s", stopReason)
+		}
 		if e.precheckRuns > 0 {
 			if e.repairSessionReady {
 				e.repairSessionReady = false
@@ -159,6 +165,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		}, nil
 
 	case graph.NodeBuilder:
+		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+			return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped Builder entry: %s", stopReason)
+		}
 		outcome, err := e.session.RunBuilderAttempt(ctx)
 		if outcome.Evidence != nil {
 			e.lastBuilderSession = outcome.Evidence.WorkerSessionID
@@ -264,6 +273,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			if err != nil {
 				return stoppedReceipt(node, "l2-outcome-critic-error"), err
 			}
+			if err := graph.ValidateL2CriticRecord(record, e.publication); err != nil {
+				return stoppedReceipt(node, "l2-outcome-critic-evidence-conflict"), err
+			}
 			e.critic = record
 			e.criticSession = sessionID
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -281,7 +293,11 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		e.critic = graph.L2CriticRecord{PublicationHash: publicationHash,
 			Targets:  []string{"l3_execution", "l2_decomposition"},
 			Findings: append([]string(nil), e.publication.Findings...), Recommendation: recommendation,
-			EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...)}
+			EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...),
+			Assessment:  graph.FallbackFailureEvidenceAssessment(e.publication, recommendation)}
+		if err := graph.ValidateL2CriticRecord(e.critic, e.publication); err != nil {
+			return stoppedReceipt(node, "l2-outcome-critic-fallback-invalid"), err
+		}
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
 			Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
@@ -297,7 +313,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			}
 			e.arbitration = record
 			e.arbitrationSession = sessionID
-			e.arbitration = e.applyHostArbitrationGuards(e.arbitration)
+			e.arbitration = e.applyHostArbitrationGuards(e.arbitration, instance)
 			decision := e.arbitration.Decision
 			if decision == "stop" {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
@@ -316,7 +332,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		context := fmt.Sprintf("L1-approved decision=%s; attempt=%d; evidence=%v; advisory only.", proposed, e.publication.Attempt, e.publication.EvidenceIDs)
 		e.arbitration = graph.L1ArbitrationRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: criticHash,
 			Decision: proposed, Reason: "host-bound evidence arbitration", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...), Context: context}
-		e.arbitration = e.applyHostArbitrationGuards(e.arbitration)
+		e.arbitration = e.applyHostArbitrationGuards(e.arbitration, instance)
 		decision := e.arbitration.Decision
 		if decision == "stop" {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-" + decision,
@@ -341,19 +357,37 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			}
 			e.replan = record
 			e.replanSession = sessionID
-			if record.Action == "stop" {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l2-replan-stop", OutputHash: graph.HashJSONOrEmpty(record), EvidenceIDs: record.EvidenceIDs}, fmt.Errorf("L2 replan requires a new revision: %s", record.Reason)
+			e.replan = e.applyHostL2RecoveryGuards(e.replan, instance)
+			if e.replan.Action == "stop" {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l2-replan-stop", OutputHash: graph.HashJSONOrEmpty(e.replan), EvidenceIDs: e.replan.EvidenceIDs}, fmt.Errorf("L2 replan requires a new revision: %s", e.replan.Reason)
 			}
-			e.publishDecisionContext(record.Instructions, e.publishedFeedback)
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, OutputHash: graph.HashJSONOrEmpty(record), EvidenceIDs: record.EvidenceIDs, Signals: map[string]string{record.Action: "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+			e.publishDecisionContext(e.replan.Instructions, e.publishedFeedback)
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, OutputHash: graph.HashJSONOrEmpty(e.replan), EvidenceIDs: e.replan.EvidenceIDs, Signals: map[string]string{e.replan.Action: "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+		}
+		fallback := graph.L2ReplanRecord{PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: graph.HashJSONOrEmpty(e.critic), ArbitrationHash: graph.HashJSONOrEmpty(e.arbitration), Action: "retry_l3", Reason: "Host fallback keeps the current cumulative candidate available for one bounded repair.", EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...)}
+		fallback = e.applyHostL2RecoveryGuards(fallback, instance)
+		e.replan = fallback
+		if fallback.Action == "stop" {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l2-replan-stop", OutputHash: graph.HashJSONOrEmpty(fallback), EvidenceIDs: fallback.EvidenceIDs}, fmt.Errorf("L2 replan cannot enter Builder: %s", fallback.Reason)
 		}
 		context := strings.TrimSpace(fmt.Sprintf("L2 replan after attempt %d. L1 reason: %s. L2 findings: %s. Bounded alternatives: %s. Frozen task, scope, acceptance, permissions, and success criteria remain unchanged.", e.publication.Attempt, e.arbitration.Reason, strings.Join(e.critic.Findings, "; "), strings.Join(e.critic.Alternatives, "; ")))
 		e.publishDecisionContext(context, e.publishedFeedback)
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(struct {
 				Context string `json:"context"`
-			}{context}), EvidenceIDs: e.publication.EvidenceIDs,
-			Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+			}{context}), EvidenceIDs: fallback.EvidenceIDs,
+			Signals: map[string]string{fallback.Action: "true"}, Artifacts: []string{"l2-replan.json"}}, nil
+
+	case graph.NodeOutcomeInspect:
+		inspection, err := e.inspectOutcome()
+		if err != nil {
+			return stoppedReceipt(node, "outcome-inspection-no-progress"), err
+		}
+		e.inspection = inspection
+		e.publication.Inspection = &inspection
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			OutputHash: inspection.InputHash, EvidenceIDs: inspection.EvidenceIDs,
+			Signals: map[string]string{"inspection_completed": "true"}, Artifacts: []string{"outcome-inspection.json"}}, nil
 
 	case graph.NodeResearch:
 		if node.ID != "outcome-research" || e.roles.OutcomeResearch == nil {
@@ -389,6 +423,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-user-requested-stop", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("user requested stop after L1 recovery question")
 		}
 		context := "User approved one additional bounded repair attempt. Frozen task, scope, acceptance, permissions, and success criteria remain unchanged."
+		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+			return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped user-approved recovery before Builder: %s", stopReason)
+		}
 		e.publishDecisionContext(context, e.publishedFeedback)
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			EvidenceIDs: e.publication.EvidenceIDs, Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l1-user-recovery.json"}}, nil
@@ -470,6 +507,8 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 		publication.CheckerVerdict = evidence.CheckerVerdict
 		publication.TechnicalPass = outcome.Passed || evidence.TechnicalPass
 		publication.FailureFingerprint = evidence.FailureFingerprint
+		publication.CandidateCheckpoint = evidence.CandidateCheckpoint
+		publication.TargetLifecycle = append([]graph.TargetLifecycle(nil), evidence.TargetLifecycle...)
 		publication.Findings = append(publication.Findings, evidence.ScopeFindings...)
 		if evidence.StopReason != "" {
 			publication.StopReason = evidence.StopReason
@@ -477,7 +516,7 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 		for _, command := range evidence.Commands {
 			publication.Commands = append(publication.Commands, graph.PublicCommandEvidence{
 				ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
-				Diagnostic: command.Diagnostic,
+				Stdout: command.Stdout, Stderr: command.Stderr, RuntimeEnvironment: command.RuntimeEnvironment,
 			})
 		}
 		for _, observed := range evidence.Observations {
@@ -520,7 +559,7 @@ func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string 
 	return decision
 }
 
-func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1ArbitrationRecord) graph.L1ArbitrationRecord {
+func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1ArbitrationRecord, instance graph.GraphInstance) graph.L1ArbitrationRecord {
 	proposed := record.Decision
 	decision := e.guardNoProgressDecision(proposed)
 	overrideReason := ""
@@ -537,11 +576,21 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 		}
 	}
 	if decision == "retry_l3" || decision == "replan_l2" {
-		ledgerExhausted := e.request.AttemptLedger != nil && e.request.AttemptLedger.Remaining() == 0
-		legacyAttemptLimit := e.request.AttemptLedger == nil && e.publication.Attempt >= 3
-		if ledgerExhausted || legacyAttemptLimit {
+		if replacement, reason := e.nonCodeRecoveryAction(); replacement != "" {
+			decision = replacement
+			overrideReason = reason
+		}
+	}
+	if decision == "inspect_runtime" {
+		if stopReason := e.outcomeInspectionStopReason(); stopReason != "" {
 			decision = "stop"
-			overrideReason = "Host stopped the task because the shared Builder attempt ledger limit is exhausted; L2 replanning cannot reset or bypass it."
+			overrideReason = "Host stopped recovery because the requested read-only outcome inspection has no new permitted evidence: " + stopReason
+		}
+	}
+	if decision == "retry_l3" || decision == "replan_l2" {
+		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+			decision = "stop"
+			overrideReason = "Host stopped the task before another Builder entry: " + stopReason
 		}
 	}
 	if !e.recoveryResearchCompleted && runtimeCapabilityGap(e.publication) && (decision == "retry_l3" || decision == "replan_l2") {
@@ -560,9 +609,198 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 	return record
 }
 
+// applyHostL2RecoveryGuards makes L2's bounded recovery action obey the same
+// attempt and evidence policy as L1. Replanning never gets a separate route
+// around the monotonic Builder ledger.
+func (e *graphExecutionAdapter) applyHostL2RecoveryGuards(record graph.L2ReplanRecord, instance graph.GraphInstance) graph.L2ReplanRecord {
+	proposed := record.Action
+	action := proposed
+	overrideReason := ""
+	if action == "retry_l3" {
+		if replacement, reason := e.nonCodeRecoveryAction(); replacement != "" {
+			action = replacement
+			overrideReason = reason
+		}
+	}
+	if action == "inspect_runtime" {
+		if stopReason := e.outcomeInspectionStopReason(); stopReason != "" {
+			action = "stop"
+			overrideReason = "Host stopped recovery because the requested read-only outcome inspection has no new permitted evidence: " + stopReason
+		}
+	}
+	if action == "retry_l3" {
+		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+			action = "stop"
+			overrideReason = "Host stopped the task before another Builder entry: " + stopReason
+		}
+	}
+	if overrideReason == "" {
+		record.Action = action
+		return record
+	}
+	record.ProposedAction = proposed
+	record.Action = action
+	record.Reason = overrideReason
+	record.HostOverrideReason = overrideReason
+	if action != "retry_l3" {
+		record.Instructions = ""
+	}
+	return record
+}
+
+// nonCodeRecoveryAction denies a Builder entry when the Critic has published a
+// sufficient non-code diagnosis, or first asks the Host to reconstruct missing
+// discriminating evidence. It deliberately does not turn model assessment into
+// a Harness fact; the resulting action remains auditable in the L1/L2 record.
+func (e *graphExecutionAdapter) nonCodeRecoveryAction() (string, string) {
+	assessment := e.critic.Assessment
+	if assessment == nil || assessment.CodeChangeRequired {
+		return "", ""
+	}
+	if !assessment.EvidenceSufficient || assessment.RecommendedAction == "inspect_runtime" {
+		return "inspect_runtime", "Host requires one read-only outcome inspection before a code change because the L2 Critic identified an unresolved non-code evidence gap."
+	}
+	switch assessment.FailureClass {
+	case graph.FailureDependency, graph.FailurePlatform:
+		return "research", "Host rejected another code change because the published failure assessment identifies a runtime capability or dependency problem."
+	case graph.FailureRuntimePath:
+		return "inspect_runtime", "Host requires runtime-path evidence inspection before authorizing a code change."
+	case graph.FailureUserValue:
+		return "ask_user", "Host requires a user value decision before authorizing a code change."
+	case graph.FailureAcceptance:
+		return "stop", "Host stopped recovery because the published failure assessment identifies frozen acceptance rather than an L3 code defect."
+	default:
+		return "stop", "Host stopped recovery because the published failure assessment does not justify another code change."
+	}
+}
+
+func (e *graphExecutionAdapter) builderRecoveryStopReason(instance graph.GraphInstance) string {
+	if e.request.AttemptLedger != nil && e.request.AttemptLedger.Remaining() == 0 {
+		return "builder-attempt-limit-exhausted"
+	}
+	if e.request.AttemptLedger == nil && e.publication.Attempt >= 3 {
+		return "builder-attempt-limit-exhausted"
+	}
+	for _, node := range instance.Template.Nodes {
+		if node.ID != "builder" || node.Loop == nil {
+			continue
+		}
+		if state, ok := instance.State[node.ID]; ok && state.Iterations >= node.Loop.MaxIterations {
+			return "builder-loop-capacity-exhausted"
+		}
+	}
+	return ""
+}
+
+const maxOutcomeInspectionsPerAttempt = 2
+
+func (e *graphExecutionAdapter) outcomeInspectionInputHash() string {
+	return graph.HashJSONOrEmpty(struct {
+		Attempt            int                                      `json:"attempt"`
+		FailureFingerprint string                                   `json:"failure_fingerprint"`
+		StopReason         string                                   `json:"stop_reason"`
+		PatchHash          string                                   `json:"patch_hash"`
+		Checkpoint         *graph.PublicCandidateCheckpointEvidence `json:"checkpoint,omitempty"`
+		TargetLifecycle    []graph.TargetLifecycle                  `json:"target_lifecycle,omitempty"`
+		Commands           []graph.PublicCommandEvidence            `json:"commands,omitempty"`
+	}{
+		Attempt: e.publication.Attempt, FailureFingerprint: e.publication.FailureFingerprint,
+		StopReason: e.publication.StopReason, PatchHash: e.publication.PatchHash,
+		Checkpoint:      e.publication.CandidateCheckpoint,
+		TargetLifecycle: append([]graph.TargetLifecycle(nil), e.publication.TargetLifecycle...),
+		Commands:        append([]graph.PublicCommandEvidence(nil), e.publication.Commands...),
+	})
+}
+
+func (e *graphExecutionAdapter) outcomeInspectionStopReason() string {
+	inputHash := e.outcomeInspectionInputHash()
+	if inputHash == "" {
+		return "outcome-inspection-input-unavailable"
+	}
+	if e.inspectionCounts != nil && e.inspectionCounts[e.publication.Attempt] >= maxOutcomeInspectionsPerAttempt {
+		return "outcome-inspection-limit-exhausted"
+	}
+	if e.inspectionInputs != nil {
+		if _, seen := e.inspectionInputs[inputHash]; seen {
+			return "outcome-inspection-no-progress"
+		}
+	}
+	return ""
+}
+
+func (e *graphExecutionAdapter) inspectOutcome() (graph.OutcomeInspectionReceipt, error) {
+	if stopReason := e.outcomeInspectionStopReason(); stopReason != "" {
+		return graph.OutcomeInspectionReceipt{}, fmt.Errorf("%s", stopReason)
+	}
+	inputHash := e.outcomeInspectionInputHash()
+	receipt := graph.OutcomeInspectionReceipt{
+		Attempt:         e.publication.Attempt,
+		InputHash:       inputHash,
+		Checkpoint:      e.publication.CandidateCheckpoint,
+		TargetLifecycle: append([]graph.TargetLifecycle(nil), e.publication.TargetLifecycle...),
+		Commands:        append([]graph.PublicCommandEvidence(nil), e.publication.Commands...),
+		EvidenceIDs:     append([]string(nil), e.publication.EvidenceIDs...),
+	}
+	if e.request.CandidateStore != nil {
+		if checkpoint, ok := e.request.CandidateStore.Current(); ok {
+			hostCheckpoint := publicCandidateCheckpoint(checkpoint)
+			if receipt.Checkpoint != nil && graph.HashJSONOrEmpty(*receipt.Checkpoint) != graph.HashJSONOrEmpty(hostCheckpoint) {
+				receipt.Findings = append(receipt.Findings, "Published checkpoint metadata does not match the Host-retained cumulative candidate.")
+			} else {
+				receipt.Findings = append(receipt.Findings, "Published checkpoint metadata matches the Host-retained cumulative candidate.")
+			}
+			receipt.Checkpoint = &hostCheckpoint
+			receipt.TargetLifecycle = append([]graph.TargetLifecycle(nil), hostCheckpoint.TargetLifecycle...)
+		}
+	}
+	if receipt.Checkpoint == nil {
+		receipt.Findings = append(receipt.Findings, "No retained cumulative candidate checkpoint was published for this failure.")
+	} else {
+		receipt.Findings = append(receipt.Findings, fmt.Sprintf("Candidate checkpoint from attempt %d retains cumulative patch hash %s.", receipt.Checkpoint.Attempt, receipt.Checkpoint.CumulativePatchSHA256))
+	}
+	for _, target := range receipt.TargetLifecycle {
+		receipt.Findings = append(receipt.Findings, fmt.Sprintf("Target %s is %s at baseline and %s after the candidate.", target.Path, target.BaselineStatus, target.CurrentStatus))
+	}
+	for _, command := range receipt.Commands {
+		if command.Stdout != "" || command.Stderr != "" {
+			receipt.Findings = append(receipt.Findings, fmt.Sprintf("Command %s preserves public stdout=%t and stderr=%t.", command.ID, command.Stdout != "", command.Stderr != ""))
+		}
+		if environment := command.RuntimeEnvironment; environment != nil {
+			if environment.InspectVerified {
+				receipt.Findings = append(receipt.Findings, fmt.Sprintf("Command %s has an inspect-verified runtime environment receipt for %s.", command.ID, environment.WorkingDirectory))
+			} else {
+				receipt.Findings = append(receipt.Findings, fmt.Sprintf("Command %s has a runtime environment receipt without verified mount inspection.", command.ID))
+			}
+		}
+	}
+	if len(receipt.Findings) == 0 {
+		receipt.Findings = append(receipt.Findings, "Host found no additional public checkpoint, lifecycle, command, or runtime environment evidence.")
+	}
+	if e.inspectionCounts == nil {
+		e.inspectionCounts = make(map[int]int)
+	}
+	if e.inspectionInputs == nil {
+		e.inspectionInputs = make(map[string]struct{})
+	}
+	e.inspectionCounts[e.publication.Attempt]++
+	e.inspectionInputs[inputHash] = struct{}{}
+	return receipt, nil
+}
+
+func publicCandidateCheckpoint(checkpoint graph.CandidateCheckpoint) graph.PublicCandidateCheckpointEvidence {
+	return graph.PublicCandidateCheckpointEvidence{
+		Attempt:               checkpoint.Attempt,
+		BaselineSnapshotHash:  checkpoint.BaselineSnapshotHash,
+		CumulativePatchSHA256: checkpoint.CumulativePatchSHA256,
+		ChangedPaths:          append([]string(nil), checkpoint.ChangedPaths...),
+		TargetLifecycle:       append([]graph.TargetLifecycle(nil), checkpoint.TargetLifecycle...),
+		VerificationStatus:    checkpoint.VerificationStatus,
+	}
+}
+
 func runtimeCapabilityGap(publication graph.L3OutcomePublication) bool {
 	for _, command := range publication.Commands {
-		diagnostic := strings.ToLower(strings.TrimSpace(command.Diagnostic))
+		diagnostic := strings.ToLower(strings.TrimSpace(command.Stdout + "\n" + command.Stderr))
 		if diagnostic == "" {
 			continue
 		}
@@ -592,6 +830,11 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 	switch nodeID {
 	case "outcome-critic":
 		return e.critic
+	case "outcome-inspect":
+		if e.inspection.InputHash == "" {
+			return nil
+		}
+		return e.inspection
 	case "l1-arbitrate":
 		return e.arbitration
 	case "l2-replan":
@@ -634,7 +877,7 @@ func (e *graphExecutionAdapter) BurstSessionID(nodeID string) string {
 		return e.deliverySession
 	case "checker":
 		return e.request.CheckerSessionID
-	case "precheck", "harness", "deliver":
+	case "precheck", "harness", "outcome-inspect", "deliver":
 		return fmt.Sprintf("aip-harness-attempt-%d", e.publication.Attempt)
 	default:
 		return ""

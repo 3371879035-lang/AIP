@@ -81,11 +81,99 @@ type recordingL2Replanner struct {
 
 type fixedL1Arbiter struct{ record graph.L1ArbitrationRecord }
 
+type inspectionRecoveryPhases struct {
+	calls         []string
+	builds        int
+	verifications int
+}
+
+type sequencedOutcomeCritic struct {
+	calls int
+}
+
+type sequencedL1Arbiter struct {
+	calls int
+}
+
 func (a fixedL1Arbiter) Arbitrate(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, _ string) (graph.L1ArbitrationRecord, string, error) {
 	a.record.PublicationHash = graph.HashJSONOrEmpty(publication)
 	a.record.CriticHash = graph.HashJSONOrEmpty(critic)
 	a.record.EvidenceIDs = append([]string(nil), publication.EvidenceIDs...)
 	return a.record, "l1-arbiter-session", nil
+}
+
+func (f *inspectionRecoveryPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "precheck")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePrecheck, Passed: true}, nil
+}
+
+func (f *inspectionRecoveryPhases) RunBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.builds++
+	f.calls = append(f.calls, "builder")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: f.builds, Passed: true}, nil
+}
+
+func (f *inspectionRecoveryPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.verifications++
+	f.calls = append(f.calls, "harness")
+	if f.verifications > 1 {
+		return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: f.builds, Passed: true}, nil
+	}
+	return aipruntime.PhaseOutcome{
+		Phase: aipruntime.PhaseVerify, Attempt: f.builds, NeedsRepair: true,
+		Evidence: &aipruntime.AttemptEvidencePublication{
+			Attempt: f.builds, PatchSHA256: "candidate-1", ScopeValid: true,
+			FailureFingerprint: "runtime-evidence-missing", StopReason: "public-test-failed",
+		},
+	}, nil
+}
+
+func (f *inspectionRecoveryPhases) RunPostcheck(context.Context) (aipruntime.PhaseOutcome, error) {
+	f.calls = append(f.calls, "checker")
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhasePostcheck, Passed: true}, nil
+}
+
+func (f *inspectionRecoveryPhases) PrepareDelivery(context.Context) (aipruntime.ExecutionResult, error) {
+	f.calls = append(f.calls, "deliver")
+	return aipruntime.ExecutionResult{}, nil
+}
+
+func (f *inspectionRecoveryPhases) Result() aipruntime.ExecutionResult {
+	return aipruntime.ExecutionResult{}
+}
+func (f *inspectionRecoveryPhases) SetDecisionContext(string) {}
+func (f *inspectionRecoveryPhases) Close()                    {}
+
+func (c *sequencedOutcomeCritic) Review(_ context.Context, _ string, publication graph.L3OutcomePublication, _ string) (graph.L2CriticRecord, string, error) {
+	c.calls++
+	assessment := &graph.FailureEvidenceAssessment{
+		FailureClass: graph.FailureUnknown, EvidenceSufficient: false,
+		CompetingExplanations:         []string{"implementation defect", "runtime-path defect"},
+		MissingDiscriminatingEvidence: []string{"Host checkpoint and runtime inspection"},
+		RecommendedAction:             "inspect_runtime", CodeChangeRequired: false,
+		EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+	}
+	if publication.Inspection != nil {
+		assessment = &graph.FailureEvidenceAssessment{
+			FailureClass: graph.FailureImplementation, EvidenceSufficient: true,
+			RecommendedAction: "retry_l3", CodeChangeRequired: true,
+			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+		}
+	}
+	return graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication), Targets: []string{"l3_execution", "l2_decomposition"},
+		Findings: []string{"classified public Harness failure"}, Recommendation: assessment.RecommendedAction,
+		EvidenceIDs: append([]string(nil), publication.EvidenceIDs...), Assessment: assessment,
+	}, fmt.Sprintf("critic-%d", c.calls), nil
+}
+
+func (a *sequencedL1Arbiter) Arbitrate(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, _ string) (graph.L1ArbitrationRecord, string, error) {
+	a.calls++
+	return graph.L1ArbitrationRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication), CriticHash: graph.HashJSONOrEmpty(critic),
+		Decision: critic.Recommendation, Reason: "follow evidence-gated recovery", EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+		Context: "bounded recovery context",
+	}, fmt.Sprintf("l1-%d", a.calls), nil
 }
 
 func (r *recordingL2Replanner) Replan(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, _ string) (graph.L2ReplanRecord, string, error) {
@@ -104,6 +192,11 @@ func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication 
 		Findings:        []string{"the first decomposition needs revision"},
 		Recommendation:  "replan_l2",
 		EvidenceIDs:     append([]string(nil), publication.EvidenceIDs...),
+		Assessment: &graph.FailureEvidenceAssessment{
+			FailureClass: graph.FailureImplementation, EvidenceSufficient: true,
+			RecommendedAction: "replan_l2", CodeChangeRequired: true,
+			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+		},
 	}, "", nil
 }
 
@@ -131,9 +224,13 @@ func (f *repairingExecutionPhases) RunBuilderAttempt(context.Context) (aipruntim
 
 func (f *repairingExecutionPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
 	f.calls = append(f.calls, "harness")
+	evidence := &aipruntime.AttemptEvidencePublication{
+		Attempt: f.attempt, PatchSHA256: fmt.Sprintf("patch-%d", f.attempt), ScopeValid: true, TechnicalPass: f.attempt > 1,
+		Commands: []aipruntime.PublicCommandResult{{ID: "public-test", ExitCode: 1, Stdout: "assertion failed"}},
+	}
 	return aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: f.attempt,
-		Passed: f.attempt > 1, NeedsRepair: f.attempt == 1,
+		Passed: f.attempt > 1, NeedsRepair: f.attempt == 1, Evidence: evidence,
 	}, nil
 }
 
@@ -177,6 +274,7 @@ func (f *checkerRepairingExecutionPhases) RunPostcheck(context.Context) (aiprunt
 				Attempt: f.attempt, PatchSHA256: "patch-1", ScopeValid: true,
 				CheckerVerdict: "needs_human_review", StopReason: "checker-needs_human_review",
 				ScopeFindings: []string{"training smoke was not executed"}, FailureFingerprint: "checker-fingerprint",
+				Commands: []aipruntime.PublicCommandResult{{ID: "public-test", ExitCode: 1, Stdout: "checker assertion failed"}},
 			},
 		}, nil
 	}
@@ -243,6 +341,15 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 		if edge.From == "l2-replan" && edge.To == "precheck" && edge.Condition == "retry_l3" && edge.Loop {
 			seen["replan-loop"] = true
 		}
+		if edge.From == "l1-arbitrate" && edge.To == "outcome-inspect" && edge.Condition == "inspect_runtime" && edge.Loop {
+			seen["inspect-branch"] = true
+		}
+		if edge.From == "l2-replan" && edge.To == "outcome-inspect" && edge.Condition == "inspect_runtime" && edge.Loop {
+			seen["l2-inspect-branch"] = true
+		}
+		if edge.From == "outcome-inspect" && edge.To == "outcome-critic" && edge.Condition == "inspection_completed" && !edge.Loop {
+			seen["inspect-loop"] = true
+		}
 		if edge.From == "l1-arbitrate" && edge.To == "outcome-research" && edge.Condition == "research" && !edge.Loop {
 			seen["research-branch"] = true
 		}
@@ -259,7 +366,7 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 			seen["checker-feedback-loop"] = true
 		}
 	}
-	if !seen["success"] || !seen["failure"] || !seen["retry"] || !seen["replan-branch"] || !seen["replan-loop"] || !seen["research-branch"] || !seen["research-loop"] || !seen["ask-branch"] || !seen["ask-loop"] || !seen["checker-feedback-loop"] {
+	if !seen["success"] || !seen["failure"] || !seen["retry"] || !seen["replan-branch"] || !seen["replan-loop"] || !seen["inspect-branch"] || !seen["l2-inspect-branch"] || !seen["inspect-loop"] || !seen["research-branch"] || !seen["research-loop"] || !seen["ask-branch"] || !seen["ask-loop"] || !seen["checker-feedback-loop"] {
 		t.Fatalf("native graph does not separate builder paths: %#v", template.Edges)
 	}
 }
@@ -463,12 +570,86 @@ func TestGraphExecutionAdapterStopsReplanWhenSharedBuilderLedgerIsExhausted(t *t
 		Decision:    "replan_l2",
 		Reason:      "try a different decomposition",
 		EvidenceIDs: []string{"harness"},
-	})
+	}, graph.GraphInstance{})
 	if got.Decision != "stop" {
 		t.Fatalf("replan bypassed exhausted Builder ledger: %#v", got)
 	}
-	if !strings.Contains(got.HostOverrideReason, "attempt ledger") {
+	if !strings.Contains(got.HostOverrideReason, "builder-attempt-limit-exhausted") {
 		t.Fatalf("missing audit reason for host stop: %#v", got)
+	}
+}
+
+func TestGraphExecutionAdapterOutcomeInspectionIsReadOnlyAndStopsRepeatedInput(t *testing.T) {
+	ledger := graph.NewBuilderAttemptLedger(3)
+	checkpoints := graph.NewCandidateCheckpointStore()
+	lifecycle := []graph.TargetLifecycle{{Path: "train.py", Kind: graph.TargetExpectedCreate, BaselineStatus: graph.TargetExpectedAbsentAtBaseline, CurrentStatus: graph.TargetCandidatePresent}}
+	checkpoints.Save(graph.CandidateCheckpoint{
+		Attempt: 1, BaselineSnapshotHash: "baseline-hash", CumulativePatchSHA256: "candidate-hash",
+		ChangedPaths: []string{"train.py"}, TargetLifecycle: lifecycle, VerificationStatus: "failed",
+	})
+	adapter := &graphExecutionAdapter{
+		request: aipruntime.ExecutionRequest{AttemptLedger: ledger, CandidateStore: checkpoints},
+		publication: graph.L3OutcomePublication{
+			Attempt: 1, PatchHash: "candidate-hash", EvidenceIDs: []string{"harness"},
+			CandidateCheckpoint: &graph.PublicCandidateCheckpointEvidence{
+				Attempt: 1, BaselineSnapshotHash: "baseline-hash", CumulativePatchSHA256: "candidate-hash", ChangedPaths: []string{"train.py"}, TargetLifecycle: lifecycle, VerificationStatus: "failed",
+			},
+			TargetLifecycle: lifecycle,
+			Commands: []graph.PublicCommandEvidence{{
+				ID: "real-training-smoke", ExitCode: 1, Stdout: "No module named 'hok.common'", Stderr: "FutureWarning",
+				RuntimeEnvironment: &graph.PublicRuntimeEnvironmentEvidence{ContractHash: "runtime", ImageReference: "python:3.11", WorkingDirectory: "/workspace", Mounts: []graph.PublicRuntimeMount{{ContainerPath: "/workspace"}}, ExpectedContainerPaths: []string{"/workspace/train.py"}, InspectVerified: true, HostGenerated: true},
+			}},
+		},
+	}
+	before := ledger.Snapshot()
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-inspect", Kind: graph.NodeOutcomeInspect, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["inspection_completed"] != "true" {
+		t.Fatalf("inspection receipt=%#v err=%v", receipt, err)
+	}
+	if after := ledger.Snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("read-only outcome inspection consumed a Builder attempt: before=%#v after=%#v", before, after)
+	}
+	if adapter.publication.Inspection == nil || !strings.Contains(strings.Join(adapter.publication.Inspection.Findings, "\n"), "stdout=true and stderr=true") {
+		t.Fatalf("inspection did not preserve independent command streams: %#v", adapter.publication.Inspection)
+	}
+	if adapter.publication.Inspection.Checkpoint == nil || adapter.publication.Inspection.Checkpoint.CumulativePatchSHA256 != "candidate-hash" || !strings.Contains(strings.Join(adapter.publication.Inspection.Findings, "\n"), "matches the Host-retained") {
+		t.Fatalf("inspection did not verify the Host-retained checkpoint: %#v", adapter.publication.Inspection)
+	}
+	second, secondErr := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-inspect", Kind: graph.NodeOutcomeInspect, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if secondErr == nil || second.Status != graph.Failed || second.StopReason != "outcome-inspection-no-progress" {
+		t.Fatalf("repeated identical inspection did not stop honestly: receipt=%#v err=%v", second, secondErr)
+	}
+}
+
+func TestGraphExecutionAdapterRequiresInspectionBeforeUnjustifiedBuilderRetry(t *testing.T) {
+	adapter := &graphExecutionAdapter{
+		request:     aipruntime.ExecutionRequest{AttemptLedger: graph.NewBuilderAttemptLedger(3)},
+		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
+		critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
+			FailureClass: graph.FailureUnknown, EvidenceSufficient: false, RecommendedAction: "inspect_runtime", CodeChangeRequired: false, EvidenceIDs: []string{"harness"},
+		}},
+	}
+	got := adapter.applyHostArbitrationGuards(graph.L1ArbitrationRecord{
+		Decision: "retry_l3", Reason: "try another edit", EvidenceIDs: []string{"harness"},
+	}, graph.GraphInstance{})
+	if got.Decision != "inspect_runtime" || got.ProposedDecision != "retry_l3" || !strings.Contains(got.HostOverrideReason, "read-only outcome inspection") {
+		t.Fatalf("Host did not protect the Builder ledger from an unresolved non-code failure: %#v", got)
+	}
+}
+
+func TestGraphExecutionAdapterStopsL2RetryWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
+	ledger := graph.NewBuilderAttemptLedger(1)
+	if _, ok := ledger.Reserve("initial-builder"); !ok {
+		t.Fatal("failed to reserve the only Builder attempt")
+	}
+	adapter := &graphExecutionAdapter{
+		request:     aipruntime.ExecutionRequest{AttemptLedger: ledger},
+		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
+		critic:      graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{FailureClass: graph.FailureImplementation, EvidenceSufficient: true, RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"}}},
+	}
+	got := adapter.applyHostL2RecoveryGuards(graph.L2ReplanRecord{Action: "retry_l3", Reason: "repair the implementation", EvidenceIDs: []string{"harness"}}, graph.GraphInstance{})
+	if got.Action != "stop" || got.ProposedAction != "retry_l3" || !strings.Contains(got.HostOverrideReason, "builder-attempt-limit-exhausted") {
+		t.Fatalf("L2 retry bypassed exhausted Builder ledger: %#v", got)
 	}
 }
 
@@ -694,6 +875,63 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 	}
 }
 
+func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testing.T) {
+	tpl := graph.GraphTemplate{Version: "failure-evidence-gate/v1", Nodes: []graph.NodeTemplate{
+		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Loop: &graph.LoopPolicy{MaxIterations: 2}, Contract: graph.PromptContract{Role: graph.RoleBuilder, OutputSchema: "patch"}},
+		{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness, Contract: graph.PromptContract{Role: graph.RoleHarness, OutputSchema: "receipt"}},
+		{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic, Contract: graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "assessment"}},
+		{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner, Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "decision"}},
+		{ID: "outcome-inspect", Kind: graph.NodeOutcomeInspect, Role: graph.RoleHarness, EventOnly: true, Loop: &graph.LoopPolicy{MaxIterations: 2}, Contract: graph.PromptContract{Role: graph.RoleHarness, OutputSchema: "inspection"}},
+	}, Edges: []graph.Edge{
+		{From: "builder", To: "harness", Condition: "builder_succeeded"},
+		{From: "harness", To: "outcome-critic", Condition: "needs_l2_critic"},
+		{From: "outcome-critic", To: "l1-arbitrate", Condition: "critic_completed"},
+		{From: "l1-arbitrate", To: "outcome-inspect", Condition: "inspect_runtime", Loop: true},
+		{From: "outcome-inspect", To: "outcome-critic", Condition: "inspection_completed"},
+		{From: "l1-arbitrate", To: "builder", Condition: "retry_l3", Loop: true},
+	}}
+	task := graph.FrozenTask{
+		Goal: "repair a training launch", ObservableOutcomes: []string{"the training command starts"},
+		Requirements: []string{"the training command starts"},
+		Acceptance:   []graph.AcceptanceItem{{ID: "training-start", Requirement: "the training command starts", Kind: "command", Expected: "the command starts"}},
+		RevisionHash: "revision",
+	}
+	instance, err := graph.Compile(tpl, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.TaskFrozen, instance.AcceptanceFrozen, instance.Sealed = true, true, true
+
+	ledger := graph.NewBuilderAttemptLedger(3)
+	phases := &inspectionRecoveryPhases{}
+	critic := &sequencedOutcomeCritic{}
+	l1 := &sequencedL1Arbiter{}
+	adapter := &graphExecutionAdapter{
+		request: aipruntime.ExecutionRequest{AttemptLedger: ledger}, session: phases,
+		roles: coupledRolePorts{OutcomeCritic: critic, L1Arbiter: l1},
+	}
+	var nodes []string
+	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) {
+		nodes = append(nodes, receipt.NodeID)
+	}}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatalf("failure evidence gate stopped: %v nodes=%v calls=%v", err, nodes, phases.calls)
+	}
+	wantNodes := []string{"builder", "harness", "outcome-critic", "l1-arbitrate", "outcome-inspect", "outcome-critic", "l1-arbitrate", "builder", "harness"}
+	if !reflect.DeepEqual(nodes, wantNodes) {
+		t.Fatalf("node order=%v want=%v", nodes, wantNodes)
+	}
+	if phases.builds != 2 || phases.verifications != 2 || critic.calls != 2 || l1.calls != 2 {
+		t.Fatalf("unexpected recovery calls: builders=%d verifies=%d critics=%d l1=%d", phases.builds, phases.verifications, critic.calls, l1.calls)
+	}
+	if result.State["outcome-inspect"].Iterations != 1 || adapter.inspection.InputHash == "" {
+		t.Fatalf("read-only inspection did not run exactly once: %#v inspection=%#v", result.State["outcome-inspect"], adapter.inspection)
+	}
+	if len(ledger.Snapshot().Reservations) != 0 {
+		t.Fatalf("host-only inspection changed the Builder ledger: %#v", ledger.Snapshot())
+	}
+}
+
 func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 	template := buildGraphTemplate(false)
 	got := make([]string, 0, len(template.Nodes))
@@ -704,7 +942,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "outcome-research", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "outcome-inspect", "outcome-research", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}
@@ -794,7 +1032,7 @@ func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToBoundedResearch(t *t
 		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
 		Commands: []graph.PublicCommandEvidence{{
 			ID: "real-training-smoke", ExitCode: 2,
-			Diagnostic: `dependency: image python3 cannot import torch: ModuleNotFoundError("No module named 'torch'")`,
+			Stdout: `dependency: image python3 cannot import torch: ModuleNotFoundError("No module named 'torch'")`,
 		}},
 	}
 	critic := graph.L2CriticRecord{

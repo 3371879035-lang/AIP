@@ -13,7 +13,7 @@ var trustedKinds = map[NodeKind]bool{
 	NodePlan: true, NodePrecheck: true, NodeBuilder: true, NodeHarness: true, NodeChecker: true,
 	NodeDeliver: true, NodeResearch: true, NodeAskValue: true, NodeAlternative: true,
 	NodeDiagnose: true, NodeMemoryRecall: true, NodeMetaCheck: true, NodeArbitrate: true,
-	NodeOutcomeCritic: true, NodeL1Arbitration: true, NodeL1Delivery: true,
+	NodeOutcomeCritic: true, NodeOutcomeInspect: true, NodeL1Arbitration: true, NodeL1Delivery: true,
 }
 
 var trustedRoles = map[NodeKind]Role{
@@ -24,7 +24,7 @@ var trustedRoles = map[NodeKind]Role{
 	NodeDeliver: RoleHarness, NodeResearch: RoleAligner, NodeAskValue: RoleAligner,
 	NodeAlternative: RoleAligner, NodeDiagnose: RoleAligner, NodeMetaCheck: RoleCritic,
 	NodeMemoryRecall: RoleAligner, NodeArbitrate: RoleAligner,
-	NodeOutcomeCritic: RoleCritic, NodeL1Arbitration: RoleAligner, NodeL1Delivery: RoleAligner,
+	NodeOutcomeCritic: RoleCritic, NodeOutcomeInspect: RoleHarness, NodeL1Arbitration: RoleAligner, NodeL1Delivery: RoleAligner,
 }
 
 func Compile(template GraphTemplate, task FrozenTask) (GraphInstance, error) {
@@ -221,6 +221,9 @@ func ValidateTemplate(template GraphTemplate) error {
 		if node.Loop != nil && node.Loop.MaxIterations < 1 {
 			return fmt.Errorf("node %q has invalid loop limit", node.ID)
 		}
+		if node.EventOnly && node.Loop == nil {
+			return fmt.Errorf("event-only node %q requires a bounded loop policy", node.ID)
+		}
 		nodes[node.ID] = node
 	}
 	for _, edge := range template.Edges {
@@ -232,6 +235,9 @@ func ValidateTemplate(template GraphTemplate) error {
 		}
 		if edge.Loop && nodes[edge.To].Loop == nil {
 			return fmt.Errorf("loop edge to %q requires a loop policy", edge.To)
+		}
+		if nodes[edge.To].EventOnly && !edge.Loop {
+			return fmt.Errorf("event-only node %q may only be activated by a bounded loop edge", edge.To)
 		}
 		if edge.From == edge.To && !edge.Loop {
 			return fmt.Errorf("self edge %q must be bounded loop", edge.From)
@@ -251,6 +257,9 @@ func ApplyDelta(template GraphTemplate, delta GraphDelta) (GraphTemplate, error)
 		return GraphTemplate{}, errors.New("graph delta reason is required")
 	}
 	for _, node := range delta.AddNodes {
+		if node.EventOnly {
+			return GraphTemplate{}, fmt.Errorf("delta cannot add host-owned event-only node %q", node.ID)
+		}
 		switch node.Kind {
 		case NodeResearch, NodeAskValue, NodeAlternative, NodeDiagnose, NodeMemoryRecall, NodeMetaCheck, NodeArbitrate:
 		default:

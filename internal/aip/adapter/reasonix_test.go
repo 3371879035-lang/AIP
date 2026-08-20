@@ -206,7 +206,7 @@ func TestL1ArbitrationPromptSeparatesCriticFromEvidenceIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"l2_critic section is advisory analysis, not an Evidence ID", `"allowed_evidence_ids":["checker","harness"]`, "exact values in allowed_evidence_ids", "stop stops the entire task", "choose continue_checker if no concrete blocker remains"} {
+	for _, want := range []string{"l2_critic section is advisory analysis, not an Evidence ID", `"allowed_evidence_ids":["checker","harness"]`, "exact values in allowed_evidence_ids", "inspect_runtime", "stop stops the entire task", "choose continue_checker if no concrete blocker remains"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("L1 arbitration prompt missing %q:\n%s", want, prompt)
 		}
@@ -248,19 +248,22 @@ func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
 			t.Fatalf("outcome critic repair prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","evidence_ids":["bootstrap-unittest"]}`, publication); err == nil {
+	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["bootstrap-unittest"]},"evidence_ids":["bootstrap-unittest"]}`, publication); err == nil {
 		t.Fatal("outcome critic accepted an unavailable evidence id")
 	}
-	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","evidence_ids":["harness"]}`, publication)
-	if err != nil || candidate.Recommendation != "retry_l3" {
+	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication)
+	if err != nil || candidate.Recommendation != "retry_l3" || !candidate.Assessment.CodeChangeRequired {
 		t.Fatalf("valid outcome critic candidate=%#v err=%v", candidate, err)
+	}
+	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"unknown","evidence_sufficient":false,"recommended_action":"inspect_runtime","code_change_required":false,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication); err == nil {
+		t.Fatal("outcome critic accepted a recommendation that disagrees with its assessment")
 	}
 }
 
 func TestOutcomeCriticContractFallbackPreservesHostEvidence(t *testing.T) {
 	failed := graph.L3OutcomePublication{StopReason: "builder-worker-error", EvidenceIDs: []string{"harness"}}
 	record := fallbackOutcomeCriticRecord(failed, errors.New("invalid JSON"))
-	if record.Recommendation != "retry_l3" || record.PublicationHash != graph.HashJSONOrEmpty(failed) {
+	if record.Recommendation != "inspect_runtime" || record.PublicationHash != graph.HashJSONOrEmpty(failed) || record.Assessment == nil || record.Assessment.EvidenceSufficient {
 		t.Fatalf("failed fallback = %+v", record)
 	}
 	if len(record.EvidenceIDs) != 1 || record.EvidenceIDs[0] != "harness" {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/semantic"
 )
@@ -20,8 +21,17 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 		ScopeValid:      true,
 		ScopeFindings:   []string{"public finding"},
 		TechnicalPass:   false,
-		Commands:        []CommandResult{{ID: "test", Command: "go test ./...", Executable: "go", ExitCode: 1, Stderr: "API_KEY=super-secret-value\npublic assertion failed", DurationMS: 37}},
-		HiddenCommands:  []CommandResult{{ID: "hidden", Command: "secret test", Stdout: "secret"}},
+		Commands: []CommandResult{{
+			ID: "test", Command: "go test ./...", Executable: "go", ExitCode: 1,
+			Stdout: "No module named 'hok.common' from D:\\AI编程项目\\private-workspace",
+			Stderr: "FutureWarning\nAPI_KEY=super-secret-value\npublic assertion failed", DurationMS: 37,
+			RuntimeEnvironment: &graph.RuntimeEnvironmentReceipt{
+				ContractHash: "runtime-contract", ImageReference: "python:3.11", WorkingDirectory: "/workspace",
+				Mounts:                 []graph.RuntimeMount{{HostPath: "C:\\Users\\huani\\private-workspace", ContainerPath: "/workspace"}},
+				ExpectedContainerPaths: []string{"/workspace/train.py"}, InspectVerified: true, HostGenerated: true,
+			},
+		}},
+		HiddenCommands: []CommandResult{{ID: "hidden", Command: "secret test", Stdout: "secret"}},
 		Observations: []observation.Receipt{{
 			PlanID: "public-plan", Target: semantic.TargetWindows, Observer: "uia", ObserverVersion: "1", Passed: true, Status: observation.StatusPassed,
 			Cases: []observation.CaseReceipt{{CaseID: "public-case", Passed: true}},
@@ -45,8 +55,15 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	if len(publication.Commands) != 1 || publication.Commands[0].ID != "test" || publication.Commands[0].ExitCode != 1 {
 		t.Fatalf("public command status missing: %#v", publication.Commands)
 	}
-	if strings.Contains(publication.Commands[0].Diagnostic, "super-secret-value") || !strings.Contains(publication.Commands[0].Diagnostic, "public assertion failed") {
-		t.Fatalf("public diagnostic was not safely useful: %#v", publication.Commands[0])
+	command := publication.Commands[0]
+	if strings.Contains(command.Stdout, "private-workspace") || strings.Contains(command.Stdout, "D:") || !strings.Contains(command.Stdout, "No module named 'hok.common'") {
+		t.Fatalf("public stdout was not safely useful: %#v", command)
+	}
+	if strings.Contains(command.Stderr, "super-secret-value") || !strings.Contains(command.Stderr, "public assertion failed") {
+		t.Fatalf("public stderr was not safely useful: %#v", command)
+	}
+	if command.RuntimeEnvironment == nil || command.RuntimeEnvironment.WorkingDirectory != "/workspace" || len(command.RuntimeEnvironment.Mounts) != 1 || command.RuntimeEnvironment.Mounts[0].ContainerPath != "/workspace" {
+		t.Fatalf("safe runtime environment projection missing: %#v", command.RuntimeEnvironment)
 	}
 	if publication.Commands[0].ID == "hidden" || publication.CheckerVerdict != "repair" {
 		t.Fatalf("hidden result leaked or checker verdict missing: %#v", publication)
@@ -58,7 +75,7 @@ func TestPublishAttemptEvidenceRedactsPrivateExecutionData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "secret-hidden") || strings.Contains(string(encoded), "public-case") {
+	if strings.Contains(string(encoded), "secret-hidden") || strings.Contains(string(encoded), "public-case") || strings.Contains(string(encoded), "private-workspace") || strings.Contains(string(encoded), "super-secret-value") {
 		t.Fatalf("observation publication leaked hidden or case-level evidence: %s", encoded)
 	}
 }
@@ -107,13 +124,19 @@ func TestFreezeCheckerAssertionsUsesUserApprovedScopeBeforeVerifierProjection(t 
 	}
 }
 
-func TestPublicCommandDiagnosticIsBoundedAndFailureOnly(t *testing.T) {
-	if got := publicCommandDiagnostic(CommandResult{ExitCode: 0, Stderr: "warning"}); got != "" {
-		t.Fatalf("successful command published a diagnostic: %q", got)
+func TestPublicCommandOutputsAreIndependentBoundedAndFailureOnly(t *testing.T) {
+	success := CommandResult{ExitCode: 0, Stdout: "ordinary output", Stderr: "warning"}
+	if got := publicCommandOutput(success, success.Stdout); got != "" {
+		t.Fatalf("successful command published stdout: %q", got)
 	}
-	got := publicCommandDiagnostic(CommandResult{ExitCode: 1, Stderr: "HEAD:" + strings.Repeat("x", 5000) + ":TAIL"})
-	if len(got) > publicCommandDiagnosticLimit || !strings.Contains(got, "HEAD:") || !strings.Contains(got, ":TAIL") || !strings.Contains(got, "diagnostic truncated") {
-		t.Fatalf("bounded diagnostic = len %d %q", len(got), got)
+	failed := CommandResult{ExitCode: 1, Stdout: "HEAD:" + strings.Repeat("x", 5000) + ":TAIL", Stderr: "FutureWarning"}
+	stdout := publicCommandOutput(failed, failed.Stdout)
+	stderr := publicCommandOutput(failed, failed.Stderr)
+	if len(stdout) > publicCommandOutputLimit || !strings.Contains(stdout, "HEAD:") || !strings.Contains(stdout, ":TAIL") || !strings.Contains(stdout, "output truncated") {
+		t.Fatalf("bounded stdout = len %d %q", len(stdout), stdout)
+	}
+	if stderr != "FutureWarning" {
+		t.Fatalf("stderr was not preserved independently: %q", stderr)
 	}
 }
 

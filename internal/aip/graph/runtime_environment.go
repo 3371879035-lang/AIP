@@ -44,11 +44,59 @@ type RuntimeEnvironmentReceipt struct {
 	ContractID             string         `json:"contract_id"`
 	ContractHash           string         `json:"contract_hash"`
 	ImageReference         string         `json:"image_reference"`
+	WorkingDirectory       string         `json:"working_directory"`
 	Mounts                 []RuntimeMount `json:"mounts"`
 	ExpectedContainerPaths []string       `json:"expected_container_paths"`
 	ObservedMounts         []RuntimeMount `json:"observed_mounts,omitempty"`
 	InspectVerified        bool           `json:"inspect_verified"`
 	HostGenerated          bool           `json:"host_generated"`
+}
+
+// PublicRuntimeMount is the container-facing part of a Host-owned mount. Host
+// paths are deliberately excluded because a recovery role needs to diagnose
+// mapping drift without learning workstation-specific locations.
+type PublicRuntimeMount struct {
+	ContainerPath string `json:"container_path"`
+	ReadOnly      bool   `json:"read_only"`
+}
+
+// PublicRuntimeEnvironmentEvidence is the safe runtime projection that may
+// leave the Harness boundary. Environment values, host roots, entrypoints, and
+// command argv remain private to the Host.
+type PublicRuntimeEnvironmentEvidence struct {
+	ContractHash           string               `json:"contract_hash"`
+	ImageReference         string               `json:"image_reference"`
+	WorkingDirectory       string               `json:"working_directory"`
+	Mounts                 []PublicRuntimeMount `json:"mounts,omitempty"`
+	ExpectedContainerPaths []string             `json:"expected_container_paths,omitempty"`
+	ObservedMounts         []PublicRuntimeMount `json:"observed_mounts,omitempty"`
+	InspectVerified        bool                 `json:"inspect_verified"`
+	HostGenerated          bool                 `json:"host_generated"`
+}
+
+// PublicRuntimeEnvironmentProjection strips Host-only mount sources from an
+// immutable receipt before it enters L1/L2 recovery evidence.
+func PublicRuntimeEnvironmentProjection(receipt *RuntimeEnvironmentReceipt) *PublicRuntimeEnvironmentEvidence {
+	if receipt == nil {
+		return nil
+	}
+	project := func(mounts []RuntimeMount) []PublicRuntimeMount {
+		result := make([]PublicRuntimeMount, 0, len(mounts))
+		for _, mount := range mounts {
+			result = append(result, PublicRuntimeMount{ContainerPath: mount.ContainerPath, ReadOnly: mount.ReadOnly})
+		}
+		return result
+	}
+	return &PublicRuntimeEnvironmentEvidence{
+		ContractHash:           receipt.ContractHash,
+		ImageReference:         receipt.ImageReference,
+		WorkingDirectory:       receipt.WorkingDirectory,
+		Mounts:                 project(receipt.Mounts),
+		ExpectedContainerPaths: append([]string(nil), receipt.ExpectedContainerPaths...),
+		ObservedMounts:         project(receipt.ObservedMounts),
+		InspectVerified:        receipt.InspectVerified,
+		HostGenerated:          receipt.HostGenerated,
+	}
 }
 
 func (c RuntimeEnvironmentContract) Normalize() RuntimeEnvironmentContract {
@@ -195,7 +243,8 @@ func (c RuntimeEnvironmentContract) Receipt() (RuntimeEnvironmentReceipt, error)
 	}
 	return RuntimeEnvironmentReceipt{
 		ContractID: c.ID, ContractHash: hash, ImageReference: c.ImageReference(),
-		Mounts: append([]RuntimeMount(nil), c.Mounts...), ExpectedContainerPaths: append([]string(nil), c.ExpectedContainerPaths...), HostGenerated: true,
+		WorkingDirectory: c.WorkingDirectory, Mounts: append([]RuntimeMount(nil), c.Mounts...),
+		ExpectedContainerPaths: append([]string(nil), c.ExpectedContainerPaths...), HostGenerated: true,
 	}, nil
 }
 

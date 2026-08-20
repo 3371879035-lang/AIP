@@ -50,10 +50,11 @@ func (p *ReasonixOutcomeResearcher) Research(ctx context.Context, workspace stri
 }
 
 type outcomeCriticCandidate struct {
-	Findings       []string `json:"findings"`
-	Alternatives   []string `json:"alternatives"`
-	Recommendation string   `json:"recommendation"`
-	EvidenceIDs    []string `json:"evidence_ids"`
+	Findings       []string                        `json:"findings"`
+	Alternatives   []string                        `json:"alternatives"`
+	Recommendation string                          `json:"recommendation"`
+	EvidenceIDs    []string                        `json:"evidence_ids"`
+	Assessment     graph.FailureEvidenceAssessment `json:"failure_evidence_assessment"`
 }
 
 func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L2CriticRecord, string, error) {
@@ -82,7 +83,19 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 		}
 		session = repairSession
 	}
-	return graph.L2CriticRecord{PublicationHash: graph.HashJSONOrEmpty(publication), Targets: []string{"l3_execution", "l2_decomposition"}, Findings: contract.NormalizeStrings(candidate.Findings), Alternatives: contract.NormalizeStrings(candidate.Alternatives), Recommendation: candidate.Recommendation, EvidenceIDs: contract.NormalizeStrings(candidate.EvidenceIDs)}, session, nil
+	assessment := candidate.Assessment
+	assessment.CompetingExplanations = contract.NormalizeStrings(assessment.CompetingExplanations)
+	assessment.MissingDiscriminatingEvidence = contract.NormalizeStrings(assessment.MissingDiscriminatingEvidence)
+	assessment.EvidenceIDs = contract.NormalizeStrings(assessment.EvidenceIDs)
+	return graph.L2CriticRecord{
+		PublicationHash: graph.HashJSONOrEmpty(publication),
+		Targets:         []string{"l3_execution", "l2_decomposition"},
+		Findings:        contract.NormalizeStrings(candidate.Findings),
+		Alternatives:    contract.NormalizeStrings(candidate.Alternatives),
+		Recommendation:  candidate.Recommendation,
+		EvidenceIDs:     contract.NormalizeStrings(candidate.EvidenceIDs),
+		Assessment:      &assessment,
+	}, session, nil
 }
 
 // fallbackOutcomeCriticRecord preserves progress when a model completed both
@@ -90,8 +103,11 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 // conservative: it never declares success, changes evidence, or bypasses L1.
 func fallbackOutcomeCriticRecord(publication graph.L3OutcomePublication, contractErr error) graph.L2CriticRecord {
 	recommendation := "retry_l3"
+	assessment := graph.FallbackFailureEvidenceAssessment(publication, recommendation)
+	recommendation = assessment.RecommendedAction
 	if publication.StopReason == "harness-verified" && publication.TechnicalPass && publication.ScopeValid {
-		recommendation = "continue_checker"
+		assessment = graph.FallbackFailureEvidenceAssessment(publication, "continue_checker")
+		recommendation = assessment.RecommendedAction
 	}
 	finding := "Host contract fallback: L2 Outcome Critic returned invalid structured output after one repair; preserve the published facts and let L1 arbitrate a bounded continuation."
 	if contractErr != nil {
@@ -104,6 +120,7 @@ func fallbackOutcomeCriticRecord(publication graph.L3OutcomePublication, contrac
 		Alternatives:    []string{"L1 may stop or select another allowed recovery branch when retrying is unsafe or no longer useful."},
 		Recommendation:  recommendation,
 		EvidenceIDs:     contract.NormalizeStrings(publication.EvidenceIDs),
+		Assessment:      assessment,
 	}
 }
 
@@ -122,8 +139,8 @@ func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, in
 	if invalidOutput != "" || parseError != "" {
 		mode = "Contract repair: preserve the evidence-bound diagnosis and bounded recommendation from invalid_output, but repair the JSON and citations"
 	}
-	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s the structured L3 outcome, bounded canonical diff, L2 method context, and shared role memory. You may use read-only project tools only for project_paths when the diff or diagnostics require surrounding code. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only:
-{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","evidence_ids":["exact allowed evidence id"]}
+	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s the structured L3 outcome, bounded canonical diff, L2 method context, and shared role memory. You may use read-only project tools only for project_paths when the diff or diagnostics require surrounding code. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. First distinguish an implementation defect from runtime-path, dependency, platform, acceptance, user-value, or unresolved failure. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. If the public evidence cannot distinguish the cause and a Host-only reconstruction of the checkpoint, lifecycle, mounts, and captured command streams could help, choose inspect_runtime. inspect_runtime cannot modify code and does not consume a Builder attempt. Do not use retry_l3 or replan_l2 unless the assessment says a code change is required. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only:
+{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|inspect_runtime|stop|continue_checker","failure_evidence_assessment":{"failure_class":"implementation|runtime-path|dependency|platform|acceptance|user-value|unknown","evidence_sufficient":false,"competing_explanations":["short competing explanation"],"missing_discriminating_evidence":["what safe evidence would distinguish them"],"recommended_action":"same value as recommendation","code_change_required":false,"evidence_ids":["exact allowed evidence id"]},"evidence_ids":["exact allowed evidence id"]}
 %s`, mode, string(payload)), nil
 }
 
@@ -137,6 +154,15 @@ func parseOutcomeCriticCandidate(raw string, publication graph.L3OutcomePublicat
 	}
 	if !subset(candidate.EvidenceIDs, publication.EvidenceIDs) {
 		return outcomeCriticCandidate{}, fmt.Errorf("L2 critic referenced unavailable evidence")
+	}
+	if candidate.Assessment.RecommendedAction != candidate.Recommendation {
+		return outcomeCriticCandidate{}, fmt.Errorf("L2 recommendation and failure assessment action differ")
+	}
+	if !subset(candidate.Assessment.EvidenceIDs, publication.EvidenceIDs) {
+		return outcomeCriticCandidate{}, fmt.Errorf("L2 failure assessment referenced unavailable evidence")
+	}
+	if err := graph.ValidateFailureEvidenceAssessment(candidate.Assessment, publication.EvidenceIDs); err != nil {
+		return outcomeCriticCandidate{}, err
 	}
 	return candidate, nil
 }
@@ -200,8 +226,8 @@ func l2ReplanPrompt(publication graph.L3OutcomePublication, critic graph.L2Criti
 	if invalidOutput != "" || parseError != "" {
 		mode = "Repair invalid_output into"
 	}
-	return fmt.Sprintf(`You are AIP L2 replanning after L1 selected replan_l2. %s one bounded recovery decision from the published Harness outcome, L2 Critic, L1 arbitration, and your fresh L2 context. Do not read Builder reasoning or hidden tests. Do not change the frozen task, scope, acceptance, permissions, commands, success criteria, or graph. Choose retry_l3 only when L3 can legally act on the advisory instructions. If the defect is in frozen acceptance or another authority L3 cannot modify, choose stop and explain that a new revision is required. Choose research only for a missing external fact, and ask_user only for a genuine value decision. Evidence IDs must be copied exactly from allowed_evidence_ids. Return one JSON object only:
-{"action":"retry_l3|research|ask_user|stop","reason":"short evidence-bound reason","l3_advisory_context":"bounded executable guidance or empty","evidence_ids":["exact allowed evidence id"]}
+	return fmt.Sprintf(`You are AIP L2 replanning after L1 selected replan_l2. %s one bounded recovery decision from the published Harness outcome, L2 Critic, L1 arbitration, and your fresh L2 context. Do not read Builder reasoning or hidden tests. Do not change the frozen task, scope, acceptance, permissions, commands, success criteria, or graph. Choose retry_l3 only when L3 can legally act on the advisory instructions. Choose inspect_runtime when the L2 Critic identified an unresolved non-code evidence gap; it causes a Host-only, read-only inspection and does not consume a Builder attempt. If the defect is in frozen acceptance or another authority L3 cannot modify, choose stop and explain that a new revision is required. Choose research only for a missing external fact, and ask_user only for a genuine value decision. Evidence IDs must be copied exactly from allowed_evidence_ids. Return one JSON object only:
+{"action":"retry_l3|inspect_runtime|research|ask_user|stop","reason":"short evidence-bound reason","l3_advisory_context":"bounded executable guidance or empty","evidence_ids":["exact allowed evidence id"]}
 %s`, mode, string(payload)), nil
 }
 
@@ -277,8 +303,8 @@ func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. The l2_critic section is advisory analysis, not an Evidence ID. For evidence_ids, cite only exact values in allowed_evidence_ids. The decision stop stops the entire task; it never means stop repairing and continue. When Harness is verified and the Critic recommends continue_checker, choose continue_checker if no concrete blocker remains, or choose meta_critic, research, or ask_user to resolve a concrete concern. Return JSON only:
-{"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["exact allowed evidence id"],"l3_advisory_context":"short safe instructions without changing authority"}
+	return fmt.Sprintf(`You are AIP L1. Decide the next bounded action using only published facts. Do not read private transcripts or hidden tests. You cannot change frozen task, scope, acceptance, permissions, budget floor, or ready state. The l2_critic section is advisory analysis, not an Evidence ID. For evidence_ids, cite only exact values in allowed_evidence_ids. When the Critic says public evidence is insufficient and no code change is required, choose inspect_runtime before authorizing any new Builder attempt. inspect_runtime performs only a Host-owned read-only inspection of the candidate checkpoint, lifecycle, runtime mount receipt, and already captured public stdout/stderr. The decision stop stops the entire task; it never means stop repairing and continue. When Harness is verified and the Critic recommends continue_checker, choose continue_checker if no concrete blocker remains, or choose meta_critic, research, or ask_user to resolve a concrete concern. Return JSON only:
+{"decision":"retry_l3|replan_l2|research|ask_user|meta_critic|inspect_runtime|stop|continue_checker","reason":"short evidence-bound reason","evidence_ids":["exact allowed evidence id"],"l3_advisory_context":"short safe instructions without changing authority"}
 %s`, string(payload)), nil
 }
 

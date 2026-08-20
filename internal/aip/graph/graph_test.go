@@ -507,10 +507,9 @@ func (e *inactiveTargetLoopExecutor) Execute(_ context.Context, node NodeTemplat
 func TestRunnerLoopEdgeActivatesPreviouslyInactiveTarget(t *testing.T) {
 	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
 		{ID: "entry", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "entry"}},
-		{ID: "target", Kind: NodeOutcomeCritic, Role: RoleCritic, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleCritic, OutputSchema: "critic"}},
+		{ID: "target", Kind: NodeOutcomeCritic, Role: RoleCritic, Loop: &LoopPolicy{MaxIterations: 2}, EventOnly: true, Contract: PromptContract{Role: RoleCritic, OutputSchema: "critic"}},
 		{ID: "checker", Kind: NodeChecker, Role: RoleChecker, Contract: PromptContract{Role: RoleChecker, OutputSchema: "review"}},
 	}, Edges: []Edge{
-		{From: "entry", To: "target", Condition: "direct"},
 		{From: "entry", To: "checker", Condition: "checker"},
 		{From: "target", To: "checker", Condition: "continue"},
 		{From: "checker", To: "target", Condition: "repair", Loop: true},
@@ -529,6 +528,28 @@ func TestRunnerLoopEdgeActivatesPreviouslyInactiveTarget(t *testing.T) {
 	}
 	if result.State["target"].Iterations != 1 || result.State["checker"].Iterations != 2 {
 		t.Fatalf("unexpected loop state: %#v", result.State)
+	}
+}
+
+func TestEventOnlyNodesRequireTrustedBoundedActivation(t *testing.T) {
+	tpl := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "entry", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "entry"}},
+		{ID: "event", Kind: NodeOutcomeInspect, Role: RoleHarness, EventOnly: true, Contract: PromptContract{Role: RoleHarness, OutputSchema: "inspection"}},
+	}, Edges: []Edge{{From: "entry", To: "event"}}}
+	if err := ValidateTemplate(tpl); err == nil {
+		t.Fatal("event-only node accepted an unbounded normal edge")
+	}
+
+	_, err := ApplyDelta(testTemplate(), GraphDelta{
+		RequestedBy: RoleAligner,
+		Reason:      "attempt to add a dormant host node",
+		AddNodes: []NodeTemplate{{
+			ID: "model-event", Kind: NodeResearch, Role: RoleAligner, EventOnly: true,
+			Loop: &LoopPolicy{MaxIterations: 1}, Contract: PromptContract{Role: RoleAligner, OutputSchema: "research"},
+		}},
+	})
+	if err == nil {
+		t.Fatal("model delta added a host-owned event-only node")
 	}
 }
 

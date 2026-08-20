@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,27 +11,30 @@ import (
 // lane. It intentionally contains observed results and artifact references,
 // never the Builder transcript or hidden overlay source.
 type L3OutcomePublication struct {
-	TaskHash           string                      `json:"task_hash"`
-	RevisionHash       string                      `json:"revision_hash"`
-	Attempt            int                         `json:"attempt"`
-	MethodSummary      string                      `json:"method_summary,omitempty"`
-	PatchHash          string                      `json:"patch_hash,omitempty"`
-	CanonicalDiff      string                      `json:"canonical_diff,omitempty"`
-	DiffTruncated      bool                        `json:"diff_truncated,omitempty"`
-	ProjectPaths       []string                    `json:"project_paths,omitempty"`
-	ChangedPaths       []string                    `json:"changed_paths,omitempty"`
-	WorkerChangedPaths []string                    `json:"worker_changed_paths,omitempty"`
-	AcceptancePaths    []string                    `json:"acceptance_paths,omitempty"`
-	ScopeValid         bool                        `json:"scope_valid"`
-	ScopeFindings      []string                    `json:"scope_findings,omitempty"`
-	Commands           []PublicCommandEvidence     `json:"commands,omitempty"`
-	Observations       []PublicObservationEvidence `json:"observations,omitempty"`
-	CheckerVerdict     string                      `json:"checker_verdict,omitempty"`
-	TechnicalPass      bool                        `json:"technical_pass"`
-	FailureFingerprint string                      `json:"failure_fingerprint,omitempty"`
-	StopReason         string                      `json:"stop_reason,omitempty"`
-	Findings           []string                    `json:"findings,omitempty"`
-	EvidenceIDs        []string                    `json:"evidence_ids"`
+	TaskHash            string                             `json:"task_hash"`
+	RevisionHash        string                             `json:"revision_hash"`
+	Attempt             int                                `json:"attempt"`
+	MethodSummary       string                             `json:"method_summary,omitempty"`
+	PatchHash           string                             `json:"patch_hash,omitempty"`
+	CanonicalDiff       string                             `json:"canonical_diff,omitempty"`
+	DiffTruncated       bool                               `json:"diff_truncated,omitempty"`
+	ProjectPaths        []string                           `json:"project_paths,omitempty"`
+	ChangedPaths        []string                           `json:"changed_paths,omitempty"`
+	WorkerChangedPaths  []string                           `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths     []string                           `json:"acceptance_paths,omitempty"`
+	ScopeValid          bool                               `json:"scope_valid"`
+	ScopeFindings       []string                           `json:"scope_findings,omitempty"`
+	Commands            []PublicCommandEvidence            `json:"commands,omitempty"`
+	Observations        []PublicObservationEvidence        `json:"observations,omitempty"`
+	CandidateCheckpoint *PublicCandidateCheckpointEvidence `json:"candidate_checkpoint,omitempty"`
+	TargetLifecycle     []TargetLifecycle                  `json:"target_lifecycle,omitempty"`
+	Inspection          *OutcomeInspectionReceipt          `json:"inspection,omitempty"`
+	CheckerVerdict      string                             `json:"checker_verdict,omitempty"`
+	TechnicalPass       bool                               `json:"technical_pass"`
+	FailureFingerprint  string                             `json:"failure_fingerprint,omitempty"`
+	StopReason          string                             `json:"stop_reason,omitempty"`
+	Findings            []string                           `json:"findings,omitempty"`
+	EvidenceIDs         []string                           `json:"evidence_ids"`
 }
 
 type PublicObservationEvidence struct {
@@ -47,23 +51,76 @@ type PublicObservationEvidence struct {
 }
 
 // PublicCommandEvidence contains the mechanical status of a public command and
-// an optional bounded, credential-redacted failure diagnostic. Command text,
-// full output and hidden-test evidence remain inside the Harness store.
+// independent bounded, credential-redacted stdout and stderr projections.
+// Command text, unbounded output, and hidden-test evidence remain inside the
+// Harness store.
 type PublicCommandEvidence struct {
-	ID         string `json:"id"`
-	ExitCode   int    `json:"exit_code"`
-	TimedOut   bool   `json:"timed_out"`
-	DurationMS int64  `json:"duration_ms"`
-	Diagnostic string `json:"diagnostic,omitempty"`
+	ID                 string                            `json:"id"`
+	ExitCode           int                               `json:"exit_code"`
+	TimedOut           bool                              `json:"timed_out"`
+	DurationMS         int64                             `json:"duration_ms"`
+	Stdout             string                            `json:"stdout,omitempty"`
+	Stderr             string                            `json:"stderr,omitempty"`
+	RuntimeEnvironment *PublicRuntimeEnvironmentEvidence `json:"runtime_environment,omitempty"`
+}
+
+// PublicCandidateCheckpointEvidence proves which cumulative candidate the
+// Host retained without exposing its patch bytes or artifact location.
+type PublicCandidateCheckpointEvidence struct {
+	Attempt               int               `json:"attempt"`
+	BaselineSnapshotHash  string            `json:"baseline_snapshot_hash,omitempty"`
+	CumulativePatchSHA256 string            `json:"cumulative_patch_sha256,omitempty"`
+	ChangedPaths          []string          `json:"changed_paths,omitempty"`
+	TargetLifecycle       []TargetLifecycle `json:"target_lifecycle,omitempty"`
+	VerificationStatus    string            `json:"verification_status,omitempty"`
+}
+
+// FailureClass is a bounded diagnosis category. It helps L1 decide whether
+// another code edit is justified without treating the model's diagnosis as a
+// Harness fact.
+type FailureClass string
+
+const (
+	FailureImplementation FailureClass = "implementation"
+	FailureRuntimePath    FailureClass = "runtime-path"
+	FailureDependency     FailureClass = "dependency"
+	FailurePlatform       FailureClass = "platform"
+	FailureAcceptance     FailureClass = "acceptance"
+	FailureUserValue      FailureClass = "user-value"
+	FailureUnknown        FailureClass = "unknown"
+)
+
+type FailureEvidenceAssessment struct {
+	FailureClass                  FailureClass `json:"failure_class"`
+	EvidenceSufficient            bool         `json:"evidence_sufficient"`
+	CompetingExplanations         []string     `json:"competing_explanations,omitempty"`
+	MissingDiscriminatingEvidence []string     `json:"missing_discriminating_evidence,omitempty"`
+	RecommendedAction             string       `json:"recommended_action"`
+	CodeChangeRequired            bool         `json:"code_change_required"`
+	EvidenceIDs                   []string     `json:"evidence_ids"`
+}
+
+// OutcomeInspectionReceipt is a deterministic Host-only reconstruction of
+// already-published evidence. It never opens arbitrary runtime files or calls
+// a model, so it cannot alter the workspace or consume a Builder attempt.
+type OutcomeInspectionReceipt struct {
+	Attempt         int                                `json:"attempt"`
+	InputHash       string                             `json:"input_hash"`
+	Checkpoint      *PublicCandidateCheckpointEvidence `json:"checkpoint,omitempty"`
+	TargetLifecycle []TargetLifecycle                  `json:"target_lifecycle,omitempty"`
+	Commands        []PublicCommandEvidence            `json:"commands,omitempty"`
+	Findings        []string                           `json:"findings,omitempty"`
+	EvidenceIDs     []string                           `json:"evidence_ids"`
 }
 
 type L2CriticRecord struct {
-	PublicationHash string   `json:"publication_hash"`
-	Targets         []string `json:"targets"`
-	Findings        []string `json:"findings"`
-	Alternatives    []string `json:"alternatives,omitempty"`
-	Recommendation  string   `json:"recommendation"`
-	EvidenceIDs     []string `json:"evidence_ids"`
+	PublicationHash string                     `json:"publication_hash"`
+	Targets         []string                   `json:"targets"`
+	Findings        []string                   `json:"findings"`
+	Alternatives    []string                   `json:"alternatives,omitempty"`
+	Recommendation  string                     `json:"recommendation"`
+	EvidenceIDs     []string                   `json:"evidence_ids"`
+	Assessment      *FailureEvidenceAssessment `json:"failure_evidence_assessment,omitempty"`
 }
 
 type L1ArbitrationRecord struct {
@@ -81,13 +138,15 @@ type L1ArbitrationRecord struct {
 // has selected replan_l2. It may choose only an already-hosted recovery edge;
 // it cannot change frozen semantics, acceptance, scope, or authority.
 type L2ReplanRecord struct {
-	PublicationHash string   `json:"publication_hash"`
-	CriticHash      string   `json:"critic_hash"`
-	ArbitrationHash string   `json:"arbitration_hash"`
-	Action          string   `json:"action"`
-	Reason          string   `json:"reason"`
-	Instructions    string   `json:"l3_advisory_context,omitempty"`
-	EvidenceIDs     []string `json:"evidence_ids"`
+	PublicationHash    string   `json:"publication_hash"`
+	CriticHash         string   `json:"critic_hash"`
+	ArbitrationHash    string   `json:"arbitration_hash"`
+	Action             string   `json:"action"`
+	ProposedAction     string   `json:"proposed_action,omitempty"`
+	Reason             string   `json:"reason"`
+	HostOverrideReason string   `json:"host_override_reason,omitempty"`
+	Instructions       string   `json:"l3_advisory_context,omitempty"`
+	EvidenceIDs        []string `json:"evidence_ids"`
 }
 
 type ClaimStatus string
@@ -399,7 +458,7 @@ func DowngradeUncorroboratedVerifiedClaims(report L1DeliveryReport, evidence []C
 
 func ValidArbitrationDecision(value string) bool {
 	switch value {
-	case "retry_l3", "replan_l2", "research", "ask_user", "meta_critic", "stop", "continue_checker":
+	case "retry_l3", "replan_l2", "research", "ask_user", "meta_critic", "inspect_runtime", "stop", "continue_checker":
 		return true
 	default:
 		return false
@@ -408,11 +467,130 @@ func ValidArbitrationDecision(value string) bool {
 
 func ValidL2RecoveryAction(value string) bool {
 	switch value {
-	case "retry_l3", "research", "ask_user", "stop":
+	case "retry_l3", "inspect_runtime", "research", "ask_user", "stop":
 		return true
 	default:
 		return false
 	}
+}
+
+func ValidFailureClass(value FailureClass) bool {
+	switch value {
+	case FailureImplementation, FailureRuntimePath, FailureDependency, FailurePlatform, FailureAcceptance, FailureUserValue, FailureUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func ValidateFailureEvidenceAssessment(assessment FailureEvidenceAssessment, allowedEvidence []string) error {
+	if !ValidFailureClass(assessment.FailureClass) {
+		return fmt.Errorf("invalid failure class %q", assessment.FailureClass)
+	}
+	if !ValidArbitrationDecision(assessment.RecommendedAction) {
+		return fmt.Errorf("invalid failure evidence action %q", assessment.RecommendedAction)
+	}
+	allowed := make(map[string]bool, len(allowedEvidence))
+	for _, id := range allowedEvidence {
+		allowed[strings.TrimSpace(id)] = true
+	}
+	for _, id := range assessment.EvidenceIDs {
+		if !allowed[strings.TrimSpace(id)] {
+			return fmt.Errorf("failure assessment referenced unavailable evidence %q", id)
+		}
+	}
+	if assessment.RecommendedAction == "inspect_runtime" && (assessment.EvidenceSufficient || assessment.CodeChangeRequired) {
+		return fmt.Errorf("runtime inspection requires an unresolved non-code evidence gap")
+	}
+	return nil
+}
+
+// ValidateL2CriticRecord ensures a failed attempt has a bounded, evidence-
+// grounded assessment before its recommendation reaches L1. The assessment is
+// still an advisory model conclusion; this only proves it referred to evidence
+// the Harness made public and did not silently choose a different recovery
+// action.
+func ValidateL2CriticRecord(record L2CriticRecord, publication L3OutcomePublication) error {
+	if record.PublicationHash != HashJSONOrEmpty(publication) {
+		return fmt.Errorf("L2 critic record was produced from a different publication")
+	}
+	if !ValidArbitrationDecision(record.Recommendation) {
+		return fmt.Errorf("invalid L2 critic recommendation %q", record.Recommendation)
+	}
+	allowed := make(map[string]bool, len(publication.EvidenceIDs))
+	for _, id := range publication.EvidenceIDs {
+		allowed[strings.TrimSpace(id)] = true
+	}
+	for _, id := range record.EvidenceIDs {
+		if !allowed[strings.TrimSpace(id)] {
+			return fmt.Errorf("L2 critic referenced unavailable evidence %q", id)
+		}
+	}
+	failedAttempt := publication.StopReason != "harness-verified" || !publication.TechnicalPass || !publication.ScopeValid
+	if record.Assessment == nil {
+		if failedAttempt {
+			return errors.New("failed attempt requires a failure evidence assessment")
+		}
+		return nil
+	}
+	if err := ValidateFailureEvidenceAssessment(*record.Assessment, publication.EvidenceIDs); err != nil {
+		return err
+	}
+	if record.Assessment.RecommendedAction != record.Recommendation {
+		return fmt.Errorf("L2 critic recommendation %q conflicts with failure assessment action %q", record.Recommendation, record.Assessment.RecommendedAction)
+	}
+	return nil
+}
+
+// FallbackFailureEvidenceAssessment gives Host-only and contract-repair paths
+// a conservative diagnosis without inventing a model conclusion. It only
+// classifies already-public command streams. Unknown causes request the
+// read-only outcome inspection before another code change can be authorized.
+func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recommendation string) *FailureEvidenceAssessment {
+	assessment := &FailureEvidenceAssessment{
+		FailureClass:       FailureImplementation,
+		EvidenceSufficient: true,
+		RecommendedAction:  recommendation,
+		CodeChangeRequired: recommendation == "retry_l3" || recommendation == "replan_l2",
+		EvidenceIDs:        append([]string(nil), publication.EvidenceIDs...),
+	}
+	if publication.StopReason == "harness-verified" && publication.TechnicalPass && publication.ScopeValid {
+		assessment.FailureClass = FailureUnknown
+		assessment.RecommendedAction = "continue_checker"
+		assessment.CodeChangeRequired = false
+		return assessment
+	}
+
+	streams := make([]string, 0, len(publication.Commands)*2)
+	for _, command := range publication.Commands {
+		streams = append(streams, command.Stdout, command.Stderr)
+	}
+	combined := strings.ToLower(strings.TrimSpace(strings.Join(streams, "\n")))
+	if combined == "" {
+		assessment.FailureClass = FailureUnknown
+		assessment.EvidenceSufficient = false
+		assessment.CompetingExplanations = []string{"implementation defect", "runtime or dependency failure"}
+		assessment.MissingDiscriminatingEvidence = []string{"bounded public command streams and runtime environment receipt"}
+		assessment.RecommendedAction = "inspect_runtime"
+		assessment.CodeChangeRequired = false
+		return assessment
+	}
+	if strings.Contains(combined, "no module named") || strings.Contains(combined, "modulenotfounderror") || strings.Contains(combined, "cannot import") || strings.Contains(combined, "command not found") || strings.Contains(combined, "executable not found") {
+		assessment.FailureClass = FailureDependency
+		assessment.RecommendedAction = "research"
+		assessment.CodeChangeRequired = false
+		return assessment
+	}
+	if strings.Contains(combined, "no such file or directory") || strings.Contains(combined, "file not found") || strings.Contains(combined, "cannot find the path") {
+		assessment.FailureClass = FailureRuntimePath
+		assessment.EvidenceSufficient = false
+		assessment.CompetingExplanations = []string{"candidate path mismatch", "host-to-container mount mismatch"}
+		assessment.MissingDiscriminatingEvidence = []string{"candidate checkpoint lifecycle and runtime mount receipt"}
+		assessment.RecommendedAction = "inspect_runtime"
+		assessment.CodeChangeRequired = false
+		return assessment
+	}
+	return assessment
 }
 
 func ValidateL2ReplanRecord(record L2ReplanRecord, publication L3OutcomePublication, critic L2CriticRecord, arbitration L1ArbitrationRecord) error {

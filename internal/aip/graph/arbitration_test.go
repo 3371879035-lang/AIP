@@ -44,3 +44,53 @@ func TestL2ReplanRecordRejectsChangedInputsAndUnsupportedActions(t *testing.T) {
 		t.Fatal("L2 replan gained authority to revise frozen acceptance")
 	}
 }
+
+func TestL2CriticFailureAssessmentMustMatchPublishedEvidence(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason: "public-test-failed", TechnicalPass: false, ScopeValid: true,
+		EvidenceIDs: []string{"harness"},
+	}
+	valid := L2CriticRecord{
+		PublicationHash: HashJSONOrEmpty(publication), Recommendation: "inspect_runtime", EvidenceIDs: []string{"harness"},
+		Assessment: &FailureEvidenceAssessment{
+			FailureClass: FailureRuntimePath, EvidenceSufficient: false,
+			CompetingExplanations:         []string{"candidate path mismatch", "mount mismatch"},
+			MissingDiscriminatingEvidence: []string{"runtime mount receipt"},
+			RecommendedAction:             "inspect_runtime", CodeChangeRequired: false, EvidenceIDs: []string{"harness"},
+		},
+	}
+	if err := ValidateL2CriticRecord(valid, publication); err != nil {
+		t.Fatalf("valid failed-attempt assessment rejected: %v", err)
+	}
+
+	missing := valid
+	missing.Assessment = nil
+	if err := ValidateL2CriticRecord(missing, publication); err == nil {
+		t.Fatal("failed attempt reached L1 without a failure evidence assessment")
+	}
+
+	conflicting := valid
+	conflicting.Recommendation = "retry_l3"
+	if err := ValidateL2CriticRecord(conflicting, publication); err == nil {
+		t.Fatal("critic recommendation could disagree with its assessment")
+	}
+}
+
+func TestFallbackFailureEvidenceAssessmentReadsBothCommandStreams(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
+		Commands: []PublicCommandEvidence{{
+			ID: "moe-train", Stdout: "FutureWarning: old API", Stderr: "ModuleNotFoundError: No module named 'hok.common'",
+		}},
+	}
+	assessment := FallbackFailureEvidenceAssessment(publication, "retry_l3")
+	if assessment.FailureClass != FailureDependency || assessment.RecommendedAction != "research" || assessment.CodeChangeRequired {
+		t.Fatalf("MoE dependency root cause was not preserved across streams: %#v", assessment)
+	}
+
+	publication.Commands[0] = PublicCommandEvidence{ID: "moe-train", Stderr: "No such file or directory: /workspace/hok"}
+	assessment = FallbackFailureEvidenceAssessment(publication, "retry_l3")
+	if assessment.FailureClass != FailureRuntimePath || assessment.RecommendedAction != "inspect_runtime" || assessment.EvidenceSufficient {
+		t.Fatalf("runtime-path failure did not request a read-only inspection: %#v", assessment)
+	}
+}

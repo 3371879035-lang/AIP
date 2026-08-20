@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -55,16 +56,18 @@ type CommandResult struct {
 }
 
 // PublicCommandResult is the command outcome that can leave the Harness
-// boundary. A bounded, credential-redacted diagnostic is included only for a
-// failed public command so L2 can diagnose the observed failure instead of
-// guessing from an exit code. Commands, executable paths, environment details
-// and hidden-test results remain Harness-private.
+// boundary. Failed public commands retain independent bounded stdout and
+// stderr projections because either stream can contain the actionable cause.
+// Commands, executable paths, environment values, host paths, and hidden-test
+// results remain Harness-private.
 type PublicCommandResult struct {
-	ID         string `json:"id"`
-	ExitCode   int    `json:"exit_code"`
-	TimedOut   bool   `json:"timed_out"`
-	DurationMS int64  `json:"duration_ms"`
-	Diagnostic string `json:"diagnostic,omitempty"`
+	ID                 string                                  `json:"id"`
+	ExitCode           int                                     `json:"exit_code"`
+	TimedOut           bool                                    `json:"timed_out"`
+	DurationMS         int64                                   `json:"duration_ms"`
+	Stdout             string                                  `json:"stdout,omitempty"`
+	Stderr             string                                  `json:"stderr,omitempty"`
+	RuntimeEnvironment *graph.PublicRuntimeEnvironmentEvidence `json:"runtime_environment,omitempty"`
 }
 
 type WorkerRequest struct {
@@ -252,24 +255,26 @@ type AttemptResult struct {
 
 // AttemptEvidencePublication is the safe, structured evidence which L2/L1
 // may inspect between attempts. It intentionally excludes hidden overlays,
-// Builder transcripts and raw command output.
+// Builder transcripts, raw command invocations, and unbounded command output.
 type AttemptEvidencePublication struct {
-	Attempt            int                       `json:"attempt"`
-	WorkerSessionID    string                    `json:"worker_session_id,omitempty"`
-	PatchSHA256        string                    `json:"patch_sha256,omitempty"`
-	CanonicalDiff      string                    `json:"canonical_diff,omitempty"`
-	DiffTruncated      bool                      `json:"diff_truncated,omitempty"`
-	ChangedPaths       []string                  `json:"changed_paths,omitempty"`
-	WorkerChangedPaths []string                  `json:"worker_changed_paths,omitempty"`
-	AcceptancePaths    []string                  `json:"acceptance_paths,omitempty"`
-	ScopeValid         bool                      `json:"scope_valid"`
-	ScopeFindings      []string                  `json:"scope_findings,omitempty"`
-	Commands           []PublicCommandResult     `json:"commands,omitempty"`
-	Observations       []PublicObservationResult `json:"observations,omitempty"`
-	CheckerVerdict     string                    `json:"checker_verdict,omitempty"`
-	TechnicalPass      bool                      `json:"technical_pass"`
-	FailureFingerprint string                    `json:"failure_fingerprint,omitempty"`
-	StopReason         string                    `json:"stop_reason,omitempty"`
+	Attempt             int                                      `json:"attempt"`
+	WorkerSessionID     string                                   `json:"worker_session_id,omitempty"`
+	PatchSHA256         string                                   `json:"patch_sha256,omitempty"`
+	CanonicalDiff       string                                   `json:"canonical_diff,omitempty"`
+	DiffTruncated       bool                                     `json:"diff_truncated,omitempty"`
+	ChangedPaths        []string                                 `json:"changed_paths,omitempty"`
+	WorkerChangedPaths  []string                                 `json:"worker_changed_paths,omitempty"`
+	AcceptancePaths     []string                                 `json:"acceptance_paths,omitempty"`
+	ScopeValid          bool                                     `json:"scope_valid"`
+	ScopeFindings       []string                                 `json:"scope_findings,omitempty"`
+	Commands            []PublicCommandResult                    `json:"commands,omitempty"`
+	Observations        []PublicObservationResult                `json:"observations,omitempty"`
+	CheckerVerdict      string                                   `json:"checker_verdict,omitempty"`
+	TechnicalPass       bool                                     `json:"technical_pass"`
+	FailureFingerprint  string                                   `json:"failure_fingerprint,omitempty"`
+	StopReason          string                                   `json:"stop_reason,omitempty"`
+	CandidateCheckpoint *graph.PublicCandidateCheckpointEvidence `json:"candidate_checkpoint,omitempty"`
+	TargetLifecycle     []graph.TargetLifecycle                  `json:"target_lifecycle,omitempty"`
 }
 
 // PublicObservationResult proves that the Harness exercised an approved
@@ -303,6 +308,16 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, di
 		ScopeValid:         attempt.ScopeValid,
 		ScopeFindings:      append([]string(nil), attempt.ScopeFindings...),
 		TechnicalPass:      attempt.TechnicalPass,
+		TargetLifecycle:    append([]graph.TargetLifecycle(nil), attempt.TargetLifecycle...),
+	}
+	if checkpoint := attempt.CandidateCheckpoint; checkpoint != nil {
+		publication.CandidateCheckpoint = &graph.PublicCandidateCheckpointEvidence{
+			Attempt: checkpoint.Attempt, BaselineSnapshotHash: checkpoint.BaselineSnapshotHash,
+			CumulativePatchSHA256: checkpoint.CumulativePatchSHA256,
+			ChangedPaths:          append([]string(nil), checkpoint.ChangedPaths...),
+			TargetLifecycle:       append([]graph.TargetLifecycle(nil), checkpoint.TargetLifecycle...),
+			VerificationStatus:    checkpoint.VerificationStatus,
+		}
 	}
 	if len(diffs) > 0 {
 		publication.CanonicalDiff, publication.DiffTruncated = publicCanonicalDiff(diffs[0])
@@ -310,7 +325,8 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, di
 	for _, command := range attempt.Commands {
 		publication.Commands = append(publication.Commands, PublicCommandResult{
 			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
-			Diagnostic: publicCommandDiagnostic(command),
+			Stdout: publicCommandOutput(command, command.Stdout), Stderr: publicCommandOutput(command, command.Stderr),
+			RuntimeEnvironment: graph.PublicRuntimeEnvironmentProjection(command.RuntimeEnvironment),
 		})
 	}
 	for _, receipt := range attempt.Observations {
@@ -349,23 +365,32 @@ func publicCanonicalDiff(diff []byte) (string, bool) {
 	return strings.ToValidUTF8(string(diff[:publicCanonicalDiffLimit]), ""), true
 }
 
-const publicCommandDiagnosticLimit = 4096
+const publicCommandOutputLimit = 2048
 
-func publicCommandDiagnostic(command CommandResult) string {
+var (
+	// Any absolute workstation path is Host-private. Public output can retain
+	// container paths such as /workspace, but never a Windows drive path.
+	publicWindowsHostPath = regexp.MustCompile(`(?i)\b[a-z]:[\\/][^\r\n\s]*`)
+	publicUnixUserPath    = regexp.MustCompile(`/(?:home|users)/[^/\s]+(?:/[^/\s]+)*`)
+)
+
+func publicCommandOutput(command CommandResult, output string) string {
 	if command.ExitCode == 0 && !command.TimedOut {
 		return ""
 	}
-	raw := strings.TrimSpace(command.Stderr)
-	if raw == "" {
-		raw = strings.TrimSpace(command.Stdout)
-	}
-	raw = secrets.RedactCredentials(raw)
-	if len(raw) <= publicCommandDiagnosticLimit {
+	raw := redactPublicCommandOutput(strings.TrimSpace(output))
+	if len(raw) <= publicCommandOutputLimit {
 		return raw
 	}
-	const marker = "\n...[diagnostic truncated]...\n"
-	keep := (publicCommandDiagnosticLimit - len(marker)) / 2
+	const marker = "\n...[output truncated]...\n"
+	keep := (publicCommandOutputLimit - len(marker)) / 2
 	return raw[:keep] + marker + raw[len(raw)-keep:]
+}
+
+func redactPublicCommandOutput(value string) string {
+	value = secrets.RedactCredentials(value)
+	value = publicWindowsHostPath.ReplaceAllString(value, "<redacted-host-path>")
+	return publicUnixUserPath.ReplaceAllString(value, "<redacted-host-path>")
 }
 
 type NodeResult struct {
@@ -1444,8 +1469,14 @@ func PreflightCommands(ctx context.Context, workspaceRoot string, commands []Com
 	if !requiresSandbox {
 		return nil
 	}
+	probeCommand := "echo aip-sandbox-preflight"
+	if runtime.GOOS == "windows" {
+		// Do not rely on the legacy echo alias inside the AppContainer probe.
+		// The ordinary command runner already selects PowerShell on Windows.
+		probeCommand = "Write-Output aip-sandbox-preflight"
+	}
 	probe, err := runCommand(ctx, workspaceRoot, CommandSpec{
-		ID: "aip-sandbox-preflight", Command: "echo aip-sandbox-preflight",
+		ID: "aip-sandbox-preflight", Command: probeCommand,
 		Timeout: 15 * time.Second, EnforceSandbox: true,
 	})
 	if err != nil {

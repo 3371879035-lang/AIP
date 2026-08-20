@@ -54,6 +54,7 @@ const (
 	NodeMetaCheck        NodeKind = "meta-check"
 	NodeArbitrate        NodeKind = "arbitrate"
 	NodeOutcomeCritic    NodeKind = "outcome-critic"
+	NodeOutcomeInspect   NodeKind = "outcome-inspect"
 	NodeL1Arbitration    NodeKind = "l1-arbitration"
 	NodeL1Delivery       NodeKind = "l1-delivery-report"
 )
@@ -129,6 +130,9 @@ type NodeTemplate struct {
 	Contract    PromptContract `json:"contract"`
 	Loop        *LoopPolicy    `json:"loop,omitempty"`
 	ParallelKey string         `json:"parallel_key,omitempty"`
+	// EventOnly nodes remain dormant until a bounded loop edge explicitly
+	// activates them. They are never implicit graph roots.
+	EventOnly bool `json:"event_only,omitempty"`
 }
 
 type Edge struct {

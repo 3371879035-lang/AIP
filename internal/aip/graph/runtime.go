@@ -335,6 +335,13 @@ func skipInactive(instance GraphInstance) bool {
 				active = true
 			}
 		}
+		if node.EventOnly && !incoming {
+			state.Status = Skipped
+			state.Reason = "event-not-requested"
+			instance.State[node.ID] = state
+			changed = true
+			continue
+		}
 		if incoming && !waiting && !active {
 			state.Status = Skipped
 			state.Reason = "condition-not-met"
@@ -353,6 +360,9 @@ func runnable(instance GraphInstance) []NodeTemplate {
 		}
 		if instance.State[node.ID].Signals[loopActivationSignal] == "true" {
 			ready = append(ready, node)
+			continue
+		}
+		if node.EventOnly {
 			continue
 		}
 		ok := true
@@ -432,6 +442,11 @@ func applyLoopTransition(instance *GraphInstance, node NodeTemplate, receipt Nod
 				reset[id] = struct{}{}
 			}
 		}
+		// Event-only nodes publish an edge-triggered observation rather than a
+		// durable dependency. When a later loop restarts one of their consumers,
+		// discard the old event receipt too; otherwise its stale signal could make
+		// the consumer runnable in a new Builder attempt without a new event.
+		addEventOnlyDependencies(instance.Template, reset)
 		for id := range reset {
 			state := instance.State[id]
 			state.Status = Pending
@@ -445,6 +460,30 @@ func applyLoopTransition(instance *GraphInstance, node NodeTemplate, receipt Nod
 		return true, nil
 	}
 	return false, nil
+}
+
+func addEventOnlyDependencies(template GraphTemplate, reset map[string]struct{}) {
+	for changed := true; changed; {
+		changed = false
+		for _, node := range template.Nodes {
+			if !node.EventOnly {
+				continue
+			}
+			for _, edge := range template.Edges {
+				if edge.Loop || edge.From != node.ID {
+					continue
+				}
+				if _, consumerReset := reset[edge.To]; !consumerReset {
+					continue
+				}
+				if _, alreadyReset := reset[node.ID]; !alreadyReset {
+					reset[node.ID] = struct{}{}
+					changed = true
+				}
+				break
+			}
+		}
+	}
 }
 
 func templateNode(template GraphTemplate, id string) (NodeTemplate, bool) {
@@ -506,7 +545,7 @@ func freezeGate(instance GraphInstance, node NodeTemplate) string {
 		if !instance.TaskFrozen {
 			return "task is not frozen"
 		}
-	case NodePlan, NodePrecheck, NodeBuilder, NodeHarness, NodeChecker, NodeDeliver, NodeOutcomeCritic, NodeL1Arbitration, NodeL1Delivery:
+	case NodePlan, NodePrecheck, NodeBuilder, NodeHarness, NodeChecker, NodeDeliver, NodeOutcomeCritic, NodeOutcomeInspect, NodeL1Arbitration, NodeL1Delivery:
 		if !instance.AcceptanceFrozen || !instance.Sealed {
 			return "acceptance is not frozen"
 		}

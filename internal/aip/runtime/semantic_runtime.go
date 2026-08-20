@@ -104,7 +104,7 @@ func NewWorkerPromptView(task WorkerTaskView, commands []CommandSpec) (WorkerPro
 		view.Assertions = append(view.Assertions, WorkerPromptAssertion{ID: assertion.ID, Description: assertion.Description, Expected: assertion.Expected})
 	}
 	for _, command := range commands {
-		view.Commands = append(view.Commands, WorkerPromptCommand{ID: command.ID, Command: command.Command})
+		view.Commands = append(view.Commands, WorkerPromptCommand{ID: command.ID, Command: commandDisplay(command)})
 	}
 	var err error
 	view.SHA256, err = contract.SHA256(view)

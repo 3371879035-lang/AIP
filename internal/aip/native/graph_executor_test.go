@@ -107,8 +107,8 @@ func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication 
 	}, "", nil
 }
 
-func (r fixedL1DeliveryReporter) Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error) {
-	return r.report, nil
+func (r fixedL1DeliveryReporter) Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, string, error) {
+	return r.report, "fixed-l1-delivery", nil
 }
 
 func (r *recordingOutcomeResearcher) Research(_ context.Context, _ string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord, contextView string) (adapter.OutcomeResearchResult, error) {
@@ -443,6 +443,32 @@ func TestGraphExecutionAdapterDowngradesUncorroboratedL1DeliveryClaims(t *testin
 	}
 	if adapter.delivery.Claims[0].Status != graph.ClaimPartial || adapter.delivery.Claims[1].Status != graph.ClaimVerified {
 		t.Fatalf("delivery report was not safely normalized: %#v", adapter.delivery)
+	}
+}
+
+func TestGraphExecutionAdapterStopsReplanWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
+	ledger := graph.NewBuilderAttemptLedger(1)
+	if _, ok := ledger.Reserve("initial-builder"); !ok {
+		t.Fatal("failed to reserve the only Builder attempt")
+	}
+	adapter := &graphExecutionAdapter{
+		request: aipruntime.ExecutionRequest{AttemptLedger: ledger},
+		publication: graph.L3OutcomePublication{
+			Attempt:     1,
+			EvidenceIDs: []string{"harness"},
+		},
+	}
+
+	got := adapter.applyHostArbitrationGuards(graph.L1ArbitrationRecord{
+		Decision:    "replan_l2",
+		Reason:      "try a different decomposition",
+		EvidenceIDs: []string{"harness"},
+	})
+	if got.Decision != "stop" {
+		t.Fatalf("replan bypassed exhausted Builder ledger: %#v", got)
+	}
+	if !strings.Contains(got.HostOverrideReason, "attempt ledger") {
+		t.Fatalf("missing audit reason for host stop: %#v", got)
 	}
 }
 

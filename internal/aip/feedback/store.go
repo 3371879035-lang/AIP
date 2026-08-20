@@ -98,6 +98,9 @@ func (s Store) AppendPreference(value PreferenceCandidate) (PreferenceCandidate,
 	if value.State == "" {
 		value.State = CandidateTentative
 	}
+	if value.Kind == "" {
+		value.Kind = PreferenceDelivery
+	}
 	if value.CreatedAt.IsZero() {
 		value.CreatedAt = time.Now().UTC()
 	}

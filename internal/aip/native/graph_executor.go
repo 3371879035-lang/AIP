@@ -36,7 +36,7 @@ type l2ReplannerPort interface {
 }
 
 type l1DeliveryPort interface {
-	Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, error)
+	Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, string, error)
 }
 
 type outcomeResearchPort interface {
@@ -81,6 +81,11 @@ type graphExecutionAdapter struct {
 	roles                     coupledRolePorts
 	previousFingerprint       string
 	repeatedFailures          int
+	lastBuilderSession        string
+	criticSession             string
+	arbitrationSession        string
+	replanSession             string
+	deliverySession           string
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
@@ -89,6 +94,7 @@ func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coup
 	request.Verifier = nil
 	request.Critic = nil
 	request.OnNode = nil
+	aipruntime.EnsureExecutionAttemptState(&request)
 	adapter := &graphExecutionAdapter{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
 	request.DecisionContextProvider = func() string { return adapter.decisionContext }
 	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
@@ -154,6 +160,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeBuilder:
 		outcome, err := e.session.RunBuilderAttempt(ctx)
+		if outcome.Evidence != nil {
+			e.lastBuilderSession = outcome.Evidence.WorkerSessionID
+		}
 		if err != nil {
 			e.captureResult()
 			reason := phaseStop(outcome, err)
@@ -251,11 +260,12 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeOutcomeCritic:
 		if e.roles.OutcomeCritic != nil {
-			record, _, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
+			record, sessionID, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
 			if err != nil {
 				return stoppedReceipt(node, "l2-outcome-critic-error"), err
 			}
 			e.critic = record
+			e.criticSession = sessionID
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 				OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
 				Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
@@ -278,7 +288,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeL1Arbitration:
 		if e.roles.L1Arbiter != nil {
-			record, _, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
+			record, sessionID, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
 			if err != nil {
 				return stoppedReceipt(node, "l1-arbitration-error"), err
 			}
@@ -286,6 +296,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l1-arbitration-evidence-conflict"), err
 			}
 			e.arbitration = record
+			e.arbitrationSession = sessionID
 			e.arbitration = e.applyHostArbitrationGuards(e.arbitration)
 			decision := e.arbitration.Decision
 			if decision == "stop" {
@@ -321,7 +332,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 		}
 		if e.roles.L2Replanner != nil {
-			record, _, err := e.roles.L2Replanner.Replan(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.arbitration, e.roles.L2Context)
+			record, sessionID, err := e.roles.L2Replanner.Replan(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.arbitration, e.roles.L2Context)
 			if err != nil {
 				return stoppedReceipt(node, "l2-replan-error"), err
 			}
@@ -329,6 +340,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l2-replan-evidence-conflict"), err
 			}
 			e.replan = record
+			e.replanSession = sessionID
 			if record.Action == "stop" {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l2-replan-stop", OutputHash: graph.HashJSONOrEmpty(record), EvidenceIDs: record.EvidenceIDs}, fmt.Errorf("L2 replan requires a new revision: %s", record.Reason)
 			}
@@ -383,7 +395,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 
 	case graph.NodeL1Delivery:
 		if e.roles.L1Delivery != nil {
-			candidate, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
+			candidate, sessionID, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
 			if err != nil {
 				return stoppedReceipt(node, "l1-delivery-error"), err
 			}
@@ -395,6 +407,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 				return stoppedReceipt(node, "l1-delivery-claimset-invalid"), err
 			}
 			e.delivery = report
+			e.deliverySession = sessionID
 			signals := map[string]string{"claims_valid": "true"}
 			if len(downgraded) > 0 {
 				signals["host_downgraded_claims"] = fmt.Sprint(len(downgraded))
@@ -523,9 +536,13 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 			overrideReason = "Host replaced the proposed action to enforce the frozen recovery policy."
 		}
 	}
-	if decision == "retry_l3" && e.publication.Attempt >= 3 {
-		decision = "stop"
-		overrideReason = "Host stopped the task after the maximum of three Builder attempts; no further L3 attempt is authorized."
+	if decision == "retry_l3" || decision == "replan_l2" {
+		ledgerExhausted := e.request.AttemptLedger != nil && e.request.AttemptLedger.Remaining() == 0
+		legacyAttemptLimit := e.request.AttemptLedger == nil && e.publication.Attempt >= 3
+		if ledgerExhausted || legacyAttemptLimit {
+			decision = "stop"
+			overrideReason = "Host stopped the task because the shared Builder attempt ledger limit is exhausted; L2 replanning cannot reset or bypass it."
+		}
 	}
 	if !e.recoveryResearchCompleted && runtimeCapabilityGap(e.publication) && (decision == "retry_l3" || decision == "replan_l2") {
 		decision = "research"
@@ -592,6 +609,35 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 		return e.recoveryResearch.Report
 	default:
 		return nil
+	}
+}
+
+// BurstSessionID exposes only a role-session identifier for a graph receipt.
+// It never returns a transcript or prompt. Host-owned phases use a stable
+// mechanical identifier because they are not model conversations.
+func (e *graphExecutionAdapter) BurstSessionID(nodeID string) string {
+	switch nodeID {
+	case "builder":
+		if e.lastBuilderSession != "" {
+			return e.lastBuilderSession
+		}
+		return fmt.Sprintf("worker-attempt-%d", e.publication.Attempt)
+	case "outcome-critic":
+		return e.criticSession
+	case "l1-arbitrate":
+		return e.arbitrationSession
+	case "l2-replan":
+		return e.replanSession
+	case "outcome-research":
+		return e.recoveryResearch.SessionID
+	case "l1-delivery-report":
+		return e.deliverySession
+	case "checker":
+		return e.request.CheckerSessionID
+	case "precheck", "harness", "deliver":
+		return fmt.Sprintf("aip-harness-attempt-%d", e.publication.Attempt)
+	default:
+		return ""
 	}
 }
 

@@ -441,15 +441,13 @@ func promotionOutcome(request PromotionRequest, episodes []MemoryEpisode) (Promo
 	switch request.Kind {
 	case PromotionProjectFact, PromotionUserDecision:
 		return PromotionPromoted, "single harness-verified project fact or user decision"
+	case PromotionProcedure, PromotionSkill, PromotionLoop, PromotionGraph:
+		// AIP v1 keeps historical methods as an explicit-request-only archive.
+		// A user may later ask to review or reuse one, but recorded experience
+		// never becomes an automatically loaded project capability.
+		return PromotionCandidate, "AIP v1 keeps historical methods as an explicit-request-only archive; it never promotes them into a project capability automatically"
 	default:
-		independent := map[string]bool{}
-		for _, episode := range episodes {
-			independent[episode.TaskRevision+"|"+episode.RepositoryHash] = true
-		}
-		if len(independent) < 2 && !request.UserApproved {
-			return PromotionCandidate, "procedure needs two independent verified episodes or user approval"
-		}
-		return PromotionPromoted, "repeated verified experience or user approval"
+		return PromotionCandidate, "unknown promotion kind remains an archive candidate"
 	}
 }
 

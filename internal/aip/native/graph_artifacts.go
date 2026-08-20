@@ -173,5 +173,5 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		graph.Edge{From: "checker", To: "l1-delivery-report", Condition: "checker_passed"},
 		graph.Edge{From: "l1-delivery-report", To: "deliver", Condition: "claims_valid"},
 	)
-	return graph.GraphTemplate{Version: "aip-graph-v1.1", Nodes: nodes, Edges: edges}
+	return graph.GraphTemplate{Version: "aip-graph-v1.2", Nodes: nodes, Edges: edges, BurstPolicy: graph.DefaultBurstPolicy()}
 }

@@ -47,6 +47,16 @@ const (
 	CandidateArchived   CandidateState = "archived"
 )
 
+// PreferenceKind keeps harmless interaction preferences away from technical
+// execution. Existing records with an empty kind are treated as delivery
+// preferences, which is intentionally the least-privileged interpretation.
+type PreferenceKind string
+
+const (
+	PreferenceDelivery PreferenceKind = "delivery"
+	PreferenceWorkflow PreferenceKind = "workflow"
+)
+
 type UseOutcome string
 
 const (
@@ -122,6 +132,7 @@ type PreferenceCandidate struct {
 	ID             string         `json:"id"`
 	EpisodeIDs     []string       `json:"episode_ids"`
 	Statement      string         `json:"statement"`
+	Kind           PreferenceKind `json:"kind,omitempty"`
 	Applicability  []string       `json:"applicability,omitempty"`
 	Exclusions     []string       `json:"exclusions,omitempty"`
 	Scope          Scope          `json:"scope"`
@@ -129,6 +140,13 @@ type PreferenceCandidate struct {
 	State          CandidateState `json:"state"`
 	Supersedes     []string       `json:"supersedes,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
+}
+
+func (c PreferenceCandidate) EffectiveKind() PreferenceKind {
+	if c.Kind == PreferenceWorkflow {
+		return PreferenceWorkflow
+	}
+	return PreferenceDelivery
 }
 
 type PreferenceUseReceipt struct {
@@ -207,6 +225,9 @@ func (c PreferenceCandidate) Validate() error {
 	}
 	if c.Scope == ScopeGlobal && !c.ExplicitGlobal {
 		return errors.New("global preference requires explicit user authorization")
+	}
+	if c.Kind != "" && c.Kind != PreferenceDelivery && c.Kind != PreferenceWorkflow {
+		return errors.New("preference candidate has invalid kind")
 	}
 	return nil
 }

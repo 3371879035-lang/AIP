@@ -63,6 +63,167 @@ func graphFailureDetails(instance graph.GraphInstance, receipt graph.NodeReceipt
 	return node, reason
 }
 
+// buildTerminalL1DeliveryReport creates an honest, evidence-bound delivery
+// explanation for every terminal graph state. A model may be unavailable at
+// the point a graph stops, so this Host fallback deliberately reports only
+// frozen scope, public execution facts, and retained candidate artifacts. It
+// never turns an unfinished candidate into a verified completion.
+func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipruntime.ExecutionResult, publication graph.L3OutcomePublication, instance graph.GraphInstance, receipt graph.NodeReceipt, runErr error) graph.L1DeliveryReport {
+	node, reason := graphFailureDetails(instance, receipt, runErr)
+	if runErr == nil {
+		if current := strings.TrimSpace(result.CurrentNode); current != "" {
+			node = current
+		}
+		if stop := strings.TrimSpace(result.StopReason); stop != "" {
+			reason = stop
+		}
+	}
+	evidenceIDs := contract.NormalizeStrings(publication.EvidenceIDs)
+	paths := terminalDeliveryPaths(result, publication)
+	changes := make([]graph.DeliveryFileChange, 0, len(paths))
+	for _, path := range paths {
+		kind := "modified"
+		if containsDeliveryPath(context.CreatePaths, path) {
+			kind = "created"
+		}
+		changes = append(changes, graph.DeliveryFileChange{
+			Path:       path,
+			ChangeKind: kind,
+			Purpose:    "已保留在隔离工作区的候选实现",
+			Details: []string{
+				"候选尚未通过完整 Harness 与 Checker 验证",
+				"当前终止原因：" + reason,
+			},
+			UserImpact:  []string{"该候选不能作为已完成结果使用"},
+			EvidenceIDs: append([]string(nil), evidenceIDs...),
+		})
+	}
+	modules := []graph.DeliveryModule{}
+	created := terminalCreatedPaths(context.CreatePaths, paths)
+	if len(created) > 0 {
+		modules = append(modules, graph.DeliveryModule{
+			Name:        "未验证候选模块",
+			Purpose:     "承载冻结任务范围内尚待验证的新增行为",
+			Files:       created,
+			Functions:   []string{"功能仍待 Harness 和 Checker 验证"},
+			EvidenceIDs: append([]string(nil), evidenceIDs...),
+		})
+	}
+	claims := []graph.DeliveryClaim{{
+		Statement:   "任务未达到 Harness 与 Checker 的双重验证，不能声明已完成或进入 ready。",
+		Status:      graph.ClaimFailed,
+		EvidenceIDs: append([]string(nil), evidenceIDs...),
+	}}
+	if len(paths) > 0 {
+		claims = append(claims, graph.DeliveryClaim{
+			Statement:   "最新候选代码已保留，可在不改变冻结任务的前提下继续诊断或新建修订。",
+			Status:      graph.ClaimPartial,
+			EvidenceIDs: append([]string(nil), evidenceIDs...),
+		})
+	} else {
+		claims = append(claims, graph.DeliveryClaim{
+			Statement: "当前没有可交付的、已验证候选代码。",
+			Status:    graph.ClaimUnknown,
+		})
+	}
+	return graph.L1DeliveryReport{
+		WorkKind:    context.WorkKind,
+		Summary:     "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。",
+		Modules:     modules,
+		FileChanges: changes,
+		Decisions: []graph.DeliveryDecision{{
+			Choice:        "停止当前运行并保留证据",
+			Why:           "Host 根据图状态和 Harness 结果停止，不能通过模型说明覆盖技术事实。",
+			Basis:         []string{"冻结任务未被修改", "终止节点：" + node, "终止原因：" + reason},
+			Benefits:      []string{"不把未验证候选误报为完成", "保留后续诊断所需的候选与证据"},
+			Drawbacks:     []string{"用户暂时不能使用目标功能"},
+			Alternatives:  []string{"在保留候选的基础上继续修正", "经用户确认后创建新的任务修订"},
+			Risks:         []string{"候选仍可能包含未发现的实现或环境问题"},
+			Mitigations:   []string{"重新运行冻结验收", "由 Harness 重新验证后再决定是否交付"},
+			Reversibility: "候选位于隔离工作区；可以恢复冻结基线，或在新修订中继续使用。",
+			EvidenceIDs:   append([]string(nil), evidenceIDs...),
+		}},
+		Forecast:    context.Forecast,
+		Claims:      claims,
+		Risks:       []string{"停止原因：" + reason},
+		Rollback:    "恢复隔离工作区的冻结基线；候选检查点不会改变源项目。",
+		EvidenceIDs: evidenceIDs,
+	}
+}
+
+// buildPreExecutionTerminalL1DeliveryReport covers terminal states that occur
+// before GraphRunner owns an ExecutionResult, such as unresolved value
+// questions, scope rejection, or an explicit-history confirmation pause. It
+// is a Host fallback rather than a model completion, so it never claims that
+// code was written or that a requirement was verified.
+func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reason, evidenceID string, needsInput bool) graph.L1DeliveryReport {
+	stage = strings.TrimSpace(stage)
+	reason = strings.TrimSpace(reason)
+	evidenceIDs := []string{}
+	if strings.TrimSpace(evidenceID) != "" {
+		evidenceIDs = []string{strings.TrimSpace(evidenceID)}
+	}
+	claimStatus := graph.ClaimFailed
+	claimStatement := "本次任务在进入完整代码执行前停止，尚未产生可验证的完成结果。"
+	choice := "停止当前运行并保留证据"
+	why := "Host 根据当前图状态和用户/环境事实停止；模型不能通过说明文字把未执行或未验证的工作声明为完成。"
+	if needsInput || state == contract.StateNeedsInput {
+		claimStatus = graph.ClaimUnknown
+		claimStatement = "本次任务等待用户决定或补充信息；尚未启动可验证的代码执行。"
+		choice = "等待用户的明确决定"
+		why = "当前缺少用户授权、价值取舍或历史建议复用确认，继续执行会越过人—AI 协作边界。"
+	}
+	return graph.L1DeliveryReport{
+		Summary: "任务在 " + firstNonEmpty(stage, "准备阶段") + " 停止：" + firstNonEmpty(reason, "未提供停止原因") + "。以下是状态说明，不是成功声明。",
+		Decisions: []graph.DeliveryDecision{{
+			Choice: choice, Why: why,
+			Basis:         []string{"停止阶段：" + firstNonEmpty(stage, "准备阶段"), "停止原因：" + firstNonEmpty(reason, "未提供停止原因")},
+			Benefits:      []string{"不把未执行或未验证的工作误报为完成", "保留后续继续所需的事实记录"},
+			Drawbacks:     []string{"用户尚未得到目标功能的可验证结果"},
+			Alternatives:  []string{"补充必要信息后重新运行", "创建新的任务修订或停止当前需求"},
+			Risks:         []string{"在缺少确认或验证时继续执行会造成需求漂移或虚假完成"},
+			Mitigations:   []string{"保持冻结边界", "由用户提供下一步决定后再启动新的受控运行"},
+			Reversibility: "尚未写入源项目；可以直接重新开始或创建新修订。",
+			EvidenceIDs:   evidenceIDs,
+		}},
+		Claims:      []graph.DeliveryClaim{{Statement: claimStatement, Status: claimStatus, EvidenceIDs: evidenceIDs}},
+		Risks:       []string{"停止原因：" + firstNonEmpty(reason, "未提供停止原因")},
+		Rollback:    "未对源项目应用修改；无需代码回滚。",
+		EvidenceIDs: evidenceIDs,
+	}
+}
+
+func terminalDeliveryPaths(result aipruntime.ExecutionResult, publication graph.L3OutcomePublication) []string {
+	paths := append([]string(nil), publication.ChangedPaths...)
+	for _, checkpoint := range result.CandidateCheckpoints {
+		paths = append(paths, checkpoint.ChangedPaths...)
+	}
+	for _, attempt := range result.Attempts {
+		paths = append(paths, attempt.DeliveryPaths...)
+		paths = append(paths, attempt.ChangedPaths...)
+	}
+	return contract.NormalizeStrings(paths)
+}
+
+func terminalCreatedPaths(createPaths, paths []string) []string {
+	created := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if containsDeliveryPath(createPaths, path) {
+			created = append(created, path)
+		}
+	}
+	return contract.NormalizeStrings(created)
+}
+
+func containsDeliveryPath(paths []string, candidate string) bool {
+	for _, path := range paths {
+		if filepath.ToSlash(filepath.Clean(path)) == filepath.ToSlash(filepath.Clean(candidate)) {
+			return true
+		}
+	}
+	return false
+}
+
 func persistExecutionArtifacts(store *aipruntime.SessionStore, request aipruntime.ExecutionRequest, result aipruntime.ExecutionResult) (string, error) {
 	resultPath, err := store.WriteJSON("execution-result.json", result)
 	if err != nil {

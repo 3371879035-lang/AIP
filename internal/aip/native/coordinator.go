@@ -49,14 +49,22 @@ type Coordinator struct {
 	Endpoint      string
 	// Profile only changes explanation depth and value-question phrasing. It
 	// never weakens the frozen task, graph template, or verification contract.
-	Profile           graph.UserProfile
-	WorkerKind        string
-	AiderBin          string
-	AiderModel        string
-	ToolchainsDir     string
-	ObservationStarts map[string]observation.StartSpec
-	Observers         map[semantic.InteractionTarget]observation.RuntimeObserver
-	ObserveLive       bool
+	Profile       graph.UserProfile
+	WorkerKind    string
+	AiderBin      string
+	AiderModel    string
+	ToolchainsDir string
+	// CapabilityResolver is an optional Host-owned metadata discovery port.
+	// It has no authority to install or enable a capability; any result becomes
+	// a disabled, single-task preflight lease until a later approved path exists.
+	CapabilityResolver CapabilityResolver
+	// CapabilityAcquirer is an optional Host-owned materialization port for a
+	// pinned, documentation-only Skill. It never receives Builder authority and
+	// cannot activate scripts, MCPs, or any capability requiring user approval.
+	CapabilityAcquirer ReadOnlyCapabilityAcquirer
+	ObservationStarts  map[string]observation.StartSpec
+	Observers          map[semantic.InteractionTarget]observation.RuntimeObserver
+	ObserveLive        bool
 	// DisableSandbox is reserved for bounded diagnostics that explicitly opt
 	// into unconfined execution. Normal Reasonix requests keep the default
 	// sandboxed command contract.
@@ -103,6 +111,14 @@ func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
 
 func checkerModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
 	return verifierModelCallTimeout(assurance)
+}
+
+// requiresReflectionLane is Host policy, not a model-controlled edge. A
+// bounded capability request is meaningful only when the isolated Research
+// lane is available to evaluate it; it cannot silently turn into an extra
+// Builder tool or an unreviewed installation.
+func requiresReflectionLane(assurance graph.AssuranceLevel, method *adapter.MethodGraphResult) bool {
+	return graph.AtLeast(assurance, graph.AssuranceA3) || (method != nil && strings.TrimSpace(method.CapabilityNeed) != "")
 }
 
 const acceptanceCriticDeferredArtifact = "acceptance-critic-deferred.json"
@@ -181,6 +197,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if splitErr != nil {
 		return splitErr
 	}
+	// A user may explicitly ask to inspect prior experience, but that is an
+	// interaction directive rather than a requirement for the code change.
+	// Keep the original wording for the Host-side request record below while
+	// ensuring it cannot perturb FrozenTask or Execution hashes.
+	taskInput = stripHistoricalExperienceDirective(taskInput)
 	route, routeErr := routeForRequest(taskInput)
 	if routeErr != nil {
 		return routeErr
@@ -249,6 +270,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		_ = store.Record("feedback.revision.confirmed", "feedback-revision-context.json", candidate.ID)
 	}
 	defer func() { _, _ = store.WriteJSON("model-calls.json", budget.CallManifest()) }()
+	var taskCapabilityLease *graph.CapabilityLease
+	var taskCapabilityResolution *capabilityLeaseResolution
+	defer func() { finalizeTaskCapabilityLease(store, taskCapabilityLease) }()
 	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
 	recordPreparationReceipt := func(receipt graph.NodeReceipt) {
 		preparationReceipts = append(preparationReceipts, receipt)
@@ -813,6 +837,10 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if err != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "acceptance", err.Error(), false)
 	}
+	capabilityTask, _, capabilityTaskErr := buildGraphArtifacts(draft, acceptance, proposal, false)
+	if capabilityTaskErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "capability-lease", capabilityTaskErr.Error(), false)
+	}
 	complexity := AssessComplexity(len(draft.Requirements), len(proposal.WritePaths), len(proposal.CreatePaths), len(draft.Unknowns), len(proposal.WritePaths)+len(proposal.CreatePaths) > 1)
 	if _, err := store.WriteJSON("complexity-assessment.json", complexity); err != nil {
 		return err
@@ -935,7 +963,11 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}{Level: assurance, Requested: userAssurance.Requested, UserMode: userAssurance.Mode, Resolution: assuranceResolution}); err != nil {
 		return err
 	}
-	requiresReflection := graph.AtLeast(assurance, graph.AssuranceA3)
+	// A concrete external-capability gap is itself a bounded research event.
+	// The Host still decides whether a candidate can be materialized, but the
+	// model must not request a task-local reference and then silently skip the
+	// only isolated Research lane that could evaluate it.
+	requiresReflection := requiresReflectionLane(assurance, methodGraphResult)
 	if requiresReflection {
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "reflection", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 			switch node.ID {
@@ -969,19 +1001,83 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				if methodGraphResult == nil || strings.TrimSpace(methodGraphResult.CapabilityNeed) == "" {
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "capability-need-missing"}, errors.New("capability research request is missing")
 				}
+				taskHash, hashErr := capabilityTask.Hash()
+				if hashErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: hashErr.Error()}, hashErr
+				}
+				leaseRequest, requestErr := graph.NewCapabilityLeaseRequest(
+					taskHash,
+					capabilityTask.RevisionHash,
+					methodGraphResult.CapabilityNeed,
+					capabilityTask.WritePaths,
+					[]string{"method-graph-proposal"},
+				)
+				if requestErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: requestErr.Error()}, requestErr
+				}
+				leaseResolution, resolutionErr := c.resolveTaskCapabilityLease(ctx, store, leaseRequest)
+				if resolutionErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: resolutionErr.Error()}, resolutionErr
+				}
+				taskCapabilityLease = leaseResolution.Lease
+				taskCapabilityResolution = &leaseResolution
 				if _, writeErr := store.WriteJSON("capability-need.json", struct {
 					Need string `json:"need"`
 					Mode string `json:"mode"`
-				}{Need: methodGraphResult.CapabilityNeed, Mode: "read-only-research-only"}); writeErr != nil {
+				}{Need: methodGraphResult.CapabilityNeed, Mode: "host-managed-task-lease-preflight"}); writeErr != nil {
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 				}
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "capability-research-request-recorded", Artifacts: []string{"capability-need.json"}}, nil
+				if _, writeErr := store.WriteJSON("capability-lease-request.json", leaseRequest); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
+				if _, writeErr := store.WriteJSON("capability-lease-resolution.json", leaseResolution); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
+				artifacts := []string{"capability-need.json", "capability-lease-request.json", "capability-lease-resolution.json"}
+				if leaseResolution.Lease != nil {
+					if _, writeErr := store.WriteJSON("capability-lease.json", leaseResolution.Lease); writeErr != nil {
+						return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+					}
+					artifacts = append(artifacts, "capability-lease.json")
+				}
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "capability-lease-" + leaseResolution.Status, Artifacts: artifacts}, nil
 			}
 			researchSignals := researchSignals(req.RawInput)
 			reflectionRequest := req.RawInput
 			if methodGraphResult != nil && strings.TrimSpace(methodGraphResult.CapabilityNeed) != "" {
 				researchSignals.UnfamiliarApproach = true
 				reflectionRequest += "\n\nL2 advisory capability research need (read-only; not authorization to install or enable): " + methodGraphResult.CapabilityNeed
+			}
+			if reference, available, referenceErr := activeTaskCapabilityReference(taskCapabilityResolution); referenceErr != nil {
+				if taskCapabilityResolution != nil {
+					taskCapabilityResolution.Status = "active-reference-invalidated"
+					taskCapabilityResolution.Reason = referenceErr.Error()
+					if taskCapabilityResolution.Lease != nil {
+						if revoked, revokeErr := taskCapabilityResolution.Lease.Expire(graph.CapabilityLeaseRevoked); revokeErr == nil {
+							taskCapabilityResolution.Lease = &revoked
+							taskCapabilityLease = &revoked
+						}
+					}
+				}
+				_, _ = store.WriteJSON("capability-reference-error.json", struct {
+					Error string `json:"error"`
+				}{Error: referenceErr.Error()})
+			} else if available {
+				reflectionRequest += reference.promptBlock()
+				if _, writeErr := store.WriteJSON("capability-reference.json", struct {
+					CandidateID string `json:"candidate_id"`
+					Repository  string `json:"repository"`
+					Commit      string `json:"commit"`
+					SHA256      string `json:"sha256"`
+					Truncated   bool   `json:"truncated"`
+					Use         string `json:"use"`
+				}{
+					CandidateID: reference.CandidateID, Repository: reference.Repository, Commit: reference.Commit,
+					SHA256: reference.SHA256, Truncated: reference.Truncated,
+					Use: "isolated-reflection-reference-only",
+				}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 			}
 			researchTrigger := reflection.AssessResearch(researchSignals)
 			reflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
@@ -1186,31 +1282,125 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	var experienceContext experience.ContextProjection
 	var experienceReview experience.MemoryReview
-	// Reconstruct project experience for every frozen task. This is a local,
-	// evidence-backed operation, not a model reflection: low-risk work should
-	// benefit from proven project facts too. Complexity still controls the
-	// additional Critic/reflection path above.
+	var historicalSuggestions []graph.HistoricalExperienceSuggestion
+	var historicalAuditSuggestions []graph.HistoricalExperienceSuggestion
+	var historyConfirmation historicalExperienceConfirmation
+	var historyConfirmationRequired bool
+	historyRequest, historyRequested := historicalExperienceRequestFromUser(originalRawInput, frozenTask)
+	// Archived experience remains durable evidence, but it is not a default
+	// source of instructions. AIP only reconstructs it when the current
+	// top-level user message explicitly asks for prior experience.
 	graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "memory-recall", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-		review, projection, recallErr := reconstructExperience(store, frozenTask, inspection.Snapshot.SHA256)
+		if !historyRequested {
+			artifact, writeErr := store.WriteJSON("memory-access-policy.json", struct {
+				CurrentRun   graph.MemoryAccessPolicy `json:"current_run"`
+				ProjectFacts graph.MemoryAccessPolicy `json:"project_facts"`
+				History      graph.MemoryAccessPolicy `json:"historical_experience"`
+				Private      graph.MemoryAccessPolicy `json:"private_context"`
+			}{
+				CurrentRun: graph.MemoryAutomatic, ProjectFacts: graph.MemoryAutomatic,
+				History: graph.MemoryExplicitRequestOnly, Private: graph.MemoryNever,
+			})
+			if writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Skipped,
+				StopReason: "historical-experience-requires-explicit-user-request", Artifacts: []string{filepath.Base(artifact)},
+				Signals: map[string]string{"memory_candidates": "0", "memory_context_records": "0", "history_policy": string(graph.MemoryExplicitRequestOnly)},
+			}, nil
+		}
+		review, projection, suggestions, recallErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, historyRequest)
 		if recallErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
 		}
 		experienceReview = review
 		experienceContext = projection
-		if _, writeErr := store.WriteJSON("memory-review.json", review); writeErr != nil {
+		historicalSuggestions = reusableHistoricalSuggestions(suggestions)
+		historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
+		if historyRequest.Mode == graph.HistoricalSuggest && len(suggestions) > 0 {
+			if !req.Interactive || req.Ask == nil {
+				historyConfirmationRequired = true
+				historyConfirmation = historicalExperienceConfirmation{
+					RequestID: historyRequest.ID, TaskHash: historyRequest.TaskHash, RevisionHash: historyRequest.RevisionHash,
+					CandidateCount: len(suggestions), Decision: "awaiting-user-confirmation",
+				}
+			} else {
+				confirmation, confirmationErr := confirmHistoricalExperienceUse(ctx, req.Ask, historyRequest, suggestions)
+				if confirmationErr != nil {
+					historyConfirmationRequired = true
+					historyConfirmation = historicalExperienceConfirmation{
+						RequestID: historyRequest.ID, TaskHash: historyRequest.TaskHash, RevisionHash: historyRequest.RevisionHash,
+						CandidateCount: len(suggestions), Decision: "confirmation-unanswered",
+					}
+				} else {
+					historyConfirmation = confirmation
+					if confirmation.ReuseConfirmed {
+						reuseRequest := historyRequest
+						reuseRequest.ID = historyRequest.ID + "-confirmed-reuse"
+						reuseRequest.Mode = graph.HistoricalReuse
+						review, projection, suggestions, reuseErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, reuseRequest)
+						if reuseErr != nil {
+							return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reuseErr.Error()}, reuseErr
+						}
+						for index := range suggestions {
+							suggestions[index].EvidenceIDs = append(suggestions[index].EvidenceIDs, "historical-experience-confirmation")
+						}
+						experienceReview = review
+						experienceContext = projection
+						historicalSuggestions = reusableHistoricalSuggestions(suggestions)
+						historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
+					} else {
+						// The user saw the L1 suggestion and declined it. Keep the audit
+						// artifacts, but do not leave a residual historical prompt item.
+						experienceContext = experience.ContextProjection{Version: experience.Version}
+						historicalSuggestions = nil
+					}
+				}
+			}
+		}
+		if _, writeErr := store.WriteJSON("historical-experience-request.json", historyRequest); writeErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 		}
-		if _, writeErr := store.WriteJSON("memory-context.json", projection); writeErr != nil {
+		if historyConfirmation.Decision != "" {
+			if _, writeErr := store.WriteJSON("historical-experience-confirmation.json", historyConfirmation); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+		}
+		if _, writeErr := store.WriteJSON("historical-experience-suggestions.json", historicalAuditSuggestions); writeErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		if _, writeErr := store.WriteJSON("memory-review.json", experienceReview); writeErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		if _, writeErr := store.WriteJSON("memory-context.json", experienceContext); writeErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+		}
+		artifacts := []string{"historical-experience-request.json", "historical-experience-suggestions.json", "memory-review.json", "memory-context.json"}
+		if historyConfirmation.Decision != "" {
+			artifacts = append(artifacts, "historical-experience-confirmation.json")
+		}
+		if historyConfirmationRequired {
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "historical-experience-awaiting-user-confirmation",
+				Artifacts: artifacts,
+				Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": "0", "history_mode": string(historyRequest.Mode), "history_confirmation": "required"},
+			}, nil
 		}
 		return graph.NodeReceipt{
-			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "experience-reconstructed",
-			Artifacts: []string{"memory-review.json", "memory-context.json"},
-			Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(review.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(projection.Records))},
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "explicit-historical-experience-reconstructed",
+			Artifacts: artifacts,
+			Signals: map[string]string{
+				"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(experienceContext.Records)),
+				"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_confirmation": firstNonEmpty(historyConfirmation.Decision, "not-required"),
+			},
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
+	}
+	if historyConfirmationRequired {
+		return c.stop(store, budget, contract.StateNeedsInput, "history-confirmation", "historical-experience-awaiting-user-confirmation", true)
 	}
 	evidenceGraph := graph.NewEvidenceGraph()
 	_ = evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true})
@@ -1287,7 +1477,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if preferenceErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-memory", preferenceErr.Error(), false)
 	}
-	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, experienceReview, preferences...)
+	arbitration, arbitrationErr := arbitrateResponsibilitiesWithHistory(frozenTask, taskVector, assurance, methodGraphResult, experienceReview, historicalSuggestions, taskCapabilityResolution, preferences...)
 	if arbitrationErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
 	}
@@ -1312,6 +1502,93 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if _, arbitrationErr = store.WriteJSON("context-arbitration-l3.json", arbitration.L3Receipt); arbitrationErr != nil {
 		return arbitrationErr
 	}
+	// A collaboration burst is a short-lived, Host-owned coordination record.
+	// It binds dynamic responsibility activation to this frozen graph without
+	// copying any role transcript into another role's context.
+	collaborationBurst, burstErr := buildTaskCollaborationBurst(graphInstance, frozenTask, assurance, userAssurance.Explicit, methodGraphResult)
+	if burstErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "collaboration-burst", burstErr.Error(), false)
+	}
+	burstPacketsByRole, burstContextByRole, burstErr := burstPackets(collaborationBurst, frozenTask, burstContextHashes{L1: arbitration.L1.Hash, L2: arbitration.L2.Hash, L3: arbitration.L3.Hash})
+	if burstErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "collaboration-burst", burstErr.Error(), false)
+	}
+	burstRegistry := newBurstAuditRegistry(
+		graphInstance,
+		frozenTask,
+		assurance,
+		collaborationBurst,
+		c.Model,
+		burstContextHashes{L1: arbitration.L1.Hash, L2: arbitration.L2.Hash, L3: arbitration.L3.Hash},
+		burstContextByRole,
+	)
+	if _, burstErr = store.WriteJSON("collaboration-burst.json", collaborationBurst); burstErr != nil {
+		return burstErr
+	}
+	if _, burstErr = store.WriteJSON("burst-packets.json", burstPacketsByRole); burstErr != nil {
+		return burstErr
+	}
+	burstReceiptSequence := 0
+	burstCreatedSequence := 0
+	var burstReceiptMu sync.Mutex
+	recordBurstReceipt := func(nodeID string, receipt graph.NodeReceipt, sessionID string, attempt int, checkerFailure bool) {
+		burstReceiptMu.Lock()
+		defer burstReceiptMu.Unlock()
+		entry, recorded, created, packets, recordErr := burstRegistry.Record(nodeID, receipt, sessionID, attempt, checkerFailure)
+		if recordErr != nil {
+			_, _ = store.WriteJSON("burst-audit-error.json", struct {
+				NodeID string `json:"node_id"`
+				Error  string `json:"error"`
+			}{NodeID: nodeID, Error: recordErr.Error()})
+			_ = store.Record("burst.audit.error", "burst-audit-error.json", recordErr.Error())
+			return
+		}
+		if created != nil {
+			burstCreatedSequence++
+			burstName := fmt.Sprintf("collaboration-burst-%02d-%s.json", burstCreatedSequence, created.Event.Reason)
+			packetName := fmt.Sprintf("burst-packets-%02d-%s.json", burstCreatedSequence, created.Event.Reason)
+			_, _ = store.WriteJSON(burstName, created)
+			_, _ = store.WriteJSON(packetName, packets)
+			_ = store.Record("collaboration-burst.activated", burstName, string(created.Event.Reason))
+			if burstHash, hashErr := graph.HashJSON(created); hashErr == nil {
+				_ = evidenceGraph.Add(graph.Evidence{
+					ID: fmt.Sprintf("collaboration-burst-%02d", burstCreatedSequence), Kind: graph.EvidenceArtifact,
+					Summary: "Host activated an evidence-triggered collaboration burst", Source: "aip-harness",
+					Related: []string{"collaboration-burst"}, Accepted: true,
+					Metadata: map[string]string{"burst_sha256": burstHash, "activation_reason": string(created.Event.Reason), "expires_after_node": created.ExpiresAfterNode},
+				})
+				_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
+				_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+			}
+		}
+		if !recorded {
+			return
+		}
+		burstReceiptSequence++
+		_, _ = store.WriteJSON(burstReceiptFileName(burstReceiptSequence, entry.Role), entry)
+		_, _ = store.WriteJSON("burst-receipts.json", burstRegistry.Receipts())
+	}
+	for _, receipt := range preparationReceipts {
+		if receipt.Status != graph.Passed {
+			continue
+		}
+		sessionID := ""
+		switch receipt.NodeID {
+		case "method-graph":
+			if methodGraphResult != nil {
+				sessionID = methodGraphResult.SessionID
+			}
+		case "reflection":
+			if preReflection != nil {
+				sessionID = preReflection.SessionID
+			}
+		case "verifier":
+			sessionID = adapter.SessionDir(store.Dir, "verifier")
+		case "acceptance-critic":
+			sessionID = adapter.SessionDir(store.Dir, "critic")
+		}
+		recordBurstReceipt(receipt.NodeID, receipt, sessionID, 0, false)
+	}
 	l3DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L3)
 	if arbitrationErr != nil {
 		return arbitrationErr
@@ -1334,6 +1611,12 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		Summary: "shared AIP memory was assembled into independently hashed L1, L2 and L3 decision contexts", Source: "aip-harness",
 		Related: []string{"responsibility-contexts"}, Accepted: true,
 		Metadata: map[string]string{"l1_context_hash": arbitration.L1.Hash, "l2_context_hash": arbitration.L2.Hash, "l3_context_hash": arbitration.L3.Hash},
+	})
+	_ = evidenceGraph.Add(graph.Evidence{
+		ID: "collaboration-burst", Kind: graph.EvidenceArtifact,
+		Summary: "Host activated an event-scoped collaboration burst with independent role contexts", Source: "aip-harness",
+		Related: []string{"context-arbitration"}, Accepted: true,
+		Metadata: map[string]string{"burst_id": collaborationBurst.ID, "template_hash": collaborationBurst.TemplateHash, "expires_after_node": collaborationBurst.ExpiresAfterNode},
 	})
 	_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
 	_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
@@ -1417,6 +1700,8 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			path := fmt.Sprintf("graph-receipt-execution-%02d-%s.json", executionReceiptSequence, receipt.NodeID)
 			_, _ = store.WriteJSON(path, receipt)
 			_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
+			checkerFailure := graphExecutor.publication.CheckerVerdict != "" && graphExecutor.publication.CheckerVerdict != "pass"
+			recordBurstReceipt(receipt.NodeID, receipt, graphExecutor.BurstSessionID(receipt.NodeID), graphExecutor.publication.Attempt, checkerFailure)
 			if artifact := graphExecutor.CoupledArtifact(receipt.NodeID); artifact != nil {
 				_, _ = store.WriteJSON(receipt.NodeID+".json", artifact)
 			}
@@ -1454,6 +1739,26 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	result := graphExecutor.result
 	result = finalizeGraphFailure(executionRequest, result, finalGraph, lastExecutionReceipt, graphRunErr)
+	writeTerminalDelivery := func() {
+		report := buildTerminalL1DeliveryReport(deliveryContext, result, graphExecutor.publication, finalGraph, lastExecutionReceipt, graphRunErr)
+		graphExecutor.delivery = report
+		if _, writeErr := store.WriteJSON("l1-terminal-delivery-report.json", report); writeErr != nil {
+			_ = store.Record("l1.delivery.terminal.failed", "", writeErr.Error())
+		} else {
+			_ = store.Record("l1.delivery.terminal", "l1-terminal-delivery-report.json", result.StopReason)
+		}
+		if reportHash, hashErr := graph.HashJSON(report); hashErr == nil {
+			_ = evidenceGraph.Add(graph.Evidence{
+				ID: "l1-terminal-delivery", Kind: graph.EvidenceArtifact,
+				Summary: "terminal L1 delivery report", Source: "aip-l1-host",
+				Related: []string{"graph-compiled"}, Accepted: false,
+				Metadata: map[string]string{"report_sha256": reportHash, "stop_reason": result.StopReason},
+			})
+			_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
+			_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+		}
+		c.emitL1DeliveryReport(report)
+	}
 	resultPath, err := persistExecutionArtifacts(store, executionRequest, result)
 	if err != nil {
 		return err
@@ -1461,6 +1766,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
 	_, _ = store.WriteJSON("worker-run-manifest.json", workerManifest)
 	if graphRunErr != nil {
+		writeTerminalDelivery()
 		_ = store.UpdateBudget(budget.Status())
 		_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
 		persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
@@ -1515,6 +1821,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
 	persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
 	if result.State != contract.StateReady {
+		writeTerminalDelivery()
 		c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, deliveryOutcome{})
 		stage := result.CurrentNode
 		if result.StopReason == "manual-observation-required" {
@@ -1799,6 +2106,29 @@ func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.Budge
 	}
 	_ = store.UpdateBudget(budget.Status())
 	_ = store.UpdateResult(stage, reason, "", "", 0)
+	// GraphRunner writes a detailed terminal report after an execution result
+	// exists. Earlier stops used to leave only a status record; add the same
+	// evidence-bound L1 handoff without overwriting the richer graph report.
+	terminalReportPath := filepath.Join(store.Dir, "l1-terminal-delivery-report.json")
+	if _, statErr := os.Stat(terminalReportPath); os.IsNotExist(statErr) {
+		evidencePath, evidenceErr := store.WriteJSON("terminal-stop-evidence.json", struct {
+			State      contract.State `json:"state"`
+			Stage      string         `json:"stage"`
+			Reason     string         `json:"reason"`
+			NeedsInput bool           `json:"needs_input"`
+		}{State: state, Stage: stage, Reason: reason, NeedsInput: needsInput})
+		if evidenceErr == nil {
+			report := buildPreExecutionTerminalL1DeliveryReport(state, stage, reason, "terminal-stop-evidence", needsInput)
+			if _, reportErr := store.WriteJSON("l1-terminal-delivery-report.json", report); reportErr == nil {
+				_ = store.Record("l1.delivery.terminal", filepath.Base(evidencePath), reason)
+				c.emitL1DeliveryReport(report)
+			} else {
+				_ = store.Record("l1.delivery.terminal.failed", "", reportErr.Error())
+			}
+		} else {
+			_ = store.Record("l1.delivery.terminal.failed", "", evidenceErr.Error())
+		}
+	}
 	c.setStatus(state, stage, reason, needsInput, budget)
 	return errors.New("AIP stopped: " + reason)
 }

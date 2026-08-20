@@ -201,6 +201,9 @@ func ValidateTemplate(template GraphTemplate) error {
 	if len(template.Nodes) == 0 {
 		return errors.New("graph template requires nodes")
 	}
+	if err := template.BurstPolicy.Normalize().Validate(); err != nil {
+		return fmt.Errorf("burst policy: %w", err)
+	}
 	nodes := make(map[string]NodeTemplate, len(template.Nodes))
 	for _, node := range template.Nodes {
 		if node.ID == "" {
@@ -391,6 +394,7 @@ func validateCycles(nodes map[string]NodeTemplate, edges []Edge) error {
 func normalizeTemplate(template GraphTemplate) GraphTemplate {
 	template.Nodes = append([]NodeTemplate(nil), template.Nodes...)
 	template.Edges = append([]Edge(nil), template.Edges...)
+	template.BurstPolicy = template.BurstPolicy.Normalize()
 	sort.Slice(template.Nodes, func(i, j int) bool { return template.Nodes[i].ID < template.Nodes[j].ID })
 	sort.Slice(template.Edges, func(i, j int) bool {
 		if template.Edges[i].From != template.Edges[j].From {

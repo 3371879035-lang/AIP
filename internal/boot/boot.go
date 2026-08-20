@@ -1812,6 +1812,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	}
 	if shouldAttachNativeAIP(nativeAIPEnabled, aipRole) {
 		aipBudget, aipMaxModelCalls := nativeAIPRunLimits()
+		capabilityHost := aipnative.NewGitHubReadOnlySkillHost()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
 			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
@@ -1824,6 +1825,8 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
 			WindowsIsolatedFallback: nativeAIPWindowsIsolatedFallback(),
 			MemoryStore:             memory.StoreFor(config.MemoryUserDir(), root),
+			CapabilityResolver:      capabilityHost,
+			CapabilityAcquirer:      capabilityHost,
 		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer

@@ -282,32 +282,32 @@ func l1ArbitrationPrompt(publication graph.L3OutcomePublication, critic graph.L2
 %s`, string(payload)), nil
 }
 
-func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L1DeliveryReport, error) {
+func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L1DeliveryReport, string, error) {
 	prompt, err := l1DeliveryPrompt(publication, p.Context, contextView, "", "")
 	if err != nil {
-		return graph.L1DeliveryReport{}, err
+		return graph.L1DeliveryReport{}, "", err
 	}
-	raw, _, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", prompt)
+	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", prompt)
 	if err != nil {
-		return graph.L1DeliveryReport{}, err
+		return graph.L1DeliveryReport{}, session, err
 	}
 	report, reportErr := parseL1DeliveryReport(raw, p.Context, publication)
 	if reportErr == nil {
-		return report, nil
+		return report, session, nil
 	}
 	repairPrompt, err := l1DeliveryPrompt(publication, p.Context, contextView, raw, reportErr.Error())
 	if err != nil {
-		return graph.L1DeliveryReport{}, err
+		return graph.L1DeliveryReport{}, session, err
 	}
-	repairedRaw, _, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery-contract-repair", repairPrompt)
+	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery-contract-repair", repairPrompt)
 	if repairErr != nil {
-		return graph.L1DeliveryReport{}, fmt.Errorf("L1 delivery contract repair failed after %v: %w", reportErr, repairErr)
+		return graph.L1DeliveryReport{}, repairSession, fmt.Errorf("L1 delivery contract repair failed after %v: %w", reportErr, repairErr)
 	}
 	report, repairReportErr := parseL1DeliveryReport(repairedRaw, p.Context, publication)
 	if repairReportErr != nil {
-		return graph.L1DeliveryReport{}, fmt.Errorf("L1 delivery contract repair remained invalid after %v: %w", reportErr, repairReportErr)
+		return graph.L1DeliveryReport{}, repairSession, fmt.Errorf("L1 delivery contract repair remained invalid after %v: %w", reportErr, repairReportErr)
 	}
-	return report, nil
+	return report, repairSession, nil
 }
 
 func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext graph.L1DeliveryContext, contextView, invalidOutput, contractError string) (string, error) {

@@ -20,12 +20,20 @@ type responsibilityArbitration struct {
 }
 
 func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) (responsibilityArbitration, error) {
+	return arbitrateResponsibilitiesWithHistory(task, vector, assurance, method, review, nil, nil, preferences...)
+}
+
+// arbitrateResponsibilitiesWithHistory is deliberately separate from the
+// compatibility wrapper above. Historical episodes are never inferred from a
+// generic MemoryReview; only an explicit Host-validated request may provide
+// suggestions here.
+func arbitrateResponsibilitiesWithHistory(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...feedback.PreferenceCandidate) (responsibilityArbitration, error) {
 	taskHash, err := task.Hash()
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	revision := task.RevisionHash
-	items := responsibilityContextItems(task, vector, assurance, method, review, preferences...)
+	items := responsibilityContextItems(task, vector, assurance, method, review, history, capability, preferences...)
 	l1, l1Receipt, err := graph.Arbitrate(graph.ContextRequest{
 		Responsibility: graph.ResponsibilityL1, TaskHash: taskHash, RevisionHash: revision, TokenBudget: responsibilityTokenBudget(items, graph.ResponsibilityL1, 420),
 		BankDemand: map[graph.ContextBank]int{graph.ContextGoal: 3, graph.ContextConstraint: 3, graph.ContextTaskState: 2, graph.ContextMethod: 2},
@@ -86,7 +94,10 @@ func contextVisibleTo(item graph.ContextItem, role graph.Responsibility) bool {
 	return false
 }
 
-func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {
+func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {
+	// A reconstructed review alone is archival data. It must not become prompt
+	// context unless it travelled through an explicit user request.
+	_ = review
 	all := []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2, graph.ResponsibilityL3}
 	items := []graph.ContextItem{
 		{ID: "context-goal", Bank: graph.ContextGoal, Summary: frozenGoalContext(task), Ambient: "goal: " + task.Goal, RevisionHash: task.RevisionHash, EvidenceIDs: []string{"frozen-task"}, VisibleTo: all, Relevance: 3},
@@ -106,21 +117,38 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 			items = append(items, graph.ContextItem{ID: "context-capability-need", Bank: graph.ContextReference, Summary: "L2 requested read-only capability research: " + need, Ambient: "pending capability research", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"capability-need"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 2})
 		}
 	}
-	for index, candidate := range review.Candidates {
-		if candidate.SuggestedUse == experience.UseReject {
-			continue
-		}
-		facts := make([]string, 0, len(candidate.Episode.Facts))
-		for _, fact := range candidate.Episode.Facts {
-			facts = append(facts, fact.Statement)
-		}
-		if len(facts) == 0 {
-			facts = append(facts, candidate.Episode.Outcome.Summary)
+	if capability != nil && strings.TrimSpace(capability.Status) != "" && capabilityResolutionAppliesToTask(task, capability) {
+		summary := "Host capability status: " + capability.Status + ". " + strings.TrimSpace(capability.Reason)
+		evidenceIDs := []string{"capability-lease-request", "capability-lease-resolution"}
+		if capability.Lease != nil {
+			if capability.Lease.CanUse(capability.Request.TaskHash, capability.Request.RevisionHash) {
+				summary = fmt.Sprintf("Host capability status: %s. Candidate %s is a pinned, task-local documentation reference for a controlled L2/Research node only; it grants no L3 tool authority and expires with this task revision.", capability.Status, capability.Lease.Candidate.ID)
+			} else {
+				summary = fmt.Sprintf("Host capability status: %s. Candidate %s is pinned for this task revision only, remains disabled, and cannot be exposed to L3 without a separate authorized acquisition path.", capability.Status, capability.Lease.Candidate.ID)
+			}
+			evidenceIDs = append(evidenceIDs, "capability-lease")
 		}
 		items = append(items, graph.ContextItem{
-			ID: fmt.Sprintf("context-episode-%02d", index+1), Bank: graph.ContextEpisodic,
-			Summary: strings.Join(facts, "; "), Ambient: "prior verified episode: " + candidate.Episode.ID,
-			EvidenceIDs: []string{"memory-review"}, VisibleTo: all, Relevance: 1,
+			ID: "context-capability-lease", Bank: graph.ContextReference, Summary: summary,
+			Ambient: "task capability lease status", RevisionHash: task.RevisionHash, EvidenceIDs: evidenceIDs,
+			VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 2,
+		})
+	}
+	for index, suggestion := range history {
+		if err := suggestion.Validate(); err != nil || !suggestion.ReuseConfirmedByUser || suggestion.SuggestedUse == string(experience.UseReject) {
+			continue
+		}
+		summary := "Explicit historical experience " + suggestion.EpisodeID + ": " + strings.Join(suggestion.Facts, "; ")
+		if len(suggestion.Facts) == 0 {
+			summary = "Explicit historical experience " + suggestion.EpisodeID + " has no reusable facts."
+		}
+		if len(suggestion.CurrentDifferences) > 0 {
+			summary += " Current differences: " + strings.Join(suggestion.CurrentDifferences, "; ")
+		}
+		items = append(items, graph.ContextItem{
+			ID: fmt.Sprintf("context-explicit-history-%02d", index+1), Bank: graph.ContextEpisodic,
+			Summary: summary, Ambient: "explicit historical suggestion: " + suggestion.EpisodeID,
+			EvidenceIDs: append([]string(nil), suggestion.EvidenceIDs...), VisibleTo: all, Relevance: 1,
 		})
 	}
 	items = append(items, graph.ContextItem{ID: "context-reference", Bank: graph.ContextReference, Summary: "Repository inspection, source snapshot, and approved commands are available as evidence-backed references.", Ambient: "repository references", EvidenceIDs: []string{"project-inspection", "repository-index"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 1})
@@ -128,13 +156,37 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 		if preference.State != feedback.CandidateTentative && preference.State != feedback.CandidateConfirmed {
 			continue
 		}
+		visible := []graph.Responsibility{graph.ResponsibilityL1}
+		if preference.EffectiveKind() == feedback.PreferenceWorkflow {
+			visible = []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}
+		}
 		items = append(items, graph.ContextItem{
 			ID: "context-preference-" + preference.ID, Bank: graph.ContextPreference,
 			Summary: preference.Statement, Ambient: "user preference: " + preference.Statement,
-			EvidenceIDs: append([]string(nil), preference.EpisodeIDs...), VisibleTo: all, Relevance: 1,
+			EvidenceIDs: append([]string(nil), preference.EpisodeIDs...), VisibleTo: visible, Relevance: 1,
 		})
 	}
 	return items
+}
+
+// capabilityResolutionAppliesToTask prevents a receipt from a previous task
+// or revision from becoming prompt context merely because it has a valid
+// shape. A preflight record is still task-bound evidence, not a global cache.
+func capabilityResolutionAppliesToTask(task graph.FrozenTask, capability *capabilityLeaseResolution) bool {
+	if capability == nil {
+		return false
+	}
+	taskHash, err := task.Hash()
+	if err != nil {
+		return false
+	}
+	if capability.Request.TaskHash != taskHash || capability.Request.RevisionHash != task.RevisionHash {
+		return false
+	}
+	if capability.Lease == nil {
+		return true
+	}
+	return capability.Lease.TaskHash == taskHash && capability.Lease.RevisionHash == task.RevisionHash
 }
 
 func frozenGoalContext(task graph.FrozenTask) string {

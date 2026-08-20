@@ -3,6 +3,7 @@ package aipcli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/smokefixture"
 	"reasonix/internal/control"
+	"reasonix/internal/event"
 )
 
 func TestNativeGraphSmoke004005006(t *testing.T) {
@@ -88,8 +90,11 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if reflection := instance.State["reflection"]; reflection.Status != graph.Skipped || reflection.Reason != "assurance-below-a3" {
 				t.Fatalf("low-risk smoke task unexpectedly ran reflection: %#v", reflection)
 			}
-			if memory := instance.State["memory-recall"]; memory.Status != graph.Passed || memory.Reason != "experience-reconstructed" {
-				t.Fatalf("low-risk smoke task did not reconstruct project experience: %#v", memory)
+			if memory := instance.State["memory-recall"]; memory.Status != graph.Skipped || memory.Reason != "historical-experience-requires-explicit-user-request" {
+				t.Fatalf("ordinary low-risk task unexpectedly reconstructed project experience: %#v", memory)
+			}
+			if _, err := os.Stat(filepath.Join(sessionDir, "memory-context.json")); !os.IsNotExist(err) {
+				t.Fatalf("ordinary low-risk task persisted an unexpected historical memory context: %v", err)
 			}
 			manifest := readModelCallManifest(sessionDir)
 			if len(manifest.Calls) == 0 {
@@ -104,19 +109,25 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 	}
 }
 
-func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testing.T) {
+func TestNativeGraphSmokeProjectsVerifiedProjectExperienceOnlyAfterExplicitConfirmation(t *testing.T) {
 	configureSandboxPython(t)
 	runRoot, err := os.MkdirTemp("", "ag-memory-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(runRoot) })
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("preserved failed explicit-history smoke at %s", runRoot)
+			return
+		}
+		_ = os.RemoveAll(runRoot)
+	})
 	sourceRoot := filepath.Join(runRoot, "src")
 	descriptor, err := smokefixture.Write(sourceRoot, "004")
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(parent string) (*native.Coordinator, *smokefixture.ScriptedProvider) {
+	run := func(parent, rawInput string, interactive bool) (*native.Coordinator, *smokefixture.ScriptedProvider) {
 		factory, scripted := smokefixture.NewScriptedFactory(descriptor)
 		coordinator := &native.Coordinator{
 			Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(runRoot, "s"),
@@ -124,7 +135,8 @@ func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testin
 			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
 		}
 		if err := coordinator.Run(context.Background(), control.AIPRunRequest{
-			RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+			RawInput: rawInput, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: interactive,
+			Ask: acceptHistoricalExperienceAsk(t),
 		}); err != nil {
 			t.Fatalf("native graph smoke stopped: %v (status=%+v)", err, coordinator.Status())
 		}
@@ -133,8 +145,8 @@ func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testin
 		}
 		return coordinator, scripted
 	}
-	first, _ := run(filepath.Join(runRoot, "first.jsonl"))
-	second, scripted := run(filepath.Join(runRoot, "second.jsonl"))
+	first, _ := run(filepath.Join(runRoot, "first.jsonl"), descriptor.Request, false)
+	second, scripted := run(filepath.Join(runRoot, "second.jsonl"), descriptor.Request+"\n参考以前的经验", true)
 	sessionDir := findSessionDir(runRoot, second.Status().RunID)
 	if sessionDir == "" {
 		t.Fatal("second memory run did not persist a session directory")
@@ -148,7 +160,15 @@ func TestNativeGraphSmokeReusesVerifiedProjectExperienceForLowRiskWork(t *testin
 		t.Fatal(err)
 	}
 	if len(projection.Records) != 1 || projection.Records[0].SuggestedUse != experience.UseAdopt {
-		t.Fatalf("second low-risk run did not reconstruct an adoptable episode: %#v", projection)
+		t.Fatalf("explicitly confirmed history did not reconstruct an adoptable episode: %#v", projection)
+	}
+	var confirmation struct {
+		Decision       string `json:"decision"`
+		ReuseConfirmed bool   `json:"reuse_confirmed"`
+	}
+	readJSONFile(t, filepath.Join(sessionDir, "historical-experience-confirmation.json"), &confirmation)
+	if confirmation.Decision != "reuse-confirmed" || !confirmation.ReuseConfirmed {
+		t.Fatalf("historical experience entered later role contexts without the expected user confirmation: %#v", confirmation)
 	}
 	projectKey, err := contract.SHA256(struct {
 		ProjectRoot string `json:"project_root"`
@@ -198,7 +218,7 @@ func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(parent string) (*native.Coordinator, *smokefixture.ScriptedProvider) {
+	run := func(parent, rawInput string, interactive bool) (*native.Coordinator, *smokefixture.ScriptedProvider) {
 		factory, scripted := smokefixture.NewScriptedFactory(descriptor)
 		coordinator := &native.Coordinator{
 			Factory: factory, ProjectRoot: sourceRoot, SessionDir: filepath.Join(runRoot, "s"),
@@ -206,13 +226,14 @@ func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
 			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
 		}
 		if err := coordinator.Run(context.Background(), control.AIPRunRequest{
-			RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+			RawInput: rawInput, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: interactive,
+			Ask: acceptHistoricalExperienceAsk(t),
 		}); err != nil {
 			t.Fatalf("native graph smoke stopped: %v (status=%+v)", err, coordinator.Status())
 		}
 		return coordinator, scripted
 	}
-	first, _ := run(filepath.Join(runRoot, "first.jsonl"))
+	first, _ := run(filepath.Join(runRoot, "first.jsonl"), descriptor.Request, false)
 	projectKey, err := contract.SHA256(struct {
 		ProjectRoot string `json:"project_root"`
 	}{ProjectRoot: filepath.Clean(sourceRoot)})
@@ -231,7 +252,7 @@ func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	second, scripted := run(filepath.Join(runRoot, "second.jsonl"))
+	second, scripted := run(filepath.Join(runRoot, "second.jsonl"), descriptor.Request+"\n参考以前的经验", true)
 	sessionDir := findSessionDir(runRoot, second.Status().RunID)
 	data, err := os.ReadFile(filepath.Join(sessionDir, "memory-context.json"))
 	if err != nil {
@@ -242,7 +263,7 @@ func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(projection.Records) != 0 {
-		t.Fatalf("invalidated experience reached Builder context: %#v", projection)
+		t.Fatalf("invalidated experience reached Builder context after an explicit request: %#v", projection)
 	}
 	for _, prompt := range scripted.Prompts() {
 		if strings.Contains(prompt, episodes[0].ID) || strings.Contains(prompt, "Relevant project experience (advisory only") {
@@ -273,7 +294,7 @@ func TestNativeGraphSmokePairedMemoryEvidenceRecordsHelpedOnlyAfterHarnessDiffer
 		t.Fatal(err)
 	}
 	episodeID := "verified-normalize-label-procedure"
-	run := func(sessionRoot, parent string) (*native.Coordinator, *smokefixture.ScriptedProvider, error) {
+	run := func(sessionRoot, parent, rawInput string, interactive bool) (*native.Coordinator, *smokefixture.ScriptedProvider, error) {
 		factory, scripted := smokefixture.NewMemorySensitiveFactory(descriptor, episodeID)
 		coordinator := &native.Coordinator{
 			Factory: factory, ProjectRoot: sourceRoot, SessionDir: sessionRoot,
@@ -281,13 +302,14 @@ func TestNativeGraphSmokePairedMemoryEvidenceRecordsHelpedOnlyAfterHarnessDiffer
 			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
 		}
 		runErr := coordinator.Run(context.Background(), control.AIPRunRequest{
-			RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+			RawInput: rawInput, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: interactive,
+			Ask: acceptHistoricalExperienceAsk(t),
 		})
 		return coordinator, scripted, runErr
 	}
 
 	baselineRoot := filepath.Join(runRoot, "baseline-sessions")
-	baseline, baselineProvider, baselineErr := run(baselineRoot, filepath.Join(runRoot, "baseline.jsonl"))
+	baseline, baselineProvider, baselineErr := run(baselineRoot, filepath.Join(runRoot, "baseline.jsonl"), descriptor.Request, false)
 	if baselineErr == nil || baseline.Status().State == contract.StateReady {
 		t.Fatalf("no-memory baseline unexpectedly succeeded: err=%v status=%+v", baselineErr, baseline.Status())
 	}
@@ -316,7 +338,7 @@ func TestNativeGraphSmokePairedMemoryEvidenceRecordsHelpedOnlyAfterHarnessDiffer
 	if err != nil {
 		t.Fatal(err)
 	}
-	treatment, treatmentProvider, treatmentErr := run(treatmentRoot, filepath.Join(runRoot, "treatment.jsonl"))
+	treatment, treatmentProvider, treatmentErr := run(treatmentRoot, filepath.Join(runRoot, "treatment.jsonl"), descriptor.Request+"\n参考以前的经验", true)
 	if treatmentErr != nil || treatment.Status().State != contract.StateReady {
 		t.Fatalf("memory treatment failed: err=%v status=%+v", treatmentErr, treatment.Status())
 	}
@@ -345,6 +367,23 @@ func TestNativeGraphSmokePairedMemoryEvidenceRecordsHelpedOnlyAfterHarnessDiffer
 		OutcomeEvidenceIDs: treatmentEvidence.EvidenceIDs, Helpfulness: experience.Helped, Comparison: comparison,
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func acceptHistoricalExperienceAsk(t *testing.T) func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error) {
+	t.Helper()
+	return func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		if len(questions) != 1 || len(questions[0].Options) < 1 {
+			return nil, fmt.Errorf("unexpected interactive question while confirming historical experience: %#v", questions)
+		}
+		question := questions[0]
+		if !strings.HasPrefix(question.ID, "aip-history-reuse-") && question.ID != "aip-result" {
+			return nil, fmt.Errorf("unexpected interactive authority request while confirming historical experience: %#v", questions)
+		}
+		return []event.AskAnswer{{
+			QuestionID: question.ID,
+			Selected:   []string{question.Options[0].Label},
+		}}, nil
 	}
 }
 

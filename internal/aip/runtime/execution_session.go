@@ -99,6 +99,7 @@ type ExecutionSession struct {
 }
 
 func NewExecutionSession(request ExecutionRequest) *ExecutionSession {
+	ensureExecutionAttemptState(&request)
 	return &ExecutionSession{
 		request: request,
 		gate:    newExecutionPhaseGate(),

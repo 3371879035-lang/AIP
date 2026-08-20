@@ -90,6 +90,90 @@ func TestReconstructExperienceUsesCurrentStateAndRecordsOnlyAdvisoryUse(t *testi
 	}
 }
 
+func TestHistoricalExperienceRequiresAnExplicitCurrentUserRequest(t *testing.T) {
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", RevisionHash: "revision"}
+	if _, ok := historicalExperienceRequestFromUser("add a history panel for the parser", task); ok {
+		t.Fatal("ordinary task wording silently enabled historical experience")
+	}
+	request, ok := historicalExperienceRequestFromUser("请参考以前的修复经验，再给出建议。", task)
+	if !ok || request.Mode != graph.HistoricalSuggest || request.UserQuote != "参考以前" {
+		t.Fatalf("explicit suggestion request = %+v, ok=%t", request, ok)
+	}
+	reuse, ok := historicalExperienceRequestFromUser("请沿用上次的方案，但重新验证。", task)
+	if !ok || reuse.Mode != graph.HistoricalReuse || reuse.UserQuote != "沿用上次" {
+		t.Fatalf("explicit reuse request = %+v, ok=%t", reuse, ok)
+	}
+}
+
+func TestStripHistoricalExperienceDirectiveKeepsTaskSemanticsSeparate(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "修复 parser 的空输入。\n参考以前的经验", want: "修复 parser 的空输入。"},
+		{input: "Fix parser empty input; refer to previous experience.", want: "Fix parser empty input"},
+		{input: "沿用上次方案：修复 parser", want: "修复 parser"},
+		{input: "修复 parser", want: "修复 parser"},
+	} {
+		if got := stripHistoricalExperienceDirective(test.input); got != test.want {
+			t.Fatalf("stripHistoricalExperienceDirective(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestReusableHistoricalSuggestionsRequireConfirmationAndNonRejectedEvidence(t *testing.T) {
+	suggestions := []graph.HistoricalExperienceSuggestion{
+		{RequestID: "suggest", EpisodeID: "unconfirmed", SuggestedUse: string(experience.UseAdapt), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalSuggest},
+		{RequestID: "reuse-rejected", EpisodeID: "rejected", SuggestedUse: string(experience.UseReject), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalReuse, ReuseConfirmedByUser: true},
+		{RequestID: "reuse", EpisodeID: "usable", SuggestedUse: string(experience.UseAdapt), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalReuse, ReuseConfirmedByUser: true},
+	}
+	usable := reusableHistoricalSuggestions(suggestions)
+	if len(usable) != 1 || usable[0].EpisodeID != "usable" {
+		t.Fatalf("reusable historical suggestions = %#v", usable)
+	}
+}
+
+func TestReconstructRequestedExperienceSuggestsBeforeItProjects(t *testing.T) {
+	store, err := aipruntime.NewSessionStore(t.TempDir(), "fix parser", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryStore, projectKey, err := store.ExperienceStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
+		ID: "prior", ProjectKey: projectKey, TaskRevision: "old-revision", RepositoryHash: "old-repo", Goal: "fix parser",
+		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "old baseline failed", EvidenceIDs: []string{"baseline"}}},
+		Outcome: experience.Outcome{Summary: "verified", HarnessVerified: true, EvidenceIDs: []string{"receipt"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", RevisionHash: "new-revision"}
+	hash, err := task.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	suggest := graph.HistoricalExperienceRequest{ID: "request", TaskHash: hash, RevisionHash: task.RevisionHash, UserQuote: "参考以前", Query: task.Goal, Mode: graph.HistoricalSuggest}
+	review, projection, suggestions, err := reconstructRequestedExperience(store, task, "new-repo", suggest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Candidates) != 1 || len(suggestions) != 1 || len(projection.Records) != 0 || suggestions[0].ReuseConfirmedByUser {
+		t.Fatalf("suggestion mode leaked history into execution: review=%+v projection=%+v suggestions=%+v", review, projection, suggestions)
+	}
+	reuse := suggest
+	reuse.ID = "reuse"
+	reuse.Mode = graph.HistoricalReuse
+	_, projection, suggestions, err = reconstructRequestedExperience(store, task, "new-repo", reuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projection.Records) != 1 || len(suggestions) != 1 || !suggestions[0].ReuseConfirmedByUser {
+		t.Fatalf("explicit reuse did not create an advisory projection: projection=%+v suggestions=%+v", projection, suggestions)
+	}
+}
+
 func TestPersistRunExperienceRecordsFailedRunAndAdvisoryMemoryUse(t *testing.T) {
 	store, err := aipruntime.NewSessionStore(t.TempDir(), "fix parser", t.TempDir())
 	if err != nil {

@@ -144,9 +144,10 @@ type LoopPolicy struct {
 }
 
 type GraphTemplate struct {
-	Version string         `json:"version"`
-	Nodes   []NodeTemplate `json:"nodes"`
-	Edges   []Edge         `json:"edges"`
+	Version     string         `json:"version"`
+	Nodes       []NodeTemplate `json:"nodes"`
+	Edges       []Edge         `json:"edges"`
+	BurstPolicy BurstPolicy    `json:"burst_policy"`
 }
 
 type GraphInstance struct {

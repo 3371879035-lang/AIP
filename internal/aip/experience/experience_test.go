@@ -86,7 +86,7 @@ func TestReconstructComparesSourceStateAndRejectsInvalidatedExperience(t *testin
 	}
 }
 
-func TestPromotionRequiresEvidenceForProceduresAndNeverAutoPromotesGlobal(t *testing.T) {
+func TestPromotionKeepsHistoricalMethodsAsExplicitRequestOnlyCandidates(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "experience"))
 	first := fixedEpisode("episode-1", "revision-1", "repo-1", true)
 	second := fixedEpisode("episode-2", "revision-2", "repo-2", true)
@@ -102,30 +102,34 @@ func TestPromotionRequiresEvidenceForProceduresAndNeverAutoPromotesGlobal(t *tes
 		t.Fatalf("project fact promotion = %#v", fact)
 	}
 
-	procedure, err := store.Promote(PromotionRequest{ID: "promote-procedure-1", Kind: PromotionProcedure, EpisodeIDs: []string{first.ID}, Summary: "run retry regression before editing"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if procedure.Status != PromotionCandidate {
-		t.Fatalf("single procedure promotion = %#v", procedure)
-	}
 	if _, err := store.AppendEpisode(second); err != nil {
 		t.Fatal(err)
 	}
-	procedure, err = store.Promote(PromotionRequest{ID: "promote-procedure-2", Kind: PromotionProcedure, EpisodeIDs: []string{first.ID, second.ID}, Summary: "run retry regression before editing"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if procedure.Status != PromotionPromoted {
-		t.Fatalf("independent procedure promotion = %#v", procedure)
-	}
 
-	global, err := store.Promote(PromotionRequest{ID: "promote-global", Kind: PromotionProcedure, Scope: ScopeGlobal, EpisodeIDs: []string{first.ID, second.ID}, Summary: "global procedure"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if global.Status != PromotionCandidate {
-		t.Fatalf("global automatic promotion = %#v", global)
+	for _, item := range []struct {
+		name string
+		kind PromotionKind
+	}{
+		{name: "procedure", kind: PromotionProcedure},
+		{name: "skill", kind: PromotionSkill},
+		{name: "loop", kind: PromotionLoop},
+		{name: "graph", kind: PromotionGraph},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			decision, err := store.Promote(PromotionRequest{
+				ID:           "promote-" + item.name,
+				Kind:         item.kind,
+				EpisodeIDs:   []string{first.ID, second.ID},
+				Summary:      "historical " + item.name,
+				UserApproved: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decision.Status != PromotionCandidate {
+				t.Fatalf("%s must remain an archive candidate, got %#v", item.name, decision)
+			}
+		})
 	}
 }
 

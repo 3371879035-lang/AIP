@@ -19,6 +19,7 @@ import (
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/intent"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/reflection"
@@ -34,17 +35,23 @@ type CommandSpec struct {
 	ExecutableOverride string        `json:"executable_override,omitempty"`
 	Timeout            time.Duration `json:"timeout"`
 	EnforceSandbox     bool          `json:"enforce_sandbox"`
+	// RuntimeEnvironment is an optional Host-owned container contract. When it
+	// is present, Command must be empty and ContainerArgs is rendered to a
+	// Docker argv by the Host; model-authored docker shell commands are refused.
+	RuntimeEnvironment *graph.RuntimeEnvironmentContract `json:"runtime_environment,omitempty"`
+	ContainerArgs      []string                          `json:"container_args,omitempty"`
 }
 
 type CommandResult struct {
-	ID         string `json:"id"`
-	Command    string `json:"command"`
-	Executable string `json:"executable,omitempty"`
-	ExitCode   int    `json:"exit_code"`
-	TimedOut   bool   `json:"timed_out"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	DurationMS int64  `json:"duration_ms"`
+	ID                 string                           `json:"id"`
+	Command            string                           `json:"command"`
+	Executable         string                           `json:"executable,omitempty"`
+	ExitCode           int                              `json:"exit_code"`
+	TimedOut           bool                             `json:"timed_out"`
+	Stdout             string                           `json:"stdout"`
+	Stderr             string                           `json:"stderr"`
+	DurationMS         int64                            `json:"duration_ms"`
+	RuntimeEnvironment *graph.RuntimeEnvironmentReceipt `json:"runtime_environment,omitempty"`
 }
 
 // PublicCommandResult is the command outcome that can leave the Harness
@@ -214,31 +221,33 @@ func requiresHiddenVerification(overlay FrozenHiddenOverlay) bool {
 }
 
 type AttemptResult struct {
-	Attempt            int                      `json:"attempt"`
-	WorkerSession      string                   `json:"worker_session"`
-	WorkerCall         string                   `json:"worker_call"`
-	PatchSHA256        string                   `json:"patch_sha256"`
-	ChangedPaths       []string                 `json:"changed_paths"`
-	AcceptancePaths    []string                 `json:"acceptance_paths,omitempty"`
-	DeliveryPaths      []string                 `json:"delivery_paths,omitempty"`
-	ScopeValid         bool                     `json:"scope_valid"`
-	ScopeFindings      []string                 `json:"scope_findings"`
-	RuntimeArtifacts   []string                 `json:"runtime_artifacts_removed,omitempty"`
-	Commands           []CommandResult          `json:"commands"`
-	HiddenCommands     []CommandResult          `json:"hidden_commands,omitempty"`
-	HiddenObservations []observation.Receipt    `json:"hidden_observations,omitempty"`
-	HiddenVerification HiddenVerificationStatus `json:"hidden_verification"`
-	HiddenPassed       bool                     `json:"hidden_passed,omitempty"`
-	Observations       []observation.Receipt    `json:"observations,omitempty"`
-	Checker            contract.CheckResult     `json:"checker"`
-	CheckerReview      contract.CheckReview     `json:"checker_review"`
-	TechnicalPass      bool                     `json:"technical_pass"`
-	CostUSD            float64                  `json:"cost_usd"`
-	Cost               contract.Money           `json:"cost"`
-	WorkerTranscript   string                   `json:"worker_transcript,omitempty"`
-	PatchArtifact      string                   `json:"patch_artifact,omitempty"`
-	CommandArtifact    string                   `json:"command_artifact,omitempty"`
-	CheckerArtifact    string                   `json:"checker_artifact,omitempty"`
+	Attempt             int                        `json:"attempt"`
+	WorkerSession       string                     `json:"worker_session"`
+	WorkerCall          string                     `json:"worker_call"`
+	PatchSHA256         string                     `json:"patch_sha256"`
+	ChangedPaths        []string                   `json:"changed_paths"`
+	AcceptancePaths     []string                   `json:"acceptance_paths,omitempty"`
+	DeliveryPaths       []string                   `json:"delivery_paths,omitempty"`
+	ScopeValid          bool                       `json:"scope_valid"`
+	ScopeFindings       []string                   `json:"scope_findings"`
+	RuntimeArtifacts    []string                   `json:"runtime_artifacts_removed,omitempty"`
+	Commands            []CommandResult            `json:"commands"`
+	HiddenCommands      []CommandResult            `json:"hidden_commands,omitempty"`
+	HiddenObservations  []observation.Receipt      `json:"hidden_observations,omitempty"`
+	HiddenVerification  HiddenVerificationStatus   `json:"hidden_verification"`
+	HiddenPassed        bool                       `json:"hidden_passed,omitempty"`
+	Observations        []observation.Receipt      `json:"observations,omitempty"`
+	Checker             contract.CheckResult       `json:"checker"`
+	CheckerReview       contract.CheckReview       `json:"checker_review"`
+	TechnicalPass       bool                       `json:"technical_pass"`
+	CostUSD             float64                    `json:"cost_usd"`
+	Cost                contract.Money             `json:"cost"`
+	WorkerTranscript    string                     `json:"worker_transcript,omitempty"`
+	PatchArtifact       string                     `json:"patch_artifact,omitempty"`
+	CommandArtifact     string                     `json:"command_artifact,omitempty"`
+	CheckerArtifact     string                     `json:"checker_artifact,omitempty"`
+	CandidateCheckpoint *graph.CandidateCheckpoint `json:"candidate_checkpoint,omitempty"`
+	TargetLifecycle     []graph.TargetLifecycle    `json:"target_lifecycle,omitempty"`
 }
 
 // AttemptEvidencePublication is the safe, structured evidence which L2/L1
@@ -246,6 +255,7 @@ type AttemptResult struct {
 // Builder transcripts and raw command output.
 type AttemptEvidencePublication struct {
 	Attempt            int                       `json:"attempt"`
+	WorkerSessionID    string                    `json:"worker_session_id,omitempty"`
 	PatchSHA256        string                    `json:"patch_sha256,omitempty"`
 	CanonicalDiff      string                    `json:"canonical_diff,omitempty"`
 	DiffTruncated      bool                      `json:"diff_truncated,omitempty"`
@@ -285,6 +295,7 @@ func publishAttemptEvidence(attempt AttemptResult, feedback *FailureEvidence, di
 	}
 	publication := &AttemptEvidencePublication{
 		Attempt:            attempt.Attempt,
+		WorkerSessionID:    attempt.WorkerSession,
 		PatchSHA256:        attempt.PatchSHA256,
 		ChangedPaths:       deliveryPaths,
 		WorkerChangedPaths: contract.NormalizeStrings(attempt.ChangedPaths),
@@ -409,25 +420,33 @@ type ExecutionRequest struct {
 	// task's pre-work Critic reached a bounded timeout. It is valid only when
 	// the graph still requires the post-Harness L2/L1 outcome review.
 	AcceptanceCriticDeferred bool
-	phaseGate                *executionPhaseGate
+	// CandidateStore and AttemptLedger are Host-owned and survive a graph
+	// session replacement. Models only receive their bounded feedback, never
+	// direct authority to clear either record.
+	CandidateStore *graph.CandidateCheckpointStore `json:"-"`
+	AttemptLedger  *graph.BuilderAttemptLedger     `json:"-"`
+	phaseGate      *executionPhaseGate
 }
 
 type ExecutionResult struct {
-	State                contract.State        `json:"state"`
-	StopReason           string                `json:"stop_reason"`
-	Precheck             contract.CheckResult  `json:"precheck"`
-	PrecheckReview       contract.CheckReview  `json:"precheck_review"`
-	Attempts             []AttemptResult       `json:"attempts"`
-	FinalDiff            []byte                `json:"-"`
-	FinalSHA256          string                `json:"final_patch_sha256"`
-	SpentUSD             float64               `json:"spent_usd"`
-	Spent                contract.Money        `json:"spent"`
-	NodeResults          []NodeResult          `json:"node_results"`
-	CurrentNode          string                `json:"current_node"`
-	NodeStopReason       string                `json:"node_stop_reason"`
-	LoopState            LoopState             `json:"loop_state"`
-	BaselineObservations []observation.Receipt `json:"baseline_observations,omitempty"`
-	Receipt              VerificationReceipt   `json:"verification_receipt"`
+	State                contract.State                     `json:"state"`
+	StopReason           string                             `json:"stop_reason"`
+	Precheck             contract.CheckResult               `json:"precheck"`
+	PrecheckReview       contract.CheckReview               `json:"precheck_review"`
+	Attempts             []AttemptResult                    `json:"attempts"`
+	FinalDiff            []byte                             `json:"-"`
+	FinalSHA256          string                             `json:"final_patch_sha256"`
+	SpentUSD             float64                            `json:"spent_usd"`
+	Spent                contract.Money                     `json:"spent"`
+	NodeResults          []NodeResult                       `json:"node_results"`
+	CurrentNode          string                             `json:"current_node"`
+	NodeStopReason       string                             `json:"node_stop_reason"`
+	LoopState            LoopState                          `json:"loop_state"`
+	BaselineObservations []observation.Receipt              `json:"baseline_observations,omitempty"`
+	Receipt              VerificationReceipt                `json:"verification_receipt"`
+	CandidateCheckpoints []graph.CandidateCheckpoint        `json:"candidate_checkpoints,omitempty"`
+	BuilderAttemptLedger graph.BuilderAttemptLedgerSnapshot `json:"builder_attempt_ledger"`
+	TargetLifecycle      []graph.TargetLifecycle            `json:"target_lifecycle,omitempty"`
 	onNode               func(NodeResult)
 }
 
@@ -471,11 +490,12 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	if request.BudgetUSD <= 0 {
 		request.BudgetUSD = 0.10
 	}
+	ensureExecutionAttemptState(&request)
 	assertions, err := freezeCheckerAssertions(request, authorityScope)
 	if err != nil {
 		return ExecutionResult{}, err
 	}
-	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), LoopState: NewLoopState(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256)}
+	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), LoopState: NewLoopState(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256), BuilderAttemptLedger: request.AttemptLedger.Snapshot()}
 	result.onNode = func(node NodeResult) {
 		_ = result.LoopState.Advance(node.Kind, node.Attempt)
 		result.LoopState.Status = node.Status
@@ -493,6 +513,16 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	frozenTestHashes, err := hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
 	if err != nil {
 		return ExecutionResult{}, fmt.Errorf("freeze acceptance files: %w", err)
+	}
+	targetLifecycle, err := buildTargetLifecycle(request.Workspace.Root, request.Scope)
+	if err != nil {
+		return ExecutionResult{}, fmt.Errorf("build target lifecycle: %w", err)
+	}
+	result.TargetLifecycle = targetLifecycle
+	if request.ArtifactsDir != "" {
+		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "target-lifecycle-baseline.json"), targetLifecycle); err != nil {
+			return ExecutionResult{}, err
+		}
 	}
 	baseline, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
 	if err != nil {
@@ -701,13 +731,23 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	}
 	var feedback *FailureEvidence
 	lastFingerprint := ""
-	maxAttempts := 1 + request.Program.FailurePolicy.MaxRepairRounds
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for {
+		reservation, allowed := request.AttemptLedger.Reserve("builder")
+		if !allowed {
+			result.State, result.StopReason = contract.StateNeedsHumanReview, "repair-limit"
+			result.NodeStopReason = result.StopReason
+			result.LoopState.Status = "stopped"
+			result.LoopState.StopReason = result.StopReason
+			result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
+			return result, nil
+		}
+		attempt := reservation.Attempt
+		result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
 		if err := result.LoopState.Validate(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256); err != nil {
 			result.State, result.StopReason = contract.StateNeedsHumanReview, err.Error()
 			return result, nil
 		}
-		if err := restoreFrozenWorkspace(request.Workspace, request.FrozenPublicPatch); err != nil {
+		if err := restoreWorkspaceForAttempt(request.Workspace, request.FrozenPublicPatch, request.CandidateStore); err != nil {
 			return result, err
 		}
 		setNode(&result, "synthesize", "running", attempt)
@@ -787,6 +827,11 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		attemptResult.DeliveryPaths = paths
 		attemptResult.ScopeFindings = findings
 		attemptResult.ScopeValid = len(findings) == 0
+		attemptResult.TargetLifecycle, err = updateTargetLifecycle(request.Workspace.Root, targetLifecycle, request.CandidateStore)
+		if err != nil {
+			return result, fmt.Errorf("update target lifecycle: %w", err)
+		}
+		result.TargetLifecycle = append([]graph.TargetLifecycle(nil), attemptResult.TargetLifecycle...)
 		if !attemptResult.ScopeValid {
 			setNode(&result, "patch", "failed", attempt)
 			result.Attempts = append(result.Attempts, attemptResult)
@@ -813,13 +858,29 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			continue
 		}
 		attemptResult.PatchSHA256 = diffHash
+		checkpoint := graph.CandidateCheckpoint{
+			Version: graph.ExecutionStateVersion, Attempt: attempt, BaselineCommit: request.Workspace.BaselineCommit,
+			BaselineSnapshotHash: request.Workspace.SourceSnapshot.SHA256, CumulativePatchSHA256: diffHash,
+			ChangedPaths: append([]string(nil), paths...), TargetLifecycle: append([]graph.TargetLifecycle(nil), attemptResult.TargetLifecycle...),
+			VerificationStatus: "pending", CumulativePatch: append([]byte(nil), diff...),
+		}
 		if request.ArtifactsDir != "" {
 			name := fmt.Sprintf("attempt-%d.diff", attempt)
 			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), diff); err != nil {
 				return result, err
 			}
 			attemptResult.PatchArtifact = name
+			checkpoint.PatchArtifact = name
 			setNodeArtifact(&result, "patch", name)
+		}
+		request.CandidateStore.Save(checkpoint)
+		checkpoint = checkpoint.Normalize()
+		attemptResult.CandidateCheckpoint = &checkpoint
+		result.CandidateCheckpoints = append(result.CandidateCheckpoints, checkpoint)
+		if request.ArtifactsDir != "" {
+			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("candidate-checkpoint-%d.json", attempt)), checkpoint); err != nil {
+				return result, err
+			}
 		}
 		setNode(&result, "patch", "passed", attempt)
 		setNode(&result, "run", "running", attempt)
@@ -1064,11 +1125,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, err
 		}
 	}
-	result.State, result.StopReason = contract.StateNeedsHumanReview, "repair-limit"
-	result.NodeStopReason = result.StopReason
-	result.LoopState.Status = "stopped"
-	result.LoopState.StopReason = result.StopReason
-	return result, nil
 }
 
 func partitionWorkerAndAcceptancePaths(paths, frozenTestPaths []string) ([]string, []string) {
@@ -1111,10 +1167,10 @@ func ValidateExecutionCommands(program contract.Program, scope contract.ScopePro
 	actual := make([]string, 0, len(commands))
 	seen := make(map[string]struct{}, len(commands))
 	for _, command := range commands {
-		id := strings.TrimSpace(command.ID)
-		if id == "" || strings.TrimSpace(command.Command) == "" {
-			return errors.New("command contract drift: runtime command requires id and command")
+		if err := validateCommandSpec(command); err != nil {
+			return fmt.Errorf("command contract drift: %w", err)
 		}
+		id := strings.TrimSpace(command.ID)
 		if _, duplicate := seen[id]; duplicate {
 			return fmt.Errorf("command contract drift: duplicate runtime command %q", id)
 		}
@@ -1249,6 +1305,36 @@ func restoreFrozenWorkspace(workspace Workspace, publicPatch []byte) error {
 	return workspace.ApplyPatch(publicPatch)
 }
 
+// EnsureExecutionAttemptState binds every execution session created for one
+// graph run to the same Host-owned checkpoint and monotonic attempt ledger.
+// It is exported for the native graph adapter, not for model-facing code.
+func EnsureExecutionAttemptState(request *ExecutionRequest) {
+	ensureExecutionAttemptState(request)
+}
+
+func ensureExecutionAttemptState(request *ExecutionRequest) {
+	if request == nil {
+		return
+	}
+	if request.CandidateStore == nil {
+		request.CandidateStore = graph.NewCandidateCheckpointStore()
+	}
+	if request.AttemptLedger == nil {
+		limit := 1 + request.Program.FailurePolicy.MaxRepairRounds
+		request.AttemptLedger = graph.NewBuilderAttemptLedger(limit)
+	}
+}
+
+func restoreWorkspaceForAttempt(workspace Workspace, publicPatch []byte, store *graph.CandidateCheckpointStore) error {
+	if checkpoint, ok := store.Current(); ok && len(bytes.TrimSpace(checkpoint.CumulativePatch)) > 0 {
+		if err := workspace.Reset(); err != nil {
+			return err
+		}
+		return workspace.ApplyPatch(checkpoint.CumulativePatch)
+	}
+	return restoreFrozenWorkspace(workspace, publicPatch)
+}
+
 func hashFrozenFiles(root string, paths []string) (map[string]string, error) {
 	hashes := make(map[string]string, len(paths))
 	for _, path := range contract.NormalizeStrings(paths) {
@@ -1328,8 +1414,8 @@ func ValidateChanges(changes []WorkspaceChange, approved contract.ScopeProposal)
 func RunCommands(ctx context.Context, workspaceRoot string, commands []CommandSpec) ([]CommandResult, error) {
 	results := make([]CommandResult, 0, len(commands))
 	for _, command := range commands {
-		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
-			return nil, errors.New("trusted command requires id and command")
+		if err := validateCommandSpec(command); err != nil {
+			return nil, fmt.Errorf("trusted command: %w", err)
 		}
 		result, err := runCommand(ctx, workspaceRoot, command)
 		if err != nil {
@@ -1350,8 +1436,8 @@ func PreflightCommands(ctx context.Context, workspaceRoot string, commands []Com
 	}
 	requiresSandbox := false
 	for _, command := range commands {
-		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
-			return errors.New("verification-unavailable")
+		if err := validateCommandSpec(command); err != nil {
+			return fmt.Errorf("verification-unavailable: %w", err)
 		}
 		requiresSandbox = requiresSandbox || command.EnforceSandbox
 	}
@@ -1397,8 +1483,8 @@ func PreflightIsolatedWorkspaceCommands(ctx context.Context, workspaceRoot strin
 		return errors.New("verification-unavailable")
 	}
 	for _, command := range commands {
-		if strings.TrimSpace(command.ID) == "" || strings.TrimSpace(command.Command) == "" {
-			return errors.New("verification-unavailable")
+		if err := validateCommandSpec(command); err != nil {
+			return fmt.Errorf("verification-unavailable: %w", err)
 		}
 		result, err := runCommand(ctx, workspaceRoot, command)
 		if err != nil {
@@ -1417,7 +1503,10 @@ func PreflightIsolatedWorkspaceCommands(ctx context.Context, workspaceRoot strin
 func formatCommandInfrastructureError(stop string, command CommandSpec, result CommandResult) error {
 	executable := strings.TrimSpace(result.Executable)
 	if executable == "" {
-		executable = strings.Fields(command.Command)[0]
+		fields := strings.Fields(commandDisplay(command))
+		if len(fields) > 0 {
+			executable = fields[0]
+		}
 	}
 	message := fmt.Sprintf("%s: command %q executable \"%s\" could not start in the sandbox", stop, command.ID, executable)
 	base := strings.ToLower(filepath.Base(executable))
@@ -1435,6 +1524,9 @@ func formatCommandInfrastructureError(stop string, command CommandSpec, result C
 }
 
 func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResult, error) {
+	if spec.RuntimeEnvironment != nil {
+		return runContainerCommand(ctx, root, spec)
+	}
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
@@ -1642,6 +1734,9 @@ func validateFrozenAcceptanceBaseline(plan contract.AcceptancePlan, frozen, live
 
 func commandInfrastructureStop(results []CommandResult) string {
 	for _, result := range results {
+		if strings.Contains(strings.ToLower(result.Stderr), "runtime-environment-unavailable:") {
+			return "environment-unavailable"
+		}
 		if sandbox.IsWindowsSandboxFailureOutput(result.Stderr) {
 			return "sandbox-unavailable"
 		}

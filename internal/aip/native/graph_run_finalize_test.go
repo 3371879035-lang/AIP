@@ -91,3 +91,54 @@ func TestPersistExecutionArtifactsWritesFinalizedFailure(t *testing.T) {
 		t.Fatalf("verification artifact overclaimed failure: %+v", receipt)
 	}
 }
+
+func TestBuildTerminalL1DeliveryReportIsHonestAndRetainsCandidateEvidence(t *testing.T) {
+	context := graph.L1DeliveryContext{
+		WorkKind:    graph.DeliveryGreenfield,
+		Goal:        "create a bounded experiment",
+		CreatePaths: []string{"experiments/demo.py"},
+		Forecast:    graph.DeliveryForecast{Low: 0.4, High: 0.7, RecordedBeforeRun: true},
+	}
+	result := aipruntime.ExecutionResult{
+		State:       contract.StateNeedsHumanReview,
+		CurrentNode: "l1-arbitrate",
+		StopReason:  "l1-stop",
+		CandidateCheckpoints: []graph.CandidateCheckpoint{{
+			Attempt: 1, ChangedPaths: []string{"experiments/demo.py"},
+		}},
+	}
+	publication := graph.L3OutcomePublication{
+		Attempt: 1, ChangedPaths: []string{"experiments/demo.py"}, EvidenceIDs: []string{"harness"},
+	}
+	report := buildTerminalL1DeliveryReport(context, result, publication, graph.GraphInstance{}, graph.NodeReceipt{}, nil)
+	if report.WorkKind != graph.DeliveryGreenfield || report.Summary == "" || len(report.FileChanges) != 1 || report.FileChanges[0].Path != "experiments/demo.py" {
+		t.Fatalf("terminal report omitted candidate explanation: %#v", report)
+	}
+	if len(report.Modules) != 1 || len(report.Modules[0].Files) != 1 || report.Modules[0].Files[0] != "experiments/demo.py" {
+		t.Fatalf("terminal report did not explain greenfield candidate modules: %#v", report.Modules)
+	}
+	for _, claim := range report.Claims {
+		if claim.Status == graph.ClaimVerified {
+			t.Fatalf("terminal failure report overclaimed verification: %#v", report)
+		}
+	}
+	if err := graph.ValidateClaimSet(report, []graph.ClaimEvidence{{ID: "harness", Kind: "harness", SupportsVerified: true}}); err != nil {
+		t.Fatalf("terminal report made an invalid evidence claim: %v", err)
+	}
+}
+
+func TestBuildPreExecutionTerminalL1DeliveryReportNeverClaimsCodeWasVerified(t *testing.T) {
+	report := buildPreExecutionTerminalL1DeliveryReport(contract.StateNeedsInput, "history-confirmation", "historical-experience-awaiting-user-confirmation", "terminal-stop-evidence", true)
+	if report.Summary == "" || len(report.Decisions) != 1 || len(report.Claims) != 1 {
+		t.Fatalf("pre-execution terminal report is incomplete: %#v", report)
+	}
+	if report.Claims[0].Status != graph.ClaimUnknown || report.Claims[0].Status == graph.ClaimVerified {
+		t.Fatalf("pre-execution report overclaimed completion: %#v", report.Claims)
+	}
+	if len(report.FileChanges) != 0 || len(report.Modules) != 0 {
+		t.Fatalf("pre-execution report invented code changes: %#v", report)
+	}
+	if err := graph.ValidateClaimSet(report, []graph.ClaimEvidence{{ID: "terminal-stop-evidence", Kind: "host-state"}}); err != nil {
+		t.Fatalf("pre-execution report has invalid evidence: %v", err)
+	}
+}

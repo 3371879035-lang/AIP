@@ -518,282 +518,21 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			}
 		}
 	}()
-	if request.Worker == nil {
-		return ExecutionResult{}, errors.New("worker is required")
+	precheck, precheckErr := PrecheckActivity(ctx, request)
+	request = precheck.Request
+	result = precheck.Result
+	if precheckErr != nil {
+		return result, precheckErr
 	}
-	if err := ValidateProgram(request.Program); err != nil {
-		return ExecutionResult{}, err
-	}
-	if err := validateTaskView(request.TaskView, request.Program); err != nil {
-		return ExecutionResult{}, err
-	}
-	if err := validateFrozenHiddenOverlay(request.HiddenOverlay); err != nil {
-		return ExecutionResult{}, err
-	}
-	if err := validateHiddenInteractionContract(request); err != nil {
-		return ExecutionResult{}, err
-	}
-	if request.AcceptancePlan != nil {
-		if err := intent.ValidateAcceptancePlan(request.Program.Requirements, *request.AcceptancePlan); err != nil {
-			return ExecutionResult{}, fmt.Errorf("acceptance plan invalid: %w", err)
-		}
-	}
-	authorityScope := request.AuthorityScope
-	if strings.TrimSpace(authorityScope.ID) == "" {
-		authorityScope = request.Scope
-	}
-	if err := ValidateExecutionCommands(request.Program, authorityScope, request.Commands, request.ObservationStarts); err != nil {
-		return ExecutionResult{}, err
-	}
-	if err := validateObservationContract(request, authorityScope); err != nil {
-		return ExecutionResult{}, err
-	}
-	if request.BudgetUSD <= 0 {
-		request.BudgetUSD = 0.10
-	}
-	ensureExecutionAttemptState(&request)
-	assertions, err := freezeCheckerAssertions(request, authorityScope)
-	if err != nil {
-		return ExecutionResult{}, err
-	}
-	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), BuilderAttemptLedger: request.AttemptLedger.Snapshot()}
-	result.onNode = func(node NodeResult) {
-		if request.OnNode != nil {
-			request.OnNode(node)
-		}
-	}
-	setNode(&result, "inspect", "running", 0)
-	if err := request.Workspace.Reset(); err != nil {
-		return ExecutionResult{}, fmt.Errorf("restore frozen baseline: %w", err)
-	}
-	targetLifecycle, err := buildTargetLifecycle(request.Workspace.Root, request.Scope)
-	if err != nil {
-		return ExecutionResult{}, fmt.Errorf("build target lifecycle: %w", err)
-	}
-	if len(bytes.TrimSpace(request.FrozenPublicPatch)) > 0 {
-		if err := request.Workspace.ApplyPatch(request.FrozenPublicPatch); err != nil {
-			return ExecutionResult{}, fmt.Errorf("apply frozen acceptance: %w", err)
-		}
-	}
-	frozenTestHashes, err := hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
-	if err != nil {
-		return ExecutionResult{}, fmt.Errorf("freeze acceptance files: %w", err)
-	}
-	result.TargetLifecycle = targetLifecycle
-	if request.ArtifactsDir != "" {
-		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "target-lifecycle-baseline.json"), targetLifecycle); err != nil {
-			return ExecutionResult{}, err
-		}
-	}
-	baseline, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
-	if err != nil {
-		return ExecutionResult{}, err
-	}
-	if request.ArtifactsDir != "" {
-		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-commands.json"), baseline); err != nil {
-			return ExecutionResult{}, err
-		}
-		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "assertion-bundle.json"), assertions); err != nil {
-			return ExecutionResult{}, err
-		}
-		setNodeArtifact(&result, "inspect", "precheck-commands.json")
-		setNodeArtifact(&result, "inspect", "assertion-bundle.json")
-	}
-	if stop := commandInfrastructureStop(baseline); stop != "" {
-		setNode(&result, "inspect", "blocked", 0)
-		result.State, result.StopReason = contract.StateNeedsHumanReview, stop
+	if result.State != contract.StateExecuting {
 		return result, nil
 	}
-	if request.Verifier != nil {
-		verified, verifyErr := request.Verifier.Prepare(ctx, VerifierInput{Intent: request.Intent, Program: request.Program, Scope: request.Scope, Baseline: baseline, Commands: request.Commands})
-		if verifyErr != nil {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-error"
-			return result, nil
-		}
-		if err := intent.ValidateAcceptancePlan(request.Program.Requirements, verified.Plan); err != nil {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "acceptance-not-frozen"
-			return result, nil
-		}
-		request.AcceptancePlan = &verified.Plan
-		if len(verified.PublicPatch) > 0 {
-			paths, pathErr := patchPaths(verified.PublicPatch)
-			if pathErr != nil || len(paths) == 0 || len(request.VerifierTestPaths) == 0 || !allPathsWithin(paths, request.VerifierTestPaths) {
-				setNode(&result, "decide", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-scope-invalid"
-				return result, nil
-			}
-			if err := request.Workspace.ApplyPatch(verified.PublicPatch); err != nil {
-				setNode(&result, "decide", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-patch-invalid"
-				return result, nil
-			}
-			request.Scope.WritePaths = contract.NormalizeStrings(append(request.Scope.WritePaths, request.VerifierTestPaths...))
-			frozenBaseline, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
-			if err != nil || !anyCommandFailed(frozenBaseline) {
-				setNode(&result, "decide", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-test-did-not-fail"
-				return result, nil
-			}
-			request.FrozenPublicPatch = append([]byte(nil), verified.PublicPatch...)
-			request.FrozenTestPaths = append([]string(nil), paths...)
-			frozenTestHashes, err = hashFrozenFiles(request.Workspace.Root, request.FrozenTestPaths)
-			if err != nil {
-				return result, err
-			}
-			baseline = frozenBaseline
-			if request.ArtifactsDir != "" {
-				if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "frozen-test-baseline.json"), frozenBaseline); err != nil {
-					return result, err
-				}
-			}
-		}
-		if request.ArtifactsDir != "" {
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verifier-plan.json"), verified.Plan); err != nil {
-				return result, err
-			}
-			setNodeArtifact(&result, "decide", "verifier-plan.json")
-		}
-	}
-	acceptanceFailureFingerprint := ""
-	if request.AcceptancePlan != nil {
-		if request.AcceptancePlan.Mode == contract.VerificationExistingFailure && len(request.FrozenBaseline) == 0 && request.Verifier != nil {
-			request.FrozenBaseline = append([]CommandResult(nil), baseline...)
-		}
-		acceptanceFailureFingerprint, err = validateFrozenAcceptanceBaseline(
-			*request.AcceptancePlan,
-			request.FrozenBaseline,
-			baseline,
-			len(bytes.TrimSpace(request.FrozenPublicPatch)) > 0,
-		)
-		if err != nil {
-			setNode(&result, "inspect", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "acceptance-baseline-drift"
-			return result, nil
-		}
-	}
-	if (request.Complexity == contract.ComplexityStandard || request.Complexity == contract.ComplexityComplex) && request.Verifier == nil && request.AcceptancePlan == nil {
-		setNode(&result, "decide", "blocked", 0)
-		result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-required"
-		return result, nil
-	}
-	if request.Complexity == contract.ComplexityComplex {
-		if request.Critic == nil && request.HiddenOverlay.SessionID == "" {
-			if !request.AcceptanceCriticDeferred || !request.OutcomeReviewRequired {
-				setNode(&result, "decide", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-required"
-				return result, nil
-			}
-		}
-		if request.Critic != nil {
-			criticResult, criticErr := request.Critic.Review(ctx, CriticInput{Intent: request.Intent, Program: request.Program, Scope: authorityScope, Acceptance: request.Acceptance})
-			if criticErr != nil || !criticResult.Reproducible {
-				setNode(&result, "decide", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "critic-not-reproducible"
-				return result, nil
-			}
-		}
-	}
-	if len(request.TaskView.ObservationPlans) > 0 {
-		if preflightErr := preflightRuntimeObservers(ctx, request); preflightErr != nil {
-			setNode(&result, "observe", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, preflightErr.Error()
-			return result, nil
-		}
-		baselineObservations, baselinePass, manualReview, observationStop, observationErr := runRuntimeObservations(ctx, request, 0)
-		if observationErr != nil {
-			return result, observationErr
-		}
-		result.BaselineObservations = baselineObservations
-		if request.ArtifactsDir != "" {
-			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "baseline-observations.json"), baselineObservations); writeErr != nil {
-				return result, fmt.Errorf("persist baseline observations: %w", writeErr)
-			}
-			setNodeArtifact(&result, "observe", "baseline-observations.json")
-		}
-		if manualReview || observationStop != "" {
-			setNode(&result, "observe", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, firstNonEmpty(observationStop, "manual-observation-required")
-			return result, nil
-		}
-		baselineHash, hashErr := observationOutcomeSHA256(baselineObservations)
-		if hashErr != nil || baselineHash != request.AcceptancePlan.ObservationBaselineSHA256 {
-			setNode(&result, "observe", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "observation-baseline-drift"
-			return result, nil
-		}
-		switch request.AcceptancePlan.Mode {
-		case contract.VerificationGeneratedFailure, contract.VerificationExistingFailure:
-			if baselinePass {
-				setNode(&result, "observe", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "verifier-observation-did-not-fail"
-				return result, nil
-			}
-		case contract.VerificationRegressionOnly:
-			if !baselinePass {
-				setNode(&result, "observe", "blocked", 0)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "regression-observation-baseline-failed"
-				return result, nil
-			}
-		}
-	}
-	setNode(&result, "inspect", "passed", 0)
-	setNode(&result, "decide", "running", 0)
-	// Canonical v1 separates the checking system into a pre-implementation
-	// Verifier and a post-implementation Checker. The legacy Program-only path
-	// retains its historical Checker precheck for read-only compatibility.
-	if request.Checker != nil && strings.TrimSpace(request.TaskView.Version) == "" {
-		precheckInput := checker.Input{
-			CheckerSessionID: request.CheckerSessionID,
-			CallID:           "precheck-1",
-			Phase:            "precheck",
-			Brief:            request.Brief,
-			Intent:           request.Intent,
-			Acceptance:       request.Acceptance,
-			Program:          request.Program,
-			Scope:            authorityScope,
-			Assertions:       assertions,
-			BaselineOutput:   formatCommandEvidence(baseline),
-		}
-		if err := checker.ValidateInput(precheckInput, ""); err != nil {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-precheck-boundary-invalid"
-			return result, nil
-		}
-		precheckReview, checkErr := request.Checker.Review(ctx, precheckInput)
-		if checkErr != nil {
-			result.PrecheckReview = precheckReview
-			if request.ArtifactsDir != "" && hasCheckReviewEvidence(precheckReview) {
-				if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker-error.json"), precheckReview); writeErr != nil {
-					return result, fmt.Errorf("persist precheck checker evidence: %w", writeErr)
-				}
-			}
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("checker-precheck-error", request.Budget)
-			return result, nil
-		}
-		if err := validateCheckReview(precheckInput, precheckReview, ""); err != nil {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-response-boundary-invalid"
-			return result, nil
-		}
-		result.PrecheckReview = precheckReview
-		result.Precheck = precheckReview.Result
-		if request.ArtifactsDir != "" {
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker.json"), precheckReview); err != nil {
-				return result, err
-			}
-			setNodeArtifact(&result, "decide", "precheck-checker.json")
-		}
-		if precheckReview.Result.Verdict != "pass" {
-			setNode(&result, "decide", "blocked", 0)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-precheck-"+precheckReview.Result.Verdict
-			return result, nil
-		}
-	}
-	setNode(&result, "decide", "passed", 0)
-	result.State = contract.StateExecuting
+	authorityScope := precheck.AuthorityScope
+	assertions := precheck.Assertions
+	baseline := precheck.Baseline
+	frozenTestHashes := precheck.FrozenTestHashes
+	targetLifecycle := precheck.TargetLifecycle
+	acceptanceFailureFingerprint := precheck.AcceptanceFailureFingerprint
 	if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhasePrecheck, Passed: true}); err != nil {
 		return result, err
 	}
@@ -855,9 +594,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, fmt.Errorf("remove worker runtime artifacts: %w", err)
 		}
 		attemptResult.RuntimeArtifacts = removedArtifacts
-		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseBuilder, Attempt: attempt, Passed: true}); err != nil {
-			return result, err
-		}
 		if err := validateFrozenFiles(request.Workspace.Root, frozenTestHashes); err != nil {
 			setNode(&result, "patch", "failed", attempt)
 			attemptResult.ScopeFindings = []string{err.Error()}
@@ -950,6 +686,12 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("candidate-checkpoint-%d.json", attempt)), checkpoint); err != nil {
 				return result, err
 			}
+		}
+		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
+			Phase: PhaseBuilder, Attempt: attempt, Passed: true,
+			Evidence: publishAttemptEvidence(attemptResult, nil, diff),
+		}); err != nil {
+			return result, err
 		}
 		setNode(&result, "patch", "passed", attempt)
 		setNode(&result, "run", "running", attempt)

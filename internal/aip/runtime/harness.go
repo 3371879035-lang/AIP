@@ -577,249 +577,67 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			}
 			continue
 		}
-		setNode(&result, "run", "running", attempt)
-		commands, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
-		if err != nil {
-			return result, err
+		verification, verifyErr := VerifyActivity(ctx, VerifyActivityInput{
+			Request: request, Result: result, Attempt: attemptResult, Diff: diff, Baseline: baseline,
+			AuthorityScope: authorityScope, AcceptanceFailureFingerprint: acceptanceFailureFingerprint,
+		})
+		request = verification.Request
+		result = verification.Result
+		attemptResult = verification.Attempt
+		if verifyErr != nil {
+			return result, verifyErr
 		}
-		attemptResult.Commands = commands
-		if request.ArtifactsDir != "" {
-			name := fmt.Sprintf("attempt-%d-commands.json", attempt)
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), publicCommandResults(commands)); err != nil {
-				return result, err
-			}
-			attemptResult.CommandArtifact = name
-			setNodeArtifact(&result, "run", name)
-		}
-		if stop := commandInfrastructureStop(commands); stop != "" {
-			setNode(&result, "run", "blocked", attempt)
-			result.Attempts = append(result.Attempts, attemptResult)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, stop
+		if verification.HardStop {
 			return result, nil
 		}
-		setNode(&result, "run", "passed", attempt)
-		technical := commandsPass(commands, baseline)
-		hiddenPatchRequired := len(request.HiddenOverlay.Patch) > 0
-		hiddenInteractionRequired := len(request.HiddenOverlay.InteractionCases) > 0
-		hiddenRequired := hiddenPatchRequired || hiddenInteractionRequired
-		hiddenPatchRan := false
-		hiddenInteractionRan := false
-		hiddenPatchPassed := !hiddenPatchRequired
-		hiddenInteractionPassed := !hiddenInteractionRequired
-		attemptResult.HiddenVerification = HiddenVerificationNotApplicable
-		if hiddenRequired {
-			attemptResult.HiddenVerification = HiddenVerificationNotRun
-		}
-		if technical && len(request.HiddenOverlay.Patch) > 0 {
-			hiddenCommands, hiddenPass, hiddenErr := runHiddenOverlay(ctx, request, diff, attempt)
-			if hiddenErr != nil {
-				setNode(&result, "assert", "blocked", attempt)
-				attemptResult.ScopeFindings = append(attemptResult.ScopeFindings, "hidden-overlay-error:"+hiddenErr.Error())
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "hidden-overlay-invalid"
-				return result, nil
-			}
-			productionPaths := append(append([]string(nil), authorityScope.WritePaths...), authorityScope.CreatePaths...)
-			if hiddenExecutionErr := hiddenOverlayExecutionError(hiddenCommands, request.HiddenOverlay.Paths, productionPaths); hiddenExecutionErr != "" {
-				setNode(&result, "assert", "blocked", attempt)
-				attemptResult.HiddenCommands = hiddenCommands
-				attemptResult.ScopeFindings = append(attemptResult.ScopeFindings, "hidden-overlay-error:"+hiddenExecutionErr)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "hidden-overlay-invalid"
-				return result, nil
-			}
-			attemptResult.HiddenCommands = hiddenCommands
-			hiddenPatchRan = true
-			hiddenPatchPassed = hiddenPass
-			technical = hiddenPass
-		}
-		if len(request.TaskView.ObservationPlans) == 0 {
-			setNode(&result, "observe", "skipped", attempt)
-		} else if technical {
-			setNode(&result, "observe", "running", attempt)
-			receipts, observationPass, manualReview, observationStop, observationErr := runRuntimeObservations(ctx, request, attempt)
-			if observationErr != nil {
-				return result, observationErr
-			}
-			attemptResult.Observations = receipts
-			if manualReview {
-				setNode(&result, "observe", "blocked", attempt)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "manual-observation-required"
-				return result, nil
-			}
-			if observationStop != "" {
-				setNode(&result, "observe", "blocked", attempt)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, observationStop
-				return result, nil
-			}
-			technical = observationPass
-			if technical {
-				setNode(&result, "observe", "passed", attempt)
-			} else {
-				setNode(&result, "observe", "failed", attempt)
-			}
-		} else {
-			setNode(&result, "observe", "skipped", attempt)
-		}
-		if technical && len(request.HiddenOverlay.InteractionCases) > 0 {
-			hiddenReceipts, hiddenPass, manualReview, observationStop, hiddenErr := runHiddenObservationOverlay(ctx, request, diff, attempt)
-			if hiddenErr != nil || manualReview || observationStop != "" {
-				setNode(&result, "observe", "blocked", attempt)
-				attemptResult.HiddenObservations = hiddenReceipts
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, firstNonEmpty(observationStop, "hidden-observation-invalid")
-				return result, nil
-			}
-			attemptResult.HiddenObservations = hiddenReceipts
-			hiddenInteractionRan = true
-			hiddenInteractionPassed = hiddenPass
-			technical = hiddenPass
-		}
-		hiddenRan := (!hiddenPatchRequired || hiddenPatchRan) && (!hiddenInteractionRequired || hiddenInteractionRan)
-		hiddenPassed := hiddenRequired && hiddenRan && hiddenPatchPassed && hiddenInteractionPassed
-		attemptResult.HiddenPassed = hiddenPassed
-		if hiddenRequired {
-			switch {
-			case hiddenPassed:
-				attemptResult.HiddenVerification = HiddenVerificationPassed
-			case !hiddenRan:
-				attemptResult.HiddenVerification = HiddenVerificationNotRun
-			default:
-				attemptResult.HiddenVerification = HiddenVerificationFailed
-			}
-		}
-		if technical && request.AcceptancePlan != nil {
-			technical = intent.ValidateAcceptanceEvidence(*request.AcceptancePlan, intent.AcceptanceEvidence{
-				Baseline: commandEvidence(baseline), After: commandEvidence(commands),
-				BaselineObservations: result.BaselineObservations, AfterObservations: attemptResult.Observations,
-				FailureFingerprint: acceptanceFailureFingerprint,
-			}) == nil
-		}
-		setNode(&result, "assert", "running", attempt)
-		if technical {
-			setNode(&result, "assert", "passed", attempt)
-		} else {
-			setNode(&result, "assert", "failed", attempt)
-		}
-		mechanicalPass := technical
-		attemptResult.TechnicalPass = technical
-		var mechanicalFeedback *FailureEvidence
-		var checkerFeedback *FailureEvidence
-		if !technical {
-			mechanicalFeedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
-		}
-		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseVerify, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, mechanicalFeedback, diff),
-		}); err != nil {
+		mechanicalPass := verification.MechanicalPass
+		technical := mechanicalPass
+		mechanicalFeedback := verification.MechanicalFeedback
+		if err := pauseExecutionPhase(ctx, request.phaseGate, verification.Outcome); err != nil {
 			return result, err
 		}
-		if mechanicalPass && request.Checker != nil {
-			setNode(&result, "review", "running", attempt)
-			checkInput := checker.Input{
-				CheckerSessionID: request.CheckerSessionID,
-				CallID:           fmt.Sprintf("postcheck-%d", attempt),
-				Phase:            "postcheck",
-				Brief:            request.Brief,
-				Intent:           request.Intent,
-				Acceptance:       request.Acceptance,
-				Program:          request.Program,
-				Scope:            authorityScope,
-				Assertions:       assertions,
-				CanonicalDiff:    string(diff),
-				TestOutput:       formatCommandEvidence(commands),
-				Observations:     append(append([]observation.Receipt(nil), attemptResult.Observations...), attemptResult.HiddenObservations...),
-			}
-			if err := checker.ValidateInput(checkInput, workerResult.SessionID); err != nil {
-				setNode(&result, "review", "blocked", attempt)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-boundary-invalid"
-				return result, nil
-			}
-			checkReview, checkErr := request.Checker.Review(ctx, checkInput)
-			updateBudgetEvidence(&result, request.Budget)
-			if checkErr != nil {
-				attemptResult.CheckerReview = checkReview
-				if request.ArtifactsDir != "" && hasCheckReviewEvidence(checkReview) {
-					name := fmt.Sprintf("attempt-%d-checker-error.json", attempt)
-					if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview); writeErr != nil {
-						return result, fmt.Errorf("persist checker evidence for attempt %d: %w", attempt, writeErr)
-					}
-					attemptResult.CheckerArtifact = name
-				}
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("checker-error", request.Budget)
-				return result, nil
-			}
-			if err := validateCheckReview(checkInput, checkReview, workerResult.SessionID); err != nil {
-				setNode(&result, "review", "blocked", attempt)
-				result.Attempts = append(result.Attempts, attemptResult)
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "checker-response-boundary-invalid"
-				return result, nil
-			}
-			checkResult := checkReview.Result
-			attemptResult.Checker = checkResult
-			attemptResult.CheckerReview = checkReview
-			if request.ArtifactsDir != "" {
-				name := fmt.Sprintf("attempt-%d-checker.json", attempt)
-				if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview); err != nil {
-					return result, err
-				}
-				attemptResult.CheckerArtifact = name
-				setNodeArtifact(&result, "review", name)
-			}
-			switch checkResult.Verdict {
-			case "repair", "needs_human_review", "blocked":
-				technical = false
-				checkerFeedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
-				setNode(&result, "review", "failed", attempt)
-			default:
-				setNode(&result, "review", "passed", attempt)
-			}
-		}
-		attemptResult.TechnicalPass = technical
 		if mechanicalPass {
-			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-				Phase: PhasePostcheck, Attempt: attempt, Passed: technical, NeedsRepair: !technical, Evidence: publishAttemptEvidence(attemptResult, checkerFeedback, diff),
-			}); err != nil {
+			checkState, checkErr := CheckerActivity(ctx, CheckerActivityInput{
+				Request: request, Result: result, Attempt: attemptResult, Worker: workerResult, Diff: diff,
+				AuthorityScope: authorityScope, Assertions: assertions,
+			})
+			request = checkState.Request
+			result = checkState.Result
+			attemptResult = checkState.Attempt
+			if checkErr != nil {
+				return result, checkErr
+			}
+			if checkState.HardStop {
+				return result, nil
+			}
+			technical = checkState.Passed
+			if err := pauseExecutionPhase(ctx, request.phaseGate, checkState.Outcome); err != nil {
 				return result, err
 			}
 		}
-		result.Attempts = append(result.Attempts, attemptResult)
-		if technical {
+		attemptResult.TechnicalPass = technical
+		delivery, deliveryErr := DeliveryActivity(DeliveryActivityInput{
+			Request: request, Result: result, Attempt: attemptResult, Diff: diff, DiffSHA256: diffHash,
+			TechnicalPass: technical, MechanicalPass: mechanicalPass, MechanicalFeedback: mechanicalFeedback,
+			LastFingerprint: lastFingerprint,
+		})
+		request = delivery.Request
+		result = delivery.Result
+		if deliveryErr != nil {
+			return result, deliveryErr
+		}
+		if delivery.Verified {
 			setNode(&result, "deliver", "passed", attempt)
 			result.State = contract.StateReady
 			result.StopReason = "verified"
-			result.FinalDiff = diff
-			result.FinalSHA256 = diffHash
 			return result, nil
 		}
-		if !mechanicalPass && mechanicalFeedback != nil {
-			feedback = mechanicalFeedback
-		} else {
-			feedback = attemptFailureEvidence(attemptResult, request.HiddenOverlay)
-		}
-		if request.ArtifactsDir != "" {
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-feedback.json", attempt)), publicFailureEvidence(feedback)); err != nil {
-				return result, err
-			}
-		}
-		if repeated(lastFingerprint, feedback.Fingerprint) {
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
+		if delivery.HardStop {
 			return result, nil
 		}
-		lastFingerprint = feedback.Fingerprint
-		if budgetStopped(request.Budget) || request.Budget == nil && result.SpentUSD >= request.BudgetUSD {
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "budget-exhausted"
-			if status := budgetStatus(request.Budget); status.StopReason != "" {
-				result.StopReason = status.StopReason
-			}
-			return result, nil
-		}
-		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback, diff),
-		}); err != nil {
+		feedback = delivery.Feedback
+		lastFingerprint = delivery.NextFingerprint
+		if err := pauseExecutionPhase(ctx, request.phaseGate, delivery.Outcome); err != nil {
 			return result, err
 		}
 	}

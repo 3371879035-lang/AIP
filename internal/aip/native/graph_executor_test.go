@@ -818,8 +818,9 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 	}}
 	adapter := &graphExecutionAdapter{session: phases}
 	var receipts []graph.NodeReceipt
-	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) {
+	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) error {
 		receipts = append(receipts, receipt)
+		return nil
 	}}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("checker feedback recovery failed: %v calls=%v publication=%#v receipts=%#v", err, phases.calls, adapter.publication, receipts)
@@ -941,8 +942,9 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 		roles: coupledRolePorts{OutcomeCritic: critic, L1Arbiter: l1},
 	}
 	var nodes []string
-	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) {
+	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) error {
 		nodes = append(nodes, receipt.NodeID)
+		return nil
 	}}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("failure evidence gate stopped: %v nodes=%v calls=%v", err, nodes, phases.calls)

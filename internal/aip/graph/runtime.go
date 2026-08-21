@@ -21,7 +21,8 @@ func (f NodeExecutorFunc) Execute(ctx context.Context, node NodeTemplate, instan
 
 type Runner struct {
 	Executor  NodeExecutor
-	OnReceipt func(NodeReceipt)
+	Journal   RunJournal
+	OnReceipt func(NodeReceipt) error
 	OnState   func(GraphInstance) error
 }
 
@@ -36,7 +37,7 @@ func (r Runner) RunNode(ctx context.Context, instance GraphInstance, nodeID stri
 		return instance, err
 	}
 	if skipInactive(instance) {
-		if err := r.notifyState(&instance); err != nil {
+		if err := r.persist(ctx, &instance, nil); err != nil {
 			return instance, err
 		}
 	}
@@ -85,7 +86,7 @@ func (r Runner) RunUntil(ctx context.Context, instance GraphInstance, nodeID str
 			return instance, fmt.Errorf("graph checkpoint %q stopped: %s", nodeID, state.Reason)
 		}
 		if skipInactive(instance) {
-			if err := r.notifyState(&instance); err != nil {
+			if err := r.persist(ctx, &instance, nil); err != nil {
 				return instance, err
 			}
 			continue
@@ -122,7 +123,7 @@ func (r Runner) Run(ctx context.Context, instance GraphInstance) (GraphInstance,
 	}
 	for {
 		if skipInactive(instance) {
-			if err := r.notifyState(&instance); err != nil {
+			if err := r.persist(ctx, &instance, nil); err != nil {
 				return instance, err
 			}
 			continue
@@ -159,8 +160,11 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 		state.Status = Blocked
 		state.Reason = reason
 		instance.State[node.ID] = state
-		_ = r.notifyState(instance)
-		return fmt.Errorf("node %s stopped: %s", node.ID, reason)
+		stopErr := fmt.Errorf("node %s stopped: %s", node.ID, reason)
+		if err := r.persist(ctx, instance, nil); err != nil {
+			return errors.Join(stopErr, err)
+		}
+		return stopErr
 	}
 	limit := 1
 	remaining := 1
@@ -172,39 +176,51 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 		state.Status = Blocked
 		state.Reason = "loop-limit-exceeded"
 		instance.State[node.ID] = state
-		_ = r.notifyState(instance)
-		return fmt.Errorf("node %s stopped: %s", node.ID, state.Reason)
+		stopErr := fmt.Errorf("node %s stopped: %s", node.ID, state.Reason)
+		if err := r.persist(ctx, instance, nil); err != nil {
+			return errors.Join(stopErr, err)
+		}
+		return stopErr
 	}
 	for attempt := 0; attempt < remaining; attempt++ {
 		state.Status = Running
 		instance.State[node.ID] = state
-		if err := r.notifyState(instance); err != nil {
+		if err := r.persist(ctx, instance, nil); err != nil {
 			return err
 		}
 		receipt, err := r.Executor.Execute(ctx, node, *instance)
 		if err != nil {
+			completeReceipt(&receipt, node, Failed)
 			state.Status = Failed
 			state.Reason = err.Error()
 			instance.State[node.ID] = state
-			_ = r.notifyState(instance)
-			if r.OnReceipt != nil {
-				r.OnReceipt(receipt)
+			write, writeErr := newNodeWrite(*instance, node, state.Iterations+1, receipt, err)
+			if writeErr != nil {
+				return errors.Join(fmt.Errorf("node %s: %w", node.ID, err), writeErr)
+			}
+			if persistErr := r.persist(ctx, instance, []NodeWrite{write}); persistErr != nil {
+				return errors.Join(fmt.Errorf("node %s: %w", node.ID, err), persistErr)
+			}
+			if publishErr := r.publishReceipts(receipt); publishErr != nil {
+				return errors.Join(fmt.Errorf("node %s: %w", node.ID, err), publishErr)
 			}
 			return fmt.Errorf("node %s: %w", node.ID, err)
 		}
+		completeReceipt(&receipt, node, Passed)
 		state.Iterations++
 		state.Signals = receipt.Signals
-		if receipt.Status == "" {
-			receipt.Status = Passed
-		}
-		if r.OnReceipt != nil {
-			r.OnReceipt(receipt)
-		}
 		if receipt.Status == Running {
 			state.Status = Running
 			state.Reason = receipt.StopReason
 			instance.State[node.ID] = state
-			if err := r.notifyState(instance); err != nil {
+			write, err := newNodeWrite(*instance, node, state.Iterations, receipt, nil)
+			if err != nil {
+				return err
+			}
+			if err := r.persist(ctx, instance, []NodeWrite{write}); err != nil {
+				return err
+			}
+			if err := r.publishReceipts(receipt); err != nil {
 				return err
 			}
 			continue
@@ -214,10 +230,19 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 		instance.State[node.ID] = state
 		looped, loopErr := applyLoopTransition(instance, node, receipt)
 		if loopErr != nil {
-			_ = r.notifyState(instance)
+			if err := r.persist(ctx, instance, nil); err != nil {
+				return errors.Join(loopErr, err)
+			}
 			return loopErr
 		}
-		if err := r.notifyState(instance); err != nil {
+		write, err := newNodeWrite(*instance, node, state.Iterations, receipt, nil)
+		if err != nil {
+			return err
+		}
+		if err := r.persist(ctx, instance, []NodeWrite{write}); err != nil {
+			return err
+		}
+		if err := r.publishReceipts(receipt); err != nil {
 			return err
 		}
 		if looped {
@@ -231,13 +256,15 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 	state.Status = Blocked
 	state.Reason = "loop-limit-exceeded"
 	instance.State[node.ID] = state
-	_ = r.notifyState(instance)
-	return fmt.Errorf("node %s stopped: %s", node.ID, state.Reason)
+	stopErr := fmt.Errorf("node %s stopped: %s", node.ID, state.Reason)
+	if err := r.persist(ctx, instance, nil); err != nil {
+		return errors.Join(stopErr, err)
+	}
+	return stopErr
 }
 
 func (r Runner) runParallel(ctx context.Context, instance *GraphInstance, nodes []NodeTemplate) error {
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 	var first error
 	for _, node := range nodes {
 		state := instance.State[node.ID]
@@ -253,59 +280,133 @@ func (r Runner) runParallel(ctx context.Context, instance *GraphInstance, nodes 
 		state.Status = Running
 		instance.State[node.ID] = state
 	}
-	if err := r.notifyState(instance); err != nil {
+	if err := r.persist(ctx, instance, nil); err != nil {
 		return err
 	}
 	if first != nil {
 		return first
 	}
+	type parallelResult struct {
+		node    NodeTemplate
+		receipt NodeReceipt
+		err     error
+	}
+	results := make(chan parallelResult, len(nodes))
 	for _, node := range nodes {
 		node := node
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			mu.Lock()
-			state := instance.State[node.ID]
-			mu.Unlock()
 			receipt, err := r.Executor.Execute(ctx, node, *instance)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				state.Status = Failed
-				state.Reason = err.Error()
-				if first == nil {
-					first = fmt.Errorf("node %s: %w", node.ID, err)
-				}
-			} else {
-				state.Status = receipt.Status
-				if state.Status == "" {
-					state.Status = Passed
-				}
-				state.Iterations++
-				state.Signals = receipt.Signals
-				state.Reason = receipt.StopReason
-			}
-			instance.State[node.ID] = state
-			if r.OnReceipt != nil {
-				r.OnReceipt(receipt)
-			}
+			results <- parallelResult{node: node, receipt: receipt, err: err}
 		}()
 	}
 	wg.Wait()
-	if err := r.notifyState(instance); err != nil {
+	close(results)
+	var writes []NodeWrite
+	var receipts []NodeReceipt
+	for result := range results {
+		node := result.node
+		receipt := result.receipt
+		err := result.err
+		state := instance.State[node.ID]
+		if err != nil {
+			completeReceipt(&receipt, node, Failed)
+			state.Status = Failed
+			state.Reason = err.Error()
+			if first == nil {
+				first = fmt.Errorf("node %s: %w", node.ID, err)
+			}
+		} else {
+			completeReceipt(&receipt, node, Passed)
+			state.Status = receipt.Status
+			state.Iterations++
+			state.Signals = receipt.Signals
+			state.Reason = receipt.StopReason
+		}
+		instance.State[node.ID] = state
+		iteration := state.Iterations
+		if err != nil {
+			iteration++
+		}
+		write, writeErr := newNodeWrite(*instance, node, iteration, receipt, err)
+		if writeErr != nil && first == nil {
+			first = writeErr
+		} else if writeErr == nil {
+			writes = append(writes, write)
+			receipts = append(receipts, receipt)
+		}
+	}
+	if err := r.persist(ctx, instance, writes); err != nil {
+		return err
+	}
+	if err := r.publishReceipts(receipts...); err != nil {
 		return err
 	}
 	return first
 }
 
-func (r Runner) notifyState(instance *GraphInstance) error {
+func (r Runner) persist(ctx context.Context, instance *GraphInstance, writes []NodeWrite) error {
 	if err := refreshInstanceHash(instance); err != nil {
 		return err
+	}
+	if r.Journal != nil {
+		if _, err := r.Journal.Commit(ctx, RunSnapshot{Graph: *instance}, writes); err != nil {
+			return fmt.Errorf("persist graph commit: %w", err)
+		}
 	}
 	if r.OnState == nil {
 		return nil
 	}
 	return r.OnState(*instance)
+}
+
+func (r Runner) publishReceipts(receipts ...NodeReceipt) error {
+	if r.OnReceipt == nil {
+		return nil
+	}
+	for _, receipt := range receipts {
+		if err := r.OnReceipt(receipt); err != nil {
+			return fmt.Errorf("persist node receipt %s: %w", receipt.NodeID, err)
+		}
+	}
+	return nil
+}
+
+func completeReceipt(receipt *NodeReceipt, node NodeTemplate, defaultStatus NodeStatus) {
+	if receipt.NodeID == "" {
+		receipt.NodeID = node.ID
+	}
+	if receipt.Role == "" {
+		receipt.Role = node.Role
+	}
+	if receipt.Status == "" {
+		receipt.Status = defaultStatus
+	}
+}
+
+func newNodeWrite(instance GraphInstance, node NodeTemplate, iteration int, receipt NodeReceipt, executionErr error) (NodeWrite, error) {
+	inputHash := receipt.InputHash
+	if inputHash == "" {
+		var err error
+		inputHash, err = HashJSON(struct {
+			ExecutionHash string `json:"execution_hash"`
+			RevisionHash  string `json:"revision_hash"`
+			NodeID        string `json:"node_id"`
+			Iteration     int    `json:"iteration"`
+		}{instance.ExecutionHash, instance.RevisionHash, node.ID, iteration})
+		if err != nil {
+			return NodeWrite{}, fmt.Errorf("hash node invocation: %w", err)
+		}
+	}
+	outcome := NodeOutcome{Receipt: receipt}
+	if executionErr != nil {
+		outcome.Error = executionErr.Error()
+	}
+	return normalizeNodeWrite(NodeWrite{
+		Invocation: NodeInvocation{NodeID: node.ID, Iteration: iteration, InputHash: inputHash},
+		Outcome:    outcome,
+	})
 }
 
 func skipInactive(instance GraphInstance) bool {

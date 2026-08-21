@@ -1014,7 +1014,7 @@ func firstReason(values ...string) string {
 	return ""
 }
 
-func advancePreparedGraphNode(ctx context.Context, instance graph.GraphInstance, id string, status graph.NodeStatus, reason string, onReceipt func(graph.NodeReceipt), artifacts ...string) (graph.GraphInstance, error) {
+func advancePreparedGraphNode(ctx context.Context, instance graph.GraphInstance, id string, status graph.NodeStatus, reason string, onReceipt func(graph.NodeReceipt) error, artifacts ...string) (graph.GraphInstance, error) {
 	return executePreparationGraphNode(ctx, instance, id, func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: status,
@@ -1023,22 +1023,22 @@ func advancePreparedGraphNode(ctx context.Context, instance graph.GraphInstance,
 	}, onReceipt)
 }
 
-func executePreparationGraphNode(ctx context.Context, instance graph.GraphInstance, id string, action func(context.Context, graph.NodeTemplate) (graph.NodeReceipt, error), onReceipt func(graph.NodeReceipt)) (graph.GraphInstance, error) {
-	return executePreparationGraphNodePersisted(ctx, instance, id, action, onReceipt, nil)
+func executePreparationGraphNode(ctx context.Context, instance graph.GraphInstance, id string, action func(context.Context, graph.NodeTemplate) (graph.NodeReceipt, error), onReceipt func(graph.NodeReceipt) error) (graph.GraphInstance, error) {
+	return executePreparationGraphNodePersisted(ctx, instance, id, action, onReceipt, nil, nil)
 }
 
-func executePreparationGraphNodePersisted(ctx context.Context, instance graph.GraphInstance, id string, action func(context.Context, graph.NodeTemplate) (graph.NodeReceipt, error), onReceipt func(graph.NodeReceipt), onState func(graph.GraphInstance) error) (graph.GraphInstance, error) {
+func executePreparationGraphNodePersisted(ctx context.Context, instance graph.GraphInstance, id string, action func(context.Context, graph.NodeTemplate) (graph.NodeReceipt, error), onReceipt func(graph.NodeReceipt) error, onState func(graph.GraphInstance) error, journal graph.RunJournal) (graph.GraphInstance, error) {
 	runner := graph.Runner{Executor: graph.NodeExecutorFunc(func(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 		return action(ctx, node)
-	}), OnReceipt: onReceipt, OnState: onState}
+	}), Journal: journal, OnReceipt: onReceipt, OnState: onState}
 	return runner.RunUntil(ctx, instance, id)
 }
 
-func advancePreparedGraphNodePersisted(ctx context.Context, instance graph.GraphInstance, id string, status graph.NodeStatus, reason string, onReceipt func(graph.NodeReceipt), onState func(graph.GraphInstance) error, artifacts ...string) (graph.GraphInstance, error) {
+func advancePreparedGraphNodePersisted(ctx context.Context, instance graph.GraphInstance, id string, status graph.NodeStatus, reason string, onReceipt func(graph.NodeReceipt) error, onState func(graph.GraphInstance) error, journal graph.RunJournal, artifacts ...string) (graph.GraphInstance, error) {
 	return executePreparationGraphNodePersisted(ctx, instance, id, func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: status,
 			StopReason: reason, Artifacts: append([]string(nil), artifacts...),
 		}, nil
-	}, onReceipt, onState)
+	}, onReceipt, onState, journal)
 }

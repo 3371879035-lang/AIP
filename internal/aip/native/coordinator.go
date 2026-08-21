@@ -239,6 +239,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if err != nil {
 		return err
 	}
+	runJournal := graph.NewFileRunJournal(filepath.Join(store.Dir, "run-journal"))
 	req.RawInput = taskInput
 	req.Input = taskInput
 	if err := store.SetExperienceHome(c.experienceHome(store.Home)); err != nil {
@@ -274,12 +275,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var taskCapabilityResolution *capabilityLeaseResolution
 	defer func() { finalizeTaskCapabilityLease(store, taskCapabilityLease) }()
 	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
-	recordPreparationReceipt := func(receipt graph.NodeReceipt) {
+	recordPreparationReceipt := func(receipt graph.NodeReceipt) error {
+		sequence := len(preparationReceipts) + 1
+		path := fmt.Sprintf("graph-receipt-%02d-%s.json", sequence, receipt.NodeID)
+		if _, err := store.WriteJSON(path, receipt); err != nil {
+			return err
+		}
+		if _, err := store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt); err != nil {
+			return err
+		}
+		if err := store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason); err != nil {
+			return err
+		}
 		preparationReceipts = append(preparationReceipts, receipt)
-		path := fmt.Sprintf("graph-receipt-%02d-%s.json", len(preparationReceipts), receipt.NodeID)
-		_, _ = store.WriteJSON(path, receipt)
-		_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
-		_ = store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason)
+		return nil
 	}
 	persistPreparationState := func(state graph.GraphInstance) error {
 		_, writeErr := store.WriteJSON("graph-state.json", state)
@@ -296,6 +305,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	requestGraph, graphErr := graph.Start(requestGraphTemplate, graph.GraphSeed{Request: req.RawInput, WorkspaceRoot: root, ParentSessionID: req.SessionPath, Route: string(route.Kind)})
 	if graphErr != nil {
 		return graphErr
+	}
+	if _, graphErr = runJournal.Commit(ctx, graph.RunSnapshot{Graph: requestGraph}, nil); graphErr != nil {
+		return fmt.Errorf("persist initial graph snapshot: %w", graphErr)
 	}
 	if _, graphErr := store.WriteJSON("graph-instance.json", requestGraph); graphErr != nil {
 		return graphErr
@@ -462,7 +474,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			StopReason: "project-and-runtime-preflight-passed",
 			Artifacts:  artifacts,
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, inspectStage, graphErr.Error(), false)
 	}
@@ -540,7 +552,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			StopReason: "meaning-frame-created",
 			Artifacts:  []string{"idea-brief.json", "meaning-frame.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		if understandStopReason == "" {
 			understandStopReason = graphErr.Error()
@@ -702,7 +714,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			StopReason: "intent-and-spec-check-passed",
 			Artifacts:  []string{"meaning-frame.json", "spec-check-result.json", "intent-draft.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		if understandStopReason == "" {
 			understandStopReason = graphErr.Error()
@@ -713,7 +725,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "freeze-task", graphErr.Error(), false)
 	}
-	requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "freeze-task", graph.Passed, "task-semantics-frozen", recordPreparationReceipt, persistPreparationState, "frozen-task-semantics.json")
+	requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "freeze-task", graph.Passed, "task-semantics-frozen", recordPreparationReceipt, persistPreparationState, runJournal, "frozen-task-semantics.json")
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.freeze-task", graphErr.Error(), false)
 	}
@@ -824,7 +836,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			StopReason: "scope-approved-and-isolated",
 			Artifacts:  []string{"scope-proposal.json", "scope-approval.json", "source-snapshot.json", "verification-commands.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		if scopeStopReason == "" {
 			scopeStopReason = graphErr.Error()
@@ -908,7 +920,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				Artifacts: []string{"method-graph-proposal.json"},
 				Signals:   signals,
 			}, nil
-		}, recordPreparationReceipt, persistPreparationState)
+		}, recordPreparationReceipt, persistPreparationState, runJournal)
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}
@@ -946,7 +958,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			Assurance graph.AssuranceLevel `json:"assurance"`
 			Reason    string               `json:"reason"`
 		}{Assurance: assurance, Reason: "assurance-below-a2"})
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "assurance-below-a2", recordPreparationReceipt, persistPreparationState, "method-graph-skipped.json")
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "assurance-below-a2", recordPreparationReceipt, persistPreparationState, runJournal, "method-graph-skipped.json")
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}
@@ -1108,13 +1120,13 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			preReflection = &result
 			c.emitReflectionNotice(result.Report)
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "pre-reflection-recorded", Artifacts: []string{"pre-reflection.json", "research-trigger.json"}}, nil
-		}, recordPreparationReceipt, persistPreparationState)
+		}, recordPreparationReceipt, persistPreparationState, runJournal)
 	} else {
 		_, _ = store.WriteJSON("reflection-skipped.json", struct {
 			Assurance graph.AssuranceLevel `json:"assurance"`
 			Reason    string               `json:"reason"`
 		}{Assurance: assurance, Reason: "assurance-below-a3"})
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "reflection", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState, "reflection-skipped.json")
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "reflection", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState, runJournal, "reflection-skipped.json")
 	}
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", graphErr.Error(), false)
@@ -1152,7 +1164,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "acceptance-baseline-recorded", Artifacts: []string{"graph-acceptance-baseline.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.baseline", graphErr.Error(), false)
 	}
@@ -1174,7 +1186,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			StopReason: "acceptance-plan-and-public-failure-test-frozen",
 			Artifacts:  []string{"evidence/verifier/acceptance-preparation.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", graphErr.Error(), false)
 	}
@@ -1239,7 +1251,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				StopReason: "hidden-counterexample-frozen", Artifacts: []string{"evidence/critic/hidden-overlay.json"},
 				Signals: map[string]string{"route": acceptanceReviewRoute},
 			}, nil
-		}, recordPreparationReceipt, persistPreparationState)
+		}, recordPreparationReceipt, persistPreparationState, runJournal)
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "critic", graphErr.Error(), false)
 		}
@@ -1247,7 +1259,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		acceptance.HiddenOverlaySHA256 = hiddenOverlay.SHA256
 		acceptance = contract.NormalizeAcceptanceBundle(acceptance)
 	} else {
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "acceptance-critic", graph.Skipped, acceptanceReviewRoute, recordPreparationReceipt, persistPreparationState)
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "acceptance-critic", graph.Skipped, acceptanceReviewRoute, recordPreparationReceipt, persistPreparationState, runJournal)
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.critic", graphErr.Error(), false)
 		}
@@ -1267,7 +1279,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph-compile", graphErr.Error(), false)
 	}
-	graphInstance, graphErr = advancePreparedGraphNodePersisted(ctx, graphInstance, "freeze-acceptance", graph.Passed, "scope-and-acceptance-frozen", recordPreparationReceipt, persistPreparationState, "frozen-task.json", "acceptance-plan.json")
+	graphInstance, graphErr = advancePreparedGraphNodePersisted(ctx, graphInstance, "freeze-acceptance", graph.Passed, "scope-and-acceptance-frozen", recordPreparationReceipt, persistPreparationState, runJournal, "frozen-task.json", "acceptance-plan.json")
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.freeze-acceptance", graphErr.Error(), false)
 	}
@@ -1395,7 +1407,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 				"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_confirmation": firstNonEmpty(historyConfirmation.Decision, "not-required"),
 			},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
 	}
@@ -1462,7 +1474,7 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "execution-projection-compiled", Artifacts: []string{"canonical-program.json", "worker-task-view.json"},
 		}, nil
-	}, recordPreparationReceipt, persistPreparationState)
+	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.plan", graphErr.Error(), false)
 	}
@@ -1531,42 +1543,56 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	burstReceiptSequence := 0
 	burstCreatedSequence := 0
 	var burstReceiptMu sync.Mutex
-	recordBurstReceipt := func(nodeID string, receipt graph.NodeReceipt, sessionID string, attempt int, checkerFailure bool) {
+	recordBurstReceipt := func(nodeID string, receipt graph.NodeReceipt, sessionID string, attempt int, checkerFailure bool) error {
 		burstReceiptMu.Lock()
 		defer burstReceiptMu.Unlock()
 		entry, recorded, created, packets, recordErr := burstRegistry.Record(nodeID, receipt, sessionID, attempt, checkerFailure)
 		if recordErr != nil {
-			_, _ = store.WriteJSON("burst-audit-error.json", struct {
-				NodeID string `json:"node_id"`
-				Error  string `json:"error"`
-			}{NodeID: nodeID, Error: recordErr.Error()})
-			_ = store.Record("burst.audit.error", "burst-audit-error.json", recordErr.Error())
-			return
+			return recordErr
 		}
 		if created != nil {
 			burstCreatedSequence++
 			burstName := fmt.Sprintf("collaboration-burst-%02d-%s.json", burstCreatedSequence, created.Event.Reason)
 			packetName := fmt.Sprintf("burst-packets-%02d-%s.json", burstCreatedSequence, created.Event.Reason)
-			_, _ = store.WriteJSON(burstName, created)
-			_, _ = store.WriteJSON(packetName, packets)
-			_ = store.Record("collaboration-burst.activated", burstName, string(created.Event.Reason))
-			if burstHash, hashErr := graph.HashJSON(created); hashErr == nil {
-				_ = evidenceGraph.Add(graph.Evidence{
-					ID: fmt.Sprintf("collaboration-burst-%02d", burstCreatedSequence), Kind: graph.EvidenceArtifact,
-					Summary: "Host activated an evidence-triggered collaboration burst", Source: "aip-harness",
-					Related: []string{"collaboration-burst"}, Accepted: true,
-					Metadata: map[string]string{"burst_sha256": burstHash, "activation_reason": string(created.Event.Reason), "expires_after_node": created.ExpiresAfterNode},
-				})
-				_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
-				_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+			if _, err := store.WriteJSON(burstName, created); err != nil {
+				return err
+			}
+			if _, err := store.WriteJSON(packetName, packets); err != nil {
+				return err
+			}
+			if err := store.Record("collaboration-burst.activated", burstName, string(created.Event.Reason)); err != nil {
+				return err
+			}
+			burstHash, hashErr := graph.HashJSON(created)
+			if hashErr != nil {
+				return hashErr
+			}
+			if err := evidenceGraph.Add(graph.Evidence{
+				ID: fmt.Sprintf("collaboration-burst-%02d", burstCreatedSequence), Kind: graph.EvidenceArtifact,
+				Summary: "Host activated an evidence-triggered collaboration burst", Source: "aip-harness",
+				Related: []string{"collaboration-burst"}, Accepted: true,
+				Metadata: map[string]string{"burst_sha256": burstHash, "activation_reason": string(created.Event.Reason), "expires_after_node": created.ExpiresAfterNode},
+			}); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); err != nil {
+				return err
 			}
 		}
 		if !recorded {
-			return
+			return nil
 		}
 		burstReceiptSequence++
-		_, _ = store.WriteJSON(burstReceiptFileName(burstReceiptSequence, entry.Role), entry)
-		_, _ = store.WriteJSON("burst-receipts.json", burstRegistry.Receipts())
+		if _, err := store.WriteJSON(burstReceiptFileName(burstReceiptSequence, entry.Role), entry); err != nil {
+			return err
+		}
+		if _, err := store.WriteJSON("burst-receipts.json", burstRegistry.Receipts()); err != nil {
+			return err
+		}
+		return nil
 	}
 	for _, receipt := range preparationReceipts {
 		if receipt.Status != graph.Passed {
@@ -1587,7 +1613,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		case "acceptance-critic":
 			sessionID = adapter.SessionDir(store.Dir, "critic")
 		}
-		recordBurstReceipt(receipt.NodeID, receipt, sessionID, 0, false)
+		if err := recordBurstReceipt(receipt.NodeID, receipt, sessionID, 0, false); err != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "burst-receipt", err.Error(), false)
+		}
 	}
 	l3DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L3)
 	if arbitrationErr != nil {
@@ -1692,40 +1720,68 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var lastExecutionReceipt graph.NodeReceipt
 	finalGraph, graphRunErr := (graph.Runner{
 		Executor: graphExecutor,
-		OnReceipt: func(receipt graph.NodeReceipt) {
+		Journal:  runJournal,
+		OnReceipt: func(receipt graph.NodeReceipt) error {
 			executionReceiptMu.Lock()
 			defer executionReceiptMu.Unlock()
 			lastExecutionReceipt = receipt
 			executionReceiptSequence++
 			path := fmt.Sprintf("graph-receipt-execution-%02d-%s.json", executionReceiptSequence, receipt.NodeID)
-			_, _ = store.WriteJSON(path, receipt)
-			_, _ = store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt)
-			checkerFailure := graphExecutor.publication.CheckerVerdict != "" && graphExecutor.publication.CheckerVerdict != "pass"
-			recordBurstReceipt(receipt.NodeID, receipt, graphExecutor.BurstSessionID(receipt.NodeID), graphExecutor.publication.Attempt, checkerFailure)
-			if artifact := graphExecutor.CoupledArtifact(receipt.NodeID); artifact != nil {
-				_, _ = store.WriteJSON(receipt.NodeID+".json", artifact)
+			if _, err := store.WriteJSON(path, receipt); err != nil {
+				return err
 			}
-			_ = store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason)
-			if receiptHash, hashErr := graph.HashJSON(receipt); hashErr == nil {
-				_ = evidenceGraph.Add(graph.Evidence{
-					ID: fmt.Sprintf("node-execution-%02d-%s", executionReceiptSequence, receipt.NodeID), Kind: graph.EvidenceArtifact,
-					Summary: receipt.NodeID + " completed as " + string(receipt.Status), Source: "graph-runner",
-					Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed,
-					Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
-				})
-				_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
-				_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+			if _, err := store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt); err != nil {
+				return err
+			}
+			checkerFailure := graphExecutor.publication.CheckerVerdict != "" && graphExecutor.publication.CheckerVerdict != "pass"
+			if err := recordBurstReceipt(receipt.NodeID, receipt, graphExecutor.BurstSessionID(receipt.NodeID), graphExecutor.publication.Attempt, checkerFailure); err != nil {
+				return err
+			}
+			if artifact := graphExecutor.CoupledArtifact(receipt.NodeID); artifact != nil {
+				if _, err := store.WriteJSON(receipt.NodeID+".json", artifact); err != nil {
+					return err
+				}
+			}
+			if err := store.Record("graph.node."+string(receipt.Status), path, receipt.StopReason); err != nil {
+				return err
+			}
+			receiptHash, hashErr := graph.HashJSON(receipt)
+			if hashErr != nil {
+				return hashErr
+			}
+			if err := evidenceGraph.Add(graph.Evidence{
+				ID: fmt.Sprintf("node-execution-%02d-%s", executionReceiptSequence, receipt.NodeID), Kind: graph.EvidenceArtifact,
+				Summary: receipt.NodeID + " completed as " + string(receipt.Status), Source: "graph-runner",
+				Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed,
+				Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
+			}); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); err != nil {
+				return err
 			}
 			switch receipt.NodeID {
 			case "precheck":
-				_ = c.transition(store, budget, contract.StatePrecheck, "precheck", "graph.precheck.completed", receipt.StopReason, false)
+				if err := c.transition(store, budget, contract.StatePrecheck, "precheck", "graph.precheck.completed", receipt.StopReason, false); err != nil {
+					return err
+				}
 			case "builder":
-				_ = c.transition(store, budget, contract.StateExecuting, "executing", "graph.builder.completed", receipt.StopReason, false)
+				if err := c.transition(store, budget, contract.StateExecuting, "executing", "graph.builder.completed", receipt.StopReason, false); err != nil {
+					return err
+				}
 			case "harness":
-				_ = c.transition(store, budget, contract.StateVerifying, "verifying", "graph.harness.completed", receipt.StopReason, false)
+				if err := c.transition(store, budget, contract.StateVerifying, "verifying", "graph.harness.completed", receipt.StopReason, false); err != nil {
+					return err
+				}
 			case "checker":
-				_ = c.transition(store, budget, contract.StatePostcheck, "postcheck", "graph.checker.completed", receipt.StopReason, false)
+				if err := c.transition(store, budget, contract.StatePostcheck, "postcheck", "graph.checker.completed", receipt.StopReason, false); err != nil {
+					return err
+				}
 			}
+			return nil
 		},
 		OnState: func(state graph.GraphInstance) error {
 			_, err := store.WriteJSON("graph-state.json", state)

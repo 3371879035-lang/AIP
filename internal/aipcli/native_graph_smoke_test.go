@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
@@ -113,7 +112,7 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 	}
 }
 
-func TestNativeGraphSmokeProjectsVerifiedProjectExperienceOnlyAfterExplicitConfirmation(t *testing.T) {
+func TestNativeGraphSmokeKeepsExplicitHistoryAsL1OnlyAdvice(t *testing.T) {
 	configureSandboxPython(t)
 	runRoot, err := os.MkdirTemp("", "ag-memory-")
 	if err != nil {
@@ -155,59 +154,38 @@ func TestNativeGraphSmokeProjectsVerifiedProjectExperienceOnlyAfterExplicitConfi
 	if sessionDir == "" {
 		t.Fatal("second memory run did not persist a session directory")
 	}
-	data, err := os.ReadFile(filepath.Join(sessionDir, "memory-context.json"))
-	if err != nil {
-		t.Fatal(err)
+	var suggestions []graph.HistoricalExperienceSuggestion
+	readJSONFile(t, filepath.Join(sessionDir, "historical-experience-suggestions.json"), &suggestions)
+	if len(suggestions) != 1 || suggestions[0].EpisodeID == "" {
+		t.Fatalf("explicit history request did not produce L1 advice: %#v", suggestions)
 	}
-	var projection experience.ContextProjection
-	if err := json.Unmarshal(data, &projection); err != nil {
-		t.Fatal(err)
+	var l1, l2, l3 graph.ContextArbitrationView
+	readJSONFile(t, filepath.Join(sessionDir, "context-l1.json"), &l1)
+	readJSONFile(t, filepath.Join(sessionDir, "context-l2.json"), &l2)
+	readJSONFile(t, filepath.Join(sessionDir, "context-l3.json"), &l3)
+	if !contextViewContainsItem(l1, "context-explicit-history-01") {
+		t.Fatalf("L1 did not receive the requested historical advice: %#v", l1)
 	}
-	if len(projection.Records) != 1 || projection.Records[0].SuggestedUse != experience.UseAdopt {
-		t.Fatalf("explicitly confirmed history did not reconstruct an adoptable episode: %#v", projection)
+	if contextViewContainsItem(l2, "context-explicit-history-01") || contextViewContainsItem(l3, "context-explicit-history-01") {
+		t.Fatalf("historical advice leaked beyond L1: l2=%#v l3=%#v", l2, l3)
 	}
-	var confirmation struct {
-		Decision       string `json:"decision"`
-		ReuseConfirmed bool   `json:"reuse_confirmed"`
-	}
-	readJSONFile(t, filepath.Join(sessionDir, "historical-experience-confirmation.json"), &confirmation)
-	if confirmation.Decision != "reuse-confirmed" || !confirmation.ReuseConfirmed {
-		t.Fatalf("historical experience entered later role contexts without the expected user confirmation: %#v", confirmation)
-	}
-	projectKey, err := contract.SHA256(struct {
-		ProjectRoot string `json:"project_root"`
-	}{ProjectRoot: filepath.Clean(sourceRoot)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	usesData, err := os.ReadFile(filepath.Join(runRoot, "s", "aip-experience", projectKey[:16], "uses.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var uses []experience.MemoryUseReceipt
-	for _, line := range strings.Split(strings.TrimSpace(string(usesData)), "\n") {
-		var receipt experience.MemoryUseReceipt
-		if err := json.Unmarshal([]byte(line), &receipt); err != nil {
-			t.Fatal(err)
-		}
-		uses = append(uses, receipt)
-	}
-	if len(uses) != 1 || uses[0].Decision != experience.UseAdopt || uses[0].Helpfulness != experience.Unknown {
-		t.Fatalf("memory use receipt did not preserve the advisory, unproven result: %#v", uses)
-	}
-	foundWorkerMemory := false
 	for _, prompt := range scripted.Prompts() {
 		if strings.Contains(prompt, "Relevant project experience (advisory only") {
-			foundWorkerMemory = true
-			break
+			t.Fatalf("legacy Builder experience prompt survived the L1-only policy: %q", prompt)
 		}
-	}
-	if !foundWorkerMemory {
-		t.Fatal("reconstructed experience never reached the second Worker context")
 	}
 	if first.Status().State != contract.StateReady {
 		t.Fatal("first run did not produce a verified episode")
 	}
+}
+
+func contextViewContainsItem(view graph.ContextArbitrationView, id string) bool {
+	for _, item := range append(append([]graph.ContextItem(nil), view.Focal...), view.Ambient...) {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
@@ -279,101 +257,6 @@ func TestNativeGraphSmokeRejectsInvalidatedProjectExperience(t *testing.T) {
 	}
 }
 
-func TestNativeGraphSmokePairedMemoryEvidenceRecordsHelpedOnlyAfterHarnessDifference(t *testing.T) {
-	configureSandboxPython(t)
-	runRoot, err := os.MkdirTemp("", "ag-memory-pair-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("preserved failed paired-memory smoke at %s", runRoot)
-			return
-		}
-		_ = os.RemoveAll(runRoot)
-	})
-	sourceRoot := filepath.Join(runRoot, "src")
-	descriptor, err := smokefixture.Write(sourceRoot, "004")
-	if err != nil {
-		t.Fatal(err)
-	}
-	episodeID := "verified-normalize-label-procedure"
-	run := func(sessionRoot, parent, rawInput string, interactive bool) (*native.Coordinator, *smokefixture.ScriptedProvider, error) {
-		factory, scripted := smokefixture.NewMemorySensitiveFactory(descriptor, episodeID)
-		coordinator := &native.Coordinator{
-			Factory: factory, ProjectRoot: sourceRoot, SessionDir: sessionRoot,
-			Budget: contract.Money{Amount: 1, Currency: "CNY"}, MaxModelCalls: 12, MaxSteps: 24,
-			Model: "deepseek-v4-flash", WorkerKind: "reasonix", SyntheticProvider: scripted.Name(),
-		}
-		runErr := coordinator.Run(context.Background(), control.AIPRunRequest{
-			RawInput: rawInput, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: interactive,
-			Ask: acceptHistoricalExperienceAsk(t),
-		})
-		return coordinator, scripted, runErr
-	}
-
-	baselineRoot := filepath.Join(runRoot, "baseline-sessions")
-	baseline, baselineProvider, baselineErr := run(baselineRoot, filepath.Join(runRoot, "baseline.jsonl"), descriptor.Request, false)
-	if baselineErr == nil || baseline.Status().State == contract.StateReady {
-		t.Fatalf("no-memory baseline unexpectedly succeeded: err=%v status=%+v", baselineErr, baseline.Status())
-	}
-	for _, prompt := range baselineProvider.Prompts() {
-		if strings.Contains(prompt, episodeID) {
-			t.Fatal("no-memory baseline received the treatment episode")
-		}
-	}
-
-	treatmentRoot := filepath.Join(runRoot, "treatment-sessions")
-	projectKey, err := contract.SHA256(struct {
-		ProjectRoot string `json:"project_root"`
-	}{ProjectRoot: filepath.Clean(sourceRoot)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	memoryStore := experience.NewStore(filepath.Join(treatmentRoot, "aip-experience", projectKey[:16]))
-	seed, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
-		ID: episodeID, ProjectKey: projectKey, TaskRevision: "prior-verified-revision", RepositoryHash: "prior-repository-state",
-		Goal:          descriptor.Request,
-		Facts:         []experience.MemoryFact{{ID: "fact-normalization-contract", Statement: "Punctuation and repeated separators require a non-alphanumeric collapse before trimming edge separators.", EvidenceIDs: []string{"prior-harness"}}},
-		Actions:       []experience.Action{{ID: "action-use-regex-collapse", Summary: "Collapse non-alphanumeric runs to one hyphen and trim edge hyphens.", EvidenceIDs: []string{"prior-diff", "prior-harness"}}},
-		Outcome:       experience.Outcome{Summary: "the normalization behavior passed the frozen regression", HarnessVerified: true, EvidenceIDs: []string{"prior-harness"}},
-		Applicability: []string{descriptor.Request, descriptor.ImplementationPath},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	treatment, treatmentProvider, treatmentErr := run(treatmentRoot, filepath.Join(runRoot, "treatment.jsonl"), descriptor.Request+"\n参考以前的经验", true)
-	if treatmentErr != nil || treatment.Status().State != contract.StateReady {
-		t.Fatalf("memory treatment failed: err=%v status=%+v", treatmentErr, treatment.Status())
-	}
-	foundMemory := false
-	for _, prompt := range treatmentProvider.Prompts() {
-		if strings.Contains(prompt, episodeID) {
-			foundMemory = true
-			break
-		}
-	}
-	if !foundMemory {
-		t.Fatal("treatment episode did not reach the Builder advisory context")
-	}
-
-	baselineEvidence := pairedRunEvidenceFromSession(t, findSessionDir(runRoot, baseline.Status().RunID))
-	treatmentEvidence := pairedRunEvidenceFromSession(t, findSessionDir(runRoot, treatment.Status().RunID))
-	treatmentEvidence.MemoryEpisodeIDs = []string{episodeID}
-	comparison := &experience.MemoryComparisonEvidence{Baseline: baselineEvidence, Treatment: treatmentEvidence}
-	assessment, err := experience.AssessMemoryComparison(comparison, episodeID)
-	if err != nil || assessment != experience.Helped {
-		t.Fatalf("paired graph assessment=%q err=%v baseline=%#v treatment=%#v", assessment, err, baselineEvidence, treatmentEvidence)
-	}
-	if _, err := memoryStore.RecordUse(experience.MemoryUseReceipt{
-		ID: "paired-helpfulness", EpisodeID: seed.ID, Decision: experience.UseAdapt,
-		Reason:             "the mechanically comparable treatment passed only when the verified episode was projected",
-		OutcomeEvidenceIDs: treatmentEvidence.EvidenceIDs, Helpfulness: experience.Helped, Comparison: comparison,
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func acceptHistoricalExperienceAsk(t *testing.T) func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error) {
 	t.Helper()
 	return func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
@@ -388,26 +271,6 @@ func acceptHistoricalExperienceAsk(t *testing.T) func(context.Context, []event.A
 			QuestionID: question.ID,
 			Selected:   []string{question.Options[0].Label},
 		}}, nil
-	}
-}
-
-func pairedRunEvidenceFromSession(t *testing.T, sessionDir string) experience.PairedRunEvidence {
-	t.Helper()
-	if sessionDir == "" {
-		t.Fatal("paired run session directory was not persisted")
-	}
-	var instance graph.GraphInstance
-	readJSONFile(t, filepath.Join(sessionDir, "graph-state.json"), &instance)
-	var snapshot aipruntime.ProjectSnapshot
-	readJSONFile(t, filepath.Join(sessionDir, "source-snapshot.json"), &snapshot)
-	var execution aipruntime.ExecutionResult
-	readJSONFile(t, filepath.Join(sessionDir, "execution-result.json"), &execution)
-	var manifest adapter.ModelCallManifest
-	readJSONFile(t, filepath.Join(sessionDir, "model-calls.json"), &manifest)
-	return experience.PairedRunEvidence{
-		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash, RepositoryHash: snapshot.SHA256,
-		ExecutionHash: instance.ExecutionHash, ModelIdentityHash: manifest.Identity.IdentitySHA256,
-		HarnessVerified: execution.Receipt.HarnessVerified, Attempts: len(execution.Attempts), EvidenceIDs: []string{"execution-result.json"},
 	}
 }
 

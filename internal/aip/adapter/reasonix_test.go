@@ -12,7 +12,6 @@ import (
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -453,24 +452,6 @@ func TestWorkerPromptUsesCompactL3ProjectionInsteadOfFullTaskArtifact(t *testing
 	for _, forbidden := range []string{"private-source-record", "private-decision-record", "hidden-overlay-identity", "interaction_cases", "observation_plans"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Fatalf("prompt leaked task-only field %q:\n%s", forbidden, prompt)
-		}
-	}
-}
-
-func TestWorkerPromptTreatsExperienceAsAdvisoryRatherThanAuthority(t *testing.T) {
-	request := minimalWorkerRequest()
-	request.Experience = experience.ContextProjection{Version: experience.Version, Records: []experience.ContextProjectionRecord{{
-		EpisodeID: "old-run", SuggestedUse: experience.UseAdapt,
-		Facts:        []experience.MemoryFact{{ID: "fact", Statement: "old test failed", EvidenceIDs: []string{"evidence"}}},
-		Attributions: []experience.Attribution{{ID: "guess", Statement: "old explanation", EvidenceIDs: []string{"evidence"}}},
-	}}}
-	prompt, err := workerPrompt(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Relevant project experience", "advisory only", "old explanation"} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("prompt missing %q", want)
 		}
 	}
 }

@@ -121,14 +121,14 @@ func TestStripHistoricalExperienceDirectiveKeepsTaskSemanticsSeparate(t *testing
 	}
 }
 
-func TestReusableHistoricalSuggestionsRequireConfirmationAndNonRejectedEvidence(t *testing.T) {
+func TestReusableHistoricalSuggestionsAreL1AdviceWithoutConfirmation(t *testing.T) {
 	suggestions := []graph.HistoricalExperienceSuggestion{
 		{RequestID: "suggest", EpisodeID: "unconfirmed", SuggestedUse: string(experience.UseAdapt), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalSuggest},
 		{RequestID: "reuse-rejected", EpisodeID: "rejected", SuggestedUse: string(experience.UseReject), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalReuse, ReuseConfirmedByUser: true},
 		{RequestID: "reuse", EpisodeID: "usable", SuggestedUse: string(experience.UseAdapt), EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalReuse, ReuseConfirmedByUser: true},
 	}
 	usable := reusableHistoricalSuggestions(suggestions)
-	if len(usable) != 1 || usable[0].EpisodeID != "usable" {
+	if len(usable) != 2 || usable[0].EpisodeID != "unconfirmed" || usable[1].EpisodeID != "usable" {
 		t.Fatalf("reusable historical suggestions = %#v", usable)
 	}
 }

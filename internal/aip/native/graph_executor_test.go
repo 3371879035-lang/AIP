@@ -959,8 +959,40 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 	if result.State["outcome-inspect"].Iterations != 1 || adapter.inspection.InputHash == "" {
 		t.Fatalf("read-only inspection did not run exactly once: %#v inspection=%#v", result.State["outcome-inspect"], adapter.inspection)
 	}
-	if len(ledger.Snapshot().Reservations) != 0 {
-		t.Fatalf("host-only inspection changed the Builder ledger: %#v", ledger.Snapshot())
+	reservations := ledger.Snapshot().Reservations
+	if len(reservations) != 2 || reservations[0].Reason != "graph-node:builder" || reservations[1].Reason != "graph-node:builder" {
+		t.Fatalf("Builder attempts were not reserved exactly at GraphRunner Builder entry: %#v", ledger.Snapshot())
+	}
+}
+
+func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
+	item := graph.WorkPackage{
+		ID: "inspect-api", Goal: "inspect API", Responsibility: graph.WorkResearch,
+		ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"api-notes"}, VerificationRefs: []string{"frozen-acceptance"},
+	}
+	template := graph.GraphTemplate{Version: "method-work-test/v1", Nodes: []graph.NodeTemplate{{
+		ID: "work-inspect-api", Kind: graph.NodeResearch, Role: graph.RoleAligner, WorkPackageID: item.ID,
+		Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "work-package-receipt", ForbiddenPowers: []string{"write-file", "declare-success"}},
+	}}}
+	instance, err := graph.Compile(template, graph.FrozenTask{Goal: "inspect", Requirements: []string{"inspect API"}, RevisionHash: "revision", Acceptance: []graph.AcceptanceItem{{ID: "inspect-api", Requirement: "inspect API", Kind: "artifact", Expected: "api notes"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.TaskFrozen, instance.AcceptanceFrozen, instance.Sealed = true, true, true
+	executor := &graphExecutionAdapter{roles: coupledRolePorts{
+		MethodWork: syntheticMethodWorkRunner{}, MethodTask: graph.FrozenTask{Goal: "inspect"},
+		MethodPlan: graph.MethodPlan{Revision: 1, TaskHash: instance.FrozenTaskHash, Reason: "inspect", WorkPackages: []graph.WorkPackage{item}},
+	}}
+	result, err := (graph.Runner{Executor: executor}).Run(context.Background(), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State["work-inspect-api"].Status != graph.Passed {
+		t.Fatalf("dynamic package state = %#v", result.State["work-inspect-api"])
+	}
+	artifact, ok := executor.CoupledArtifact("work-inspect-api").(adapter.MethodWorkResult)
+	if !ok || artifact.PackageID != item.ID || artifact.SessionID == "" {
+		t.Fatalf("dynamic package artifact = %#v", executor.CoupledArtifact("work-inspect-api"))
 	}
 }
 

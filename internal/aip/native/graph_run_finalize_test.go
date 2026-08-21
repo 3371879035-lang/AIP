@@ -22,7 +22,6 @@ func TestFinalizeGraphFailureProjectsTerminalStateAndReceipt(t *testing.T) {
 		Attempts: []aipruntime.AttemptResult{{
 			Attempt: 3, WorkerSession: "builder-3", WorkerCall: "call-3",
 		}},
-		LoopState: aipruntime.NewLoopState("semantic", "graph"),
 	}
 	instance := graph.GraphInstance{
 		Template: graph.GraphTemplate{Nodes: []graph.NodeTemplate{{ID: "l1-arbitrate"}}},
@@ -37,8 +36,8 @@ func TestFinalizeGraphFailureProjectsTerminalStateAndReceipt(t *testing.T) {
 	if got.State != contract.StateNeedsHumanReview || got.CurrentNode != "l1-arbitrate" || got.StopReason != "l1-stop" {
 		t.Fatalf("graph failure was not finalized: %+v", got)
 	}
-	if got.NodeStopReason != "l1-stop" || got.LoopState.Status != "stopped" || got.LoopState.StopReason != "l1-stop" {
-		t.Fatalf("loop stop was not projected: %+v", got.LoopState)
+	if got.NodeStopReason != "l1-stop" {
+		t.Fatalf("graph stop was not projected: %+v", got)
 	}
 	if got.Receipt.State != contract.StateNeedsHumanReview || got.Receipt.StopReason != "l1-stop" || got.Receipt.HarnessVerified {
 		t.Fatalf("verification receipt overclaimed graph failure: %+v", got.Receipt)

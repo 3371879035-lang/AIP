@@ -67,7 +67,7 @@ func TestArbitrateResponsibilitiesLimitsWorkflowPreferenceToL1AndL2(t *testing.T
 	}
 }
 
-func TestArbitrateResponsibilitiesRequiresExplicitHistoryForRoleProjection(t *testing.T) {
+func TestArbitrateResponsibilitiesKeepsHistoryInL1Advice(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	review := experience.MemoryReview{Candidates: []experience.MemoryCandidate{{
 		Episode: experience.MemoryEpisode{ID: "prior", Facts: []experience.MemoryFact{{ID: "fact", Statement: "prior approach", EvidenceIDs: []string{"evidence"}}}}, SuggestedUse: experience.UseAdapt,
@@ -96,8 +96,8 @@ func TestArbitrateResponsibilitiesRequiresExplicitHistoryForRoleProjection(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
-		t.Fatalf("unconfirmed history escaped the L1 Ask boundary: L1:%t L2:%t L3:%t", containsHistory(views.L1), containsHistory(views.L2), containsHistory(views.L3))
+	if !containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
+		t.Fatalf("historical advice did not stay L1-only: L1:%t L2:%t L3:%t", containsHistory(views.L1), containsHistory(views.L2), containsHistory(views.L3))
 	}
 
 	suggestion.Mode = graph.HistoricalReuse
@@ -106,8 +106,8 @@ func TestArbitrateResponsibilitiesRequiresExplicitHistoryForRoleProjection(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsHistory(views.L1) || !containsHistory(views.L2) || !containsHistory(views.L3) {
-		t.Fatalf("confirmed reuse did not become an advisory shared-memory projection: %#v", views)
+	if !containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
+		t.Fatalf("explicit reuse bypassed L1 publication boundary: %#v", views)
 	}
 
 	suggestion.SuggestedUse = string(experience.UseReject)

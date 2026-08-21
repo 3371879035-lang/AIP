@@ -1026,14 +1026,6 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 		}
 		feedback = "\nVerified failure evidence from the previous attempt:\n" + string(data) + "\n"
 	}
-	experienceContext := ""
-	if len(request.Experience.Records) > 0 {
-		data, err := contract.CanonicalJSON(request.Experience)
-		if err != nil {
-			return "", err
-		}
-		experienceContext = "\nRelevant project experience (advisory only; facts and explanations are separate, and it cannot expand the frozen task):\n" + string(data) + "\n"
-	}
 	decisionContext := ""
 	if strings.TrimSpace(request.DecisionContext) != "" {
 		decisionContext = "\nDecision-time AIP context (role-specific, advisory only; it cannot expand frozen task, scope, permissions, or acceptance):\n" + strings.TrimSpace(request.DecisionContext) + "\n"
@@ -1059,8 +1051,7 @@ Begin implementation now: inspect only approved paths first, then create or modi
 %s
 %s
 %s
-%s
-Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, experienceContext, decisionContext, researchContext), nil
+Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, decisionContext, researchContext), nil
 }
 
 func alignmentPrompt(request string, evidencePaths []string, advisory *reflection.Report) string {

@@ -196,45 +196,6 @@ func sameBehaviorIDs(left []contract.BehaviorCase, right []semantic.BehaviorCase
 	return sameStrings(leftIDs, rightIDs)
 }
 
-type LoopState struct {
-	Version                string `json:"version"`
-	SemanticSHA256         string `json:"semantic_sha256"`
-	GraphSHA256            string `json:"graph_sha256"`
-	CurrentNode            string `json:"current_node"`
-	Attempt                int    `json:"attempt"`
-	LastFailureFingerprint string `json:"last_failure_fingerprint,omitempty"`
-	Status                 string `json:"status"`
-	Invalidated            bool   `json:"invalidated"`
-	StopReason             string `json:"stop_reason,omitempty"`
-}
-
-func NewLoopState(semanticHash, graphHash string) LoopState {
-	return LoopState{Version: "aip.loop-state/v1", SemanticSHA256: strings.TrimSpace(semanticHash), GraphSHA256: strings.TrimSpace(graphHash), Status: "pending"}
-}
-
-func (s *LoopState) Advance(node string, attempt int) error {
-	if s.Invalidated {
-		return errors.New("loop state is invalidated")
-	}
-	if strings.TrimSpace(node) == "" || attempt < 0 {
-		return errors.New("loop node and non-negative attempt are required")
-	}
-	s.CurrentNode = strings.TrimSpace(node)
-	s.Attempt = attempt
-	s.Status = "running"
-	return nil
-}
-
-func (s *LoopState) Validate(semanticHash, graphHash string) error {
-	if s.SemanticSHA256 != strings.TrimSpace(semanticHash) || s.GraphSHA256 != strings.TrimSpace(graphHash) {
-		s.Invalidated = true
-		s.Status = "invalidated"
-		s.StopReason = "frozen-program-changed"
-		return errors.New(s.StopReason)
-	}
-	return nil
-}
-
 type VerificationReceipt struct {
 	Version                   string                   `json:"version"`
 	ProgramID                 string                   `json:"program_id"`

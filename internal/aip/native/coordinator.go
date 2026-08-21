@@ -459,7 +459,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, inspectStage, graphErr.Error(), false)
 	}
-	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+	if _, err := store.WriteJSON("graph-state.json", requestGraph); err != nil {
+		return err
+	}
 
 	var evidencePaths []string
 	var brief contract.IdeaBrief
@@ -710,9 +712,15 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.freeze-task", graphErr.Error(), false)
 	}
-	_, _ = store.WriteJSON("frozen-task-semantics.json", frozenTaskSemantics(draft))
-	_, _ = store.WriteJSON("graph-instance.json", requestGraph)
-	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+	if _, err := store.WriteJSON("frozen-task-semantics.json", frozenTaskSemantics(draft)); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("graph-instance.json", requestGraph); err != nil {
+		return err
+	}
+	if _, err := store.WriteJSON("graph-state.json", requestGraph); err != nil {
+		return err
+	}
 	if err := c.transition(store, budget, contract.StateAwaitingScope, "awaiting_scope", "scope.derivation.started", route.Reason, false); err != nil {
 		return err
 	}
@@ -808,10 +816,19 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
-		_, _ = store.WriteJSON("source-snapshot.json", workspace.SourceSnapshot)
-		_, _ = store.WriteJSON("scope-proposal.json", proposal)
-		_, _ = store.WriteJSON("scope-approval.json", approval)
-		_, _ = store.WriteJSON("verification-commands.json", discovery.Commands)
+		for _, artifact := range []struct {
+			name  string
+			value any
+		}{
+			{name: "source-snapshot.json", value: workspace.SourceSnapshot},
+			{name: "scope-proposal.json", value: proposal},
+			{name: "scope-approval.json", value: approval},
+			{name: "verification-commands.json", value: discovery.Commands},
+		} {
+			if _, writeErr := store.WriteJSON(artifact.name, artifact.value); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "scope-approved-and-isolated",
@@ -824,7 +841,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		}
 		return c.stop(store, budget, scopeStopState, scopeStopStage, scopeStopReason, scopeNeedsInput)
 	}
-	_, _ = store.WriteJSON("graph-state.json", requestGraph)
+	if _, err := store.WriteJSON("graph-state.json", requestGraph); err != nil {
+		return err
+	}
 
 	acceptance, err := acceptanceFromIntent(draft, proposal, discovery.Commands)
 	if err != nil {
@@ -927,6 +946,13 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		requestGraph, graphErr = graph.ApplyMethodProposal(requestGraph, methodGraphResult.Proposal, "method-graph", "reflection")
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
+		}
+		requestGraph, graphErr = graph.CompileMethodPlan(requestGraph, methodGraphResult.Plan, "plan", "precheck", graph.DefaultMethodGraphPolicy())
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-plan", graphErr.Error(), false)
+		}
+		if _, err := store.WriteJSON("method-plan.json", methodGraphResult.Plan); err != nil {
+			return err
 		}
 		if _, err := store.WriteJSON("graph-template.json", requestGraph.Template); err != nil {
 			return err
@@ -1277,8 +1303,6 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	var experienceReview experience.MemoryReview
 	var historicalSuggestions []graph.HistoricalExperienceSuggestion
 	var historicalAuditSuggestions []graph.HistoricalExperienceSuggestion
-	var historyConfirmation historicalExperienceConfirmation
-	var historyConfirmationRequired bool
 	historyRequest, historyRequested := historicalExperienceRequestFromUser(originalRawInput, frozenTask)
 	// Archived experience remains durable evidence, but it is not a default
 	// source of instructions. AIP only reconstructs it when the current
@@ -1308,57 +1332,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
 		}
 		experienceReview = review
-		experienceContext = projection
+		// Historical records are an L1 advisory source. They never become the
+		// Builder's Experience projection or inherit an old success state.
+		_ = projection
+		experienceContext = experience.ContextProjection{Version: experience.Version}
 		historicalSuggestions = reusableHistoricalSuggestions(suggestions)
 		historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
-		if historyRequest.Mode == graph.HistoricalSuggest && len(suggestions) > 0 {
-			if !req.Interactive || req.Ask == nil {
-				historyConfirmationRequired = true
-				historyConfirmation = historicalExperienceConfirmation{
-					RequestID: historyRequest.ID, TaskHash: historyRequest.TaskHash, RevisionHash: historyRequest.RevisionHash,
-					CandidateCount: len(suggestions), Decision: "awaiting-user-confirmation",
-				}
-			} else {
-				confirmation, confirmationErr := confirmHistoricalExperienceUse(ctx, req.Ask, historyRequest, suggestions)
-				if confirmationErr != nil {
-					historyConfirmationRequired = true
-					historyConfirmation = historicalExperienceConfirmation{
-						RequestID: historyRequest.ID, TaskHash: historyRequest.TaskHash, RevisionHash: historyRequest.RevisionHash,
-						CandidateCount: len(suggestions), Decision: "confirmation-unanswered",
-					}
-				} else {
-					historyConfirmation = confirmation
-					if confirmation.ReuseConfirmed {
-						reuseRequest := historyRequest
-						reuseRequest.ID = historyRequest.ID + "-confirmed-reuse"
-						reuseRequest.Mode = graph.HistoricalReuse
-						review, projection, suggestions, reuseErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, reuseRequest)
-						if reuseErr != nil {
-							return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reuseErr.Error()}, reuseErr
-						}
-						for index := range suggestions {
-							suggestions[index].EvidenceIDs = append(suggestions[index].EvidenceIDs, "historical-experience-confirmation")
-						}
-						experienceReview = review
-						experienceContext = projection
-						historicalSuggestions = reusableHistoricalSuggestions(suggestions)
-						historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
-					} else {
-						// The user saw the L1 suggestion and declined it. Keep the audit
-						// artifacts, but do not leave a residual historical prompt item.
-						experienceContext = experience.ContextProjection{Version: experience.Version}
-						historicalSuggestions = nil
-					}
-				}
-			}
-		}
 		if _, writeErr := store.WriteJSON("historical-experience-request.json", historyRequest); writeErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-		}
-		if historyConfirmation.Decision != "" {
-			if _, writeErr := store.WriteJSON("historical-experience-confirmation.json", historyConfirmation); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
 		}
 		if _, writeErr := store.WriteJSON("historical-experience-suggestions.json", historicalAuditSuggestions); writeErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
@@ -1370,42 +1351,38 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 		}
 		artifacts := []string{"historical-experience-request.json", "historical-experience-suggestions.json", "memory-review.json", "memory-context.json"}
-		if historyConfirmation.Decision != "" {
-			artifacts = append(artifacts, "historical-experience-confirmation.json")
-		}
-		if historyConfirmationRequired {
-			return graph.NodeReceipt{
-				NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "historical-experience-awaiting-user-confirmation",
-				Artifacts: artifacts,
-				Signals:   map[string]string{"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": "0", "history_mode": string(historyRequest.Mode), "history_confirmation": "required"},
-			}, nil
-		}
 		return graph.NodeReceipt{
-			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "explicit-historical-experience-reconstructed",
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "l1-historical-advice-reconstructed",
 			Artifacts: artifacts,
 			Signals: map[string]string{
 				"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(experienceContext.Records)),
-				"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_confirmation": firstNonEmpty(historyConfirmation.Decision, "not-required"),
+				"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_visibility": "l1-only",
 			},
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
 	}
-	if historyConfirmationRequired {
-		return c.stop(store, budget, contract.StateNeedsInput, "history-confirmation", "historical-experience-awaiting-user-confirmation", true)
-	}
 	evidenceGraph := graph.NewEvidenceGraph()
-	_ = evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true})
-	_ = evidenceGraph.Add(graph.Evidence{ID: "graph-compiled", Kind: graph.EvidenceArtifact, Summary: "host-owned execution graph compiled", Source: "aip-harness", Related: []string{"frozen-task"}, Accepted: true})
+	if err := evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true}); err != nil {
+		return err
+	}
+	if err := evidenceGraph.Add(graph.Evidence{ID: "graph-compiled", Kind: graph.EvidenceArtifact, Summary: "host-owned execution graph compiled", Source: "aip-harness", Related: []string{"frozen-task"}, Accepted: true}); err != nil {
+		return err
+	}
 	for i, receipt := range preparationReceipts {
-		receiptHash, _ := graph.HashJSON(receipt)
-		_ = evidenceGraph.Add(graph.Evidence{
+		receiptHash, hashErr := graph.HashJSON(receipt)
+		if hashErr != nil {
+			return hashErr
+		}
+		if err := evidenceGraph.Add(graph.Evidence{
 			ID: fmt.Sprintf("node-preparation-%02d-%s", i+1, receipt.NodeID), Kind: graph.EvidenceArtifact,
 			Summary: receipt.NodeID + " completed as " + string(receipt.Status), Source: "graph-runner",
 			Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed || receipt.Status == graph.Skipped,
 			Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
 		return err
@@ -1445,12 +1422,21 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		if compileErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: compileErr.Error()}, compileErr
 		}
-		_, _ = store.WriteJSON("execution-projection.json", program)
-		_, _ = store.WriteJSON("worker-task-view.json", taskView)
-		_, _ = store.WriteJSON("acceptance-bundle.json", acceptance)
-		_, _ = store.WriteJSON("acceptance-plan.json", preparedAcceptance.Plan)
-		_, _ = store.WriteJSON("program-compile-manifest.json", canonical)
-		_, _ = store.WriteJSON("execution-projection-manifest.json", projection)
+		for _, artifact := range []struct {
+			name  string
+			value any
+		}{
+			{name: "execution-projection.json", value: program},
+			{name: "worker-task-view.json", value: taskView},
+			{name: "acceptance-bundle.json", value: acceptance},
+			{name: "acceptance-plan.json", value: preparedAcceptance.Plan},
+			{name: "program-compile-manifest.json", value: canonical},
+			{name: "execution-projection-manifest.json", value: projection},
+		} {
+			if _, writeErr := store.WriteJSON(artifact.name, artifact.value); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "execution-projection-compiled", Artifacts: []string{"canonical-program.json", "worker-task-view.json"},
@@ -1602,6 +1588,14 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if arbitrationErr != nil {
 		return arbitrationErr
 	}
+	if methodGraphResult != nil {
+		methodPlanContext, methodErr := contract.CanonicalJSON(methodGraphResult.Plan)
+		if methodErr != nil {
+			return methodErr
+		}
+		l3DecisionContext = append(l3DecisionContext, []byte("\nMethodPlan (Host-bound; execute L3 packages serially within one candidate attempt):\n")...)
+		l3DecisionContext = append(l3DecisionContext, methodPlanContext...)
+	}
 	l2DecisionContext, arbitrationErr := contract.CanonicalJSON(arbitration.L2)
 	if arbitrationErr != nil {
 		return arbitrationErr
@@ -1610,37 +1604,56 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	if arbitrationErr != nil {
 		return arbitrationErr
 	}
-	_ = evidenceGraph.Add(graph.Evidence{
+	if err := evidenceGraph.Add(graph.Evidence{
 		ID: "responsibility-contexts", Kind: graph.EvidenceArtifact,
 		Summary: "L1, L2 and L3 task-scoped evidence boundaries recorded", Source: "aip-harness",
 		Related: []string{"graph-compiled"}, Accepted: true,
-	})
-	_ = evidenceGraph.Add(graph.Evidence{
+	}); err != nil {
+		return err
+	}
+	if err := evidenceGraph.Add(graph.Evidence{
 		ID: "context-arbitration", Kind: graph.EvidenceArtifact,
 		Summary: "shared AIP memory was assembled into independently hashed L1, L2 and L3 decision contexts", Source: "aip-harness",
 		Related: []string{"responsibility-contexts"}, Accepted: true,
 		Metadata: map[string]string{"l1_context_hash": arbitration.L1.Hash, "l2_context_hash": arbitration.L2.Hash, "l3_context_hash": arbitration.L3.Hash},
-	})
-	_ = evidenceGraph.Add(graph.Evidence{
+	}); err != nil {
+		return err
+	}
+	if err := evidenceGraph.Add(graph.Evidence{
 		ID: "collaboration-burst", Kind: graph.EvidenceArtifact,
 		Summary: "Host activated an event-scoped collaboration burst with independent role contexts", Source: "aip-harness",
 		Related: []string{"context-arbitration"}, Accepted: true,
 		Metadata: map[string]string{"burst_id": collaborationBurst.ID, "template_hash": collaborationBurst.TemplateHash, "expires_after_node": collaborationBurst.ExpiresAfterNode},
-	})
-	_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
-	_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+	}); err != nil {
+		return err
+	}
+	if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
+		return err
+	}
+	if err := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); err != nil {
+		return err
+	}
 	if len(preparationReceipts) > 0 {
 		receipt := preparationReceipts[len(preparationReceipts)-1]
 		if receipt.NodeID == "plan" {
-			receiptHash, _ := graph.HashJSON(receipt)
-			_ = evidenceGraph.Add(graph.Evidence{
+			receiptHash, hashErr := graph.HashJSON(receipt)
+			if hashErr != nil {
+				return hashErr
+			}
+			if err := evidenceGraph.Add(graph.Evidence{
 				ID: "node-plan", Kind: graph.EvidenceArtifact,
 				Summary: "plan completed as " + string(receipt.Status), Source: "graph-runner",
 				Related: []string{"graph-compiled"}, Accepted: receipt.Status == graph.Passed,
 				Metadata: map[string]string{"receipt_sha256": receiptHash, "stop_reason": receipt.StopReason},
-			})
-			_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
-			_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+			}); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); err != nil {
+				return err
+			}
+			if err := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); err != nil {
+				return err
+			}
 		}
 	}
 	if err := c.transition(store, budget, contract.StateCompiled, "compiled", "program.compiled", filepath.Base(programPath), false); err != nil {
@@ -1674,14 +1687,16 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		OutcomeReviewRequired:    assurance == graph.AssuranceA3 || assurance == graph.AssuranceA4,
 		AcceptanceCriticDeferred: acceptanceCriticDeferred,
 	}
-	executionRequest.Experience = experienceContext
 	executionRequest.Research = researchContext
 	var deliveryForecast *reflection.ModelForecast
 	if preReflection != nil {
 		deliveryForecast = &preReflection.Report.Forecast
 	}
 	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast)
-	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), DeliveryContext: deliveryContext, Interactive: req.Interactive, Ask: req.Ask}
+	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), DeliveryContext: deliveryContext, Interactive: req.Interactive, Ask: req.Ask, MethodTask: frozenTask, MethodContext: string(l2DecisionContext)}
+	if methodGraphResult != nil {
+		coupledRoles.MethodPlan = methodGraphResult.Plan
+	}
 	// Scripted fixtures validate host control flow without pretending a model
 	// produced a real role judgment. Real Reasonix runs use fresh sessions of
 	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.
@@ -1692,15 +1707,20 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
 		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter"), ModelCallTimeout: l1ArbitrationModelCallTimeout}}
 		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery"), ModelCallTimeout: l1DeliveryModelCallTimeout}, Context: deliveryContext}
+		coupledRoles.MethodWork = &adapter.ReasonixMethodWorkRunner{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "method-work")}}
+	} else {
+		coupledRoles.MethodWork = syntheticMethodWorkRunner{}
 	}
 	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)
 	defer graphExecutor.Close()
+	executorRegistry := graph.NewExecutorRegistry()
+	executorRegistry.SetFallback(graphExecutor)
 	workerStarted := time.Now().UTC()
 	executionReceiptSequence := 0
 	var executionReceiptMu sync.Mutex
 	var lastExecutionReceipt graph.NodeReceipt
 	finalGraph, graphRunErr := (graph.Runner{
-		Executor: graphExecutor,
+		Executor: executorRegistry,
 		Journal:  runJournal,
 		OnReceipt: func(receipt graph.NodeReceipt) error {
 			executionReceiptMu.Lock()
@@ -1746,19 +1766,19 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 			}
 			switch receipt.NodeID {
 			case "precheck":
-				if err := c.transition(store, budget, contract.StatePrecheck, "precheck", "graph.precheck.completed", receipt.StopReason, false); err != nil {
+				if err := c.projectGraphState(store, budget, contract.StatePrecheck, "precheck", "graph.precheck.completed", receipt.StopReason); err != nil {
 					return err
 				}
 			case "builder":
-				if err := c.transition(store, budget, contract.StateExecuting, "executing", "graph.builder.completed", receipt.StopReason, false); err != nil {
+				if err := c.projectGraphState(store, budget, contract.StateExecuting, "executing", "graph.builder.completed", receipt.StopReason); err != nil {
 					return err
 				}
 			case "harness":
-				if err := c.transition(store, budget, contract.StateVerifying, "verifying", "graph.harness.completed", receipt.StopReason, false); err != nil {
+				if err := c.projectGraphState(store, budget, contract.StateVerifying, "verifying", "graph.harness.completed", receipt.StopReason); err != nil {
 					return err
 				}
 			case "checker":
-				if err := c.transition(store, budget, contract.StatePostcheck, "postcheck", "graph.checker.completed", receipt.StopReason, false); err != nil {
+				if err := c.projectGraphState(store, budget, contract.StatePostcheck, "postcheck", "graph.checker.completed", receipt.StopReason); err != nil {
 					return err
 				}
 			}
@@ -2116,6 +2136,17 @@ func (c *Coordinator) transition(store *aipruntime.SessionStore, budget *adapter
 	return nil
 }
 
+func (c *Coordinator) projectGraphState(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, eventType, detail string) error {
+	if err := store.ProjectState(state, eventType, "", detail); err != nil {
+		return err
+	}
+	if err := store.UpdateBudget(budget.Status()); err != nil {
+		return err
+	}
+	c.setStatus(state, stage, "", false, budget)
+	return nil
+}
+
 func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, reason string, needsInput bool) error {
 	if store.Status.State != state && aipruntime.CanTransition(store.Status.State, state) {
 		_ = store.Transition(state, stage+".stopped", "", reason)
@@ -2149,33 +2180,6 @@ func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.Budge
 	}
 	c.setStatus(state, stage, reason, needsInput, budget)
 	return errors.New("AIP stopped: " + reason)
-}
-
-func (c *Coordinator) nodeCallback(store *aipruntime.SessionStore, budget *adapter.BudgetMeter) func(aipruntime.NodeResult) {
-	return func(node aipruntime.NodeResult) {
-		_ = store.Record("node."+node.Status, "", fmt.Sprintf("%s attempt=%d", node.Kind, node.Attempt))
-		switch {
-		case node.Kind == "synthesize" && node.Status == "running":
-			if store.Status.State == contract.StatePostcheck {
-				_ = store.Transition(contract.StateRepair, "repair.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
-			}
-			if store.Status.State == contract.StatePrecheck || store.Status.State == contract.StateRepair {
-				_ = store.Transition(contract.StateExecuting, "execution.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
-			}
-		case node.Kind == "run" && node.Status == "running" && store.Status.State == contract.StateExecuting:
-			_ = store.Transition(contract.StateVerifying, "verification.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
-		case node.Kind == "review" && node.Status == "running" && store.Status.State == contract.StateVerifying:
-			_ = store.Transition(contract.StatePostcheck, "postcheck.started", "", fmt.Sprintf("attempt=%d", node.Attempt))
-		case node.Kind == "deliver" && node.Status == "passed" && store.Status.State == contract.StatePostcheck:
-			_ = store.Transition(contract.StateReady, "delivery.ready", "delivery.diff", "verified")
-		}
-		_ = store.UpdateBudget(budget.Status())
-		stage := node.Kind
-		if node.Kind == "observe" && node.Status == "running" {
-			stage = "observing"
-		}
-		c.setStatus(store.Status.State, stage, "", false, budget)
-	}
 }
 
 func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, artifact string) error {

@@ -208,6 +208,26 @@ func TestSessionStoreTransitionsAndReopensTrace(t *testing.T) {
 	}
 }
 
+func TestSessionStoreProjectsGraphAuthorityWithoutRevalidatingWorkflow(t *testing.T) {
+	store, err := NewSessionStore(t.TempDir(), "graph projection", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ProjectState(contract.StateVerifying, "graph.harness.completed", "", "attempt-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ProjectState(contract.StatePrecheck, "graph.precheck.completed", "", "attempt-2"); err != nil {
+		t.Fatalf("GraphRunner repair projection was rejected by a second workflow authority: %v", err)
+	}
+	reopened, err := OpenSessionStore(store.Home, store.Status.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Status.State != contract.StatePrecheck {
+		t.Fatalf("projected graph state = %q, want %q", reopened.Status.State, contract.StatePrecheck)
+	}
+}
+
 func TestDiscoverProjectFindsNamedFunctionAndAdjacentTests(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{

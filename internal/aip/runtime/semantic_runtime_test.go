@@ -69,19 +69,6 @@ func TestWorkerPromptViewIsCompactAndDoesNotExposeTaskAuditFields(t *testing.T) 
 	}
 }
 
-func TestLoopStateIsInvalidatedBySemanticRevisionChange(t *testing.T) {
-	state := NewLoopState("semantic-a", "graph-a")
-	if err := state.Advance("implement", 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.Validate("semantic-a", "graph-a"); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.Validate("semantic-b", "graph-a"); err == nil || !state.Invalidated {
-		t.Fatalf("semantic revision change did not invalidate loop: %+v err=%v", state, err)
-	}
-}
-
 func TestVerificationReceiptCannotClaimVerifiedWithoutHarnessEvidence(t *testing.T) {
 	compiled, plan, scope := canonicalRuntimeFixture(t)
 	view, err := NewWorkerTaskView(compiled, plan, scope)

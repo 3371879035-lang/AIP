@@ -19,7 +19,6 @@ import (
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/intent"
 	"reasonix/internal/aip/observation"
@@ -81,9 +80,8 @@ type PublicFailureEvidence struct {
 }
 
 type WorkerRequest struct {
-	Program    contract.Program
-	TaskView   WorkerTaskView
-	Experience experience.ContextProjection
+	Program  contract.Program
+	TaskView WorkerTaskView
 	// DecisionContext is an arbitration-produced, role-specific projection of
 	// shared AIP memory. It is advisory and must never alter frozen authority.
 	DecisionContext string
@@ -445,8 +443,7 @@ type ExecutionRequest struct {
 	FrozenTestPaths   []string
 	Program           contract.Program
 	TaskView          WorkerTaskView
-	Experience        experience.ContextProjection // advisory, task-scoped history only
-	DecisionContext   string                       // role-specific, arbitration-produced advisory context
+	DecisionContext   string // role-specific, arbitration-produced advisory context
 	// DecisionContextProvider and FeedbackProvider are graph-owned gates used
 	// between attempts. They let L1 publish an audited decision for the next
 	// L3 attempt without giving the worker any L1/L2 private transcript.
@@ -484,7 +481,11 @@ type ExecutionRequest struct {
 	// direct authority to clear either record.
 	CandidateStore *graph.CandidateCheckpointStore `json:"-"`
 	AttemptLedger  *graph.BuilderAttemptLedger     `json:"-"`
-	phaseGate      *executionPhaseGate
+	// AttemptReservationProvider is supplied by GraphRunner's Builder node.
+	// Runtime activities may consume a reservation, but may not create one
+	// when the graph-controlled path is active.
+	AttemptReservationProvider func(string) (graph.BuilderAttemptReservation, bool) `json:"-"`
+	phaseGate                  *executionPhaseGate
 }
 
 type ExecutionResult struct {
@@ -500,7 +501,6 @@ type ExecutionResult struct {
 	NodeResults          []NodeResult                       `json:"node_results"`
 	CurrentNode          string                             `json:"current_node"`
 	NodeStopReason       string                             `json:"node_stop_reason"`
-	LoopState            LoopState                          `json:"loop_state"`
 	BaselineObservations []observation.Receipt              `json:"baseline_observations,omitempty"`
 	Receipt              VerificationReceipt                `json:"verification_receipt"`
 	CandidateCheckpoints []graph.CandidateCheckpoint        `json:"candidate_checkpoints,omitempty"`
@@ -554,13 +554,8 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	if err != nil {
 		return ExecutionResult{}, err
 	}
-	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), LoopState: NewLoopState(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256), BuilderAttemptLedger: request.AttemptLedger.Snapshot()}
+	result = ExecutionResult{State: contract.StatePrecheck, NodeResults: newNodeResults(), BuilderAttemptLedger: request.AttemptLedger.Snapshot()}
 	result.onNode = func(node NodeResult) {
-		_ = result.LoopState.Advance(node.Kind, node.Attempt)
-		result.LoopState.Status = node.Status
-		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "loop-state.json"), result.LoopState)
-		}
 		if request.OnNode != nil {
 			request.OnNode(node)
 		}
@@ -796,21 +791,22 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	var feedback *FailureEvidence
 	lastFingerprint := ""
 	for {
-		reservation, allowed := request.AttemptLedger.Reserve("builder")
+		reservation, allowed := graph.BuilderAttemptReservation{}, false
+		if request.AttemptReservationProvider != nil {
+			reservation, allowed = request.AttemptReservationProvider("builder")
+		} else {
+			// Compatibility for direct runtime callers during the migration. The
+			// native AIP path always receives a GraphRunner-owned reservation.
+			reservation, allowed = request.AttemptLedger.Reserve("legacy-runtime-builder")
+		}
 		if !allowed {
 			result.State, result.StopReason = contract.StateNeedsHumanReview, "repair-limit"
 			result.NodeStopReason = result.StopReason
-			result.LoopState.Status = "stopped"
-			result.LoopState.StopReason = result.StopReason
 			result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
 			return result, nil
 		}
 		attempt := reservation.Attempt
 		result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
-		if err := result.LoopState.Validate(request.TaskView.SemanticSHA256, request.TaskView.GraphSHA256); err != nil {
-			result.State, result.StopReason = contract.StateNeedsHumanReview, err.Error()
-			return result, nil
-		}
 		if err := restoreWorkspaceForAttempt(request.Workspace, request.FrozenPublicPatch, request.CandidateStore); err != nil {
 			return result, err
 		}
@@ -824,7 +820,7 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			workerFeedback = request.FeedbackProvider(feedback)
 		}
 		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
-			Program: request.Program, TaskView: request.TaskView, Experience: request.Experience, DecisionContext: decisionContext, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: workerFeedback, Commands: request.Commands,
+			Program: request.Program, TaskView: request.TaskView, DecisionContext: decisionContext, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: workerFeedback, Commands: request.Commands,
 		})
 		result.SpentUSD += workerResult.CostUSD
 		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}
@@ -1175,7 +1171,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			return result, nil
 		}
 		lastFingerprint = feedback.Fingerprint
-		result.LoopState.LastFailureFingerprint = feedback.Fingerprint
 		if budgetStopped(request.Budget) || request.Budget == nil && result.SpentUSD >= request.BudgetUSD {
 			result.State, result.StopReason = contract.StateNeedsHumanReview, "budget-exhausted"
 			if status := budgetStatus(request.Budget); status.StopReason != "" {

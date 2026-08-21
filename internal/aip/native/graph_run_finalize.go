@@ -23,9 +23,6 @@ func finalizeGraphFailure(request aipruntime.ExecutionRequest, result aipruntime
 	result.CurrentNode = node
 	result.StopReason = reason
 	result.NodeStopReason = reason
-	result.LoopState.CurrentNode = node
-	result.LoopState.Status = "stopped"
-	result.LoopState.StopReason = reason
 	result.Receipt = aipruntime.BuildVerificationReceipt(request, result)
 	return result
 }

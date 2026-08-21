@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -43,6 +44,23 @@ type outcomeResearchPort interface {
 	Research(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, string) (adapter.OutcomeResearchResult, error)
 }
 
+type methodWorkPort interface {
+	Run(context.Context, string, graph.FrozenTask, graph.WorkPackage, string) (adapter.MethodWorkResult, error)
+}
+
+type syntheticMethodWorkRunner struct{}
+
+func (syntheticMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, item graph.WorkPackage, _ string) (adapter.MethodWorkResult, error) {
+	evidence := append([]string(nil), item.ContextRefs...)
+	if len(evidence) == 0 {
+		evidence = append(evidence, item.VerificationRefs...)
+	}
+	return adapter.MethodWorkResult{
+		PackageID: item.ID, Summary: "synthetic fixture completed the bounded read-only work package",
+		Artifacts: item.ExpectedArtifacts, EvidenceIDs: evidence, StopReason: "package-complete", SessionID: "synthetic-method-work-" + item.ID,
+	}, nil
+}
+
 type coupledRolePorts struct {
 	OutcomeCritic   outcomeCriticPort
 	OutcomeResearch outcomeResearchPort
@@ -55,6 +73,10 @@ type coupledRolePorts struct {
 	DeliveryContext graph.L1DeliveryContext
 	Interactive     bool
 	Ask             func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
+	MethodWork      methodWorkPort
+	MethodTask      graph.FrozenTask
+	MethodPlan      graph.MethodPlan
+	MethodContext   string
 }
 
 // graphExecutionAdapter maps graph authority nodes onto independently gated
@@ -89,6 +111,8 @@ type graphExecutionAdapter struct {
 	arbitrationSession        string
 	replanSession             string
 	deliverySession           string
+	reservedAttempt           *graph.BuilderAttemptReservation
+	methodWorkResults         map[string]adapter.MethodWorkResult
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
@@ -101,6 +125,7 @@ func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coup
 	adapter := &graphExecutionAdapter{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
 	request.DecisionContextProvider = func() string { return adapter.decisionContext }
 	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
+	request.AttemptReservationProvider = adapter.consumeBuilderAttempt
 	adapter.request = request
 	adapter.session = aipruntime.NewExecutionSession(request)
 	if len(roles) > 0 {
@@ -124,6 +149,9 @@ func (e *graphExecutionAdapter) Close() {
 }
 
 func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	if node.WorkPackageID != "" && !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
+		return e.executeMethodWorkPackage(ctx, node)
+	}
 	if state, ok := instance.State["outcome-research"]; ok && state.Iterations > 0 && state.Signals["research_completed"] == "true" {
 		e.recoveryResearchCompleted = true
 	}
@@ -168,7 +196,31 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
 			return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped Builder entry: %s", stopReason)
 		}
+		if e.request.AttemptLedger == nil {
+			limit := 3
+			if node.Loop != nil && node.Loop.MaxIterations > 0 {
+				limit = node.Loop.MaxIterations
+			}
+			e.request.AttemptLedger = graph.NewBuilderAttemptLedger(limit)
+		}
+		aipruntime.EnsureExecutionAttemptState(&e.request)
+		reservation, allowed := e.request.AttemptLedger.Reserve("graph-node:" + node.ID)
+		if !allowed {
+			return stoppedReceipt(node, "builder-attempts-exhausted"), fmt.Errorf("Builder attempt ledger is exhausted")
+		}
+		e.reservedAttempt = &reservation
 		outcome, err := e.session.RunBuilderAttempt(ctx)
+		_, nativeSession := e.session.(*aipruntime.ExecutionSession)
+		if e.reservedAttempt != nil && nativeSession {
+			e.reservedAttempt = nil
+			if err == nil {
+				err = errors.New("runtime did not consume the GraphRunner Builder reservation")
+			}
+		} else if !nativeSession {
+			// Test and compatibility phase ports model an already completed
+			// Activity; the GraphRunner reservation is still authoritative.
+			e.reservedAttempt = nil
+		}
 		if outcome.Evidence != nil {
 			e.lastBuilderSession = outcome.Evidence.WorkerSessionID
 		}
@@ -466,6 +518,54 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	default:
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 	}
+}
+
+func (e *graphExecutionAdapter) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+	if e.roles.MethodWork == nil {
+		return stoppedReceipt(node, "method-work-runner-unavailable"), errors.New("method work runner is unavailable")
+	}
+	var item graph.WorkPackage
+	found := false
+	for _, candidate := range e.roles.MethodPlan.WorkPackages {
+		if candidate.ID == node.WorkPackageID {
+			item, found = candidate, true
+			break
+		}
+	}
+	if !found || !item.ReadOnly() {
+		return stoppedReceipt(node, "method-work-package-invalid"), fmt.Errorf("method work package %q is not an authorized read-only package", node.WorkPackageID)
+	}
+	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, item, e.roles.MethodContext)
+	if err != nil {
+		return stoppedReceipt(node, "method-work-failed"), err
+	}
+	if e.methodWorkResults == nil {
+		e.methodWorkResults = map[string]adapter.MethodWorkResult{}
+	}
+	e.methodWorkResults[item.ID] = result
+	status := graph.Passed
+	if result.StopReason != "package-complete" {
+		status = graph.Blocked
+	}
+	receipt := graph.NodeReceipt{
+		NodeID: node.ID, Role: node.Role, Status: status, StopReason: result.StopReason,
+		OutputHash: graph.HashJSONOrEmpty(result), EvidenceIDs: append([]string(nil), result.EvidenceIDs...),
+		Signals:   map[string]string{"method_package": item.ID, "method_package_complete": fmt.Sprint(status == graph.Passed)},
+		Artifacts: []string{"method-work-" + item.ID + ".json"},
+	}
+	if status != graph.Passed {
+		return receipt, fmt.Errorf("method work package %s stopped: %s", item.ID, result.StopReason)
+	}
+	return receipt, nil
+}
+
+func (e *graphExecutionAdapter) consumeBuilderAttempt(_ string) (graph.BuilderAttemptReservation, bool) {
+	if e.reservedAttempt == nil {
+		return graph.BuilderAttemptReservation{}, false
+	}
+	reservation := *e.reservedAttempt
+	e.reservedAttempt = nil
+	return reservation, true
 }
 
 func (e *graphExecutionAdapter) deliveryClaimEvidence() []graph.ClaimEvidence {
@@ -890,6 +990,11 @@ func boundedRoleEvidence(value string, limit int) string {
 }
 
 func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
+	if strings.HasPrefix(nodeID, "work-") {
+		if result, ok := e.methodWorkResults[strings.TrimPrefix(nodeID, "work-")]; ok {
+			return result
+		}
+	}
 	switch nodeID {
 	case "outcome-critic":
 		return e.critic
@@ -922,6 +1027,11 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 // It never returns a transcript or prompt. Host-owned phases use a stable
 // mechanical identifier because they are not model conversations.
 func (e *graphExecutionAdapter) BurstSessionID(nodeID string) string {
+	if strings.HasPrefix(nodeID, "work-") {
+		if result, ok := e.methodWorkResults[strings.TrimPrefix(nodeID, "work-")]; ok {
+			return result.SessionID
+		}
+	}
 	switch nodeID {
 	case "builder":
 		if e.lastBuilderSession != "" {

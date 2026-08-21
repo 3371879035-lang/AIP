@@ -135,7 +135,7 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 		})
 	}
 	for index, suggestion := range history {
-		if err := suggestion.Validate(); err != nil || !suggestion.ReuseConfirmedByUser || suggestion.SuggestedUse == string(experience.UseReject) {
+		if err := suggestion.Validate(); err != nil || suggestion.SuggestedUse == string(experience.UseReject) {
 			continue
 		}
 		summary := "Explicit historical experience " + suggestion.EpisodeID + ": " + strings.Join(suggestion.Facts, "; ")
@@ -148,7 +148,7 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 		items = append(items, graph.ContextItem{
 			ID: fmt.Sprintf("context-explicit-history-%02d", index+1), Bank: graph.ContextEpisodic,
 			Summary: summary, Ambient: "explicit historical suggestion: " + suggestion.EpisodeID,
-			EvidenceIDs: append([]string(nil), suggestion.EvidenceIDs...), VisibleTo: all, Relevance: 1,
+			EvidenceIDs: append([]string(nil), suggestion.EvidenceIDs...), VisibleTo: []graph.Responsibility{graph.ResponsibilityL1}, Relevance: 1,
 		})
 	}
 	items = append(items, graph.ContextItem{ID: "context-reference", Bank: graph.ContextReference, Summary: "Repository inspection, source snapshot, and approved commands are available as evidence-backed references.", Ambient: "repository references", EvidenceIDs: []string{"project-inspection", "repository-index"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 1})

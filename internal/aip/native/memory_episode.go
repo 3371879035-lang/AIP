@@ -155,15 +155,14 @@ func stripHistoricalExperienceDirective(raw string) string {
 	return raw
 }
 
-// reusableHistoricalSuggestions is the last Host-side guard before an
-// archived episode can enter a role ContextView. A request or an Ask prompt is
-// not enough: reuse must be confirmed and the evidence review must not have
-// rejected the episode. The complete suggestions remain in audit artifacts for
-// L1's user-facing explanation.
+// reusableHistoricalSuggestions filters the bounded records that L1 may use
+// as advice. They never become Builder context, so technical reuse does not
+// need a second confirmation state machine; changing value, scope or
+// permission still requires a new frozen revision elsewhere.
 func reusableHistoricalSuggestions(suggestions []graph.HistoricalExperienceSuggestion) []graph.HistoricalExperienceSuggestion {
 	result := make([]graph.HistoricalExperienceSuggestion, 0, len(suggestions))
 	for _, suggestion := range suggestions {
-		if !suggestion.ReuseConfirmedByUser || suggestion.SuggestedUse == string(experience.UseReject) {
+		if suggestion.SuggestedUse == string(experience.UseReject) {
 			continue
 		}
 		result = append(result, suggestion)

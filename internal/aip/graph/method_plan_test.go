@@ -29,14 +29,17 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 	if compiled.MethodPlanHash == "" || compiled.TemplateHash == instance.TemplateHash {
 		t.Fatal("method plan did not change graph identity")
 	}
-	for _, id := range []string{"work-inspect-api", "work-inspect-tests", "work-implement"} {
+	for _, id := range []string{"work-inspect-api", "work-inspect-tests"} {
 		node, ok := templateNode(compiled.Template, id)
 		if !ok || node.WorkPackageID == "" {
 			t.Fatalf("missing compiled work node %q", id)
 		}
 	}
-	if node, _ := templateNode(compiled.Template, "work-implement"); node.Kind != NodeBuilder || node.Role != RoleBuilder || node.ParallelKey != "" {
-		t.Fatalf("invalid L3 authority: %#v", node)
+	if _, ok := templateNode(compiled.Template, "work-implement"); ok {
+		t.Fatal("write work package became a second Builder attempt")
+	}
+	if node, _ := templateNode(compiled.Template, "builder"); node.Kind != NodeBuilder || node.Role != RoleBuilder || !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
+		t.Fatalf("Host Builder was not bound to the complete write plan: %#v", node)
 	}
 	if node, _ := templateNode(compiled.Template, "work-inspect-api"); node.ParallelKey != "method-discovery" || node.Kind != NodeResearch {
 		t.Fatalf("invalid read-only package: %#v", node)

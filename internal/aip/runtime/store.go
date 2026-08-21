@@ -301,6 +301,22 @@ func (s *SessionStore) Transition(to contract.State, eventType, artifact, detail
 	return s.appendEventLocked(eventType, artifact, detail)
 }
 
+// ProjectState records the state chosen by an external workflow authority.
+// Unlike Transition, it does not validate an independent state machine: the
+// GraphRunner has already validated and committed the graph step. This keeps
+// the session status useful for CLI/Desktop display without making it a second
+// orchestration authority.
+func (s *SessionStore) ProjectState(to contract.State, eventType, artifact, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Status.State = to
+	s.Status.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := s.writeStatusLocked(); err != nil {
+		return err
+	}
+	return s.appendEventLocked(eventType, artifact, detail)
+}
+
 func (s *SessionStore) UpdateResult(currentNode, stopReason, programHash, patchHash string, spentUSD float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -141,6 +141,9 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 			if _, ok := ids[dependency]; !ok {
 				return fmt.Errorf("work package %q depends on unknown package %q", item.ID, dependency)
 			}
+			if item.ReadOnly() && !ids[dependency].ReadOnly() {
+				return fmt.Errorf("read-only work package %q cannot depend on write package %q", item.ID, dependency)
+			}
 		}
 	}
 	depth, err := methodPlanDepth(ids)
@@ -239,9 +242,16 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 	if _, ok := templateNode(instance.Template, beforeID); !ok {
 		return GraphInstance{}, fmt.Errorf("method lane target %q does not exist", beforeID)
 	}
+	planHash, err := plan.Hash()
+	if err != nil {
+		return GraphInstance{}, err
+	}
 	planIDs := make(map[string]string, len(plan.WorkPackages))
 	nodes := make([]NodeTemplate, 0, len(plan.WorkPackages))
 	for _, item := range plan.WorkPackages {
+		if !item.ReadOnly() {
+			continue
+		}
 		nodeID := "work-" + item.ID
 		if _, exists := templateNode(instance.Template, nodeID); exists {
 			return GraphInstance{}, fmt.Errorf("method node %q already exists", nodeID)
@@ -255,6 +265,18 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 		})
 	}
 	template := normalizeTemplate(instance.Template)
+	builderBound := false
+	for index := range template.Nodes {
+		if template.Nodes[index].Kind != NodeBuilder || template.Nodes[index].WorkPackageID != "" {
+			continue
+		}
+		template.Nodes[index].WorkPackageID = "method-plan:" + planHash
+		builderBound = true
+		break
+	}
+	if !builderBound {
+		return GraphInstance{}, errors.New("method plan requires one unbound Host Builder node")
+	}
 	edges := make([]Edge, 0, len(template.Edges)+len(nodes)*2)
 	removed := false
 	for _, edge := range template.Edges {
@@ -269,27 +291,35 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 	}
 	dependents := map[string]int{}
 	for _, item := range plan.WorkPackages {
+		if !item.ReadOnly() {
+			continue
+		}
 		if len(item.Dependencies) == 0 {
 			edges = append(edges, Edge{From: afterID, To: planIDs[item.ID]})
 		}
 		for _, dependency := range item.Dependencies {
+			if _, dynamicDependency := planIDs[dependency]; !dynamicDependency {
+				continue
+			}
 			edges = append(edges, Edge{From: planIDs[dependency], To: planIDs[item.ID]})
 			dependents[dependency]++
 		}
 	}
 	for _, item := range plan.WorkPackages {
+		if !item.ReadOnly() {
+			continue
+		}
 		if dependents[item.ID] == 0 {
 			edges = append(edges, Edge{From: planIDs[item.ID], To: beforeID})
 		}
+	}
+	if len(nodes) == 0 {
+		edges = append(edges, Edge{From: afterID, To: beforeID})
 	}
 	template.Nodes = append(template.Nodes, nodes...)
 	template.Edges = edges
 	template = normalizeTemplate(template)
 	if err := ValidateTemplate(template); err != nil {
-		return GraphInstance{}, err
-	}
-	planHash, err := plan.Hash()
-	if err != nil {
 		return GraphInstance{}, err
 	}
 	templateHash, err := HashJSON(template)

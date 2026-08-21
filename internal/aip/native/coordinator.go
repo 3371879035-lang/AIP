@@ -186,10 +186,8 @@ func (c *Coordinator) setStatus(state contract.State, stage, stop string, needsI
 	}
 }
 
-func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error {
-	if c.Factory == nil {
-		return errors.New("native AIP coordinator has no agent factory")
-	}
+func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error {
+	c := s.Coordinator
 	originalRawInput := req.RawInput
 	taskInput, userAssurance, splitErr := splitUserAssurancePreference(originalRawInput)
 	if splitErr != nil {

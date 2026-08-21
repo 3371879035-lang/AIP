@@ -62,26 +62,25 @@ func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, pu
 	if err != nil {
 		return graph.L2CriticRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic", prompt, publication.ProjectPaths...)
+	candidate, session, err := runStructuredRole(ctx, structuredRoleCall[outcomeCriticCandidate]{
+		Options: p.Options, Workspace: workspace, Role: control.AIPRoleCritic,
+		Label: "l2-outcome-critic", RepairLabel: "l2-outcome-critic-format-repair", ContractName: "L2 outcome critic",
+		Prompt: prompt, ReadPaths: publication.ProjectPaths,
+		Parse: func(raw string) (outcomeCriticCandidate, error) { return parseOutcomeCriticCandidate(raw, publication) },
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return outcomeCriticPrompt(publication, contextView, raw, parseErr.Error())
+		},
+		RepairFallback: func(initialErr, repairedErr error) (outcomeCriticCandidate, error) {
+			record := fallbackOutcomeCriticRecord(publication, fmt.Errorf("initial contract: %v; repaired contract: %w", initialErr, repairedErr))
+			assessment := graph.FallbackFailureEvidenceAssessment(publication, record.Recommendation)
+			return outcomeCriticCandidate{
+				Findings: record.Findings, Alternatives: record.Alternatives, Recommendation: record.Recommendation,
+				EvidenceIDs: record.EvidenceIDs, Assessment: *assessment,
+			}, nil
+		},
+	})
 	if err != nil {
 		return graph.L2CriticRecord{}, session, err
-	}
-	candidate, candidateErr := parseOutcomeCriticCandidate(raw, publication)
-	if candidateErr != nil {
-		originalErr := candidateErr
-		repairPrompt, repairPromptErr := outcomeCriticPrompt(publication, contextView, raw, candidateErr.Error())
-		if repairPromptErr != nil {
-			return graph.L2CriticRecord{}, session, repairPromptErr
-		}
-		repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleCritic, "l2-outcome-critic-format-repair", repairPrompt, publication.ProjectPaths...)
-		if repairErr != nil {
-			return graph.L2CriticRecord{}, repairSession, fmt.Errorf("L2 outcome critic contract repair failed after %v: %w", candidateErr, repairErr)
-		}
-		candidate, candidateErr = parseOutcomeCriticCandidate(repairedRaw, publication)
-		if candidateErr != nil {
-			return fallbackOutcomeCriticRecord(publication, fmt.Errorf("initial contract: %v; repaired contract: %w", originalErr, candidateErr)), repairSession, nil
-		}
-		session = repairSession
 	}
 	assessment := candidate.Assessment
 	assessment.CompetingExplanations = contract.NormalizeStrings(assessment.CompetingExplanations)
@@ -186,27 +185,17 @@ func (p *ReasonixL2Replanner) Replan(ctx context.Context, workspace string, publ
 	if err != nil {
 		return graph.L2ReplanRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l2-replan", prompt, publication.ProjectPaths...)
-	if err != nil {
-		return graph.L2ReplanRecord{}, session, err
-	}
-	record, parseErr := parseL2ReplanRecord(raw, publication, critic, arbitration)
-	if parseErr == nil {
-		return record, session, nil
-	}
-	repairPrompt, err := l2ReplanPrompt(publication, critic, arbitration, contextView, raw, parseErr.Error())
-	if err != nil {
-		return graph.L2ReplanRecord{}, session, err
-	}
-	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l2-replan-contract-repair", repairPrompt, publication.ProjectPaths...)
-	if repairErr != nil {
-		return graph.L2ReplanRecord{}, repairSession, fmt.Errorf("L2 replan contract repair failed after %v: %w", parseErr, repairErr)
-	}
-	record, repairedParseErr := parseL2ReplanRecord(repairedRaw, publication, critic, arbitration)
-	if repairedParseErr != nil {
-		return graph.L2ReplanRecord{}, repairSession, fmt.Errorf("L2 replan contract repair remained invalid after %v: %w", parseErr, repairedParseErr)
-	}
-	return record, repairSession, nil
+	return runStructuredRole(ctx, structuredRoleCall[graph.L2ReplanRecord]{
+		Options: p.Options, Workspace: workspace, Role: control.AIPRoleAligner,
+		Label: "l2-replan", RepairLabel: "l2-replan-contract-repair", ContractName: "L2 replan",
+		Prompt: prompt, ReadPaths: publication.ProjectPaths,
+		Parse: func(raw string) (graph.L2ReplanRecord, error) {
+			return parseL2ReplanRecord(raw, publication, critic, arbitration)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return l2ReplanPrompt(publication, critic, arbitration, contextView, raw, parseErr.Error())
+		},
+	})
 }
 
 func l2ReplanPrompt(publication graph.L3OutcomePublication, critic graph.L2CriticRecord, arbitration graph.L1ArbitrationRecord, contextView, invalidOutput, parseError string) (string, error) {
@@ -251,28 +240,20 @@ func (p *ReasonixL1Arbiter) Arbitrate(ctx context.Context, workspace string, pub
 	if err != nil {
 		return graph.L1ArbitrationRecord{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter", prompt)
-	if err != nil {
-		return graph.L1ArbitrationRecord{}, session, err
-	}
-	record, parseErr := parseL1ArbitrationRecord(raw, publication, critic)
-	if parseErr == nil {
-		return record, session, nil
-	}
-	repairPrompt := prompt + fmt.Sprintf(`
+	return runStructuredRole(ctx, structuredRoleCall[graph.L1ArbitrationRecord]{
+		Options: p.Options, Workspace: workspace, Role: control.AIPRoleAligner,
+		Label: "l1-arbiter", RepairLabel: "l1-arbiter-contract-repair", ContractName: "L1 arbitration", Prompt: prompt,
+		Parse: func(raw string) (graph.L1ArbitrationRecord, error) {
+			return parseL1ArbitrationRecord(raw, publication, critic)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return prompt + fmt.Sprintf(`
 
 Your previous output was invalid: %s
 Invalid output: %s
-Repair the JSON contract once. On a harness-verified publication with l2_critic.recommendation=continue_checker, "stop" means stop the whole task and is contradictory. Use continue_checker when no blocker remains, or use meta_critic, research, or ask_user to identify and resolve a concrete blocker.`, parseErr, raw)
-	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-arbiter-contract-repair", repairPrompt)
-	if repairErr != nil {
-		return graph.L1ArbitrationRecord{}, repairSession, fmt.Errorf("L1 arbitration contract repair failed after %v: %w", parseErr, repairErr)
-	}
-	record, repairedParseErr := parseL1ArbitrationRecord(repairedRaw, publication, critic)
-	if repairedParseErr != nil {
-		return graph.L1ArbitrationRecord{}, repairSession, fmt.Errorf("L1 arbitration contract repair remained invalid after %v: %w", parseErr, repairedParseErr)
-	}
-	return record, repairSession, nil
+Repair the JSON contract once. On a harness-verified publication with l2_critic.recommendation=continue_checker, "stop" means stop the whole task and is contradictory. Use continue_checker when no blocker remains, or use meta_critic, research, or ask_user to identify and resolve a concrete blocker.`, parseErr, raw), nil
+		},
+	})
 }
 
 func parseL1ArbitrationRecord(raw string, publication graph.L3OutcomePublication, critic graph.L2CriticRecord) (graph.L1ArbitrationRecord, error) {
@@ -313,27 +294,16 @@ func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace strin
 	if err != nil {
 		return graph.L1DeliveryReport{}, "", err
 	}
-	raw, session, err := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery", prompt)
-	if err != nil {
-		return graph.L1DeliveryReport{}, session, err
-	}
-	report, reportErr := parseL1DeliveryReport(raw, p.Context, publication)
-	if reportErr == nil {
-		return report, session, nil
-	}
-	repairPrompt, err := l1DeliveryPrompt(publication, p.Context, contextView, raw, reportErr.Error())
-	if err != nil {
-		return graph.L1DeliveryReport{}, session, err
-	}
-	repairedRaw, repairSession, repairErr := p.Options.readOnly(ctx, workspace, control.AIPRoleAligner, "l1-delivery-contract-repair", repairPrompt)
-	if repairErr != nil {
-		return graph.L1DeliveryReport{}, repairSession, fmt.Errorf("L1 delivery contract repair failed after %v: %w", reportErr, repairErr)
-	}
-	report, repairReportErr := parseL1DeliveryReport(repairedRaw, p.Context, publication)
-	if repairReportErr != nil {
-		return graph.L1DeliveryReport{}, repairSession, fmt.Errorf("L1 delivery contract repair remained invalid after %v: %w", reportErr, repairReportErr)
-	}
-	return report, repairSession, nil
+	return runStructuredRole(ctx, structuredRoleCall[graph.L1DeliveryReport]{
+		Options: p.Options, Workspace: workspace, Role: control.AIPRoleAligner,
+		Label: "l1-delivery", RepairLabel: "l1-delivery-contract-repair", ContractName: "L1 delivery", Prompt: prompt,
+		Parse: func(raw string) (graph.L1DeliveryReport, error) {
+			return parseL1DeliveryReport(raw, p.Context, publication)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return l1DeliveryPrompt(publication, p.Context, contextView, raw, parseErr.Error())
+		},
+	})
 }
 
 func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext graph.L1DeliveryContext, contextView, invalidOutput, contractError string) (string, error) {

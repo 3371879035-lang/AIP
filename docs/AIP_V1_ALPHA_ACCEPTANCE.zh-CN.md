@@ -1,89 +1,124 @@
 # AIP 第一版 Alpha 验收记录
 
-本记录说明 `aip-v1-native-integration` 第一版在 2026-08-13 的实际完成边界。模型文字不是成功证据；冻结任务、GraphRunner、Harness、Checker、ClaimSet 和保存于本机的运行收据共同构成机器权威。
+本记录说明 `aip-v1-native-integration` 在 2026-08-22 的实际完成边界。模型文字不是成功证据；冻结任务、GraphRunner、Harness、Checker、ClaimSet、运行收据和测试退出码共同构成机器权威。
 
-## 产品定位
+## 当前判定
 
-AIP 第一版是 Reasonix 原生的人-AI 协作编程运行时，不是新编程语言、新模型或独立 Agent 产品。普通聊天保留 Reasonix 原流程；普通用户的编程请求由 Controller 路由到 AIP GraphRunner。内部角色使用同一模型配置、独立会话和职责上下文，通过结构化证据与共享记忆相互影响，不能共享私有 transcript 或隐藏验收内容。
+当前源码已经完成“单一运行时权威与动态方法图”重构，免费 Go 回归通过，但 **AIP 第一版尚未正式完成，也未生成 Final2 发布包**。
 
-L1、L2、L3 是按任务需要实例化的责任视图，不是每个任务都必须完整运行的固定三 Agent 流水线。A0/A1 简单任务可以机械跳过 MethodGraph、Reflection 和结果 Critic；复杂或失败任务才启用 L2 方法图、OutcomeCritic 和 L1 仲裁。
+剩余发布门只有一项：使用当前源码完成一次全新的真实 MoE 复验，证明动态方法图能够进入 Builder，并在 Harness 发现 dependency/platform 故障后，不消耗第二次 Builder Attempt，最终生成准确的 L1 失败交付。四次已执行复验均诚实停止且未产生 false-ready，但每次都在到达该目标路径前暴露了一个新的方法图或验收缺陷。
 
-## 已实现能力
+旧的 `v1.19.5-aip-v1.20260813-final1` 构建仅作为历史版本保留。它不包含本记录所述的当前重构，不能代表 Final2。
 
-- `FrozenTask`、验收冻结、revision 和 ExecutionHash 失效规则。
-- GraphRunner 唯一调度权威、条件边、跳过、循环上限、暂停恢复和原子收据。
-- Verifier、AcceptanceCritic、Builder、Harness、L2OutcomeCritic、L1Arbiter、Checker、L1DeliveryReport 和 DeliverGate。
-- L1/L2/L3 同模型身份、独立 session/context/transcript，以及角色工具和证据投影。
-- EvidenceGraph、NodeReceipt、AttemptEvidencePublication、ClaimSet 和四份 Markdown 证据投影。
-- 六类经历记忆、ContextArbiter、焦点/背景/隐藏状态、revision 校验和 MemoryUseReceipt。
-- Web Runtime Observer、Windows UIA/人工降级、隔离 Worker 和锁定 Python 工具链。
-- A4 人工接受门：只有 Harness、Checker、ClaimSet 和补丁快照全部有效时，用户接受才能把已验证补丁写回源项目。
-- 受限源项目快照域：交付只校验冻结时允许读取的路径和本次补丁触及的路径，不会因明确排除的无关文件产生伪失败。
-- `concise/guided/foundational` 只改变解释深度，不改变冻结任务、验收和成功标准。
-- 非阻塞反馈记录的基础类型和入口已保留，但长期用户反馈学习与 Agent 自迭代不属于本次 Alpha 完成声明。
+## 产品与权力边界
+
+AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，不是新模型、新语言或独立 Agent 产品。
+
+- 用户负责目标、价值取舍、权限和最终接受。
+- L1 负责需求理解、任务冻结、全局仲裁和面向用户的证据化交付。
+- L2 按任务复杂度生成受限 MethodGraph，并在失败后比较竞争解释和提出实质不同的恢复方法。
+- L3 执行获批的写入型工作包。
+- L1、L2、L3 使用同一模型配置，但拥有独立 Session、PromptContract、ContextView 和 transcript；它们共享已发布证据，不共享上下文或私有推理。
+- Harness 独占环境事实、验证结果和 `verified` 信号；Checker 独立复核；模型不能自行声明成功。
+
+## 当前实现
+
+### 单一运行时权威
+
+- GraphRunner 是流程、节点状态、循环、Builder Attempt 和终态的唯一权威。
+- `RunSnapshot`、不可变 `NodeWrite`、原子 `RunCommit` 和 hash 链负责持久化与恢复。
+- `AIPRunStatus`、Markdown、ExecutionResult 和 `graph-state.json` 是投影，不再反向控制运行。
+- 生产代码中的旧 `ExecutionSession`、`LoopState`、`executionPhaseGate`、`graphExecutionAdapter` 和旧 `runtime.Execute` 循环已删除。
+- 权威写入错误不得忽略；当前生产代码扫描未发现 `_ = WriteJSON`、`_ = Record` 或吞掉 Graph 提交错误的路径。
+
+### 动态方法图
+
+- 固定图只保留冻结、验收、Harness、Checker、交付和权限等治理外壳。
+- A0 可由 Host 生成直接 L3 工作包；A2/A3 由 L2 生成受限 `MethodPlan`、`WorkPackage` 和依赖图。
+- 工作包采用稳定拓扑排序；只读工作可以并行，写入型工作包必须串行。
+- L2 不能创建或连接冻结、Harness、Checker、DeliverGate 或 `ready`。
+- 终端的只读验证、报告和 Critic 工作包委托给外层 Harness/OutcomeCritic/L1 链；真实的 `write -> check -> write` 交错仍被拒绝。
+
+### 失败恢复
+
+- Builder CandidateCheckpoint 在后续修正中连续继承；重规划不能重置尝试账本。
+- 相同 MethodFingerprint、Candidate hash 和证据集合的重试会被拒绝。
+- Harness 同时发布脱敏 stdout、stderr、运行环境投影、文件生命周期和 Checkpoint 证据。
+- OutcomeCritic 先区分 implementation、runtime-path、dependency、platform、acceptance、user-value 和 unknown，再由 L1 选择 inspect、research、ask、replan、retry 或 stop。
+- 固有的冻结验收缺陷会停止在 acceptance/infrastructure 边界，不再错误归因给 Builder。
+- 所有成功、失败、超时、预算停止和人工阻塞都必须生成 L1DeliveryReport。
+
+### 记忆、能力与反馈边界
+
+- 当前任务事实和用户确认的项目决定可按角色投影；历史 Episode 自动保存，但不会默认进入 L1/L2/L3 上下文。
+- 当前实现的历史查询仍由用户显式语义触发。L1 主动但受控的历史查询尚未独立实现；它不是本次真实 MoE 发布门，但属于后续易用性缺口。
+- 已归档历史不会重新召回；旧成功不能产生当前 `ready`。
+- 取消经历自动晋升为 Skill、Loop、Graph、插件或全局能力。
+- 第三方能力只允许以任务级 CapabilityLease 隔离使用，不能接管主图、Harness 或成功状态。
+- 默认反馈捕获、自动分类和反馈 revision 队列已移出热路径。明确的输出详细度、组织方式和术语深度偏好只投影给 L1。
+
+## 本轮代码检查点
+
+当前代码基线为 `65934bb4`，其前连续修复包括：
+
+| Revision | 内容 |
+| --- | --- |
+| `785cc4a9` | 固有验收测试缺陷停止，不归因给 Builder |
+| `6188fbfb` | Worker 后 Critic 委托给外层失败处理链 |
+| `28ee7bbe` | MethodPlan 改为稳定拓扑排序 |
+| `de3e722b` | Worker 后只读 Host 活动委托给 Harness 链 |
+| `65934bb4` | 删除旧的人类询问兼容路径 |
+
+`Coordinator.Run` 已缩为应用服务门面。`RunSupervisor.Run` 仍然较大，是明确的维护债务；它不再拥有第二套流程状态，但后续应继续按 Intake、Freeze、Compile、Supervise 和 Finalize 边界拆分，避免重新长成新的巨型协调器。
 
 ## 免费验证
 
-以下检查在源码 revision `978bc3f12656a2b703a83f7e6878c8cad336aa51` 上通过：
+当前源码已经取得以下明确结果：
 
-- 根模块 `go test ./... -p 1 -count=1` 和 `go vet ./...`。
-- Desktop Go `go test ./... -p 1 -count=1`。
-- Desktop 前端 `pnpm test:all` 和 `pnpm build`。
-- reasonix-lab Node 106 项、PowerShell 合约、pytest 8 项和编码检查。
-- `git diff --check`。
-- 锁定 Wails v2.12.0 的 Windows amd64 构建与隔离用户目录启动 smoke。
+- `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 20m`：通过。
+- `go test ./... -p 1 -count=1 -timeout 20m`：通过，包括 `internal/agent`、AIP runtime、CLI 和 Windows sandbox。
+- `cd desktop && go test ./... -p 1 -count=1 -timeout 30m`：通过。
+- `cd desktop/frontend && pnpm test:all && pnpm build`：通过；bundle budget 全部通过。
+- `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs`：通过，包括 106 项 Node 测试、全部 PowerShell 合约、8 项 pytest 和 UTF-8 扫描。
+- `go vet ./...`：通过。
+- `git diff --check`：通过。
+- 目标 graph、adapter 和 native 回归：通过。
 
-## 真实模型证据
+## 真实 MoE 复验
 
-下表只列真实 Reasonix 模型调用达到 `ready` 的最新有效样本。实验在副本中执行，`source_modified=false` 表示原 fixture 未被污染。
+四次复验均使用干净的 HOK worktree/profile。Codex 没有替 Reasonix 编写或修改 MoE 实验代码，源项目保持未修改，也没有任何一次进入 `ready`。
 
-| 验收槽位 | 最新 Run ID | 结果 |
+| Run ID | 调用/成本 | 结果与暴露问题 |
 | --- | --- | --- |
-| 004 string tools | `20260811T182322.182Z-211c61f5` | ready，Harness verified，8 calls |
-| 005 retry policy | `20260811T182807.274Z-24cc1b1d` | ready，Harness verified，8 calls |
-| 006 status label | `20260811T183122.148Z-7e633c77` | ready，Harness verified，8 calls |
-| JSON advisor / expert | `20260811T202521.160Z-da989b15` | ready，9 calls，CNY 0.25129184 |
-| JSON advisor / guided | `20260807T145404.308Z-29c947ea` | ready |
-| JSON advisor / foundational | `20260807T150749.771Z-8d1f6a0c` | ready |
-| CSRF refactor | `20260807T120321.524Z-ad30feca` | ready |
-| Quiver refactor | `20260807T141335.492Z-17cc20f8` | ready |
-| Web login observer | `20260811T134446.926Z-b50ce619` | ready |
-| Windows UIA counter | `20260811T151015.712Z-5efeac9c` | ready |
+| `20260821T183444.204Z-03c50fbc` | 16 calls / CNY 0.57406584 | 三个 Checkpoint 后因重复失败停止；同时暴露 Verifier 自身 NameError 和 `ModuleNotFoundError: hok` |
+| `20260821T192129.890Z-4bd6327d` | 4 calls / CNY 0.07764396 | MethodGraph 因 post-write Critic 依赖停止 |
+| `20260821T195226.747Z-cf0f9945` | 4 calls / CNY 0.06731660 | MethodGraph 因按 ID 排序破坏合法 L3 依赖停止 |
+| `20260821T201821.320Z-e1144cf8` | 4 calls / CNY 0.08361188 | MethodGraph 因 L3 后只读验证包没有写入范围而停止 |
 
-另有一项从零开始的真实工程写回实验：
+合计成本约 CNY 0.80263828。每个问题都已形成针对性代码修复和免费回归；第四次运行使用的是 `de3e722b` 之前的临时二进制，因此最新源码尚未由第五次真实运行证明。按照既定停止原则，本轮不为消耗余额继续启动付费实验。
 
-- 目标项目：`D:\WZtrae\hok_env_src`，源 HEAD 保持 `08518fa447fa86f16ffc471771da27536ebda1dd`。
-- AIP Session：`20260813T120520.051Z-0713b7e0`，最终状态 `accepted`，14 次模型调用，成本 CNY 1.12853492。
-- Reasonix 独立生成并写回 `experiments/unified_memory_moe` 下 8 个获批文件；Codex 未替它编写实验代码。
-- 写回后公开测试 9/9 通过；隐藏验证、范围检查、Harness、Checker 和 ClaimSet 均通过。
-- 平台 smoke 完成动作空间与运行时检查，但官方 gamecore SDK 缺少 `hok.hok1v1.lib.interface`，因此状态诚实记录为 `SMOKE_STATUS: LIMITED`，未宣称已经完成大规模训练。
-- PyTorch 公开测试报告一条 requires-grad 张量转 float 的非阻塞警告；该警告未被隐瞒，也不影响本次 9/9 测试结果。
+## Final2 发布门
 
-失败历史没有删除或改写。它们继续保存在 `%APPDATA%\aip-reasonix`，用于证明 false-green、错误测试补丁、工具链失败和模型输出损坏会诚实停止，而不是被汇总成成功。
+Final2 只能在一次新的真实 MoE 复验同时满足以下条件后构建：
 
-## 本地 Alpha 构建
+1. MethodGraph 合法进入 Builder，源工程仍由 Reasonix 独立修改。
+2. Harness 将真实 dependency/platform 故障发布为完整公开证据。
+3. `code_change_required=false`，L1 选择询问用户、修订环境合同或诚实停止。
+4. BuilderAttemptLedger 保持为 1，不创建 CandidateCheckpoint 2，不重复相同方法。
+5. 生成完整 L1DeliveryReport，不进入 `ready`，不修改冻结内容或隐藏证据。
 
-- 版本：`v1.19.5-aip-v1.20260813-final1`
-- 安装目录：`D:\AI编程项目\Reasonix-AIP-v1`
-- 便携包：`D:\AI编程项目\AIP-builds\aip-v1-20260813-final1\Reasonix-AIP-v1-windows-amd64-portable.zip`
-- 便携包 SHA-256：`AE06007FD595FC04FAD442D78909BEF4B33F7E1886499E60DDACED8AEE324B1A`
-- 回滚包：`D:\AI编程项目\AIP-builds\aip-v1-20260813-final1\Reasonix-before-final1-rollback.zip`
-- 回滚包 SHA-256：`EF8C9DDAD1987E961D611ECDB380CEFD80BC657D7CC3BF85E85E118DE1F333AA`
-- 包内三个可执行文件的 SHA-256 已按 `build-manifest.json` 逐项复验；解压后的 Desktop 已在隔离用户目录完成启动 smoke。
-
-该构建是未签名的个人 Alpha 便携包，不冒充官方安装器。原 npm Reasonix、仓库旧 `reasonix.exe`、配置、会话和记忆均未覆盖。
+通过后才允许构建新的 CLI、Desktop、便携包和回滚包，写入对应 revision、SHA-256 与启动 smoke。当前不存在可被称为 Final2 的发布产物。
 
 ## 已知边界
 
-- 第一版面向个人日常 Alpha，不承诺公众无监督可靠性。
-- 能力获取图和记忆迁移已有权限、类型和确定性测试，但真实跨项目证据仍少于核心编程任务。
-- 用户反馈学习、自动生成 Skill/Loop/Graph 和 Agent 自迭代明确延期；不得用基础记录类型宣称已经实现自我进化。
-- A4 高风险、隐私、不可逆或依赖人工视觉判断的任务不能自动完成用户验收。
-- A4 接受后保存的历史 `stop_reason` 仍保留人工接受门文字；最终权威状态与事件序列已正确变为 `accepted`，这是展示层残留信息，不作为成功依据。
-- 王者荣耀实验只能验证代码、单元测试和无官方 gamecore 时的有限 smoke；完整训练仍依赖外部平台 SDK、Windows 运行环境和许可。
-- 模型成功概率只能引用样本量和历史区间；样本不足时必须说明暂无可靠区间。
-- Windows Alpha 未经过正式代码签名和 NSIS 发布链，首次启动可能受到系统信誉提示。
+- 第一版仍是个人日常 Alpha，不承诺公众无监督可靠性。
+- L1 主动历史查询仍是后续易用性工作；当前不会自动把历史经历注入角色上下文。
+- `RunSupervisor.Run` 仍较长，需要后续继续做纯结构拆分，但不得重新引入第二套状态机。
+- 王者荣耀实验只用于验证复杂工程构建和故障恢复；完整训练受官方 SDK、平台和许可约束。
+- 用户反馈学习、自动能力生成、Agent 自迭代、ANN 和脑机制模拟不属于第一版。
 
-## Alpha 完成判定
+## 结论
 
-第一版软件闭环已经可运行：自然语言需求可以被冻结为任务与验收，经按需责任图执行修改，由 Harness 和 Checker 形成真实证据，再由 L1 输出面向用户的完成内容、理由、取舍、风险和限制。后续工作属于真实使用稳定化、能力获取/记忆泛化验证与延期学习功能，不应回写成“第一版核心尚未实现”。
+当前代码已经完成这轮去屎山重构的主体，并通过核心和全仓 Go 回归。它能够诚实拒绝无效图、固有验收缺陷和重复失败，没有用 false-ready 掩盖问题。
+
+但“代码修复存在”不等于“真实路径已经验证”。在新的真实 MoE 复验跨过动态 MethodGraph 并证明失败恢复证据门之前，AIP 第一版状态必须保持为：**源码候选已收束，正式 Final2 未完成。**

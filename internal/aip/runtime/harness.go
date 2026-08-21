@@ -485,7 +485,6 @@ type ExecutionRequest struct {
 	// Runtime activities may consume a reservation, but may not create one
 	// when the graph-controlled path is active.
 	AttemptReservationProvider func(string) (graph.BuilderAttemptReservation, bool) `json:"-"`
-	phaseGate                  *executionPhaseGate
 }
 
 type ExecutionResult struct {
@@ -533,9 +532,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	frozenTestHashes := precheck.FrozenTestHashes
 	targetLifecycle := precheck.TargetLifecycle
 	acceptanceFailureFingerprint := precheck.AcceptanceFailureFingerprint
-	if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhasePrecheck, Passed: true}); err != nil {
-		return result, err
-	}
 	var feedback *FailureEvidence
 	lastFingerprint := ""
 	for {
@@ -556,24 +552,10 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		if builder.HardStop {
 			return result, nil
 		}
-		if err := pauseExecutionPhase(ctx, request.phaseGate, builder.Outcome); err != nil {
-			return result, err
-		}
 		if builder.Outcome.NeedsRepair {
 			feedback = builder.NextFeedback
 			if feedback != nil {
 				lastFingerprint = feedback.Fingerprint
-			}
-			verifyOutcome := builder.Outcome
-			verifyOutcome.Phase = PhaseVerify
-			if err := pauseExecutionPhase(ctx, request.phaseGate, verifyOutcome); err != nil {
-				return result, err
-			}
-			repairOutcome := verifyOutcome
-			repairOutcome.Phase = PhaseRepair
-			repairOutcome.Passed = true
-			if err := pauseExecutionPhase(ctx, request.phaseGate, repairOutcome); err != nil {
-				return result, err
 			}
 			continue
 		}
@@ -593,9 +575,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		mechanicalPass := verification.MechanicalPass
 		technical := mechanicalPass
 		mechanicalFeedback := verification.MechanicalFeedback
-		if err := pauseExecutionPhase(ctx, request.phaseGate, verification.Outcome); err != nil {
-			return result, err
-		}
 		if mechanicalPass {
 			checkState, checkErr := CheckerActivity(ctx, CheckerActivityInput{
 				Request: request, Result: result, Attempt: attemptResult, Worker: workerResult, Diff: diff,
@@ -611,9 +590,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				return result, nil
 			}
 			technical = checkState.Passed
-			if err := pauseExecutionPhase(ctx, request.phaseGate, checkState.Outcome); err != nil {
-				return result, err
-			}
 		}
 		attemptResult.TechnicalPass = technical
 		delivery, deliveryErr := DeliveryActivity(DeliveryActivityInput{
@@ -637,9 +613,6 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		}
 		feedback = delivery.Feedback
 		lastFingerprint = delivery.NextFingerprint
-		if err := pauseExecutionPhase(ctx, request.phaseGate, delivery.Outcome); err != nil {
-			return result, err
-		}
 	}
 }
 

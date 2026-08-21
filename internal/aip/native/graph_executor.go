@@ -127,7 +127,7 @@ func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coup
 	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
 	request.AttemptReservationProvider = adapter.consumeBuilderAttempt
 	adapter.request = request
-	adapter.session = aipruntime.NewExecutionSession(request)
+	adapter.session = aipruntime.NewActivityRunner(request)
 	if len(roles) > 0 {
 		adapter.roles = roles[0]
 	}
@@ -155,9 +155,9 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	if state, ok := instance.State["outcome-research"]; ok && state.Iterations > 0 && state.Signals["research_completed"] == "true" {
 		e.recoveryResearchCompleted = true
 	}
-	needsExecutionSession := node.Kind == graph.NodePrecheck || node.Kind == graph.NodeBuilder || node.Kind == graph.NodeHarness || node.Kind == graph.NodeChecker || node.Kind == graph.NodeDeliver
-	if needsExecutionSession && e.session == nil {
-		return stoppedReceipt(node, "execution-session-missing"), fmt.Errorf("execution session is missing")
+	needsRuntimeActivities := node.Kind == graph.NodePrecheck || node.Kind == graph.NodeBuilder || node.Kind == graph.NodeHarness || node.Kind == graph.NodeChecker || node.Kind == graph.NodeDeliver
+	if needsRuntimeActivities && e.session == nil {
+		return stoppedReceipt(node, "runtime-activities-missing"), fmt.Errorf("runtime activities are missing")
 	}
 	switch node.Kind {
 	case graph.NodePrecheck:
@@ -174,10 +174,6 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 					StopReason: "existing-isolated-repair-session-revalidated",
 					Artifacts:  []string{"precheck-commands.json", "assertion-bundle.json"},
 				}, nil
-			}
-			if _, nativeSession := e.session.(*aipruntime.ExecutionSession); nativeSession {
-				e.session.Close()
-				e.session = aipruntime.NewExecutionSession(e.request)
 			}
 		}
 		e.precheckRuns++
@@ -210,13 +206,13 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 		}
 		e.reservedAttempt = &reservation
 		outcome, err := e.session.RunBuilderAttempt(ctx)
-		_, nativeSession := e.session.(*aipruntime.ExecutionSession)
-		if e.reservedAttempt != nil && nativeSession {
+		_, nativeRunner := e.session.(*aipruntime.ActivityRunner)
+		if e.reservedAttempt != nil && nativeRunner {
 			e.reservedAttempt = nil
 			if err == nil {
 				err = errors.New("runtime did not consume the GraphRunner Builder reservation")
 			}
-		} else if !nativeSession {
+		} else if !nativeRunner {
 			// Test and compatibility phase ports model an already completed
 			// Activity; the GraphRunner reservation is still authoritative.
 			e.reservedAttempt = nil

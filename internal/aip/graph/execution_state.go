@@ -72,7 +72,7 @@ func (c CandidateCheckpoint) Normalize() CandidateCheckpoint {
 	return c
 }
 
-// CandidateCheckpointStore is shared across ExecutionSession replacements.
+// CandidateCheckpointStore is shared across graph-scheduled activity calls.
 // It prevents an L2 replan from silently discarding a previously valid patch.
 type CandidateCheckpointStore struct {
 	mu      sync.Mutex

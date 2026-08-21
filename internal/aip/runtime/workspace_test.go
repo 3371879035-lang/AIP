@@ -779,7 +779,7 @@ func TestExecuteAcceptsFrozenExistingFailureAfterWorkerFixesIt(t *testing.T) {
 	}
 }
 
-func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
+func TestActivityRunnerRequiresGraphPhaseOrder(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
 	if err != nil {
@@ -805,7 +805,7 @@ func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
 	viewForHash := taskView
 	viewForHash.SHA256 = ""
 	taskView.SHA256, _ = contract.SHA256(viewForHash)
-	session := NewExecutionSession(ExecutionRequest{
+	session := NewActivityRunner(ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"},
@@ -837,7 +837,7 @@ func TestExecutionSessionRequiresGraphPhaseOrder(t *testing.T) {
 	}
 }
 
-func TestExecutionSessionPublishesCheckerHumanReviewForGraphRecovery(t *testing.T) {
+func TestActivityRunnerPublishesCheckerHumanReviewForGraphRecovery(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
 	if err != nil {
@@ -853,7 +853,7 @@ func TestExecutionSessionPublishesCheckerHumanReviewForGraphRecovery(t *testing.
 	viewForHash := taskView
 	viewForHash.SHA256 = ""
 	taskView.SHA256, _ = contract.SHA256(viewForHash)
-	session := NewExecutionSession(ExecutionRequest{
+	session := NewActivityRunner(ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "good\n"},
@@ -879,7 +879,7 @@ func TestExecutionSessionPublishesCheckerHumanReviewForGraphRecovery(t *testing.
 	}
 }
 
-func TestExecutionSessionPublishesSafeWorkerFailureEvidence(t *testing.T) {
+func TestActivityRunnerPublishesSafeWorkerFailureEvidence(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
 	if err != nil {
@@ -902,7 +902,7 @@ func TestExecutionSessionPublishesSafeWorkerFailureEvidence(t *testing.T) {
 	viewForHash := taskView
 	viewForHash.SHA256 = ""
 	taskView.SHA256, _ = contract.SHA256(viewForHash)
-	session := NewExecutionSession(ExecutionRequest{
+	session := NewActivityRunner(ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		TaskView: taskView, Worker: failingWorker{err: errors.New("paused after bounded tool-call rounds")},
@@ -924,7 +924,7 @@ func TestExecutionSessionPublishesSafeWorkerFailureEvidence(t *testing.T) {
 	}
 }
 
-func TestExecutionSessionStopPreservesPausedFailureAttempts(t *testing.T) {
+func TestActivityRunnerStopPreservesFailureAttempts(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
 	if err != nil {
@@ -949,7 +949,7 @@ func TestExecutionSessionStopPreservesPausedFailureAttempts(t *testing.T) {
 	viewForHash := taskView
 	viewForHash.SHA256 = ""
 	taskView.SHA256, _ = contract.SHA256(viewForHash)
-	session := NewExecutionSession(ExecutionRequest{
+	session := NewActivityRunner(ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "make app good"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		TaskView: taskView, Worker: editingWorker{path: "app.txt", content: "still-bad\n"},

@@ -114,6 +114,7 @@ type graphExecutionAdapter struct {
 	reservedAttempt           *graph.BuilderAttemptReservation
 	methodWorkResults         map[string]adapter.MethodWorkResult
 	handlers                  map[graph.NodeKind]graph.NodeExecutor
+	failureRecords            []graph.FailureRecord
 }
 
 func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
@@ -293,8 +294,33 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 	publication.Findings = contract.NormalizeStrings(publication.Findings)
 	e.publication = publication
 	if reason != "harness-verified" {
+		e.failureRecords = append(e.failureRecords, graph.FailureRecord{
+			Attempt: publication.Attempt, StopReason: publication.StopReason,
+			FailureFingerprint: publication.FailureFingerprint,
+			MethodFingerprint:  graph.HashJSONOrEmpty(strings.TrimSpace(e.decisionContext)),
+			CandidateHash:      publication.PatchHash,
+			EvidenceHash: graph.HashJSONOrEmpty(struct {
+				Commands []graph.PublicCommandEvidence `json:"commands"`
+				Findings []string                      `json:"findings"`
+			}{publication.Commands, publication.Findings}),
+			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+		}.Normalize())
 		e.publishedFeedback = &aipruntime.FailureEvidence{StopReason: reason, Fingerprint: publication.FailureFingerprint, Findings: append([]string(nil), publication.Findings...)}
 	}
+}
+
+func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) graph.RunSnapshot {
+	snapshot := graph.RunSnapshot{Graph: instance, Failures: append([]graph.FailureRecord(nil), e.failureRecords...)}
+	if e.request.AttemptLedger != nil {
+		snapshot.AttemptLedger = e.request.AttemptLedger.Snapshot()
+	}
+	if e.request.CandidateStore != nil {
+		if candidate, ok := e.request.CandidateStore.Current(); ok {
+			candidate.CumulativePatch = nil
+			snapshot.CandidateCheckpoint = &candidate
+		}
+	}
+	return snapshot
 }
 
 func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string {

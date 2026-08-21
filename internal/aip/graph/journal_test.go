@@ -78,7 +78,84 @@ func TestFileRunJournalRejectsTamperedTail(t *testing.T) {
 	}
 }
 
+func TestRunnerResumeCommitsStagedNodeWithoutReexecution(t *testing.T) {
+	ctx := context.Background()
+	instance, err := Start(testTemplate(), GraphSeed{Request: "resume", WorkspaceRoot: t.TempDir(), Route: "programming"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := NewFileRunJournal(t.TempDir())
+	if _, err := journal.Commit(ctx, RunSnapshot{Graph: instance}, nil); err != nil {
+		t.Fatal(err)
+	}
+	node := instance.Template.Nodes[0]
+	write, err := newNodeWrite(instance, node, 1, NodeReceipt{
+		NodeID: node.ID, Role: node.Role, Status: Passed, Signals: map[string]string{"inspected": "true"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Stage(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	executions := 0
+	published := 0
+	runner := Runner{
+		Executor: NodeExecutorFunc(func(context.Context, NodeTemplate, GraphInstance) (NodeReceipt, error) {
+			executions++
+			return NodeReceipt{}, errors.New("staged node must not execute again")
+		}),
+		Journal: journal,
+		OnReceipt: func(NodeReceipt) error {
+			published++
+			return nil
+		},
+	}
+	snapshot, err := runner.Resume(ctx, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executions != 0 || published != 1 {
+		t.Fatalf("resume executions=%d published=%d", executions, published)
+	}
+	if state := snapshot.Graph.State[node.ID]; state.Status != Passed || state.Signals["inspected"] != "true" {
+		t.Fatalf("recovered state = %+v", state)
+	}
+	if pending, err := journal.Pending(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after resume = %+v, err=%v", pending, err)
+	}
+}
+
+func TestRunSnapshotPersistsExecutionAuthority(t *testing.T) {
+	ctx := context.Background()
+	instance, err := Start(testTemplate(), GraphSeed{Request: "authority", WorkspaceRoot: t.TempDir(), Route: "programming"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := NewFileRunJournal(t.TempDir())
+	candidate := CandidateCheckpoint{Version: ExecutionStateVersion, Attempt: 1, CumulativePatchSHA256: "patch", VerificationStatus: "pending"}
+	want := RunSnapshot{
+		Graph:               instance,
+		AttemptLedger:       BuilderAttemptLedgerSnapshot{Version: ExecutionStateVersion, Limit: 3, Reservations: []BuilderAttemptReservation{{Attempt: 1, Reason: "builder"}}},
+		CandidateCheckpoint: &candidate,
+		Failures:            []FailureRecord{{Attempt: 1, StopReason: "verification-failed", FailureFingerprint: "failure"}},
+	}
+	if _, err := journal.Commit(ctx, want, nil); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := journal.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Snapshot.AttemptLedger.Reservations) != 1 || loaded.Snapshot.CandidateCheckpoint == nil || len(loaded.Snapshot.Failures) != 1 {
+		t.Fatalf("execution authority missing from snapshot: %+v", loaded.Snapshot)
+	}
+}
+
 type failingRunJournal struct{ err error }
+
+func (j failingRunJournal) Stage(context.Context, NodeWrite) error       { return j.err }
+func (j failingRunJournal) Pending(context.Context) ([]NodeWrite, error) { return nil, j.err }
 
 func (j failingRunJournal) Commit(context.Context, RunSnapshot, []NodeWrite) (RunCommit, error) {
 	return RunCommit{}, j.err

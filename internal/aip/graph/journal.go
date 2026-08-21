@@ -20,11 +20,14 @@ var ErrNoRunCommit = errors.New("run journal has no commit")
 // RunSnapshot is the complete durable state owned by GraphRunner. Other AIP
 // status files and reports are projections of this snapshot.
 type RunSnapshot struct {
-	Version   string        `json:"version"`
-	Sequence  uint64        `json:"sequence"`
-	Graph     GraphInstance `json:"graph"`
-	Terminal  bool          `json:"terminal"`
-	StateHash string        `json:"state_hash"`
+	Version             string                       `json:"version"`
+	Sequence            uint64                       `json:"sequence"`
+	Graph               GraphInstance                `json:"graph"`
+	AttemptLedger       BuilderAttemptLedgerSnapshot `json:"builder_attempt_ledger"`
+	CandidateCheckpoint *CandidateCheckpoint         `json:"candidate_checkpoint,omitempty"`
+	Failures            []FailureRecord              `json:"failures,omitempty"`
+	Terminal            bool                         `json:"terminal"`
+	StateHash           string                       `json:"state_hash"`
 }
 
 // NodeInvocation identifies one deterministic node call within a graph
@@ -64,6 +67,8 @@ type RunCommit struct {
 }
 
 type RunJournal interface {
+	Stage(context.Context, NodeWrite) error
+	Pending(context.Context) ([]NodeWrite, error)
 	Commit(context.Context, RunSnapshot, []NodeWrite) (RunCommit, error)
 	Load(context.Context) (RunCommit, error)
 }
@@ -78,6 +83,70 @@ type FileRunJournal struct {
 
 func NewFileRunJournal(dir string) *FileRunJournal {
 	return &FileRunJournal{dir: filepath.Clean(dir)}
+}
+
+func (j *FileRunJournal) Stage(ctx context.Context, write NodeWrite) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	write, err := normalizeNodeWrite(write)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	dir := filepath.Join(j.dir, "pending")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create pending node writes: %w", err)
+	}
+	name := fmt.Sprintf("%s-%06d-%s.json", sanitizeJournalName(write.Invocation.NodeID), write.Invocation.Iteration, write.Hash[:16])
+	if err := writeJSONAtomic(filepath.Join(dir, name), write); err != nil {
+		return fmt.Errorf("stage node write %s: %w", write.Invocation.NodeID, err)
+	}
+	return nil
+}
+
+func (j *FileRunJournal) Pending(ctx context.Context) ([]NodeWrite, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.pendingLocked(ctx)
+}
+
+func (j *FileRunJournal) pendingLocked(ctx context.Context) ([]NodeWrite, error) {
+	dir := filepath.Join(j.dir, "pending")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pending node writes: %w", err)
+	}
+	sort.Slice(entries, func(i, k int) bool { return entries[i].Name() < entries[k].Name() })
+	writes := make([]NodeWrite, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("read pending node write %q: %w", entry.Name(), err)
+		}
+		var write NodeWrite
+		if err := json.Unmarshal(data, &write); err != nil {
+			return nil, fmt.Errorf("decode pending node write %q: %w", entry.Name(), err)
+		}
+		if err := validateNodeWrite(write); err != nil {
+			return nil, fmt.Errorf("validate pending node write %q: %w", entry.Name(), err)
+		}
+		writes = append(writes, write)
+	}
+	return writes, nil
 }
 
 func (j *FileRunJournal) Commit(ctx context.Context, snapshot RunSnapshot, writes []NodeWrite) (RunCommit, error) {
@@ -104,7 +173,7 @@ func (j *FileRunJournal) Commit(ctx context.Context, snapshot RunSnapshot, write
 		return RunCommit{}, fmt.Errorf("refresh graph hash: %w", err)
 	}
 	snapshot.Terminal = allTerminal(snapshot.Graph)
-	snapshot.StateHash, err = HashJSON(snapshot.Graph)
+	snapshot.StateHash, err = hashRunSnapshotState(snapshot)
 	if err != nil {
 		return RunCommit{}, fmt.Errorf("hash run snapshot: %w", err)
 	}
@@ -133,6 +202,9 @@ func (j *FileRunJournal) Commit(ctx context.Context, snapshot RunSnapshot, write
 	name := fmt.Sprintf("%020d-%s.json", commit.Sequence, commit.Hash[:16])
 	if err := writeJSONAtomic(filepath.Join(j.dir, name), commit); err != nil {
 		return RunCommit{}, fmt.Errorf("write run commit %d: %w", commit.Sequence, err)
+	}
+	if err := j.clearCommittedPendingLocked(writes); err != nil {
+		return RunCommit{}, err
 	}
 	return commit, nil
 }
@@ -239,7 +311,7 @@ func validateRunCommit(commit, previous RunCommit, expectedSequence uint64) erro
 			return err
 		}
 	}
-	graphHash, err := HashJSON(commit.Snapshot.Graph)
+	graphHash, err := hashRunSnapshotState(commit.Snapshot)
 	if err != nil {
 		return err
 	}
@@ -255,6 +327,63 @@ func validateRunCommit(commit, previous RunCommit, expectedSequence uint64) erro
 		return errors.New("run commit hash mismatch")
 	}
 	return nil
+}
+
+func hashRunSnapshotState(snapshot RunSnapshot) (string, error) {
+	snapshot.Version = ""
+	snapshot.Sequence = 0
+	snapshot.StateHash = ""
+	return HashJSON(snapshot)
+}
+
+func (j *FileRunJournal) clearCommittedPendingLocked(writes []NodeWrite) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	dir := filepath.Join(j.dir, "pending")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read committed pending writes: %w", err)
+	}
+	committed := make(map[string]bool, len(writes))
+	for _, write := range writes {
+		committed[write.Hash] = true
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return err
+		}
+		var write NodeWrite
+		if err := json.Unmarshal(data, &write); err != nil {
+			return err
+		}
+		if committed[write.Hash] {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+				return fmt.Errorf("remove committed pending write: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func sanitizeJournalName(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.TrimSpace(value))
+	if value == "" {
+		return "node"
+	}
+	return value
 }
 
 func writeJSONAtomic(path string, value any) error {

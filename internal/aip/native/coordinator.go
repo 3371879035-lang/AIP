@@ -1769,6 +1769,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	finalGraph, graphRunErr := (graph.Runner{
 		Executor: executorRegistry,
 		Journal:  runJournal,
+		Snapshot: graphExecutor.runSnapshot,
 		OnReceipt: func(receipt graph.NodeReceipt) error {
 			executionReceiptMu.Lock()
 			defer executionReceiptMu.Unlock()

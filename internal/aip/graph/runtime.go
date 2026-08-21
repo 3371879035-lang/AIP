@@ -22,8 +22,61 @@ func (f NodeExecutorFunc) Execute(ctx context.Context, node NodeTemplate, instan
 type Runner struct {
 	Executor  NodeExecutor
 	Journal   RunJournal
+	Snapshot  func(GraphInstance) RunSnapshot
 	OnReceipt func(NodeReceipt) error
 	OnState   func(GraphInstance) error
+}
+
+// Resume restores the latest committed snapshot and folds any immutable node
+// writes staged before an interrupted super-step into one new commit. Matching
+// node invocations are not executed again.
+func (r Runner) Resume(ctx context.Context, expected GraphInstance) (RunSnapshot, error) {
+	if r.Journal == nil {
+		return RunSnapshot{Graph: expected}, errors.New("run journal is required for resume")
+	}
+	commit, err := r.Journal.Load(ctx)
+	if err != nil {
+		return RunSnapshot{}, err
+	}
+	snapshot := commit.Snapshot
+	if expected.ExecutionHash != "" && snapshot.Graph.ExecutionHash != expected.ExecutionHash {
+		return RunSnapshot{}, errors.New("resume execution hash mismatch")
+	}
+	if expected.RevisionHash != "" && snapshot.Graph.RevisionHash != expected.RevisionHash {
+		return RunSnapshot{}, errors.New("resume revision hash mismatch")
+	}
+	pending, err := r.Journal.Pending(ctx)
+	if err != nil {
+		return RunSnapshot{}, err
+	}
+	if len(pending) == 0 {
+		return snapshot, nil
+	}
+	receipts := make([]NodeReceipt, 0, len(pending))
+	for _, write := range pending {
+		if err := applyRecoveredWrite(&snapshot.Graph, write); err != nil {
+			return RunSnapshot{}, err
+		}
+		receipts = append(receipts, write.Outcome.Receipt)
+	}
+	if r.Snapshot != nil {
+		authoritative := r.Snapshot(snapshot.Graph)
+		authoritative.Graph = snapshot.Graph
+		snapshot = authoritative
+	}
+	committed, err := r.Journal.Commit(ctx, snapshot, pending)
+	if err != nil {
+		return RunSnapshot{}, err
+	}
+	if err := r.publishReceipts(receipts...); err != nil {
+		return RunSnapshot{}, err
+	}
+	if r.OnState != nil {
+		if err := r.OnState(committed.Snapshot.Graph); err != nil {
+			return RunSnapshot{}, err
+		}
+	}
+	return committed.Snapshot, nil
 }
 
 // RunNode advances exactly one host-selected runnable node. It is used while
@@ -351,7 +404,17 @@ func (r Runner) persist(ctx context.Context, instance *GraphInstance, writes []N
 		return err
 	}
 	if r.Journal != nil {
-		if _, err := r.Journal.Commit(ctx, RunSnapshot{Graph: *instance}, writes); err != nil {
+		for _, write := range writes {
+			if err := r.Journal.Stage(ctx, write); err != nil {
+				return fmt.Errorf("stage graph node write: %w", err)
+			}
+		}
+		snapshot := RunSnapshot{Graph: *instance}
+		if r.Snapshot != nil {
+			snapshot = r.Snapshot(*instance)
+			snapshot.Graph = *instance
+		}
+		if _, err := r.Journal.Commit(ctx, snapshot, writes); err != nil {
 			return fmt.Errorf("persist graph commit: %w", err)
 		}
 	}
@@ -359,6 +422,36 @@ func (r Runner) persist(ctx context.Context, instance *GraphInstance, writes []N
 		return nil
 	}
 	return r.OnState(*instance)
+}
+
+func applyRecoveredWrite(instance *GraphInstance, write NodeWrite) error {
+	node, ok := templateNode(instance.Template, write.Invocation.NodeID)
+	if !ok {
+		return fmt.Errorf("pending node %q is absent from graph template", write.Invocation.NodeID)
+	}
+	state := instance.State[node.ID]
+	if state.Status != Pending && state.Iterations >= write.Invocation.Iteration {
+		return nil
+	}
+	receipt := write.Outcome.Receipt
+	completeReceipt(&receipt, node, Failed)
+	state.Status = receipt.Status
+	state.Iterations = write.Invocation.Iteration
+	state.Reason = receipt.StopReason
+	state.Signals = cloneSignals(receipt.Signals)
+	instance.State[node.ID] = state
+	return refreshInstanceHash(instance)
+}
+
+func cloneSignals(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		cloned[key] = value
+	}
+	return cloned
 }
 
 func (r Runner) publishReceipts(receipts ...NodeReceipt) error {

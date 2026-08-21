@@ -675,6 +675,7 @@ func (c *ReasonixCritic) Review(ctx context.Context, input aipruntime.CriticInpu
 	if candidateErr == nil {
 		candidateErr = validateCriticCandidate(input, candidate)
 	}
+	candidate, candidateErr = restoreCriticCandidateIfPossible(input, candidate, candidateErr, parsedCandidate)
 	if candidateErr != nil {
 		original := candidate
 		repaired, repairSession, repairTranscript, repairErr := c.repairCandidate(ctx, input, policy, sink.LastMessage(), candidateErr)
@@ -1427,6 +1428,27 @@ func materializeCriticHiddenTestSource(input aipruntime.CriticInput, candidate c
 	return candidate, nil
 }
 
+func restoreCriticCandidateIfPossible(input aipruntime.CriticInput, candidate criticCandidate, candidateErr error, parsedCandidate bool) (criticCandidate, error) {
+	if candidateErr == nil || !parsedCandidate || !criticSourceMayBeRestored(candidateErr) {
+		return candidate, candidateErr
+	}
+	// A Critic may append a sound hidden check while needlessly rewriting a
+	// frozen public line. The Host can recover only the independently-added
+	// line units and rebuild them over the frozen source without trusting the
+	// rewrite itself.
+	restored, restoreErr := restoreCriticFrozenSource(input, candidate)
+	if restoreErr == nil {
+		restored, restoreErr = materializeCriticHiddenTestSource(input, restored)
+	}
+	if restoreErr == nil {
+		restoreErr = validateCriticCandidate(input, restored)
+	}
+	if restoreErr != nil {
+		return candidate, candidateErr
+	}
+	return restored, nil
+}
+
 func preservesFrozenLinesByInsertion(before, after string) bool {
 	lineUnits := func(content string) []string {
 		if content == "" {
@@ -1623,6 +1645,50 @@ func criticPureSourceInsertions(input aipruntime.CriticInput, path, source strin
 		return nil, errors.New("complete hidden source has no independently preservable insertion")
 	}
 	return insertions, nil
+}
+
+func criticSourceMayBeRestored(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "must preserve every frozen public line and may only insert hidden test content")
+}
+
+// restoreCriticFrozenSource rebuilds a complete hidden test source from the
+// Host-captured public baseline plus the Critic's independently-added lines.
+// Any model-authored change to a frozen line is deliberately discarded.
+func restoreCriticFrozenSource(input aipruntime.CriticInput, candidate criticCandidate) (criticCandidate, error) {
+	path := filepath.ToSlash(filepath.Clean(strings.TrimSpace(candidate.HiddenTestPath)))
+	if path == "" || path == "." || candidate.HiddenTestSource == "" || strings.TrimSpace(candidate.HiddenTestPatch) != "" {
+		return candidate, errors.New("complete hidden source cannot be restored")
+	}
+	var baseline *aipruntime.CriticTestSource
+	for _, approved := range input.PublicTestSources {
+		if filepath.ToSlash(filepath.Clean(approved.Path)) == path {
+			copy := approved
+			baseline = &copy
+			break
+		}
+	}
+	if baseline == nil || baseline.Truncated {
+		return candidate, errors.New("complete hidden source lacks an untruncated frozen baseline")
+	}
+	insertions, err := criticPureSourceInsertions(input, path, candidate.HiddenTestSource)
+	if err != nil {
+		return candidate, err
+	}
+	var rebuilt strings.Builder
+	rebuilt.Grow(len(baseline.Content) + len(candidate.HiddenTestSource))
+	cursor := 0
+	for _, insertion := range insertions {
+		if insertion.Offset < cursor || insertion.Offset > len(baseline.Content) {
+			return candidate, errors.New("complete hidden source insertion offset is invalid")
+		}
+		rebuilt.WriteString(baseline.Content[cursor:insertion.Offset])
+		rebuilt.WriteString(insertion.Text)
+		cursor = insertion.Offset
+	}
+	rebuilt.WriteString(baseline.Content[cursor:])
+	candidate.HiddenTestPath = path
+	candidate.HiddenTestSource = rebuilt.String()
+	return candidate, nil
 }
 
 func criticSourceLineUnits(content string) []string {

@@ -1232,6 +1232,69 @@ func TestCriticContractRepairMayRestoreFrozenLinesButNotChangeHiddenInsertion(t 
 	}
 }
 
+func TestRestoreCriticFrozenSourceDropsModifiedPublicLines(t *testing.T) {
+	const path = "tests/test_feature.py"
+	const public = "def test_public():\n    assert feature() == 'public'\n"
+	const hidden = "\ndef test_hidden_boundary():\n    assert feature('edge') == 'safe'\n"
+	input := aipruntime.CriticInput{PublicTestSources: []aipruntime.CriticTestSource{{Path: path, Content: public}}}
+	candidate := criticCandidate{
+		HiddenTestPath:   path,
+		HiddenTestSource: "def test_public():\n    assert feature() == 'rewritten'\n" + hidden,
+	}
+	restored, err := restoreCriticFrozenSource(input, candidate)
+	if err != nil {
+		t.Fatalf("restoreCriticFrozenSource() error = %v", err)
+	}
+	if got, want := restored.HiddenTestSource, public+hidden; got != want {
+		t.Fatalf("restored hidden source = %q, want %q", got, want)
+	}
+	if !preservesFrozenLinesByInsertion(public, restored.HiddenTestSource) {
+		t.Fatal("restored hidden source no longer preserves the frozen public lines")
+	}
+}
+
+func TestRestoreCriticFrozenSourceRejectsRewriteWithoutIndependentInsertion(t *testing.T) {
+	const path = "tests/test_feature.py"
+	const public = "def test_public():\n    assert feature() == 'public'\n"
+	input := aipruntime.CriticInput{PublicTestSources: []aipruntime.CriticTestSource{{Path: path, Content: public}}}
+	_, err := restoreCriticFrozenSource(input, criticCandidate{
+		HiddenTestPath:   path,
+		HiddenTestSource: "def test_public():\n    assert feature() == 'rewritten'\n",
+	})
+	if err == nil || !strings.Contains(err.Error(), "independently preservable insertion") {
+		t.Fatalf("rewrite without an independent insertion was restored: %v", err)
+	}
+}
+
+func TestRestoreCriticCandidateIfPossibleAvoidsModelRepairForRecoverableSource(t *testing.T) {
+	const path = "tests/test_feature.py"
+	const public = "def test_public():\n    assert feature() == 'public'\n"
+	const hidden = "\ndef test_hidden_boundary():\n    assert feature('edge') == 'safe'\n"
+	input := aipruntime.CriticInput{
+		Intent:            contract.IntentDraft{Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "feature stays safe"}}},
+		PublicTestSources: []aipruntime.CriticTestSource{{Path: path, Content: public}},
+	}
+	candidate := criticCandidate{
+		Cases:            []contract.BehaviorCase{{ID: "edge", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "edge", When: "run", Then: "safe"}},
+		HiddenTestPath:   path,
+		HiddenTestSource: "def test_public():\n    assert feature() == 'rewritten'\n" + hidden,
+	}
+	_, initialErr := materializeCriticHiddenTestSource(input, candidate)
+	if initialErr == nil || !criticSourceMayBeRestored(initialErr) {
+		t.Fatalf("candidate did not produce the expected restoreable error: %v", initialErr)
+	}
+	restored, err := restoreCriticCandidateIfPossible(input, candidate, initialErr, true)
+	if err != nil {
+		t.Fatalf("restoreCriticCandidateIfPossible() error = %v", err)
+	}
+	if restored.HiddenTestPath != "" || restored.HiddenTestSource != "" {
+		t.Fatalf("restored candidate was not materialized: %#v", restored)
+	}
+	if !strings.Contains(restored.HiddenTestPatch, "test_hidden_boundary") {
+		t.Fatalf("materialized hidden patch lost the inserted assertion: %q", restored.HiddenTestPatch)
+	}
+}
+
 func TestCriticFormatRepairPromptFailsClosedWithinFrozenAuthority(t *testing.T) {
 	input := aipruntime.CriticInput{
 		Intent:           contract.IntentDraft{ID: "intent-1"},

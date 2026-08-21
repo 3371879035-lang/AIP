@@ -138,15 +138,16 @@ type L1ArbitrationRecord struct {
 // has selected replan_l2. It may choose only an already-hosted recovery edge;
 // it cannot change frozen semantics, acceptance, scope, or authority.
 type L2ReplanRecord struct {
-	PublicationHash    string   `json:"publication_hash"`
-	CriticHash         string   `json:"critic_hash"`
-	ArbitrationHash    string   `json:"arbitration_hash"`
-	Action             string   `json:"action"`
-	ProposedAction     string   `json:"proposed_action,omitempty"`
-	Reason             string   `json:"reason"`
-	HostOverrideReason string   `json:"host_override_reason,omitempty"`
-	Instructions       string   `json:"l3_advisory_context,omitempty"`
-	EvidenceIDs        []string `json:"evidence_ids"`
+	PublicationHash    string            `json:"publication_hash"`
+	CriticHash         string            `json:"critic_hash"`
+	ArbitrationHash    string            `json:"arbitration_hash"`
+	Action             string            `json:"action"`
+	ProposedAction     string            `json:"proposed_action,omitempty"`
+	Reason             string            `json:"reason"`
+	HostOverrideReason string            `json:"host_override_reason,omitempty"`
+	Instructions       string            `json:"l3_advisory_context,omitempty"`
+	EvidenceIDs        []string          `json:"evidence_ids"`
+	Recovery           *RecoveryProposal `json:"recovery_proposal,omitempty"`
 }
 
 type ClaimStatus string

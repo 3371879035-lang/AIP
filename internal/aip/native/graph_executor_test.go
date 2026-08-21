@@ -907,7 +907,13 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
 		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
 	}}
-	adapter := &graphExecutionAdapter{session: phases, roles: coupledRolePorts{OutcomeCritic: fixedReplanOutcomeCritic{}}}
+	adapter := &graphExecutionAdapter{session: phases, roles: coupledRolePorts{
+		OutcomeCritic: fixedReplanOutcomeCritic{},
+		L2Replanner: &recordingL2Replanner{record: graph.L2ReplanRecord{
+			Action: "retry_l3", Reason: "change the decomposition before retry",
+			Instructions: "inspect the failed boundary and repair the smallest implicated branch",
+		}},
+	}}
 	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("replan branch failed: %v calls=%v", err, phases.calls)
@@ -1058,6 +1064,33 @@ func TestGraphExecutionAdapterReplanUsesFreshL2DecisionInsteadOfBlindRetry(t *te
 	}
 	if !replanner.called || receipt.Signals["retry_l3"] == "true" {
 		t.Fatalf("L2 replanner was bypassed: called=%t receipt=%#v", replanner.called, receipt)
+	}
+}
+
+func TestL2ReplanRejectsUnchangedMethodCandidateAndEvidence(t *testing.T) {
+	instructions := "repeat the same parser edit"
+	publication := graph.L3OutcomePublication{
+		Attempt: 1, PatchHash: "candidate", FailureFingerprint: "failure",
+		Commands: []graph.PublicCommandEvidence{{ID: "test", ExitCode: 1}},
+		Findings: []string{"same failure"}, EvidenceIDs: []string{"harness"},
+	}
+	previous := graph.FailureRecord{
+		Attempt: 1, FailureFingerprint: "failure", CandidateHash: "candidate",
+		MethodFingerprint: graph.HashJSONOrEmpty(instructions), EvidenceHash: currentPublicationEvidenceHash(publication),
+	}
+	adapter := &graphExecutionAdapter{publication: publication, failureRecords: []graph.FailureRecord{previous}}
+	record := adapter.applyHostL2RecoveryGuards(graph.L2ReplanRecord{
+		Action: "retry_l3", Instructions: instructions, EvidenceIDs: []string{"harness"},
+	}, graph.GraphInstance{})
+	if record.Action != "stop" || record.Recovery == nil || record.Recovery.Delta.Substantial() {
+		t.Fatalf("unchanged recovery was not stopped: %#v", record)
+	}
+
+	changed := adapter.applyHostL2RecoveryGuards(graph.L2ReplanRecord{
+		Action: "retry_l3", Instructions: "inspect the parser boundary before changing the branch", EvidenceIDs: []string{"harness"},
+	}, graph.GraphInstance{})
+	if changed.Action != "retry_l3" || changed.Recovery == nil || !changed.Recovery.Delta.Substantial() {
+		t.Fatalf("substantial recovery was rejected: %#v", changed)
 	}
 }
 

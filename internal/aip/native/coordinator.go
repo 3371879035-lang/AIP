@@ -16,7 +16,6 @@ import (
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
-	"reasonix/internal/aip/projectmemory"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
@@ -189,67 +188,12 @@ func (c *Coordinator) setStatus(state contract.State, stage, stop string, needsI
 
 func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runErr error) {
 	c := s.Coordinator
-	originalRawInput := req.RawInput
-	taskInput, userAssurance, splitErr := splitUserAssurancePreference(originalRawInput)
-	if splitErr != nil {
-		return splitErr
-	}
-	// A user may explicitly ask to inspect prior experience, but that is an
-	// interaction directive rather than a requirement for the code change.
-	// Keep the original wording for the Host-side request record below while
-	// ensuring it cannot perturb FrozenTask or Execution hashes.
-	taskInput = stripHistoricalExperienceDirective(taskInput)
-	route, routeErr := routeForRequest(taskInput)
-	if routeErr != nil {
-		return routeErr
-	}
-	if route.Kind == scope.RouteChat {
-		return errors.New("native AIP coordinator received a chat-only request")
-	}
-	root := strings.TrimSpace(req.WorkspaceRoot)
-	if root == "" {
-		root = strings.TrimSpace(c.ProjectRoot)
-	}
-	root = boundedTaskRoot(root, c.TaskRoot)
-	root, err := filepath.Abs(root)
-	if err != nil || root == "" {
-		return errors.New("AIP requires a valid project workspace")
-	}
-
-	budget := adapter.NewNativeBudgetMeter(c.budgetLimit(), c.modelCallLimit())
-	identityProvider, identityModel := c.Provider, c.Model
-	if strings.TrimSpace(c.SyntheticProvider) != "" {
-		if strings.TrimSpace(identityProvider) == "" {
-			identityProvider = c.SyntheticProvider
-		}
-		if strings.TrimSpace(identityModel) == "" {
-			identityModel = "synthetic"
-		}
-	}
-	if err := budget.SetModelIdentity(identityProvider, identityModel, c.Endpoint); err != nil {
-		return fmt.Errorf("freeze AIP model identity: %w", err)
-	}
-	if strings.TrimSpace(c.SyntheticProvider) != "" {
-		budget.MarkSynthetic(c.SyntheticProvider)
-	}
-	store, err := aipruntime.NewSessionStore(c.linkedRunHome(req.SessionPath), originalRawInput, root)
+	intake, err := (RunIntake{Coordinator: c, Compiler: GraphCompiler{}}).Start(ctx, req)
 	if err != nil {
 		return err
 	}
-	runJournal := graph.NewFileRunJournal(filepath.Join(store.Dir, "run-journal"))
-	req.RawInput = taskInput
-	req.Input = taskInput
-	if err := store.SetExperienceHome(c.experienceHome(store.Home)); err != nil {
-		return err
-	}
-	if err := store.LinkParent(req.SessionPath); err != nil {
-		return err
-	}
-	memoryHome, memoryProjectRoot := store.ProjectMemoryScope()
-	feedbackStore, _, feedbackStoreErr := projectmemory.FeedbackStore(memoryHome, memoryProjectRoot)
-	if feedbackStoreErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
-	}
+	req, originalRawInput, userAssurance, route, root := intake.Request, intake.OriginalInput, intake.Assurance, intake.Route, intake.Root
+	budget, store, feedbackStore, requestGraph, runJournal := intake.Budget, intake.Store, intake.FeedbackStore, intake.Graph, intake.Journal
 	defer func() {
 		if _, err := store.WriteJSON("model-calls.json", budget.CallManifest()); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist model call manifest: %w", err)
@@ -262,7 +206,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			runErr = fmt.Errorf("finalize task capability lease: %w", err)
 		}
 	}()
-	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
+	preparationReceipts := make([]graph.NodeReceipt, 0, intake.PreparationLimit)
 	recordPreparationReceipt := func(receipt graph.NodeReceipt) error {
 		sequence := len(preparationReceipts) + 1
 		path := fmt.Sprintf("graph-receipt-%02d-%s.json", sequence, receipt.NodeID)
@@ -282,42 +226,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		_, writeErr := store.WriteJSON("graph-state.json", state)
 		return writeErr
 	}
-	_, requestGraphTemplate, graphErr := buildGraphArtifacts(
-		contract.IntentDraft{ID: "request-" + shortID(req.RawInput), Goal: req.RawInput, Requirements: []contract.IntentRequirement{{ID: "request", Description: req.RawInput}}},
-		contract.AcceptanceBundle{Criteria: []contract.AcceptanceCriterion{{ID: "request", RequirementIDs: []string{"request"}, Description: req.RawInput}}},
-		contract.ScopeProposal{}, false,
-	)
-	if graphErr != nil {
-		return graphErr
-	}
-	requestGraph, graphErr := graph.Start(requestGraphTemplate, graph.GraphSeed{Request: req.RawInput, WorkspaceRoot: root, ParentSessionID: req.SessionPath, Route: string(route.Kind)})
-	if graphErr != nil {
-		return graphErr
-	}
-	if _, graphErr = runJournal.Commit(ctx, graph.RunSnapshot{Graph: requestGraph}, nil); graphErr != nil {
-		return fmt.Errorf("persist initial graph snapshot: %w", graphErr)
-	}
-	if _, graphErr := store.WriteJSON("graph-instance.json", requestGraph); graphErr != nil {
-		return graphErr
-	}
-	if _, graphErr := store.WriteJSON("graph-state.json", requestGraph); graphErr != nil {
-		return graphErr
-	}
-	if _, graphErr := store.WriteJSON("graph-template.json", requestGraphTemplate); graphErr != nil {
-		return graphErr
-	}
-	if _, graphErr := store.WriteJSON("graph-seed.json", requestGraph); graphErr != nil {
-		return graphErr
-	}
-	c.mu.Lock()
-	c.status = contract.AIPRunStatus{
-		Version: contract.Version, RunID: store.Status.SessionID, ParentSessionID: req.SessionPath,
-		Role: "user", Risk: contract.ScopeLow, Budget: budget.Status(),
-	}
-	c.mu.Unlock()
-	if err := c.transition(store, budget, contract.StateAligning, "aligning", "alignment.started", "", false); err != nil {
-		return err
-	}
+	var graphErr error
 
 	var inspection aipruntime.ProjectInspection
 	var repositoryIndex aipruntime.RepositoryIndex
@@ -1845,99 +1754,13 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		stopCancel()
 	}
 	result := graphExecutor.result
-	result = finalizeGraphFailure(executionRequest, result, finalGraph, lastExecutionReceipt, graphRunErr)
-	writeTerminalDelivery := func() error {
-		report := buildTerminalL1DeliveryReport(deliveryContext, result, graphExecutor.publication, finalGraph, lastExecutionReceipt, graphRunErr)
-		graphExecutor.delivery = report
-		if _, writeErr := store.WriteJSON("l1-terminal-delivery-report.json", report); writeErr != nil {
-			return writeErr
-		}
-		if recordErr := store.Record("l1.delivery.terminal", "l1-terminal-delivery-report.json", result.StopReason); recordErr != nil {
-			return recordErr
-		}
-		reportHash, hashErr := graph.HashJSON(report)
-		if hashErr != nil {
-			return hashErr
-		}
-		if addErr := evidenceGraph.Add(graph.Evidence{
-			ID: "l1-terminal-delivery", Kind: graph.EvidenceArtifact,
-			Summary: "terminal L1 delivery report", Source: "aip-l1-host",
-			Related: []string{"graph-compiled"}, Accepted: false,
-			Metadata: map[string]string{"report_sha256": reportHash, "stop_reason": result.StopReason},
-		}); addErr != nil {
-			return addErr
-		}
-		if writeErr := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); writeErr != nil {
-			return writeErr
-		}
-		if writeErr := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); writeErr != nil {
-			return writeErr
-		}
-		c.emitL1DeliveryReport(report)
-		return nil
-	}
-	resultPath, err := persistExecutionArtifacts(store, executionRequest, result)
-	if err != nil {
-		return err
-	}
-	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
-	if _, writeErr := store.WriteJSON("worker-run-manifest.json", workerManifest); writeErr != nil {
-		return writeErr
-	}
-	if graphRunErr != nil {
-		if writeErr := writeTerminalDelivery(); writeErr != nil {
-			return writeErr
-		}
-		if updateErr := store.UpdateBudget(budget.Status()); updateErr != nil {
-			return updateErr
-		}
-		if updateErr := store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0); updateErr != nil {
-			return updateErr
-		}
-		if experienceErr := persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); experienceErr != nil {
-			return experienceErr
-		}
-		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, result.CurrentNode, result.StopReason, false)
-		if snapshotErr := c.writeRunSnapshot(store, budget, contract.DeliveryKeep); snapshotErr != nil {
-			return snapshotErr
-		}
-		return stopErr
-	}
-	if updateErr := store.UpdateBudget(budget.Status()); updateErr != nil {
-		return updateErr
-	}
-	if updateErr := store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0); updateErr != nil {
-		return updateErr
-	}
-	if experienceErr := persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); experienceErr != nil {
-		return experienceErr
-	}
-	if result.State != contract.StateReady {
-		if writeErr := writeTerminalDelivery(); writeErr != nil {
-			return writeErr
-		}
-		stage := result.CurrentNode
-		if result.StopReason == "manual-observation-required" {
-			stage = "manual-review"
-		}
-		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, stage, result.StopReason, false)
-		if snapshotErr := c.writeRunSnapshot(store, budget, contract.DeliveryKeep); snapshotErr != nil {
-			return snapshotErr
-		}
-		return stopErr
-	}
-	if store.Status.State != contract.StateReady {
-		if err := c.advanceToReady(store, budget, filepath.Base(resultPath)); err != nil {
-			return err
-		}
-	}
-	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
-	c.emitL1DeliveryReport(graphExecutor.delivery)
-	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
-	if snapshotErr := c.writeRunSnapshot(store, budget, delivery.Decision); snapshotErr != nil {
-		return snapshotErr
-	}
-	return deliveryErr
+	return (RunFinalizer{Coordinator: c}).Finalize(runFinalization{
+		Context: ctx, Request: req, Store: store, Budget: budget, ExecutionRequest: executionRequest,
+		Result: result, FinalGraph: finalGraph, LastReceipt: lastExecutionReceipt, RunError: graphRunErr,
+		DeliveryContext: deliveryContext, Executor: graphExecutor, Evidence: evidenceGraph,
+		Worker: selectedWorker, TaskView: taskView, WorkerStarted: workerStarted, FrozenTask: frozenTask,
+		RepositoryHash: inspection.Snapshot.SHA256, Canonical: canonical, Workspace: workspace, Commands: discovery.Commands,
+	})
 }
 
 func specCheckRequiresSemanticRepair(result semantic.SpecCheckResult) bool {

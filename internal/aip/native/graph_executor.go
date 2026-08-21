@@ -299,11 +299,8 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 			FailureFingerprint: publication.FailureFingerprint,
 			MethodFingerprint:  graph.HashJSONOrEmpty(strings.TrimSpace(e.decisionContext)),
 			CandidateHash:      publication.PatchHash,
-			EvidenceHash: graph.HashJSONOrEmpty(struct {
-				Commands []graph.PublicCommandEvidence `json:"commands"`
-				Findings []string                      `json:"findings"`
-			}{publication.Commands, publication.Findings}),
-			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
+			EvidenceHash:       currentPublicationEvidenceHash(publication),
+			EvidenceIDs:        append([]string(nil), publication.EvidenceIDs...),
 		}.Normalize())
 		e.publishedFeedback = &aipruntime.FailureEvidence{StopReason: reason, Fingerprint: publication.FailureFingerprint, Findings: append([]string(nil), publication.Findings...)}
 	}
@@ -399,6 +396,31 @@ func (e *graphExecutionAdapter) applyHostL2RecoveryGuards(record graph.L2ReplanR
 	proposed := record.Action
 	action := proposed
 	overrideReason := ""
+	if len(e.failureRecords) > 0 {
+		previous := e.failureRecords[len(e.failureRecords)-1]
+		instructions := strings.TrimSpace(record.Instructions)
+		currentFingerprint := ""
+		if instructions != "" {
+			currentFingerprint = graph.HashJSONOrEmpty(instructions)
+		}
+		delta := graph.MethodDelta{
+			PreviousFingerprint: previous.MethodFingerprint,
+			CurrentFingerprint:  currentFingerprint,
+			ChangedActions:      contract.NormalizeStrings([]string{instructions}),
+			EvidenceIDs:         append([]string(nil), record.EvidenceIDs...),
+		}
+		if currentFingerprint == previous.MethodFingerprint {
+			delta.ChangedActions = nil
+		}
+		record.Recovery = &graph.RecoveryProposal{
+			Action: action, PreviousFailure: previous.FailureFingerprint,
+			Delta: delta, EvidenceIDs: append([]string(nil), record.EvidenceIDs...),
+		}
+		if action == "retry_l3" && previous.CandidateHash == e.publication.PatchHash && previous.EvidenceHash == currentPublicationEvidenceHash(e.publication) && !delta.Substantial() {
+			action = "stop"
+			overrideReason = "Host rejected another Builder entry because the method, candidate, and evidence are unchanged from the failed attempt."
+		}
+	}
 	if action == "retry_l3" {
 		if replacement, reason := e.nonCodeRecoveryAction(); replacement != "" {
 			action = replacement
@@ -425,16 +447,29 @@ func (e *graphExecutionAdapter) applyHostL2RecoveryGuards(record graph.L2ReplanR
 	}
 	if overrideReason == "" {
 		record.Action = action
+		if record.Recovery != nil {
+			record.Recovery.Action = action
+		}
 		return record
 	}
 	record.ProposedAction = proposed
 	record.Action = action
+	if record.Recovery != nil {
+		record.Recovery.Action = action
+	}
 	record.Reason = overrideReason
 	record.HostOverrideReason = overrideReason
 	if action != "retry_l3" {
 		record.Instructions = ""
 	}
 	return record
+}
+
+func currentPublicationEvidenceHash(publication graph.L3OutcomePublication) string {
+	return graph.HashJSONOrEmpty(struct {
+		Commands []graph.PublicCommandEvidence `json:"commands"`
+		Findings []string                      `json:"findings"`
+	}{publication.Commands, publication.Findings})
 }
 
 // nonCodeRecoveryAction denies a Builder entry when the Critic has published a

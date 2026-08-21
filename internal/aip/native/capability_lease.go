@@ -311,18 +311,21 @@ func capabilityPathKey(value string) string {
 // finalizeTaskCapabilityLease records that an unexpired lease may no longer
 // affect a later task. The directory is deliberately not deleted: this code
 // never owned a download, and the metadata must remain auditable.
-func finalizeTaskCapabilityLease(store *aipruntime.SessionStore, lease *graph.CapabilityLease) {
+func finalizeTaskCapabilityLease(store *aipruntime.SessionStore, lease *graph.CapabilityLease) error {
 	if store == nil || lease == nil {
-		return
+		return nil
 	}
 	dormant, err := lease.Expire(graph.CapabilityLeaseDormant)
 	if err != nil {
-		_, _ = store.WriteJSON("capability-lease-finalization-error.json", struct {
+		if _, writeErr := store.WriteJSON("capability-lease-finalization-error.json", struct {
 			Error string `json:"error"`
-		}{Error: err.Error()})
-		return
+		}{Error: err.Error()}); writeErr != nil {
+			return fmt.Errorf("persist capability lease finalization error: %w", writeErr)
+		}
+		return err
 	}
-	if _, err := store.WriteJSON("capability-lease-final.json", dormant); err == nil {
-		_ = store.Record("capability.lease.dormant", "capability-lease-final.json", dormant.ID)
+	if _, err := store.WriteJSON("capability-lease-final.json", dormant); err != nil {
+		return err
 	}
+	return store.Record("capability.lease.dormant", "capability-lease-final.json", dormant.ID)
 }

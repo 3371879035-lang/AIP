@@ -186,7 +186,7 @@ func (c *Coordinator) setStatus(state contract.State, stage, stop string, needsI
 	}
 }
 
-func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error {
+func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runErr error) {
 	c := s.Coordinator
 	originalRawInput := req.RawInput
 	taskInput, userAssurance, splitErr := splitUserAssurancePreference(originalRawInput)
@@ -248,10 +248,18 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 	if feedbackStoreErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
 	}
-	defer func() { _, _ = store.WriteJSON("model-calls.json", budget.CallManifest()) }()
+	defer func() {
+		if _, err := store.WriteJSON("model-calls.json", budget.CallManifest()); err != nil && runErr == nil {
+			runErr = fmt.Errorf("persist model call manifest: %w", err)
+		}
+	}()
 	var taskCapabilityLease *graph.CapabilityLease
 	var taskCapabilityResolution *capabilityLeaseResolution
-	defer func() { finalizeTaskCapabilityLease(store, taskCapabilityLease) }()
+	defer func() {
+		if err := finalizeTaskCapabilityLease(store, taskCapabilityLease); err != nil && runErr == nil {
+			runErr = fmt.Errorf("finalize task capability lease: %w", err)
+		}
+	}()
 	preparationReceipts := make([]graph.NodeReceipt, 0, 10)
 	recordPreparationReceipt := func(receipt graph.NodeReceipt) error {
 		sequence := len(preparationReceipts) + 1
@@ -435,7 +443,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 		if aiderWorker, ok := selectedWorker.(*adapter.AiderWorker); ok {
 			config.LoadProviderCredentialsForRoot(root)
 			receipt, preflightErr := aiderWorker.Preflight(ctx)
-			_, _ = store.WriteJSON("worker-preflight.json", receipt)
+			if _, writeErr := store.WriteJSON("worker-preflight.json", receipt); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
 			if preflightErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}
@@ -499,14 +509,18 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			})
 			alignErr = candidateErr
 			if candidate.Transcript != "" {
-				_, _ = store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript))
+				if _, writeErr := store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+				}
 			}
 			if alignErr != nil {
 				brief = fallbackBrief(req.RawInput, evidencePaths, alignErr)
-				_, _ = store.WriteJSON("alignment-error.json", struct {
+				if _, writeErr := store.WriteJSON("alignment-error.json", struct {
 					Error     string `json:"error"`
 					SessionID string `json:"session_id"`
-				}{Error: alignErr.Error(), SessionID: candidate.SessionID})
+				}{Error: alignErr.Error(), SessionID: candidate.SessionID}); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+				}
 			} else {
 				brief = candidate.Brief
 				brief.ID = "idea-" + shortID(req.RawInput)
@@ -522,7 +536,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 		var technicalVerificationConstraints []semantic.MeaningRequirement
 		meaningFrame, technicalVerificationConstraints = separateVerificationProcessRequirements(meaningFrame)
 		if len(technicalVerificationConstraints) > 0 {
-			_, _ = store.WriteJSON("technical-verification-constraints.json", technicalVerificationConstraints)
+			if _, writeErr := store.WriteJSON("technical-verification-constraints.json", technicalVerificationConstraints); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+			}
 		}
 		if _, writeErr := store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
 			return failUnderstand(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
@@ -566,8 +582,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 				return failUnderstand(node, contract.StateRejected, "guiding", guidanceErr.Error(), false, guidanceErr)
 			}
 			meaningFrame = updated
-			_, _ = store.WriteJSON(fmt.Sprintf("guidance-%02d.json", guidanceRound), decision)
-			_, _ = store.WriteJSON("meaning-frame.json", meaningFrame)
+			if _, writeErr := store.WriteJSON(fmt.Sprintf("guidance-%02d.json", guidanceRound), decision); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", writeErr.Error(), false, writeErr)
+			}
+			if _, writeErr := store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", writeErr.Error(), false, writeErr)
+			}
 			nextAgenda, nextErr := semantic.BuildDecisionAgenda(meaningFrame, 5)
 			if nextErr != nil {
 				return failUnderstand(node, contract.StateNeedsHumanReview, "guiding", nextErr.Error(), false, nextErr)
@@ -612,12 +632,16 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 		}}
 		specCheck, specTranscript, specErr := specChecker.Review(ctx, meaningFrame, root, evidencePaths)
 		if specTranscript != "" {
-			_, _ = store.Write("spec-check-transcript.jsonl", []byte(specTranscript))
+			if _, writeErr := store.Write("spec-check-transcript.jsonl", []byte(specTranscript)); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
 		}
 		if specErr != nil {
-			_, _ = store.WriteJSON("spec-check-error.json", struct {
+			if _, writeErr := store.WriteJSON("spec-check-error.json", struct {
 				Error string `json:"error"`
-			}{Error: specErr.Error()})
+			}{Error: specErr.Error()}); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
 			return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
 		}
 		if _, writeErr := store.WriteJSON("spec-check-result.json", specCheck); writeErr != nil {
@@ -629,13 +653,17 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 				Budget: budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
 			})
 			if repairedCandidate.Transcript != "" {
-				_, _ = store.Write("semantic-repair-transcript.jsonl", []byte(repairedCandidate.Transcript))
+				if _, writeErr := store.Write("semantic-repair-transcript.jsonl", []byte(repairedCandidate.Transcript)); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
 			}
 			if repairErr != nil {
-				_, _ = store.WriteJSON("semantic-repair-error.json", struct {
+				if _, writeErr := store.WriteJSON("semantic-repair-error.json", struct {
 					Error     string `json:"error"`
 					SessionID string `json:"session_id"`
-				}{Error: repairErr.Error(), SessionID: repairedCandidate.SessionID})
+				}{Error: repairErr.Error(), SessionID: repairedCandidate.SessionID}); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
 				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, repairErr)
 			}
 			brief = repairedCandidate.Brief
@@ -652,12 +680,16 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "semantic-repair-invalid", true, validateErr)
 			}
 			if len(repairedTechnical) > 0 {
-				_, _ = store.WriteJSON("technical-verification-constraints.json", repairedTechnical)
+				if _, writeErr := store.WriteJSON("technical-verification-constraints.json", repairedTechnical); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
 			}
 			if _, writeErr := store.WriteJSON("meaning-frame-repair-01.json", meaningFrame); writeErr != nil {
 				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 			}
-			_, _ = store.WriteJSON("meaning-frame.json", meaningFrame)
+			if _, writeErr := store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
 
 			recheck := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "spec-checker-after-semantic-repair"),
@@ -665,7 +697,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			}}
 			specCheck, specTranscript, specErr = recheck.Review(ctx, meaningFrame, root, evidencePaths)
 			if specTranscript != "" {
-				_, _ = store.Write("spec-check-recheck-transcript.jsonl", []byte(specTranscript))
+				if _, writeErr := store.Write("spec-check-recheck-transcript.jsonl", []byte(specTranscript)); writeErr != nil {
+					return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
 			}
 			if specErr != nil {
 				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
@@ -673,7 +707,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			if _, writeErr := store.WriteJSON("spec-check-result-repair-01.json", specCheck); writeErr != nil {
 				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 			}
-			_, _ = store.WriteJSON("spec-check-result.json", specCheck)
+			if _, writeErr := store.WriteJSON("spec-check-result.json", specCheck); writeErr != nil {
+				return failUnderstand(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
 			if specCheck.Verdict == semantic.SpecCheckNeedsInput {
 				return failUnderstand(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input-after-repair", true, nil)
 			}
@@ -891,12 +927,16 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			}}
 			result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), taskVector, root, evidencePaths)
 			if result.Transcript != "" {
-				_, _ = store.Write("method-graph-transcript.jsonl", []byte(result.Transcript))
+				if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 			}
 			if planErr != nil {
-				_, _ = store.WriteJSON("method-graph-error.json", struct {
+				if _, writeErr := store.WriteJSON("method-graph-error.json", struct {
 					Error string `json:"error"`
-				}{Error: planErr.Error()})
+				}{Error: planErr.Error()}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: planErr.Error()}, planErr
 			}
 			methodGraphResult = &result
@@ -958,10 +998,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			return err
 		}
 	} else {
-		_, _ = store.WriteJSON("method-graph-skipped.json", struct {
+		if _, writeErr := store.WriteJSON("method-graph-skipped.json", struct {
 			Assurance graph.AssuranceLevel `json:"assurance"`
 			Reason    string               `json:"reason"`
-		}{Assurance: assurance, Reason: "assurance-below-a2"})
+		}{Assurance: assurance, Reason: "assurance-below-a2"}); writeErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", writeErr.Error(), false)
+		}
 		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "assurance-below-a2", recordPreparationReceipt, persistPreparationState, runJournal, "method-graph-skipped.json")
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
@@ -1075,9 +1117,11 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 						}
 					}
 				}
-				_, _ = store.WriteJSON("capability-reference-error.json", struct {
+				if _, writeErr := store.WriteJSON("capability-reference-error.json", struct {
 					Error string `json:"error"`
-				}{Error: referenceErr.Error()})
+				}{Error: referenceErr.Error()}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 			} else if available {
 				reflectionRequest += reference.promptBlock()
 				if _, writeErr := store.WriteJSON("capability-reference.json", struct {
@@ -1107,12 +1151,16 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			}}
 			result, reflectErr := reflector.PreReflect(ctx, reflectionRequest, root, evidencePaths, researchTrigger)
 			if result.Transcript != "" {
-				_, _ = store.Write("pre-reflection-transcript.jsonl", []byte(result.Transcript))
+				if _, writeErr := store.Write("pre-reflection-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 			}
 			if reflectErr != nil {
-				_, _ = store.WriteJSON("pre-reflection-error.json", struct {
+				if _, writeErr := store.WriteJSON("pre-reflection-error.json", struct {
 					Error string `json:"error"`
-				}{Error: reflectErr.Error()})
+				}{Error: reflectErr.Error()}); writeErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+				}
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reflectionFailureReason(researchTrigger, reflectErr)}, reflectErr
 			}
 			if _, writeErr := store.WriteJSON("pre-reflection.json", result.Report); writeErr != nil {
@@ -1126,10 +1174,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) error
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "pre-reflection-recorded", Artifacts: []string{"pre-reflection.json", "research-trigger.json"}}, nil
 		}, recordPreparationReceipt, persistPreparationState, runJournal)
 	} else {
-		_, _ = store.WriteJSON("reflection-skipped.json", struct {
+		if _, writeErr := store.WriteJSON("reflection-skipped.json", struct {
 			Assurance graph.AssuranceLevel `json:"assurance"`
 			Reason    string               `json:"reason"`
-		}{Assurance: assurance, Reason: "assurance-below-a3"})
+		}{Assurance: assurance, Reason: "assurance-below-a3"}); writeErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", writeErr.Error(), false)
+		}
 		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "reflection", graph.Skipped, "assurance-below-a3", recordPreparationReceipt, persistPreparationState, runJournal, "reflection-skipped.json")
 	}
 	if graphErr != nil {
@@ -2103,7 +2153,9 @@ func (c *Coordinator) transition(store *aipruntime.SessionStore, budget *adapter
 	} else if err := store.Record(eventType, "", detail); err != nil {
 		return err
 	}
-	_ = store.UpdateBudget(budget.Status())
+	if err := store.UpdateBudget(budget.Status()); err != nil {
+		return err
+	}
 	c.setStatus(state, stage, "", needsInput, budget)
 	return nil
 }
@@ -2120,13 +2172,22 @@ func (c *Coordinator) projectGraphState(store *aipruntime.SessionStore, budget *
 }
 
 func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, reason string, needsInput bool) error {
+	errs := []error{errors.New("AIP stopped: " + reason)}
 	if store.Status.State != state && aipruntime.CanTransition(store.Status.State, state) {
-		_ = store.Transition(state, stage+".stopped", "", reason)
+		if err := store.Transition(state, stage+".stopped", "", reason); err != nil {
+			errs = append(errs, fmt.Errorf("persist stopped transition: %w", err))
+		}
 	} else {
-		_ = store.Record(stage+".stopped", "", reason)
+		if err := store.Record(stage+".stopped", "", reason); err != nil {
+			errs = append(errs, fmt.Errorf("persist stopped event: %w", err))
+		}
 	}
-	_ = store.UpdateBudget(budget.Status())
-	_ = store.UpdateResult(stage, reason, "", "", 0)
+	if err := store.UpdateBudget(budget.Status()); err != nil {
+		errs = append(errs, fmt.Errorf("persist stopped budget: %w", err))
+	}
+	if err := store.UpdateResult(stage, reason, "", "", 0); err != nil {
+		errs = append(errs, fmt.Errorf("persist stopped result: %w", err))
+	}
 	// GraphRunner writes a detailed terminal report after an execution result
 	// exists. Earlier stops used to leave only a status record; add the same
 	// evidence-bound L1 handoff without overwriting the richer graph report.
@@ -2141,17 +2202,22 @@ func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.Budge
 		if evidenceErr == nil {
 			report := buildPreExecutionTerminalL1DeliveryReport(state, stage, reason, "terminal-stop-evidence", needsInput)
 			if _, reportErr := store.WriteJSON("l1-terminal-delivery-report.json", report); reportErr == nil {
-				_ = store.Record("l1.delivery.terminal", filepath.Base(evidencePath), reason)
-				c.emitL1DeliveryReport(report)
+				if recordErr := store.Record("l1.delivery.terminal", filepath.Base(evidencePath), reason); recordErr != nil {
+					errs = append(errs, fmt.Errorf("persist terminal delivery event: %w", recordErr))
+				} else {
+					c.emitL1DeliveryReport(report)
+				}
 			} else {
-				_ = store.Record("l1.delivery.terminal.failed", "", reportErr.Error())
+				errs = append(errs, fmt.Errorf("persist terminal delivery report: %w", reportErr))
 			}
 		} else {
-			_ = store.Record("l1.delivery.terminal.failed", "", evidenceErr.Error())
+			errs = append(errs, fmt.Errorf("persist terminal stop evidence: %w", evidenceErr))
 		}
+	} else if statErr != nil {
+		errs = append(errs, fmt.Errorf("inspect terminal delivery report: %w", statErr))
 	}
 	c.setStatus(state, stage, reason, needsInput, budget)
-	return errors.New("AIP stopped: " + reason)
+	return errors.Join(errs...)
 }
 
 func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, artifact string) error {
@@ -2166,8 +2232,7 @@ func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *ada
 			return err
 		}
 	}
-	_ = store.UpdateBudget(budget.Status())
-	return nil
+	return store.UpdateBudget(budget.Status())
 }
 
 func (c *Coordinator) awaitDeliveryLegacy(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
@@ -2206,7 +2271,9 @@ func (c *Coordinator) awaitDeliveryLegacy(ctx context.Context, req control.AIPRu
 		if applyErr != nil {
 			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", applyErr.Error(), false)
 		}
-		_, _ = store.WriteJSON("delivery-receipt.json", receipt)
+		if _, err := store.WriteJSON("delivery-receipt.json", receipt); err != nil {
+			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", err.Error(), false)
+		}
 		if err := store.Transition(contract.StateAccepted, "delivery.accepted", "delivery-receipt.json", "verified after writeback"); err != nil {
 			return deliveryOutcome{}, err
 		}

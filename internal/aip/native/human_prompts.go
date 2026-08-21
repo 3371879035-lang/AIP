@@ -51,7 +51,9 @@ func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunReque
 		if applyErr != nil {
 			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", applyErr.Error(), false)
 		}
-		_, _ = store.WriteJSON("delivery-receipt.json", receipt)
+		if _, err := store.WriteJSON("delivery-receipt.json", receipt); err != nil {
+			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", err.Error(), false)
+		}
 		if err := store.Transition(contract.StateAccepted, "delivery.accepted", "delivery-receipt.json", "verified after writeback"); err != nil {
 			return deliveryOutcome{}, err
 		}

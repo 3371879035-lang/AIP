@@ -72,7 +72,9 @@ func TestResolveTaskCapabilityLeasePreflightsWithoutEnablingOrInstalling(t *test
 	if !strings.Contains(resolution.Lease.ToolchainPath, "aip-capability-leases") {
 		t.Fatalf("lease did not use task-local toolchain path: %q", resolution.Lease.ToolchainPath)
 	}
-	finalizeTaskCapabilityLease(store, resolution.Lease)
+	if err := finalizeTaskCapabilityLease(store, resolution.Lease); err != nil {
+		t.Fatal(err)
+	}
 	if resolution.Lease.Status != graph.CapabilityLeasePreflight {
 		t.Fatal("finalization mutated the in-memory lease instead of writing a dormant copy")
 	}
@@ -103,7 +105,9 @@ func TestResolveTaskCapabilityLeaseActivatesOnlyMaterializedReadOnlySkill(t *tes
 	if !strings.Contains(resolution.Lease.ToolchainPath, "aip-capability-leases") || strings.Contains(strings.ToLower(resolution.Lease.ToolchainPath), "global") {
 		t.Fatalf("capability escaped the task toolchain: %q", resolution.Lease.ToolchainPath)
 	}
-	finalizeTaskCapabilityLease(store, resolution.Lease)
+	if err := finalizeTaskCapabilityLease(store, resolution.Lease); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(store.Dir, "capability-lease-final.json"))
 	if err != nil || !strings.Contains(string(data), string(graph.CapabilityLeaseDormant)) {
 		t.Fatalf("active task capability did not become dormant: data=%s err=%v", data, err)

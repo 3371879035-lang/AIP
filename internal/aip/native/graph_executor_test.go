@@ -290,9 +290,9 @@ func (f *checkerRepairingExecutionPhases) Result() aipruntime.ExecutionResult { 
 func (f *checkerRepairingExecutionPhases) SetDecisionContext(string)          {}
 func (f *checkerRepairingExecutionPhases) Close()                             {}
 
-func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
+func TestRunNodeExecutorHarnessOwnsVerifiedSignal(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	_, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
 	if err == nil {
 		t.Fatal("unverified result received a harness pass")
@@ -304,9 +304,9 @@ func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterRoutesRecoverableBuilderFailureToOutcomeCritic(t *testing.T) {
+func TestRunNodeExecutorRoutesRecoverableBuilderFailureToOutcomeCritic(t *testing.T) {
 	phases := &fakeExecutionPhases{builder: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: 1, StopReason: "worker-error"}, err: errors.New("worker-error")}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	node := graph.NodeTemplate{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder}
 	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "rev"}
 	if err := adapter.PrepareNode(node, instance); err != nil {
@@ -394,7 +394,7 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterRoutesCheckerHumanReviewToL2(t *testing.T) {
+func TestRunNodeExecutorRoutesCheckerHumanReviewToL2(t *testing.T) {
 	phases := &fakeExecutionPhases{postcheck: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhasePostcheck, Attempt: 1, NeedsRepair: true,
 		Evidence: &aipruntime.AttemptEvidencePublication{
@@ -403,7 +403,7 @@ func TestGraphExecutionAdapterRoutesCheckerHumanReviewToL2(t *testing.T) {
 			ScopeFindings: []string{"training smoke was not executed"}, FailureFingerprint: "checker-fingerprint",
 		},
 	}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker}, graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"})
 	if err != nil || receipt.Signals["repair"] != "true" || receipt.Status != graph.Passed {
 		t.Fatalf("checker human review did not enter the L2 recovery lane: receipt=%#v err=%v", receipt, err)
@@ -413,18 +413,18 @@ func TestGraphExecutionAdapterRoutesCheckerHumanReviewToL2(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterMechanicalFailureSkipsChecker(t *testing.T) {
+func TestRunNodeExecutorMechanicalFailureSkipsChecker(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true,
 	}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, graph.GraphInstance{})
 	if err != nil || receipt.Signals["repair"] != "true" || receipt.Signals["needs_l2_critic"] != "true" {
 		t.Fatalf("mechanical repair did not enter the L2 Critic lane: %#v, %v", receipt, err)
 	}
 }
 
-func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
+func TestRunNodeExecutorPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,
 		Evidence: &aipruntime.AttemptEvidencePublication{
@@ -434,7 +434,7 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 			FailureFingerprint: "fingerprint", StopReason: "verification-failed",
 		},
 	}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
 	_, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness}, instance)
 	if err != nil {
@@ -459,8 +459,8 @@ func TestGraphExecutionAdapterPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterReplansThenStopsRepeatedFailure(t *testing.T) {
-	adapter := &graphExecutionAdapter{decisionContext: "L2 method package", critic: graph.L2CriticRecord{Recommendation: "retry_l3", EvidenceIDs: []string{"harness"}}}
+func TestRunNodeExecutorReplansThenStopsRepeatedFailure(t *testing.T) {
+	adapter := &runNodeExecutor{decisionContext: "L2 method package", critic: graph.L2CriticRecord{Recommendation: "retry_l3", EvidenceIDs: []string{"harness"}}}
 	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
 	outcome := aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true, Evidence: &aipruntime.AttemptEvidencePublication{FailureFingerprint: "same", StopReason: "verification-failed"}}
 	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
@@ -480,7 +480,7 @@ func TestGraphExecutionAdapterReplansThenStopsRepeatedFailure(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
+func TestRunNodeExecutorCheckerAndDeliveryNeedEvidence(t *testing.T) {
 	result := aipruntime.ExecutionResult{
 		State:   contract.StateReady,
 		Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
@@ -494,7 +494,7 @@ func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
 		postcheck: aipruntime.PhaseOutcome{Phase: aipruntime.PhasePostcheck, Attempt: 1, Passed: true},
 		result:    result,
 	}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	checkerReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker}, graph.GraphInstance{})
 	if err != nil || checkerReceipt.Signals["checker_passed"] != "true" {
 		t.Fatalf("checker evidence was rejected: %#v, %v", checkerReceipt, err)
@@ -511,7 +511,7 @@ func TestGraphExecutionAdapterCheckerAndDeliveryNeedEvidence(t *testing.T) {
 }
 
 func TestFailedCheckerDoesNotPublishHarnessEvidenceAsCheckerArtifact(t *testing.T) {
-	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{
+	adapter := &runNodeExecutor{publication: graph.L3OutcomePublication{
 		TechnicalPass: true,
 		EvidenceIDs:   []string{"harness"},
 	}}
@@ -526,7 +526,7 @@ func TestFailedCheckerDoesNotPublishHarnessEvidenceAsCheckerArtifact(t *testing.
 }
 
 func TestPublishOutcomeCarriesOnlyPublicRuntimeObservationSummary(t *testing.T) {
-	adapter := &graphExecutionAdapter{}
+	adapter := &runNodeExecutor{}
 	adapter.publishOutcome(aipruntime.PhaseOutcome{
 		Attempt: 1,
 		Passed:  true,
@@ -543,21 +543,21 @@ func TestPublishOutcomeCarriesOnlyPublicRuntimeObservationSummary(t *testing.T) 
 	}
 }
 
-func TestGraphExecutionAdapterRequiresManualAcceptanceForA4(t *testing.T) {
+func TestRunNodeExecutorRequiresManualAcceptanceForA4(t *testing.T) {
 	phases := &fakeExecutionPhases{result: aipruntime.ExecutionResult{
 		State:    contract.StateReady,
 		Receipt:  aipruntime.VerificationReceipt{HarnessVerified: true},
 		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
 	}}
-	adapter := &graphExecutionAdapter{session: phases, requireManualDelivery: true}
+	adapter := &runNodeExecutor{session: phases, requireManualDelivery: true}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
 	if err == nil || receipt.StopReason != "assurance-a4-manual-acceptance-required" || receipt.Status != graph.Blocked {
 		t.Fatalf("A4 delivery was allowed automatically: receipt=%+v err=%v", receipt, err)
 	}
 }
 
-func TestGraphExecutionAdapterDowngradesUncorroboratedL1DeliveryClaims(t *testing.T) {
-	adapter := &graphExecutionAdapter{
+func TestRunNodeExecutorDowngradesUncorroboratedL1DeliveryClaims(t *testing.T) {
+	adapter := &runNodeExecutor{
 		publication: graph.L3OutcomePublication{TechnicalPass: true, CheckerVerdict: "pass", EvidenceIDs: []string{"harness", "checker"}},
 		roles: coupledRolePorts{L1Delivery: fixedL1DeliveryReporter{report: graph.L1DeliveryReport{
 			Claims: []graph.DeliveryClaim{
@@ -576,12 +576,12 @@ func TestGraphExecutionAdapterDowngradesUncorroboratedL1DeliveryClaims(t *testin
 	}
 }
 
-func TestGraphExecutionAdapterStopsReplanWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
+func TestRunNodeExecutorStopsReplanWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
 	ledger := graph.NewBuilderAttemptLedger(1)
 	if _, ok := ledger.Reserve("initial-builder"); !ok {
 		t.Fatal("failed to reserve the only Builder attempt")
 	}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		request: aipruntime.ExecutionRequest{AttemptLedger: ledger},
 		publication: graph.L3OutcomePublication{
 			Attempt:     1,
@@ -602,7 +602,7 @@ func TestGraphExecutionAdapterStopsReplanWhenSharedBuilderLedgerIsExhausted(t *t
 	}
 }
 
-func TestGraphExecutionAdapterOutcomeInspectionIsReadOnlyAndStopsRepeatedInput(t *testing.T) {
+func TestRunNodeExecutorOutcomeInspectionIsReadOnlyAndStopsRepeatedInput(t *testing.T) {
 	ledger := graph.NewBuilderAttemptLedger(3)
 	checkpoints := graph.NewCandidateCheckpointStore()
 	lifecycle := []graph.TargetLifecycle{{Path: "train.py", Kind: graph.TargetExpectedCreate, BaselineStatus: graph.TargetExpectedAbsentAtBaseline, CurrentStatus: graph.TargetCandidatePresent}}
@@ -610,7 +610,7 @@ func TestGraphExecutionAdapterOutcomeInspectionIsReadOnlyAndStopsRepeatedInput(t
 		Attempt: 1, BaselineSnapshotHash: "baseline-hash", CumulativePatchSHA256: "candidate-hash",
 		ChangedPaths: []string{"train.py"}, TargetLifecycle: lifecycle, VerificationStatus: "failed",
 	})
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		request: aipruntime.ExecutionRequest{AttemptLedger: ledger, CandidateStore: checkpoints},
 		publication: graph.L3OutcomePublication{
 			Attempt: 1, PatchHash: "candidate-hash", EvidenceIDs: []string{"harness"},
@@ -644,8 +644,8 @@ func TestGraphExecutionAdapterOutcomeInspectionIsReadOnlyAndStopsRepeatedInput(t
 	}
 }
 
-func TestGraphExecutionAdapterRequiresInspectionBeforeUnjustifiedBuilderRetry(t *testing.T) {
-	adapter := &graphExecutionAdapter{
+func TestRunNodeExecutorRequiresInspectionBeforeUnjustifiedBuilderRetry(t *testing.T) {
+	adapter := &runNodeExecutor{
 		request:     aipruntime.ExecutionRequest{AttemptLedger: graph.NewBuilderAttemptLedger(3)},
 		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
 		critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
@@ -660,8 +660,8 @@ func TestGraphExecutionAdapterRequiresInspectionBeforeUnjustifiedBuilderRetry(t 
 	}
 }
 
-func TestGraphExecutionAdapterRoutesSufficientDependencyFailureToUserDecision(t *testing.T) {
-	adapter := &graphExecutionAdapter{
+func TestRunNodeExecutorRoutesSufficientDependencyFailureToUserDecision(t *testing.T) {
+	adapter := &runNodeExecutor{
 		request:     aipruntime.ExecutionRequest{AttemptLedger: graph.NewBuilderAttemptLedger(3)},
 		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
 		critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
@@ -677,8 +677,8 @@ func TestGraphExecutionAdapterRoutesSufficientDependencyFailureToUserDecision(t 
 	}
 }
 
-func TestGraphExecutionAdapterRequiresNewRevisionForFrozenDependencyEnvironment(t *testing.T) {
-	adapter := &graphExecutionAdapter{critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
+func TestRunNodeExecutorRequiresNewRevisionForFrozenDependencyEnvironment(t *testing.T) {
+	adapter := &runNodeExecutor{critic: graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{
 		FailureClass: graph.FailureDependency, EvidenceSufficient: true, RecommendedAction: "ask_user", CodeChangeRequired: false,
 	}}}
 	question, requiresRevision := adapter.recoveryAskQuestion()
@@ -690,12 +690,12 @@ func TestGraphExecutionAdapterRequiresNewRevisionForFrozenDependencyEnvironment(
 	}
 }
 
-func TestGraphExecutionAdapterStopsL2RetryWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
+func TestRunNodeExecutorStopsL2RetryWhenSharedBuilderLedgerIsExhausted(t *testing.T) {
 	ledger := graph.NewBuilderAttemptLedger(1)
 	if _, ok := ledger.Reserve("initial-builder"); !ok {
 		t.Fatal("failed to reserve the only Builder attempt")
 	}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		request:     aipruntime.ExecutionRequest{AttemptLedger: ledger},
 		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
 		critic:      graph.L2CriticRecord{Assessment: &graph.FailureEvidenceAssessment{FailureClass: graph.FailureImplementation, EvidenceSufficient: true, RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"}}},
@@ -758,7 +758,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 			Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true,
 		}},
 	}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("%v calls=%v", err, phases.calls)
@@ -831,7 +831,7 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
 		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
 	}}
-	adapter := &graphExecutionAdapter{session: phases}
+	adapter := &runNodeExecutor{session: phases}
 	var receipts []graph.NodeReceipt
 	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode, OnReceipt: func(receipt graph.NodeReceipt) error {
 		receipts = append(receipts, receipt)
@@ -900,7 +900,7 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
 		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
 	}}
-	adapter := &graphExecutionAdapter{session: phases, roles: coupledRolePorts{
+	adapter := &runNodeExecutor{session: phases, roles: coupledRolePorts{
 		OutcomeCritic: fixedReplanOutcomeCritic{},
 		L2Replanner: &recordingL2Replanner{record: graph.L2ReplanRecord{
 			Action: "retry_l3", Reason: "change the decomposition before retry",
@@ -954,7 +954,7 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 	phases := &inspectionRecoveryPhases{}
 	critic := &sequencedOutcomeCritic{}
 	l1 := &sequencedL1Arbiter{}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		request: aipruntime.ExecutionRequest{AttemptLedger: ledger}, session: phases,
 		roles: coupledRolePorts{OutcomeCritic: critic, L1Arbiter: l1},
 	}
@@ -996,7 +996,7 @@ func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance.TaskFrozen, instance.AcceptanceFrozen, instance.Sealed = true, true, true
-	executor := &graphExecutionAdapter{roles: coupledRolePorts{
+	executor := &runNodeExecutor{roles: coupledRolePorts{
 		MethodWork: syntheticMethodWorkRunner{}, MethodTask: graph.FrozenTask{Goal: "inspect"},
 		MethodPlan: graph.MethodPlan{Revision: 1, TaskHash: instance.FrozenTaskHash, Reason: "inspect", WorkPackages: []graph.WorkPackage{item}},
 	}}
@@ -1032,20 +1032,20 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterReplanPublishesBoundedContextAndRetries(t *testing.T) {
-	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}}, critic: graph.L2CriticRecord{Findings: []string{"retry policy missed boundary"}, Alternatives: []string{"preserve existing caller"}}, arbitration: graph.L1ArbitrationRecord{Reason: "need a different bounded decomposition"}}
+func TestRunNodeExecutorReplanPublishesBoundedContextAndRetries(t *testing.T) {
+	adapter := &runNodeExecutor{publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}}, critic: graph.L2CriticRecord{Findings: []string{"retry policy missed boundary"}, Alternatives: []string{"preserve existing caller"}}, arbitration: graph.L1ArbitrationRecord{Reason: "need a different bounded decomposition"}}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l2-replan", Kind: graph.NodeDiagnose, Role: graph.RoleAligner}, graph.GraphInstance{})
 	if err != nil || receipt.Signals["retry_l3"] != "true" || !strings.Contains(adapter.decisionContext, "Frozen task") {
 		t.Fatalf("replan receipt=%#v context=%q err=%v", receipt, adapter.decisionContext, err)
 	}
 }
 
-func TestGraphExecutionAdapterReplanUsesFreshL2DecisionInsteadOfBlindRetry(t *testing.T) {
+func TestRunNodeExecutorReplanUsesFreshL2DecisionInsteadOfBlindRetry(t *testing.T) {
 	replanner := &recordingL2Replanner{record: graph.L2ReplanRecord{
 		Action: "stop",
 		Reason: "the frozen verifier artifact is invalid and L3 has no legal repair",
 	}}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}},
 		critic:      graph.L2CriticRecord{Findings: []string{"acceptance artifact is invalid"}, Recommendation: "replan_l2", EvidenceIDs: []string{"harness"}},
 		arbitration: graph.L1ArbitrationRecord{Decision: "replan_l2", Reason: "L2 must decide a bounded recovery", EvidenceIDs: []string{"harness"}},
@@ -1071,7 +1071,7 @@ func TestL2ReplanRejectsUnchangedMethodCandidateAndEvidence(t *testing.T) {
 		Attempt: 1, FailureFingerprint: "failure", CandidateHash: "candidate",
 		MethodFingerprint: graph.HashJSONOrEmpty(instructions), EvidenceHash: currentPublicationEvidenceHash(publication),
 	}
-	adapter := &graphExecutionAdapter{publication: publication, failureRecords: []graph.FailureRecord{previous}}
+	adapter := &runNodeExecutor{publication: publication, failureRecords: []graph.FailureRecord{previous}}
 	record := adapter.applyHostL2RecoveryGuards(graph.L2ReplanRecord{
 		Action: "retry_l3", Instructions: instructions, EvidenceIDs: []string{"harness"},
 	}, graph.GraphInstance{})
@@ -1087,9 +1087,9 @@ func TestL2ReplanRejectsUnchangedMethodCandidateAndEvidence(t *testing.T) {
 	}
 }
 
-func TestGraphExecutionAdapterResearchUsesOnlyPublishedOutcomeAndReturnsToL2(t *testing.T) {
+func TestRunNodeExecutorResearchUsesOnlyPublishedOutcomeAndReturnsToL2(t *testing.T) {
 	researcher := &recordingOutcomeResearcher{}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		publication: graph.L3OutcomePublication{Attempt: 1, EvidenceIDs: []string{"harness"}, Findings: []string{"public failure"}},
 		critic:      graph.L2CriticRecord{Findings: []string{"need a source"}},
 		roles:       coupledRolePorts{OutcomeResearch: researcher, L1Context: "fresh L1 view", L2Context: "fresh L2 view"},
@@ -1106,14 +1106,14 @@ func TestGraphExecutionAdapterResearchUsesOnlyPublishedOutcomeAndReturnsToL2(t *
 	}
 }
 
-func TestGraphExecutionAdapterAttemptLimitPublishesActualStopReason(t *testing.T) {
+func TestRunNodeExecutorAttemptLimitPublishesActualStopReason(t *testing.T) {
 	publication := graph.L3OutcomePublication{
 		Attempt: 3, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
 	}
 	critic := graph.L2CriticRecord{
 		PublicationHash: graph.HashJSONOrEmpty(publication), Recommendation: "retry_l3", EvidenceIDs: []string{"harness"},
 	}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		publication: publication,
 		critic:      critic,
 		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
@@ -1135,7 +1135,7 @@ func TestGraphExecutionAdapterAttemptLimitPublishesActualStopReason(t *testing.T
 	}
 }
 
-func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToUserRevision(t *testing.T) {
+func TestRunNodeExecutorRoutesPublishedCapabilityGapToUserRevision(t *testing.T) {
 	publication := graph.L3OutcomePublication{
 		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
 		Commands: []graph.PublicCommandEvidence{{
@@ -1146,7 +1146,7 @@ func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToUserRevision(t *test
 	critic := graph.L2CriticRecord{
 		PublicationHash: graph.HashJSONOrEmpty(publication), Recommendation: "retry_l3", EvidenceIDs: []string{"harness"},
 	}
-	adapter := &graphExecutionAdapter{
+	adapter := &runNodeExecutor{
 		publication: publication,
 		critic:      critic,
 		roles: coupledRolePorts{L1Arbiter: fixedL1Arbiter{record: graph.L1ArbitrationRecord{
@@ -1169,8 +1169,8 @@ func TestGraphExecutionAdapterRoutesPublishedCapabilityGapToUserRevision(t *test
 	}
 }
 
-func TestGraphExecutionAdapterAskUserRecoveryKeepsFrozenAuthority(t *testing.T) {
-	adapter := &graphExecutionAdapter{publication: graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}, roles: coupledRolePorts{
+func TestRunNodeExecutorAskUserRecoveryKeepsFrozenAuthority(t *testing.T) {
+	adapter := &runNodeExecutor{publication: graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}, roles: coupledRolePorts{
 		Interactive: true,
 		Ask: func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
 			if len(questions) != 1 || questions[0].ID != "aip-recovery-choice" {

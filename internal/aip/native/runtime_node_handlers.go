@@ -10,7 +10,7 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 )
 
-func (e *graphExecutionAdapter) runtimeHandlers() map[graph.NodeKind]graph.NodeExecutor {
+func (e *runNodeExecutor) runtimeHandlers() map[graph.NodeKind]graph.NodeExecutor {
 	handlers := map[graph.NodeKind]graph.NodeExecutor{
 		graph.NodePrecheck: graph.NodeExecutorFunc(e.executePrecheck),
 		graph.NodeBuilder:  graph.NodeExecutorFunc(e.executeBuilder),
@@ -24,7 +24,7 @@ func (e *graphExecutionAdapter) runtimeHandlers() map[graph.NodeKind]graph.NodeE
 	return handlers
 }
 
-func (e *graphExecutionAdapter) executePrecheck(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executePrecheck(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
 		return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped recovery before precheck: %s", stopReason)
 	}
@@ -50,7 +50,7 @@ func (e *graphExecutionAdapter) executePrecheck(ctx context.Context, node graph.
 	}, nil
 }
 
-func (e *graphExecutionAdapter) executeBuilder(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeBuilder(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if e.reservedAttempt == nil {
 		return stoppedReceipt(node, "builder-attempt-not-reserved"), errors.New("GraphRunner did not reserve the Builder attempt")
 	}
@@ -87,7 +87,7 @@ func (e *graphExecutionAdapter) executeBuilder(ctx context.Context, node graph.N
 	}, nil
 }
 
-func (e *graphExecutionAdapter) executeHarness(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeHarness(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	outcome, err := e.session.VerifyAttempt(ctx)
 	if err != nil {
 		e.captureResult()
@@ -115,7 +115,7 @@ func (e *graphExecutionAdapter) executeHarness(ctx context.Context, node graph.N
 		Signals: map[string]string{"verified": "true", "checker_ready": "true"}, Artifacts: []string{fmt.Sprintf("attempt-%d-commands.json", outcome.Attempt)}}, nil
 }
 
-func (e *graphExecutionAdapter) executeChecker(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeChecker(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	outcome, err := e.session.RunPostcheck(ctx)
 	if err != nil {
 		e.captureResult()
@@ -137,7 +137,7 @@ func (e *graphExecutionAdapter) executeChecker(ctx context.Context, node graph.N
 		Signals: map[string]string{"checker_passed": "true"}, Artifacts: []string{fmt.Sprintf("attempt-%d-checker.json", outcome.Attempt)}}, nil
 }
 
-func (e *graphExecutionAdapter) executeDeliver(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeDeliver(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 	result, err := e.session.PrepareDelivery(ctx)
 	e.result = result
 	if err != nil {

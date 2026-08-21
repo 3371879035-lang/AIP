@@ -24,7 +24,7 @@ type runFinalization struct {
 	LastReceipt      graph.NodeReceipt
 	RunError         error
 	DeliveryContext  graph.L1DeliveryContext
-	Executor         *graphExecutionAdapter
+	Executor         *runNodeExecutor
 	Evidence         *graph.EvidenceGraph
 	Worker           aipruntime.Worker
 	TaskView         aipruntime.WorkerTaskView

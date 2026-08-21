@@ -16,9 +16,9 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 )
 
-const graphExecutionAdapterSnapshotVersion = "aip.graph-executor/v1"
+const runNodeExecutorSnapshotVersion = "aip.graph-executor/v1"
 
-type graphExecutionAdapterSnapshot struct {
+type runNodeExecutorSnapshot struct {
 	Version                   string                              `json:"version"`
 	Activity                  *aipruntime.ActivityRunnerSnapshot  `json:"activity,omitempty"`
 	PrecheckRuns              int                                 `json:"precheck_runs"`
@@ -51,9 +51,9 @@ type activitySnapshotter interface {
 	Snapshot() aipruntime.ActivityRunnerSnapshot
 }
 
-func (e *graphExecutionAdapter) marshalActivityState() (json.RawMessage, error) {
-	state := graphExecutionAdapterSnapshot{
-		Version:      graphExecutionAdapterSnapshotVersion,
+func (e *runNodeExecutor) marshalActivityState() (json.RawMessage, error) {
+	state := runNodeExecutorSnapshot{
+		Version:      runNodeExecutorSnapshotVersion,
 		PrecheckRuns: e.precheckRuns, RequireManualDelivery: e.requireManualDelivery,
 		OutcomeReviewRequired: e.outcomeReviewRequired, DecisionContext: e.decisionContext,
 		PublishedFeedback: e.publishedFeedback, RepairSessionReady: e.repairSessionReady,
@@ -79,7 +79,7 @@ func (e *graphExecutionAdapter) marshalActivityState() (json.RawMessage, error) 
 
 // RestoreRunSnapshot rehydrates the Host-owned activity handoffs after
 // GraphRunner has validated and recovered the journal hash chain.
-func (e *graphExecutionAdapter) RestoreRunSnapshot(snapshot graph.RunSnapshot) error {
+func (e *runNodeExecutor) RestoreRunSnapshot(snapshot graph.RunSnapshot) error {
 	if e == nil {
 		return errors.New("graph executor is required")
 	}
@@ -90,12 +90,12 @@ func (e *graphExecutionAdapter) RestoreRunSnapshot(snapshot graph.RunSnapshot) e
 	if err != nil {
 		return err
 	}
-	var state graphExecutionAdapterSnapshot
+	var state runNodeExecutorSnapshot
 	if len(snapshot.ActivityState) > 0 {
 		if err := json.Unmarshal(snapshot.ActivityState, &state); err != nil {
 			return fmt.Errorf("decode graph executor activity state: %w", err)
 		}
-		if state.Version != graphExecutionAdapterSnapshotVersion {
+		if state.Version != runNodeExecutorSnapshotVersion {
 			return errors.New("unsupported graph executor activity state version")
 		}
 	} else if executionActivitiesStarted(snapshot.Graph) {
@@ -118,13 +118,13 @@ func (e *graphExecutionAdapter) RestoreRunSnapshot(snapshot graph.RunSnapshot) e
 	} else {
 		e.session = aipruntime.NewActivityRunner(e.request)
 	}
-	e.restoreAdapterState(state)
+	e.restoreExecutorState(state)
 	e.result = e.session.Result()
 	e.handlers = e.runtimeHandlers()
 	return nil
 }
 
-func (e *graphExecutionAdapter) restoreAdapterState(state graphExecutionAdapterSnapshot) {
+func (e *runNodeExecutor) restoreExecutorState(state runNodeExecutorSnapshot) {
 	e.precheckRuns = state.PrecheckRuns
 	e.requireManualDelivery = state.RequireManualDelivery
 	e.outcomeReviewRequired = state.OutcomeReviewRequired

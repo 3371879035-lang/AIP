@@ -9,7 +9,7 @@ import (
 	"reasonix/internal/event"
 )
 
-func (e *graphExecutionAdapter) collaborationHandlers() map[graph.NodeKind]graph.NodeExecutor {
+func (e *runNodeExecutor) collaborationHandlers() map[graph.NodeKind]graph.NodeExecutor {
 	return map[graph.NodeKind]graph.NodeExecutor{
 		graph.NodeOutcomeCritic:  graph.NodeExecutorFunc(e.executeOutcomeCritic),
 		graph.NodeL1Arbitration:  graph.NodeExecutorFunc(e.executeL1Arbitration),
@@ -21,7 +21,7 @@ func (e *graphExecutionAdapter) collaborationHandlers() map[graph.NodeKind]graph
 	}
 }
 
-func (e *graphExecutionAdapter) executeOutcomeCritic(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 	if e.roles.OutcomeCritic != nil {
 		record, sessionID, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
 		if err != nil {
@@ -56,7 +56,7 @@ func (e *graphExecutionAdapter) executeOutcomeCritic(ctx context.Context, node g
 		Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeL1Arbitration(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeL1Arbitration(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if e.roles.L1Arbiter != nil {
 		record, sessionID, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
 		if err != nil {
@@ -81,7 +81,7 @@ func (e *graphExecutionAdapter) executeL1Arbitration(ctx context.Context, node g
 	return e.finishL1Arbitration(node)
 }
 
-func (e *graphExecutionAdapter) finishL1Arbitration(node graph.NodeTemplate) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) finishL1Arbitration(node graph.NodeTemplate) (graph.NodeReceipt, error) {
 	decision := e.arbitration.Decision
 	if decision == "stop" {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-stop",
@@ -93,7 +93,7 @@ func (e *graphExecutionAdapter) finishL1Arbitration(node graph.NodeTemplate) (gr
 		Signals: map[string]string{decision: "true"}, Artifacts: []string{"l1-arbitration.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeDiagnose(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeDiagnose(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if node.ID != "l2-replan" {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 	}
@@ -130,7 +130,7 @@ func (e *graphExecutionAdapter) executeDiagnose(ctx context.Context, node graph.
 		Signals: map[string]string{fallback.Action: "true"}, Artifacts: []string{"l2-replan.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeOutcomeInspect(_ context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeOutcomeInspect(_ context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 	inspection, err := e.inspectOutcome()
 	if err != nil {
 		return stoppedReceipt(node, "outcome-inspection-no-progress"), err
@@ -142,7 +142,7 @@ func (e *graphExecutionAdapter) executeOutcomeInspect(_ context.Context, node gr
 		Signals: map[string]string{"inspection_completed": "true"}, Artifacts: []string{"outcome-inspection.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeOutcomeResearch(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeOutcomeResearch(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 	if node.ID != "outcome-research" || e.roles.OutcomeResearch == nil {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-research-unavailable", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 requested research but no bounded recovery researcher is available")
 	}
@@ -158,7 +158,7 @@ func (e *graphExecutionAdapter) executeOutcomeResearch(ctx context.Context, node
 		Signals: map[string]string{"research_completed": "true"}, Artifacts: []string{"outcome-research.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeRecoveryAsk(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeRecoveryAsk(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if node.ID != "ask-user-recovery" || !e.roles.Interactive || e.roles.Ask == nil {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "l1-ask-user-unavailable", EvidenceIDs: e.publication.EvidenceIDs}, fmt.Errorf("L1 requested user input but no interactive Ask channel is available")
 	}
@@ -184,7 +184,7 @@ func (e *graphExecutionAdapter) executeRecoveryAsk(ctx context.Context, node gra
 		EvidenceIDs: e.publication.EvidenceIDs, Signals: map[string]string{"retry_l3": "true"}, Artifacts: []string{"l1-user-recovery.json"}}, nil
 }
 
-func (e *graphExecutionAdapter) executeL1Delivery(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeL1Delivery(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
 	if e.roles.L1Delivery != nil {
 		candidate, sessionID, err := e.roles.L1Delivery.Report(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L1Context)
 		if err != nil {

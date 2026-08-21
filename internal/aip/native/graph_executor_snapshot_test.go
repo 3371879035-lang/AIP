@@ -32,12 +32,12 @@ func TestGraphExecutorRestoreRunSnapshotRestoresCandidateAndLedger(t *testing.T)
 		CumulativePatchSHA256: hash, VerificationStatus: "pending",
 	}
 	activity := aipruntime.ActivityRunnerSnapshot{Version: aipruntime.ActivityRunnerSnapshotVersion}
-	state, err := json.Marshal(graphExecutionAdapterSnapshot{Version: graphExecutionAdapterSnapshotVersion, Activity: &activity})
+	state, err := json.Marshal(runNodeExecutorSnapshot{Version: runNodeExecutorSnapshotVersion, Activity: &activity})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	executor := newGraphExecutionAdapter(aipruntime.ExecutionRequest{ArtifactsDir: artifacts})
+	executor := newRunNodeExecutor(aipruntime.ExecutionRequest{ArtifactsDir: artifacts})
 	defer executor.Close()
 	if err := executor.RestoreRunSnapshot(graph.RunSnapshot{
 		Graph: graph.GraphInstance{}, AttemptLedger: ledger,
@@ -90,7 +90,7 @@ func TestGraphExecutorRestoreRunSnapshotRejectsUnsafeCandidateArtifacts(t *testi
 			if test.prepare != nil {
 				test.prepare(t)
 			}
-			executor := newGraphExecutionAdapter(aipruntime.ExecutionRequest{ArtifactsDir: artifacts})
+			executor := newRunNodeExecutor(aipruntime.ExecutionRequest{ArtifactsDir: artifacts})
 			defer executor.Close()
 			err := executor.RestoreRunSnapshot(graph.RunSnapshot{
 				AttemptLedger: ledger,
@@ -107,7 +107,7 @@ func TestGraphExecutorRestoreRunSnapshotRejectsUnsafeCandidateArtifacts(t *testi
 }
 
 func TestGraphExecutorRestoreRunSnapshotRejectsInvalidLedger(t *testing.T) {
-	executor := newGraphExecutionAdapter(aipruntime.ExecutionRequest{})
+	executor := newRunNodeExecutor(aipruntime.ExecutionRequest{})
 	defer executor.Close()
 	err := executor.RestoreRunSnapshot(graph.RunSnapshot{AttemptLedger: graph.BuilderAttemptLedgerSnapshot{
 		Version: graph.ExecutionStateVersion, Limit: 3,

@@ -79,11 +79,10 @@ type coupledRolePorts struct {
 	MethodContext   string
 }
 
-// graphExecutionAdapter maps graph authority nodes onto independently gated
-// runtime phases. The proven harness still implements each phase, but it can
-// no longer advance to the next phase without GraphRunner scheduling that
-// node.
-type graphExecutionAdapter struct {
+// runNodeExecutor dispatches one GraphRunner-selected node into an isolated
+// runtime activity or role handler. It owns activity handoff state, but never
+// selects graph edges, loops, attempts, or terminal status.
+type runNodeExecutor struct {
 	request                   aipruntime.ExecutionRequest
 	precheckRuns              int
 	session                   executionPhases
@@ -117,27 +116,27 @@ type graphExecutionAdapter struct {
 	failureRecords            []graph.FailureRecord
 }
 
-func newGraphExecutionAdapter(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *graphExecutionAdapter {
+func newRunNodeExecutor(request aipruntime.ExecutionRequest, roles ...coupledRolePorts) *runNodeExecutor {
 	// Verifier and Critic have already produced frozen artifacts before the
 	// execution session. They cannot be invoked again from the legacy harness.
 	request.Verifier = nil
 	request.Critic = nil
 	request.OnNode = nil
 	aipruntime.EnsureExecutionAttemptState(&request)
-	adapter := &graphExecutionAdapter{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
-	request.DecisionContextProvider = func() string { return adapter.decisionContext }
-	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return adapter.publishedFeedback }
-	request.AttemptReservationProvider = adapter.consumeBuilderAttempt
-	adapter.request = request
-	adapter.session = aipruntime.NewActivityRunner(request)
-	adapter.handlers = adapter.runtimeHandlers()
+	executor := &runNodeExecutor{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
+	request.DecisionContextProvider = func() string { return executor.decisionContext }
+	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return executor.publishedFeedback }
+	request.AttemptReservationProvider = executor.consumeBuilderAttempt
+	executor.request = request
+	executor.session = aipruntime.NewActivityRunner(request)
+	executor.handlers = executor.runtimeHandlers()
 	if len(roles) > 0 {
-		adapter.roles = roles[0]
+		executor.roles = roles[0]
 	}
-	return adapter
+	return executor
 }
 
-func (e *graphExecutionAdapter) publishDecisionContext(value string, feedback *aipruntime.FailureEvidence) {
+func (e *runNodeExecutor) publishDecisionContext(value string, feedback *aipruntime.FailureEvidence) {
 	e.decisionContext = value
 	e.publishedFeedback = feedback
 	if e.session != nil {
@@ -145,13 +144,13 @@ func (e *graphExecutionAdapter) publishDecisionContext(value string, feedback *a
 	}
 }
 
-func (e *graphExecutionAdapter) Close() {
+func (e *runNodeExecutor) Close() {
 	if e.session != nil {
 		e.session.Close()
 	}
 }
 
-func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if node.WorkPackageID != "" && !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
 		return e.executeMethodWorkPackage(ctx, node)
 	}
@@ -174,7 +173,7 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 // PrepareNode is called by GraphRunner before it commits a node as Running.
 // Builder attempt ownership therefore becomes durable before any model call or
 // workspace write can begin.
-func (e *graphExecutionAdapter) PrepareNode(node graph.NodeTemplate, instance graph.GraphInstance) error {
+func (e *runNodeExecutor) PrepareNode(node graph.NodeTemplate, instance graph.GraphInstance) error {
 	if node.Kind != graph.NodeBuilder {
 		return nil
 	}
@@ -197,7 +196,7 @@ func (e *graphExecutionAdapter) PrepareNode(node graph.NodeTemplate, instance gr
 	return nil
 }
 
-func (e *graphExecutionAdapter) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 	if e.roles.MethodWork == nil {
 		return stoppedReceipt(node, "method-work-runner-unavailable"), errors.New("method work runner is unavailable")
 	}
@@ -236,7 +235,7 @@ func (e *graphExecutionAdapter) executeMethodWorkPackage(ctx context.Context, no
 	return receipt, nil
 }
 
-func (e *graphExecutionAdapter) consumeBuilderAttempt(_ string) (graph.BuilderAttemptReservation, bool) {
+func (e *runNodeExecutor) consumeBuilderAttempt(_ string) (graph.BuilderAttemptReservation, bool) {
 	if e.reservedAttempt == nil {
 		return graph.BuilderAttemptReservation{}, false
 	}
@@ -245,7 +244,7 @@ func (e *graphExecutionAdapter) consumeBuilderAttempt(_ string) (graph.BuilderAt
 	return reservation, true
 }
 
-func (e *graphExecutionAdapter) deliveryClaimEvidence() []graph.ClaimEvidence {
+func (e *runNodeExecutor) deliveryClaimEvidence() []graph.ClaimEvidence {
 	return []graph.ClaimEvidence{
 		{ID: "harness", Kind: "harness", SupportsVerified: e.publication.TechnicalPass},
 		{ID: "checker", Kind: "checker", SupportsVerified: e.publication.CheckerVerdict == "pass"},
@@ -261,13 +260,13 @@ func appendUniqueEvidence(values []string, value string) []string {
 	return append(values, value)
 }
 
-func (e *graphExecutionAdapter) reviewVerifiedOutcome() bool {
+func (e *runNodeExecutor) reviewVerifiedOutcome() bool {
 	// Complex tasks require one post-Harness responsibility review. A4 is
 	// always complex from the delivery perspective and also enters this path.
 	return e.outcomeReviewRequired
 }
 
-func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
+func (e *runNodeExecutor) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
 	publication := graph.L3OutcomePublication{
 		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash,
 		Attempt: outcome.Attempt, MethodSummary: boundedRoleEvidence(e.decisionContext, 16*1024), StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
@@ -332,7 +331,7 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 	}
 }
 
-func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) (graph.RunSnapshot, error) {
+func (e *runNodeExecutor) runSnapshot(instance graph.GraphInstance) (graph.RunSnapshot, error) {
 	snapshot := graph.RunSnapshot{Graph: instance, Failures: append([]graph.FailureRecord(nil), e.failureRecords...)}
 	if e.request.AttemptLedger != nil {
 		snapshot.AttemptLedger = e.request.AttemptLedger.Snapshot()
@@ -351,7 +350,7 @@ func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) (graph
 	return snapshot, nil
 }
 
-func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string {
+func (e *runNodeExecutor) guardNoProgressDecision(decision string) string {
 	if decision == "continue_checker" && e.publication.CheckerVerdict != "" && e.publication.CheckerVerdict != "pass" {
 		decision = "retry_l3"
 	}
@@ -364,7 +363,7 @@ func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string 
 	return decision
 }
 
-func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1ArbitrationRecord, instance graph.GraphInstance) graph.L1ArbitrationRecord {
+func (e *runNodeExecutor) applyHostArbitrationGuards(record graph.L1ArbitrationRecord, instance graph.GraphInstance) graph.L1ArbitrationRecord {
 	proposed := record.Decision
 	decision := e.guardNoProgressDecision(proposed)
 	overrideReason := ""
@@ -423,7 +422,7 @@ func (e *graphExecutionAdapter) applyHostArbitrationGuards(record graph.L1Arbitr
 // applyHostL2RecoveryGuards makes L2's bounded recovery action obey the same
 // attempt and evidence policy as L1. Replanning never gets a separate route
 // around the monotonic Builder ledger.
-func (e *graphExecutionAdapter) applyHostL2RecoveryGuards(record graph.L2ReplanRecord, instance graph.GraphInstance) graph.L2ReplanRecord {
+func (e *runNodeExecutor) applyHostL2RecoveryGuards(record graph.L2ReplanRecord, instance graph.GraphInstance) graph.L2ReplanRecord {
 	proposed := record.Action
 	action := proposed
 	overrideReason := ""
@@ -507,7 +506,7 @@ func currentPublicationEvidenceHash(publication graph.L3OutcomePublication) stri
 // sufficient non-code diagnosis, or first asks the Host to reconstruct missing
 // discriminating evidence. It deliberately does not turn model assessment into
 // a Harness fact; the resulting action remains auditable in the L1/L2 record.
-func (e *graphExecutionAdapter) nonCodeRecoveryAction() (string, string) {
+func (e *runNodeExecutor) nonCodeRecoveryAction() (string, string) {
 	assessment := e.critic.Assessment
 	if assessment == nil || assessment.CodeChangeRequired {
 		return "", ""
@@ -533,14 +532,14 @@ func (e *graphExecutionAdapter) nonCodeRecoveryAction() (string, string) {
 // research from becoming a silent environment change. A frozen task that does
 // not authorize dependency or platform changes has no legal automatic repair
 // path for those failures; the user must create a new revision first.
-func (e *graphExecutionAdapter) runtimeAuthorityRecoveryAction() (string, string) {
+func (e *runNodeExecutor) runtimeAuthorityRecoveryAction() (string, string) {
 	if e.runtimeAuthorityAssessment() == nil {
 		return "", ""
 	}
 	return "ask_user", "Host requires a user-approved frozen task revision before changing or researching the runtime or dependency environment."
 }
 
-func (e *graphExecutionAdapter) recoveryAskQuestion() (event.AskQuestion, bool) {
+func (e *runNodeExecutor) recoveryAskQuestion() (event.AskQuestion, bool) {
 	if e.runtimeAuthorityAssessment() != nil {
 		return event.AskQuestion{
 			ID:     "aip-recovery-choice",
@@ -563,7 +562,7 @@ func (e *graphExecutionAdapter) recoveryAskQuestion() (event.AskQuestion, bool) 
 	}, false
 }
 
-func (e *graphExecutionAdapter) runtimeAuthorityAssessment() *graph.FailureEvidenceAssessment {
+func (e *runNodeExecutor) runtimeAuthorityAssessment() *graph.FailureEvidenceAssessment {
 	assessment := e.critic.Assessment
 	if assessment == nil {
 		assessment = graph.FallbackFailureEvidenceAssessment(e.publication, "retry_l3")
@@ -579,7 +578,7 @@ func (e *graphExecutionAdapter) runtimeAuthorityAssessment() *graph.FailureEvide
 	}
 }
 
-func (e *graphExecutionAdapter) builderRecoveryStopReason(instance graph.GraphInstance) string {
+func (e *runNodeExecutor) builderRecoveryStopReason(instance graph.GraphInstance) string {
 	if e.request.AttemptLedger != nil && e.request.AttemptLedger.Remaining() == 0 {
 		return "builder-attempt-limit-exhausted"
 	}
@@ -599,7 +598,7 @@ func (e *graphExecutionAdapter) builderRecoveryStopReason(instance graph.GraphIn
 
 const maxOutcomeInspectionsPerAttempt = 2
 
-func (e *graphExecutionAdapter) outcomeInspectionInputHash() string {
+func (e *runNodeExecutor) outcomeInspectionInputHash() string {
 	return graph.HashJSONOrEmpty(struct {
 		Attempt            int                                      `json:"attempt"`
 		FailureFingerprint string                                   `json:"failure_fingerprint"`
@@ -617,7 +616,7 @@ func (e *graphExecutionAdapter) outcomeInspectionInputHash() string {
 	})
 }
 
-func (e *graphExecutionAdapter) outcomeInspectionStopReason() string {
+func (e *runNodeExecutor) outcomeInspectionStopReason() string {
 	inputHash := e.outcomeInspectionInputHash()
 	if inputHash == "" {
 		return "outcome-inspection-input-unavailable"
@@ -633,7 +632,7 @@ func (e *graphExecutionAdapter) outcomeInspectionStopReason() string {
 	return ""
 }
 
-func (e *graphExecutionAdapter) inspectOutcome() (graph.OutcomeInspectionReceipt, error) {
+func (e *runNodeExecutor) inspectOutcome() (graph.OutcomeInspectionReceipt, error) {
 	if stopReason := e.outcomeInspectionStopReason(); stopReason != "" {
 		return graph.OutcomeInspectionReceipt{}, fmt.Errorf("%s", stopReason)
 	}
@@ -731,7 +730,7 @@ func boundedRoleEvidence(value string, limit int) string {
 	return string(runes[:limit])
 }
 
-func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
+func (e *runNodeExecutor) CoupledArtifact(nodeID string) any {
 	if strings.HasPrefix(nodeID, "work-") {
 		if result, ok := e.methodWorkResults[strings.TrimPrefix(nodeID, "work-")]; ok {
 			return result
@@ -768,7 +767,7 @@ func (e *graphExecutionAdapter) CoupledArtifact(nodeID string) any {
 // BurstSessionID exposes only a role-session identifier for a graph receipt.
 // It never returns a transcript or prompt. Host-owned phases use a stable
 // mechanical identifier because they are not model conversations.
-func (e *graphExecutionAdapter) BurstSessionID(nodeID string) string {
+func (e *runNodeExecutor) BurstSessionID(nodeID string) string {
 	if strings.HasPrefix(nodeID, "work-") {
 		if result, ok := e.methodWorkResults[strings.TrimPrefix(nodeID, "work-")]; ok {
 			return result.SessionID
@@ -807,13 +806,13 @@ func stringOrJSON(value any) string {
 	return string(data)
 }
 
-func (e *graphExecutionAdapter) captureResult() {
+func (e *runNodeExecutor) captureResult() {
 	if e.session != nil {
 		e.result = e.session.Result()
 	}
 }
 
-func (e *graphExecutionAdapter) stopAndCapture(ctx context.Context) {
+func (e *runNodeExecutor) stopAndCapture(ctx context.Context) {
 	if e.session == nil {
 		return
 	}

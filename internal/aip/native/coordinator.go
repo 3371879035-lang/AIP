@@ -1384,7 +1384,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	} else {
 		coupledRoles.MethodWork = syntheticMethodWorkRunner{}
 	}
-	graphExecutor := newGraphExecutionAdapter(executionRequest, coupledRoles)
+	graphExecutor := newRunNodeExecutor(executionRequest, coupledRoles)
 	defer graphExecutor.Close()
 	executorRegistry := graph.NewExecutorRegistry()
 	executorRegistry.SetFallback(graphExecutor)

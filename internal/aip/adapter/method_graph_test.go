@@ -69,6 +69,22 @@ func TestParseMethodGraphCandidateDelegatesTerminalPostWriteCritic(t *testing.T)
 	}
 }
 
+func TestParseMethodGraphCandidateDelegatesTerminalVerificationAndDelivery(t *testing.T) {
+	raw := `{"assurance":"A3","alternatives":[],"nodes":[],"work_packages":[{"id":"create-candidate","goal":"create the frozen files","responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["candidate-patch"],"verification_refs":["frozen-acceptance"]},{"id":"run-verification","goal":"run the frozen verification commands","dependencies":["create-candidate"],"responsibility":"L3","expected_artifacts":["command-results"],"verification_refs":["frozen-acceptance"]},{"id":"deliver-report","goal":"report verified results to the user","dependencies":["run-verification"],"responsibility":"L2","expected_artifacts":["delivery-report"],"verification_refs":["frozen-acceptance"]}],"reason":"implementation followed by Host-owned verification and delivery"}`
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Plan.WorkPackages) != 1 || result.Plan.WorkPackages[0].ID != "create-candidate" {
+		t.Fatalf("terminal Host-owned packages were not delegated: %+v", result.Plan.WorkPackages)
+	}
+	for _, id := range []string{"run-verification", "deliver-report"} {
+		if !strings.Contains(result.DegradationReason, id) {
+			t.Fatalf("delegation receipt omitted %q: %+v", id, result)
+		}
+	}
+}
+
 func TestParseMethodGraphCandidateRejectsInterleavedWriteCriticWrite(t *testing.T) {
 	raw := `{"assurance":"A3","alternatives":[],"nodes":[],"work_packages":[{"id":"write-one","goal":"create part one","responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["part-one"],"verification_refs":["frozen-acceptance"]},{"id":"review-one","goal":"review part one","dependencies":["write-one"],"responsibility":"critic","expected_artifacts":["review"],"verification_refs":["frozen-acceptance"]},{"id":"write-two","goal":"change code after review","dependencies":["review-one"],"responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["part-two"],"verification_refs":["frozen-acceptance"]}],"reason":"interleaved writes"}`
 	if _, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2}); err == nil {
@@ -201,7 +217,7 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	if err != nil || !strings.Contains(prompt, "minimum assurance is A4") {
 		t.Fatalf("method graph prompt did not state assurance floor: %q err=%v", prompt, err)
 	}
-	if !strings.Contains(prompt, "must run before L3") || !strings.Contains(prompt, "outer Harness outcome Critic") {
+	if !strings.Contains(prompt, "must run before L3") || !strings.Contains(prompt, "outer Harness") || !strings.Contains(prompt, "L1") {
 		t.Fatalf("method graph prompt omitted the pre/post implementation ownership boundary: %q", prompt)
 	}
 }

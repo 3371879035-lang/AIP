@@ -209,9 +209,9 @@ plan with 1 to 12 bounded work packages. A work package may have responsibility
 L2, L3, research, or critic. Only L3 packages may request frozen write-scope
 references, and all L3 packages must be dependency-serialized. Read-only
 packages in this method plan must run before L3 and may use parallel_group,
-with at most four packages per group. Do not place a Critic after an L3 package:
-the outer Harness outcome Critic owns post-execution review and failure
-recovery. The
+with at most four packages per group. Do not add verification, reporting, or
+Critic packages after an L3 package: the outer Harness, outcome Critic, and L1
+delivery lane own those post-execution responsibilities. The
 dependency depth must not exceed six. You may only raise the assurance level.
 You may request at most five alternatives and these optional legacy reflection
 node kinds only: "generate-alternative" and "meta-check". If factual
@@ -289,7 +289,7 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 			VerificationRefs:  []string{"frozen-acceptance"},
 		}}
 	}
-	workPackages, delegated, err := delegatePostWriteReadOnlyPackages(workPackages)
+	workPackages, delegated, err := delegatePostWriteHostOwnedPackages(workPackages)
 	if err != nil {
 		return MethodGraphResult{}, err
 	}
@@ -306,16 +306,17 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	result := MethodGraphResult{Proposal: proposal, Plan: plan, Rationale: alternatives, CapabilityNeed: capabilityNeed}
 	if len(delegated) != 0 {
 		result.Degraded = true
-		result.DegradationReason = "Host delegated terminal post-write read-only packages to the outer Harness outcome lane: " + strings.Join(delegated, ", ")
+		result.DegradationReason = "Host delegated terminal post-write packages to the outer Harness, outcome Critic, and L1 delivery lane: " + strings.Join(delegated, ", ")
 	}
 	return result, nil
 }
 
-// delegatePostWriteReadOnlyPackages removes only terminal analysis that the
-// trusted outer Harness -> OutcomeCritic lane already owns. An interleaved
-// L3 -> read-only -> L3 plan cannot be represented faithfully by the current
-// single-candidate Builder activity and therefore remains a hard error.
-func delegatePostWriteReadOnlyPackages(packages []graph.WorkPackage) ([]graph.WorkPackage, []string, error) {
+// delegatePostWriteHostOwnedPackages removes terminal verification, review,
+// and reporting packages that request no write authority after implementation.
+// The trusted outer Harness -> OutcomeCritic -> L1 lane already owns those
+// activities. An interleaved write -> Host-owned activity -> write plan cannot
+// be represented by the single-candidate Builder and remains a hard error.
+func delegatePostWriteHostOwnedPackages(packages []graph.WorkPackage) ([]graph.WorkPackage, []string, error) {
 	items := make(map[string]graph.WorkPackage, len(packages))
 	for _, item := range packages {
 		if _, duplicate := items[item.ID]; duplicate {
@@ -337,7 +338,7 @@ func delegatePostWriteReadOnlyPackages(packages []graph.WorkPackage) ([]graph.Wo
 		if !ok {
 			return false, nil
 		}
-		if item.Responsibility == graph.WorkL3 {
+		if len(item.WriteScopeRefs) != 0 {
 			memo[id] = true
 			return true, nil
 		}
@@ -360,7 +361,7 @@ func delegatePostWriteReadOnlyPackages(packages []graph.WorkPackage) ([]graph.Wo
 	delegated := map[string]bool{}
 	delegatedIDs := make([]string, 0)
 	for _, item := range packages {
-		if !item.ReadOnly() {
+		if len(item.WriteScopeRefs) != 0 {
 			continue
 		}
 		found, err := dependsOnWrite(item.ID)
@@ -373,7 +374,7 @@ func delegatePostWriteReadOnlyPackages(packages []graph.WorkPackage) ([]graph.Wo
 		}
 	}
 	for _, item := range packages {
-		if item.Responsibility != graph.WorkL3 {
+		if len(item.WriteScopeRefs) == 0 {
 			continue
 		}
 		for _, dependency := range item.Dependencies {

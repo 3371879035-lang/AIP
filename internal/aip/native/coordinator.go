@@ -16,6 +16,7 @@ import (
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
+	"reasonix/internal/aip/projectmemory"
 	"reasonix/internal/aip/reflection"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
@@ -244,7 +245,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if err := store.LinkParent(req.SessionPath); err != nil {
 		return err
 	}
-	feedbackStore, _, feedbackStoreErr := store.FeedbackStore()
+	memoryHome, memoryProjectRoot := store.ProjectMemoryScope()
+	feedbackStore, _, feedbackStoreErr := projectmemory.FeedbackStore(memoryHome, memoryProjectRoot)
 	if feedbackStoreErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
 	}

@@ -323,7 +323,25 @@ func TestBuilderFailureKeepsHardHostStops(t *testing.T) {
 }
 
 func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
-	template := buildGraphTemplate(true)
+	base := buildGraphTemplate(true)
+	for _, node := range base.Nodes {
+		if node.ID == "outcome-critic" || node.ID == "l1-arbitrate" {
+			t.Fatalf("recovery node %q was preloaded into the stable graph", node.ID)
+		}
+	}
+	task := graph.FrozenTask{
+		TaskID: "task", Goal: "repair a failure", Requirements: []string{"repair"},
+		WritePaths: []string{"main.go"}, Acceptance: []graph.AcceptanceItem{{ID: "accept", Requirement: "repair", Expected: "pass"}}, RevisionHash: "revision",
+	}
+	instance, err := graph.Compile(base, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = graph.ActivateRecoverySubgraph(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := instance.Template
 	seen := map[string]bool{}
 	for _, edge := range template.Edges {
 		if edge.From == "builder" && edge.To == "harness" && edge.Condition == "builder_succeeded" {
@@ -1006,7 +1024,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "l2-replan", "outcome-inspect", "outcome-research", "ask-user-recovery", "checker", "l1-delivery-report", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}

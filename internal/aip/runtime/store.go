@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/feedback"
 )
 
 type SessionStatus struct {
@@ -44,62 +42,18 @@ type SessionStore struct {
 	sequence       int64
 }
 
-// ExperienceStore returns the project-scoped, cross-session AIP experience
-// store. The project path itself is never used as a directory name: a stable
-// canonical hash keeps the on-disk layout safe while allowing later sessions
-// in the same repository to reconstruct prior evidence-backed experience.
-func (s *SessionStore) ExperienceStore() (experience.Store, string, error) {
+// ProjectMemoryScope exposes only the durable root and project identity.
+// Runtime owns session persistence; higher layers decide which memory policy
+// or store implementation, if any, should use this scope.
+func (s *SessionStore) ProjectMemoryScope() (home, projectRoot string) {
 	s.mu.Lock()
-	projectRoot := filepath.Clean(s.Status.ProjectRoot)
-	home := s.ExperienceHome
+	defer s.mu.Unlock()
+	projectRoot = filepath.Clean(s.Status.ProjectRoot)
+	home = s.ExperienceHome
 	if strings.TrimSpace(home) == "" {
 		home = s.Home
 	}
-	s.mu.Unlock()
-
-	projectKey, err := contract.SHA256(struct {
-		ProjectRoot string `json:"project_root"`
-	}{ProjectRoot: projectRoot})
-	if err != nil {
-		return experience.Store{}, "", err
-	}
-	return experience.NewStore(filepath.Join(home, "aip-experience", projectKey[:16])), projectKey, nil
-}
-
-// FeedbackStore is the project-scoped, typed AIP feedback authority. It is
-// deliberately adjacent to experience memory rather than a new service: JSONL
-// records survive sessions while Reasonix's Markdown memory remains a derived
-// user-facing projection.
-func (s *SessionStore) FeedbackStore() (feedback.Store, string, error) {
-	s.mu.Lock()
-	projectRoot := filepath.Clean(s.Status.ProjectRoot)
-	home := s.ExperienceHome
-	if strings.TrimSpace(home) == "" {
-		home = s.Home
-	}
-	s.mu.Unlock()
-	return FeedbackStoreFor(home, projectRoot)
-}
-
-// FeedbackStoreFor opens the host-owned, project-scoped feedback authority
-// without manufacturing an execution session. It is used to record a user's
-// optional reply before the normal Reasonix L1 conversation handles that turn.
-func FeedbackStoreFor(home, projectRoot string) (feedback.Store, string, error) {
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return feedback.Store{}, "", errors.New("feedback home is required")
-	}
-	absRoot, err := filepath.Abs(filepath.Clean(projectRoot))
-	if err != nil {
-		return feedback.Store{}, "", err
-	}
-	projectKey, err := contract.SHA256(struct {
-		ProjectRoot string `json:"project_root"`
-	}{ProjectRoot: absRoot})
-	if err != nil {
-		return feedback.Store{}, "", err
-	}
-	return feedback.NewStore(filepath.Join(home, "aip-feedback", projectKey[:16])), projectKey, nil
+	return home, projectRoot
 }
 
 // SetExperienceHome separates durable project experience from per-session

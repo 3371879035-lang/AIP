@@ -99,6 +99,19 @@ func (j *FileRunJournal) Stage(ctx context.Context, write NodeWrite) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create pending node writes: %w", err)
 	}
+	pending, err := j.pendingLocked(ctx)
+	if err != nil {
+		return err
+	}
+	for _, existing := range pending {
+		if existing.Invocation.NodeID != write.Invocation.NodeID || existing.Invocation.Iteration != write.Invocation.Iteration {
+			continue
+		}
+		if existing.Hash == write.Hash {
+			return nil
+		}
+		return fmt.Errorf("conflicting pending node write for %s iteration %d", write.Invocation.NodeID, write.Invocation.Iteration)
+	}
 	name := fmt.Sprintf("%s-%06d-%s.json", sanitizeJournalName(write.Invocation.NodeID), write.Invocation.Iteration, write.Hash[:16])
 	if err := writeJSONAtomic(filepath.Join(dir, name), write); err != nil {
 		return fmt.Errorf("stage node write %s: %w", write.Invocation.NodeID, err)

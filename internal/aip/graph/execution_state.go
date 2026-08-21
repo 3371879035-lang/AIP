@@ -81,6 +81,14 @@ type CandidateCheckpointStore struct {
 
 func NewCandidateCheckpointStore() *CandidateCheckpointStore { return &CandidateCheckpointStore{} }
 
+func NewCandidateCheckpointStoreFromSnapshot(value *CandidateCheckpoint) *CandidateCheckpointStore {
+	store := NewCandidateCheckpointStore()
+	if value != nil {
+		store.Save(*value)
+	}
+	return store
+}
+
 func (s *CandidateCheckpointStore) Save(value CandidateCheckpoint) {
 	if s == nil {
 		return
@@ -138,6 +146,18 @@ type BuilderAttemptLedgerSnapshot struct {
 
 func NewBuilderAttemptLedger(limit int) *BuilderAttemptLedger {
 	return &BuilderAttemptLedger{Version: ExecutionStateVersion, Limit: limit}
+}
+
+func NewBuilderAttemptLedgerFromSnapshot(snapshot BuilderAttemptLedgerSnapshot) *BuilderAttemptLedger {
+	version := strings.TrimSpace(snapshot.Version)
+	if version == "" {
+		version = ExecutionStateVersion
+	}
+	return &BuilderAttemptLedger{
+		Version:      version,
+		Limit:        snapshot.Limit,
+		Reservations: append([]BuilderAttemptReservation(nil), snapshot.Reservations...),
+	}
 }
 
 func (l *BuilderAttemptLedger) Reserve(reason string) (BuilderAttemptReservation, bool) {

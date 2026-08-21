@@ -84,10 +84,15 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if err := json.Unmarshal(data, &instance); err != nil {
 				t.Fatal(err)
 			}
-			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "outcome-critic", "l1-arbitrate", "checker", "l1-delivery-report", "deliver"} {
+			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"} {
 				state := instance.State[nodeID]
 				if state.Status != graph.Passed && state.Status != graph.Skipped {
 					t.Fatalf("node %s ended as %s: %s", nodeID, state.Status, state.Reason)
+				}
+			}
+			for _, nodeID := range []string{"outcome-critic", "l1-arbitrate", "l2-replan", "outcome-inspect", "outcome-research", "ask-user-recovery"} {
+				if _, exists := instance.State[nodeID]; exists {
+					t.Fatalf("successful low-risk task precompiled dormant recovery node %s", nodeID)
 				}
 			}
 			if reflection := instance.State["reflection"]; reflection.Status != graph.Skipped || reflection.Reason != "assurance-below-a3" {

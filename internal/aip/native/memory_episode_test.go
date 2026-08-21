@@ -7,8 +7,19 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/projectmemory"
 	aipruntime "reasonix/internal/aip/runtime"
 )
+
+func experienceStoreForNativeTest(t *testing.T, store *aipruntime.SessionStore) (experience.Store, string) {
+	t.Helper()
+	home, projectRoot := store.ProjectMemoryScope()
+	memoryStore, key, err := projectmemory.ExperienceStore(home, projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return memoryStore, key
+}
 
 func TestRecordExperienceSeparatesFactsFromAttributionsAndPersistsFailures(t *testing.T) {
 	store, err := aipruntime.NewSessionStore(t.TempDir(), "fix retry", filepath.Join(t.TempDir(), "project"))
@@ -28,10 +39,7 @@ func TestRecordExperienceSeparatesFactsFromAttributionsAndPersistsFailures(t *te
 	if episode.TaskRevision != "frozen-revision" || episode.Outcome.HarnessVerified || len(episode.Facts) != 1 || len(episode.Attributions) != 1 || len(episode.Actions) != 1 {
 		t.Fatalf("unexpected episode: %+v", episode)
 	}
-	memoryStore, _, err := store.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryStore, _ := experienceStoreForNativeTest(t, store)
 	episodes, err := memoryStore.Episodes()
 	if err != nil {
 		t.Fatal(err)
@@ -60,10 +68,7 @@ func TestReconstructExperienceUsesCurrentStateAndRecordsOnlyAdvisoryUse(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	memoryStore, projectKey, err := store.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryStore, projectKey := experienceStoreForNativeTest(t, store)
 	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
 		ID: "prior", ProjectKey: projectKey, TaskRevision: "old-revision", RepositoryHash: "old-repo", Goal: "fix parser",
 		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "old baseline failed", EvidenceIDs: []string{"baseline"}}},
@@ -138,10 +143,7 @@ func TestReconstructRequestedExperienceSuggestsBeforeItProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	memoryStore, projectKey, err := store.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryStore, projectKey := experienceStoreForNativeTest(t, store)
 	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
 		ID: "prior", ProjectKey: projectKey, TaskRevision: "old-revision", RepositoryHash: "old-repo", Goal: "fix parser",
 		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "old baseline failed", EvidenceIDs: []string{"baseline"}}},
@@ -179,10 +181,7 @@ func TestPersistRunExperienceRecordsFailedRunAndAdvisoryMemoryUse(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	memoryStore, projectKey, err := store.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryStore, projectKey := experienceStoreForNativeTest(t, store)
 	if _, err := memoryStore.AppendEpisode(experience.MemoryEpisode{
 		ID: "prior", ProjectKey: projectKey, TaskRevision: "old", RepositoryHash: "old-repo", Goal: "fix parser",
 		Facts:   []experience.MemoryFact{{ID: "fact", Statement: "prior fact", EvidenceIDs: []string{"evidence"}}},

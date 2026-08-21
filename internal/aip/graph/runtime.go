@@ -20,11 +20,12 @@ func (f NodeExecutorFunc) Execute(ctx context.Context, node NodeTemplate, instan
 }
 
 type Runner struct {
-	Executor  NodeExecutor
-	Journal   RunJournal
-	Snapshot  func(GraphInstance) RunSnapshot
-	OnReceipt func(NodeReceipt) error
-	OnState   func(GraphInstance) error
+	Executor       NodeExecutor
+	Journal        RunJournal
+	Snapshot       func(GraphInstance) RunSnapshot
+	CompileOutcome func(GraphInstance, NodeTemplate, NodeReceipt) (GraphInstance, error)
+	OnReceipt      func(NodeReceipt) error
+	OnState        func(GraphInstance) error
 }
 
 // Resume restores the latest committed snapshot and folds any immutable node
@@ -281,6 +282,9 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 		state.Status = receipt.Status
 		state.Reason = receipt.StopReason
 		instance.State[node.ID] = state
+		if err := r.compileOutcome(instance, node, receipt); err != nil {
+			return err
+		}
 		looped, loopErr := applyLoopTransition(instance, node, receipt)
 		if loopErr != nil {
 			if err := r.persist(ctx, instance, nil); err != nil {
@@ -378,6 +382,11 @@ func (r Runner) runParallel(ctx context.Context, instance *GraphInstance, nodes 
 			state.Reason = receipt.StopReason
 		}
 		instance.State[node.ID] = state
+		if err == nil {
+			if compileErr := r.compileOutcome(instance, node, receipt); compileErr != nil && first == nil {
+				first = compileErr
+			}
+		}
 		iteration := state.Iterations
 		if err != nil {
 			iteration++
@@ -397,6 +406,25 @@ func (r Runner) runParallel(ctx context.Context, instance *GraphInstance, nodes 
 		return err
 	}
 	return first
+}
+
+func (r Runner) compileOutcome(instance *GraphInstance, node NodeTemplate, receipt NodeReceipt) error {
+	if RecoveryRequired(node, receipt) && HasRecoveryAnchors(*instance) {
+		compiled, err := ActivateRecoverySubgraph(*instance)
+		if err != nil {
+			return fmt.Errorf("compile recovery outcome for %s: %w", node.ID, err)
+		}
+		*instance = compiled
+	}
+	if r.CompileOutcome == nil {
+		return nil
+	}
+	compiled, err := r.CompileOutcome(*instance, node, receipt)
+	if err != nil {
+		return fmt.Errorf("compile outcome for %s: %w", node.ID, err)
+	}
+	*instance = compiled
+	return nil
 }
 
 func (r Runner) persist(ctx context.Context, instance *GraphInstance, writes []NodeWrite) error {

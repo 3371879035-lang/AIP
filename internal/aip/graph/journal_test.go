@@ -41,6 +41,30 @@ func TestFileRunJournalCommitsAndLoadsHashChain(t *testing.T) {
 	}
 }
 
+func TestFileRunJournalRejectsConflictingPendingInvocation(t *testing.T) {
+	journal := NewFileRunJournal(t.TempDir())
+	first, err := normalizeNodeWrite(NodeWrite{
+		Invocation: NodeInvocation{NodeID: "builder", Iteration: 1, InputHash: "same-input"},
+		Outcome:    NodeOutcome{Receipt: NodeReceipt{NodeID: "builder", Status: Passed, OutputHash: "first"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := normalizeNodeWrite(NodeWrite{
+		Invocation: NodeInvocation{NodeID: "builder", Iteration: 1, InputHash: "same-input"},
+		Outcome:    NodeOutcome{Receipt: NodeReceipt{NodeID: "builder", Status: Passed, OutputHash: "second"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Stage(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Stage(context.Background(), second); err == nil {
+		t.Fatal("conflicting invocation outcome was accepted")
+	}
+}
+
 func TestFileRunJournalRejectsTamperedTail(t *testing.T) {
 	dir := t.TempDir()
 	instance, err := Compile(testTemplate(), testTask())

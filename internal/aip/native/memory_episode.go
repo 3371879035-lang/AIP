@@ -6,6 +6,7 @@ import (
 
 	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/projectmemory"
 	aipruntime "reasonix/internal/aip/runtime"
 )
 
@@ -14,7 +15,8 @@ import (
 // and harness outcomes: private role transcripts remain outside long-term
 // memory and cannot later leak into another role's context.
 func recordExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string, evidence []graph.Evidence, result aipruntime.ExecutionResult) (experience.MemoryEpisode, error) {
-	memoryStore, projectKey, err := store.ExperienceStore()
+	home, projectRoot := store.ProjectMemoryScope()
+	memoryStore, projectKey, err := projectmemory.ExperienceStore(home, projectRoot)
 	if err != nil {
 		return experience.MemoryEpisode{}, err
 	}
@@ -60,7 +62,8 @@ func recordExperience(store *aipruntime.SessionStore, task graph.FrozenTask, rep
 }
 
 func reconstructExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string) (experience.MemoryReview, experience.ContextProjection, error) {
-	memoryStore, projectKey, err := store.ExperienceStore()
+	home, projectRoot := store.ProjectMemoryScope()
+	memoryStore, projectKey, err := projectmemory.ExperienceStore(home, projectRoot)
 	if err != nil {
 		return experience.MemoryReview{}, experience.ContextProjection{}, err
 	}
@@ -217,7 +220,8 @@ func recordExperienceUse(store *aipruntime.SessionStore, context experience.Cont
 	if len(context.Records) == 0 {
 		return nil
 	}
-	memoryStore, _, err := store.ExperienceStore()
+	home, projectRoot := store.ProjectMemoryScope()
+	memoryStore, _, err := projectmemory.ExperienceStore(home, projectRoot)
 	if err != nil {
 		return err
 	}

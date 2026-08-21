@@ -9,7 +9,18 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
+	"reasonix/internal/aip/projectmemory"
 )
+
+func experienceStoreForSession(t *testing.T, store *SessionStore) (experience.Store, string) {
+	t.Helper()
+	home, projectRoot := store.ProjectMemoryScope()
+	memoryStore, key, err := projectmemory.ExperienceStore(home, projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return memoryStore, key
+}
 
 func TestExperienceStoreIsStablePerProjectAndDoesNotExposeProjectPath(t *testing.T) {
 	home := t.TempDir()
@@ -22,14 +33,8 @@ func TestExperienceStoreIsStablePerProjectAndDoesNotExposeProjectPath(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstStore, firstKey, err := first.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondStore, secondKey, err := second.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	firstStore, firstKey := experienceStoreForSession(t, first)
+	secondStore, secondKey := experienceStoreForSession(t, second)
 	if firstKey != secondKey || filepath.Clean(firstStore.Dir) != filepath.Clean(secondStore.Dir) {
 		t.Fatalf("experience stores do not share project scope: first=%q/%q second=%q/%q", firstKey, firstStore.Dir, secondKey, secondStore.Dir)
 	}
@@ -69,14 +74,8 @@ func TestExperienceStoreCanUseOneDurableHomeAcrossIsolatedRunHomes(t *testing.T)
 	if err := second.SetExperienceHome(durableHome); err != nil {
 		t.Fatal(err)
 	}
-	firstStore, firstKey, err := first.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondStore, secondKey, err := second.ExperienceStore()
-	if err != nil {
-		t.Fatal(err)
-	}
+	firstStore, firstKey := experienceStoreForSession(t, first)
+	secondStore, secondKey := experienceStoreForSession(t, second)
 	if firstKey != secondKey || filepath.Clean(firstStore.Dir) != filepath.Clean(secondStore.Dir) {
 		t.Fatalf("durable experience stores do not share project scope: first=%q/%q second=%q/%q", firstKey, firstStore.Dir, secondKey, secondStore.Dir)
 	}

@@ -22,7 +22,7 @@ func (f NodeExecutorFunc) Execute(ctx context.Context, node NodeTemplate, instan
 type Runner struct {
 	Executor       NodeExecutor
 	Journal        RunJournal
-	Snapshot       func(GraphInstance) RunSnapshot
+	Snapshot       func(GraphInstance) (RunSnapshot, error)
 	CompileOutcome func(GraphInstance, NodeTemplate, NodeReceipt) (GraphInstance, error)
 	OnReceipt      func(NodeReceipt) error
 	OnState        func(GraphInstance) error
@@ -61,7 +61,10 @@ func (r Runner) Resume(ctx context.Context, expected GraphInstance) (RunSnapshot
 		receipts = append(receipts, write.Outcome.Receipt)
 	}
 	if r.Snapshot != nil {
-		authoritative := r.Snapshot(snapshot.Graph)
+		authoritative, snapshotErr := r.Snapshot(snapshot.Graph)
+		if snapshotErr != nil {
+			return RunSnapshot{}, snapshotErr
+		}
 		authoritative.Graph = snapshot.Graph
 		snapshot = authoritative
 	}
@@ -439,7 +442,11 @@ func (r Runner) persist(ctx context.Context, instance *GraphInstance, writes []N
 		}
 		snapshot := RunSnapshot{Graph: *instance}
 		if r.Snapshot != nil {
-			snapshot = r.Snapshot(*instance)
+			var err error
+			snapshot, err = r.Snapshot(*instance)
+			if err != nil {
+				return err
+			}
 			snapshot.Graph = *instance
 		}
 		if _, err := r.Journal.Commit(ctx, snapshot, writes); err != nil {

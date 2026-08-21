@@ -26,8 +26,12 @@ type RunSnapshot struct {
 	AttemptLedger       BuilderAttemptLedgerSnapshot `json:"builder_attempt_ledger"`
 	CandidateCheckpoint *CandidateCheckpoint         `json:"candidate_checkpoint,omitempty"`
 	Failures            []FailureRecord              `json:"failures,omitempty"`
-	Terminal            bool                         `json:"terminal"`
-	StateHash           string                       `json:"state_hash"`
+	// ActivityState is an opaque, versioned Host handoff used to resume the
+	// stateless runtime activities without replaying a completed model call.
+	// Graph owns its durability and hash; the native executor owns its schema.
+	ActivityState json.RawMessage `json:"activity_state,omitempty"`
+	Terminal      bool            `json:"terminal"`
+	StateHash     string          `json:"state_hash"`
 }
 
 // NodeInvocation identifies one deterministic node call within a graph

@@ -306,7 +306,7 @@ func (e *graphExecutionAdapter) publishOutcome(outcome aipruntime.PhaseOutcome, 
 	}
 }
 
-func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) graph.RunSnapshot {
+func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) (graph.RunSnapshot, error) {
 	snapshot := graph.RunSnapshot{Graph: instance, Failures: append([]graph.FailureRecord(nil), e.failureRecords...)}
 	if e.request.AttemptLedger != nil {
 		snapshot.AttemptLedger = e.request.AttemptLedger.Snapshot()
@@ -317,7 +317,12 @@ func (e *graphExecutionAdapter) runSnapshot(instance graph.GraphInstance) graph.
 			snapshot.CandidateCheckpoint = &candidate
 		}
 	}
-	return snapshot
+	activityState, err := e.marshalActivityState()
+	if err != nil {
+		return graph.RunSnapshot{}, err
+	}
+	snapshot.ActivityState = activityState
+	return snapshot, nil
 }
 
 func (e *graphExecutionAdapter) guardNoProgressDecision(decision string) string {

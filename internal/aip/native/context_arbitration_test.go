@@ -6,7 +6,6 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
 )
 
@@ -26,7 +25,7 @@ func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testin
 
 func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	preference := feedback.PreferenceCandidate{ID: "concise", EpisodeIDs: []string{"feedback-1"}, Statement: "keep delivery explanations concise", Scope: feedback.ScopeProject, State: feedback.CandidateTentative}
+	preference := interactionPreference{ID: "concise", EvidenceID: "reasonix-feedback:project:concise", Statement: "keep delivery explanations concise"}
 	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, experience.MemoryReview{}, preference)
 	if err != nil {
 		t.Fatal(err)
@@ -47,9 +46,9 @@ func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) 
 	}
 }
 
-func TestArbitrateResponsibilitiesLimitsWorkflowPreferenceToL1AndL2(t *testing.T) {
+func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	preference := feedback.PreferenceCandidate{ID: "questions", EpisodeIDs: []string{"feedback-1"}, Statement: "ask one value question at a time", Kind: feedback.PreferenceWorkflow, Scope: feedback.ScopeProject, State: feedback.CandidateTentative}
+	preference := interactionPreference{ID: "questions", EvidenceID: "reasonix-feedback:project:questions", Statement: "ask one value question at a time"}
 	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, experience.MemoryReview{}, preference)
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +61,8 @@ func TestArbitrateResponsibilitiesLimitsWorkflowPreferenceToL1AndL2(t *testing.T
 		}
 		return false
 	}
-	if !contains(views.L1) || !contains(views.L2) || contains(views.L3) {
-		t.Fatalf("workflow preference visibility = L1:%t L2:%t L3:%t", contains(views.L1), contains(views.L2), contains(views.L3))
+	if !contains(views.L1) || contains(views.L2) || contains(views.L3) {
+		t.Fatalf("interaction preference visibility = L1:%t L2:%t L3:%t", contains(views.L1), contains(views.L2), contains(views.L3))
 	}
 }
 

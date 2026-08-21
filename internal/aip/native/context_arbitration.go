@@ -6,7 +6,6 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
 )
 
@@ -19,7 +18,7 @@ type responsibilityArbitration struct {
 	L3Receipt graph.ContextArbitrationReceipt `json:"l3_receipt"`
 }
 
-func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...feedback.PreferenceCandidate) (responsibilityArbitration, error) {
+func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, preferences ...interactionPreference) (responsibilityArbitration, error) {
 	return arbitrateResponsibilitiesWithHistory(task, vector, assurance, method, review, nil, nil, preferences...)
 }
 
@@ -27,7 +26,7 @@ func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, a
 // compatibility wrapper above. Historical episodes are never inferred from a
 // generic MemoryReview; only an explicit Host-validated request may provide
 // suggestions here.
-func arbitrateResponsibilitiesWithHistory(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...feedback.PreferenceCandidate) (responsibilityArbitration, error) {
+func arbitrateResponsibilitiesWithHistory(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...interactionPreference) (responsibilityArbitration, error) {
 	taskHash, err := task.Hash()
 	if err != nil {
 		return responsibilityArbitration{}, err
@@ -94,7 +93,7 @@ func contextVisibleTo(item graph.ContextItem, role graph.Responsibility) bool {
 	return false
 }
 
-func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...feedback.PreferenceCandidate) []graph.ContextItem {
+func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, review experience.MemoryReview, history []graph.HistoricalExperienceSuggestion, capability *capabilityLeaseResolution, preferences ...interactionPreference) []graph.ContextItem {
 	// A reconstructed review alone is archival data. It must not become prompt
 	// context unless it travelled through an explicit user request.
 	_ = review
@@ -153,17 +152,10 @@ func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, 
 	}
 	items = append(items, graph.ContextItem{ID: "context-reference", Bank: graph.ContextReference, Summary: "Repository inspection, source snapshot, and approved commands are available as evidence-backed references.", Ambient: "repository references", EvidenceIDs: []string{"project-inspection", "repository-index"}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}, Relevance: 1})
 	for _, preference := range preferences {
-		if preference.State != feedback.CandidateTentative && preference.State != feedback.CandidateConfirmed {
-			continue
-		}
-		visible := []graph.Responsibility{graph.ResponsibilityL1}
-		if preference.EffectiveKind() == feedback.PreferenceWorkflow {
-			visible = []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2}
-		}
 		items = append(items, graph.ContextItem{
 			ID: "context-preference-" + preference.ID, Bank: graph.ContextPreference,
 			Summary: preference.Statement, Ambient: "user preference: " + preference.Statement,
-			EvidenceIDs: append([]string(nil), preference.EpisodeIDs...), VisibleTo: visible, Relevance: 1,
+			EvidenceIDs: []string{preference.EvidenceID}, VisibleTo: []graph.Responsibility{graph.ResponsibilityL1}, Relevance: 1,
 		})
 	}
 	return items

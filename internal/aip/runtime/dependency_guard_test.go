@@ -35,7 +35,7 @@ func TestRuntimePackageDoesNotDependOnPolicyOrNativeLayers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, forbidden := range []string{"reasonix/internal/aip/native", "reasonix/internal/aip/feedback", "reasonix/internal/aip/experience"} {
+			for _, forbidden := range []string{"reasonix/internal/aip/native", "reasonix/internal/aip/experience"} {
 				if value == forbidden || strings.HasPrefix(value, forbidden+"/") {
 					t.Fatalf("runtime activity layer imports policy/native package %q in %s", value, entry.Name())
 				}

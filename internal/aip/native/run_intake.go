@@ -9,9 +9,7 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/graph"
-	"reasonix/internal/aip/projectmemory"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/control"
@@ -25,7 +23,6 @@ type runIntakeResult struct {
 	Root             string
 	Budget           *adapter.BudgetMeter
 	Store            *aipruntime.SessionStore
-	FeedbackStore    feedback.Store
 	Graph            graph.GraphInstance
 	Journal          *graph.FileRunJournal
 	PreparationLimit int
@@ -92,12 +89,6 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if err := store.LinkParent(request.SessionPath); err != nil {
 		return runIntakeResult{}, err
 	}
-	memoryHome, projectRoot := store.ProjectMemoryScope()
-	feedbackStore, _, err := projectmemory.FeedbackStore(memoryHome, projectRoot)
-	if err != nil {
-		return runIntakeResult{}, c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", err.Error(), false)
-	}
-
 	compiler := s.Compiler
 	compiled, journal, err := compiler.Start(ctx, request, route, root, store)
 	if err != nil {
@@ -114,7 +105,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	}
 	return runIntakeResult{
 		Request: request, OriginalInput: original, Assurance: assurance, Route: route, Root: root,
-		Budget: budget, Store: store, FeedbackStore: feedbackStore, Graph: compiled, Journal: journal, PreparationLimit: 10,
+		Budget: budget, Store: store, Graph: compiled, Journal: journal, PreparationLimit: 10,
 	}, nil
 }
 

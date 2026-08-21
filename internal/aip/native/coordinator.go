@@ -193,7 +193,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return err
 	}
 	req, originalRawInput, userAssurance, route, root := intake.Request, intake.OriginalInput, intake.Assurance, intake.Route, intake.Root
-	budget, store, feedbackStore, requestGraph, runJournal := intake.Budget, intake.Store, intake.FeedbackStore, intake.Graph, intake.Journal
+	budget, store, requestGraph, runJournal := intake.Budget, intake.Store, intake.Graph, intake.Journal
 	defer func() {
 		if _, err := store.WriteJSON("model-calls.json", budget.CallManifest()); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist model call manifest: %w", err)
@@ -1131,16 +1131,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
 		return responsibilityErr
 	}
-	preferences, preferenceErr := feedbackStore.EffectivePreferences()
-	if preferenceErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-memory", preferenceErr.Error(), false)
-	}
+	preferences := loadInteractionPreferences(c.MemoryStore)
 	arbitration, arbitrationErr := arbitrateResponsibilitiesWithHistory(frozenTask, taskVector, assurance, methodGraphResult, experienceReview, historicalSuggestions, taskCapabilityResolution, preferences...)
 	if arbitrationErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
-	}
-	if preferenceUseErr := recordPreferenceContextUse(feedbackStore, store.Status.SessionID, arbitration); preferenceUseErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "preference-use", preferenceUseErr.Error(), false)
 	}
 	if _, arbitrationErr = store.WriteJSON("context-l1.json", arbitration.L1); arbitrationErr != nil {
 		return arbitrationErr

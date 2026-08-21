@@ -7,7 +7,6 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/feedback"
 )
 
 func ExperienceStore(home, projectRoot string) (experience.Store, string, error) {
@@ -16,14 +15,6 @@ func ExperienceStore(home, projectRoot string) (experience.Store, string, error)
 		return experience.Store{}, "", err
 	}
 	return experience.NewStore(filepath.Join(home, "aip-experience", projectKey[:16])), projectKey, nil
-}
-
-func FeedbackStore(home, projectRoot string) (feedback.Store, string, error) {
-	home, _, projectKey, err := scope(home, projectRoot)
-	if err != nil {
-		return feedback.Store{}, "", err
-	}
-	return feedback.NewStore(filepath.Join(home, "aip-feedback", projectKey[:16])), projectKey, nil
 }
 
 func scope(home, projectRoot string) (string, string, string, error) {

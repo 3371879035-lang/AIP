@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/control"
 	"reasonix/internal/event"
 )
 
@@ -20,5 +22,13 @@ func TestAskGuidanceUsesUTF8ChineseLabelsAndTradeoffs(t *testing.T) {
 	})
 	if err != nil || answer != "保守方案" {
 		t.Fatalf("guidance answer=%q err=%v", answer, err)
+	}
+}
+
+func TestBootstrapDeliveryNeverWritesBackToCompatibilitySource(t *testing.T) {
+	request := "Goal: bounded experiment\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
+	outcome, err := (&Coordinator{}).awaitDelivery(context.Background(), control.AIPRunRequest{RawInput: request, Interactive: true}, nil, nil, aipruntime.Workspace{}, nil, nil)
+	if err != nil || outcome.Decision != contract.DeliveryKeep {
+		t.Fatalf("bootstrap delivery outcome=%+v err=%v", outcome, err)
 	}
 }

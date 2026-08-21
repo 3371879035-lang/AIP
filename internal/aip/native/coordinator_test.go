@@ -1,7 +1,6 @@
 package native
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
-	"reasonix/internal/control"
 )
 
 func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T) {
@@ -480,14 +478,6 @@ AIP bootstrap smoke: python experiments/unified_memory_moe/run_platform_smoke.py
 	}
 	if !strings.Contains(joinedRules, "不共享即时上下文") || !strings.Contains(frame.AcceptanceMode, "不得用 mock") {
 		t.Fatalf("bootstrap rules or acceptance mode were not typed: %#v", frame)
-	}
-}
-
-func TestBootstrapDeliveryNeverWritesBackToCompatibilitySource(t *testing.T) {
-	request := "Goal: bounded experiment\nAIP bootstrap create paths (exact): experiments/demo.py\nAIP bootstrap read paths (exact): README.md\nAIP bootstrap verification: python -m unittest discover -s experiments"
-	outcome, err := (&Coordinator{}).awaitDeliveryLegacy(context.Background(), control.AIPRunRequest{RawInput: request, Interactive: true}, nil, nil, aipruntime.Workspace{}, nil, nil)
-	if err != nil || outcome.Decision != contract.DeliveryKeep {
-		t.Fatalf("bootstrap delivery outcome=%+v err=%v", outcome, err)
 	}
 }
 

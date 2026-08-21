@@ -23,6 +23,14 @@ type deliveryOutcome struct {
 // awaitDelivery is the human-facing part of the native runtime. Its labels are
 // stable UTF-8 decision tokens returned by the existing Reasonix Ask component.
 func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {
+	if _, enabled, err := bootstrapExperimentContractFromRequest(req.RawInput); err != nil {
+		return deliveryOutcome{}, err
+	} else if enabled {
+		// Bootstrap experiments use their source platform as a compatibility
+		// reference. Their verified candidate remains isolated and is never
+		// offered as a writeback to that source.
+		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
+	}
 	if !req.Interactive || req.Ask == nil {
 		return deliveryOutcome{Decision: contract.DeliveryKeep}, nil
 	}

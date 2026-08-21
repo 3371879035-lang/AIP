@@ -129,7 +129,9 @@ func PrepareHiddenOverlay(ctx context.Context, request HiddenOverlayPreparationR
 		overlay.InteractionCases = append([]contract.InteractionCase(nil), result.InteractionCases...)
 		overlay.ObservationBaselineSHA256 = baselineHash
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "hidden-observation-baseline.json"), baselineReceipts)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "hidden-observation-baseline.json"), baselineReceipts); writeErr != nil {
+				return HiddenOverlayPreparationResult{}, fmt.Errorf("persist hidden observation baseline: %w", writeErr)
+			}
 		}
 	}
 	overlay.SHA256, err = hiddenOverlaySHA256(overlay.Patch, overlay.InteractionCases, overlay.Cases)
@@ -300,7 +302,10 @@ func proveHiddenObservationBaseline(ctx context.Context, request HiddenOverlayPr
 		TaskView: taskView, Workspace: request.Workspace, ObservationStarts: request.ObservationStarts,
 		Observers: request.Observers, ArtifactsDir: filepath.Join(request.ArtifactsDir, "hidden-observation-baseline"),
 	}
-	receipts, passed, manual, stop := runRuntimeObservations(ctx, execution, 0)
+	receipts, passed, manual, stop, err := runRuntimeObservations(ctx, execution, 0)
+	if err != nil {
+		return nil, "", err
+	}
 	if manual || stop != "" {
 		return nil, "", fmt.Errorf("critic hidden observation is not mechanically reproducible: %s", firstNonEmpty(stop, "manual-observation-required"))
 	}

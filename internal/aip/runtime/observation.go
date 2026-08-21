@@ -186,7 +186,9 @@ func preflightRuntimeObservers(ctx context.Context, request ExecutionRequest) er
 		}
 		result, err := observer.Preflight(ctx, preflightRequest)
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("observer-preflight-%02d.json", index+1)), result)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("observer-preflight-%02d.json", index+1)), result); writeErr != nil {
+				return fmt.Errorf("persist runtime observer preflight %d: %w", index+1, writeErr)
+			}
 		}
 		if err != nil || !result.Ready {
 			return fmt.Errorf("runtime-observer-preflight-failed")
@@ -195,7 +197,7 @@ func preflightRuntimeObservers(ctx context.Context, request ExecutionRequest) er
 	return nil
 }
 
-func runRuntimeObservations(ctx context.Context, request ExecutionRequest, attempt int) ([]observation.Receipt, bool, bool, string) {
+func runRuntimeObservations(ctx context.Context, request ExecutionRequest, attempt int) ([]observation.Receipt, bool, bool, string, error) {
 	caseByPlan := map[string][]semantic.InteractionCase{}
 	for _, interaction := range request.TaskView.InteractionCases {
 		caseByPlan[interaction.PlanID] = append(caseByPlan[interaction.PlanID], interaction)
@@ -209,16 +211,18 @@ func runRuntimeObservations(ctx context.Context, request ExecutionRequest, attem
 		})
 		receipts = append(receipts, receipt)
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-observation-%02d.json", attempt, index+1)), receipt)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-observation-%02d.json", attempt, index+1)), receipt); writeErr != nil {
+				return receipts, false, false, "", fmt.Errorf("persist observation %d for attempt %d: %w", index+1, attempt, writeErr)
+			}
 		}
 		if receipt.ManualReview {
-			return receipts, false, true, ""
+			return receipts, false, true, "", nil
 		}
 		if reason := blockingObservationReason(receipt); reason != "" {
-			return receipts, false, false, reason
+			return receipts, false, false, reason, nil
 		}
 	}
-	return receipts, observationsPass(receipts), false, ""
+	return receipts, observationsPass(receipts), false, "", nil
 }
 
 func blockingObservationReason(receipt observation.Receipt) string {

@@ -79,7 +79,9 @@ func runHiddenOverlay(ctx context.Context, request ExecutionRequest, implementat
 		return nil, false, err
 	}
 	if request.ArtifactsDir != "" {
-		_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-hidden-commands.json", attempt)), results)
+		if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-hidden-commands.json", attempt)), results); writeErr != nil {
+			return nil, false, fmt.Errorf("persist hidden command evidence for attempt %d: %w", attempt, writeErr)
+		}
 	}
 	return results, commandResultsPass(results), nil
 }
@@ -187,8 +189,8 @@ func runHiddenObservationOverlay(ctx context.Context, request ExecutionRequest, 
 	hiddenRequest.TaskView.InteractionCases = semanticCases
 	hiddenRequest.TaskView.ObservationPlans = semanticPlans
 	hiddenRequest.ArtifactsDir = filepath.Join(request.ArtifactsDir, fmt.Sprintf("attempt-%d-hidden-observation", attempt))
-	receipts, passed, manual, stop := runRuntimeObservations(ctx, hiddenRequest, attempt)
-	return receipts, passed, manual, stop, nil
+	receipts, passed, manual, stop, err := runRuntimeObservations(ctx, hiddenRequest, attempt)
+	return receipts, passed, manual, stop, err
 }
 
 func prepareEphemeralValidationWorkspace(sourceRoot, prefix string) (Workspace, func(), error) {

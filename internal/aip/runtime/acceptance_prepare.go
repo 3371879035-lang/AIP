@@ -291,7 +291,9 @@ func preflightAcceptanceObservers(ctx context.Context, request AcceptancePrepara
 			Start: start,
 		})
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("observer-preflight-%02d.json", index+1)), result)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("observer-preflight-%02d.json", index+1)), result); writeErr != nil {
+				return fmt.Errorf("persist observer preflight %d: %w", index+1, writeErr)
+			}
 		}
 		if err != nil || !result.Ready {
 			return fmt.Errorf("runtime-observer-preflight-failed: %s", capability.StartCommandID)

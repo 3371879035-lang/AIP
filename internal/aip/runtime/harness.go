@@ -513,7 +513,9 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	defer func() {
 		result.Receipt = BuildVerificationReceipt(request, result)
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verification-receipt.json"), result.Receipt)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "verification-receipt.json"), result.Receipt); writeErr != nil && err == nil {
+				err = fmt.Errorf("persist verification receipt: %w", writeErr)
+			}
 		}
 	}()
 	if request.Worker == nil {
@@ -699,10 +701,15 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			result.State, result.StopReason = contract.StateNeedsHumanReview, preflightErr.Error()
 			return result, nil
 		}
-		baselineObservations, baselinePass, manualReview, observationStop := runRuntimeObservations(ctx, request, 0)
+		baselineObservations, baselinePass, manualReview, observationStop, observationErr := runRuntimeObservations(ctx, request, 0)
+		if observationErr != nil {
+			return result, observationErr
+		}
 		result.BaselineObservations = baselineObservations
 		if request.ArtifactsDir != "" {
-			_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "baseline-observations.json"), baselineObservations)
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "baseline-observations.json"), baselineObservations); writeErr != nil {
+				return result, fmt.Errorf("persist baseline observations: %w", writeErr)
+			}
 			setNodeArtifact(&result, "observe", "baseline-observations.json")
 		}
 		if manualReview || observationStop != "" {
@@ -758,7 +765,9 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 		if checkErr != nil {
 			result.PrecheckReview = precheckReview
 			if request.ArtifactsDir != "" && hasCheckReviewEvidence(precheckReview) {
-				_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker-error.json"), precheckReview)
+				if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, "precheck-checker-error.json"), precheckReview); writeErr != nil {
+					return result, fmt.Errorf("persist precheck checker evidence: %w", writeErr)
+				}
 			}
 			setNode(&result, "decide", "blocked", 0)
 			result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("checker-precheck-error", request.Budget)
@@ -1003,7 +1012,10 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 			setNode(&result, "observe", "skipped", attempt)
 		} else if technical {
 			setNode(&result, "observe", "running", attempt)
-			receipts, observationPass, manualReview, observationStop := runRuntimeObservations(ctx, request, attempt)
+			receipts, observationPass, manualReview, observationStop, observationErr := runRuntimeObservations(ctx, request, attempt)
+			if observationErr != nil {
+				return result, observationErr
+			}
 			attemptResult.Observations = receipts
 			if manualReview {
 				setNode(&result, "observe", "blocked", attempt)
@@ -1106,7 +1118,9 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 				attemptResult.CheckerReview = checkReview
 				if request.ArtifactsDir != "" && hasCheckReviewEvidence(checkReview) {
 					name := fmt.Sprintf("attempt-%d-checker-error.json", attempt)
-					_ = writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview)
+					if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), checkReview); writeErr != nil {
+						return result, fmt.Errorf("persist checker evidence for attempt %d: %w", attempt, writeErr)
+					}
 					attemptResult.CheckerArtifact = name
 				}
 				result.Attempts = append(result.Attempts, attemptResult)

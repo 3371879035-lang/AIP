@@ -2,6 +2,7 @@ package native
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -79,6 +80,7 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		}
 	}
 	evidenceIDs := contract.NormalizeStrings(publication.EvidenceIDs)
+	verificationFacts := terminalCommandFacts(publication.Commands)
 	workerPaths, acceptancePaths := terminalDeliveryPaths(result, publication)
 	changes := make([]graph.DeliveryFileChange, 0, len(workerPaths))
 	for _, path := range workerPaths {
@@ -132,6 +134,17 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		Status:      graph.ClaimFailed,
 		EvidenceIDs: append([]string(nil), evidenceIDs...),
 	}}
+	for _, fact := range verificationFacts {
+		status := graph.ClaimPartial
+		if strings.Contains(fact, "失败") || strings.Contains(fact, "超时") {
+			status = graph.ClaimFailed
+		}
+		claims = append(claims, graph.DeliveryClaim{
+			Statement:   fact,
+			Status:      status,
+			EvidenceIDs: append([]string(nil), evidenceIDs...),
+		})
+	}
 	if len(workerPaths) > 0 || len(acceptancePaths) > 0 {
 		claims = append(claims, graph.DeliveryClaim{
 			Statement:   "最新候选实现与验收资产已保留，可在不改变冻结任务的前提下继续诊断或新建修订。",
@@ -146,14 +159,14 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 	}
 	return graph.L1DeliveryReport{
 		WorkKind:           context.WorkKind,
-		Summary:            "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。",
+		Summary:            terminalDeliverySummary(node, reason, verificationFacts),
 		Modules:            modules,
 		FileChanges:        changes,
 		VerificationAssets: verificationAssets,
 		Decisions: []graph.DeliveryDecision{{
 			Choice:        "停止当前运行并保留证据",
 			Why:           "Host 根据图状态和 Harness 结果停止，不能通过模型说明覆盖技术事实。",
-			Basis:         []string{"冻结任务未被修改", "终止节点：" + node, "终止原因：" + reason},
+			Basis:         append([]string{"冻结任务未被修改", "终止节点：" + node, "终止原因：" + reason}, verificationFacts...),
 			Benefits:      []string{"不把未验证候选误报为完成", "保留后续诊断所需的候选与证据"},
 			Drawbacks:     []string{"用户暂时不能使用目标功能"},
 			Alternatives:  []string{"在保留候选的基础上继续修正", "经用户确认后创建新的任务修订"},
@@ -168,6 +181,64 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		Rollback:    "恢复隔离工作区的冻结基线；候选检查点不会改变源项目。",
 		EvidenceIDs: evidenceIDs,
 	}
+}
+
+// terminalCommandFacts converts the already-redacted Harness command evidence
+// into a concise, user-facing record for terminal deliveries. It intentionally
+// uses only public evidence and extracts a final error line rather than copying
+// a traceback that could expose workspace paths or private runtime details.
+func terminalCommandFacts(commands []graph.PublicCommandEvidence) []string {
+	facts := make([]string, 0, len(commands))
+	for _, command := range commands {
+		id := strings.TrimSpace(command.ID)
+		if id == "" {
+			continue
+		}
+		if command.TimedOut {
+			facts = append(facts, "验证 "+id+" 超时，未获得可用结果。")
+			continue
+		}
+		if command.ExitCode == 0 {
+			facts = append(facts, "验证 "+id+" 通过（退出码 0）。")
+			continue
+		}
+		fact := fmt.Sprintf("验证 %s 失败（退出码 %d）。", id, command.ExitCode)
+		if summary := terminalCommandErrorSummary(command); summary != "" {
+			fact += " 关键原因：" + summary
+		}
+		facts = append(facts, fact)
+	}
+	return contract.NormalizeStrings(facts)
+}
+
+func terminalCommandErrorSummary(command graph.PublicCommandEvidence) string {
+	output := strings.TrimSpace(command.Stderr)
+	if output == "" {
+		output = strings.TrimSpace(command.Stdout)
+	}
+	if output == "" {
+		return ""
+	}
+	lines := strings.FieldsFunc(output, func(r rune) bool { return r == '\n' || r == '\r' })
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := strings.TrimSpace(lines[index])
+		if line == "" || strings.HasPrefix(line, "File ") || strings.HasPrefix(line, "Traceback") {
+			continue
+		}
+		if len(line) > 280 {
+			line = line[:280] + "..."
+		}
+		return line
+	}
+	return ""
+}
+
+func terminalDeliverySummary(node, reason string, verificationFacts []string) string {
+	summary := "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。"
+	if len(verificationFacts) == 0 {
+		return summary
+	}
+	return summary + " 实际验证：" + strings.Join(verificationFacts, " ")
 }
 
 // buildPreExecutionTerminalL1DeliveryReport covers terminal states that occur

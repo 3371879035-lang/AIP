@@ -539,161 +539,44 @@ func Execute(ctx context.Context, request ExecutionRequest) (result ExecutionRes
 	var feedback *FailureEvidence
 	lastFingerprint := ""
 	for {
-		reservation, allowed := graph.BuilderAttemptReservation{}, false
-		if request.AttemptReservationProvider != nil {
-			reservation, allowed = request.AttemptReservationProvider("builder")
-		} else {
-			// Compatibility for direct runtime callers during the migration. The
-			// native AIP path always receives a GraphRunner-owned reservation.
-			reservation, allowed = request.AttemptLedger.Reserve("legacy-runtime-builder")
-		}
-		if !allowed {
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "repair-limit"
-			result.NodeStopReason = result.StopReason
-			result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
-			return result, nil
-		}
-		attempt := reservation.Attempt
-		result.BuilderAttemptLedger = request.AttemptLedger.Snapshot()
-		if err := restoreWorkspaceForAttempt(request.Workspace, request.FrozenPublicPatch, request.CandidateStore); err != nil {
-			return result, err
-		}
-		setNode(&result, "synthesize", "running", attempt)
-		decisionContext := request.DecisionContext
-		if request.DecisionContextProvider != nil {
-			decisionContext = request.DecisionContextProvider()
-		}
-		workerFeedback := feedback
-		if request.FeedbackProvider != nil {
-			workerFeedback = request.FeedbackProvider(feedback)
-		}
-		workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
-			Program: request.Program, TaskView: request.TaskView, DecisionContext: decisionContext, Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt, Feedback: workerFeedback, Commands: request.Commands,
+		builder, builderErr := BuilderActivity(ctx, BuilderActivityInput{
+			Request: request, Result: result, FrozenTestHashes: frozenTestHashes,
+			TargetLifecycle: targetLifecycle, Feedback: feedback, LastFingerprint: lastFingerprint,
 		})
-		result.SpentUSD += workerResult.CostUSD
-		attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}
+		request = builder.Request
+		result = builder.Result
+		attemptResult := builder.Attempt
+		workerResult := builder.Worker
+		attempt := attemptResult.Attempt
+		diff, diffHash := builder.Diff, builder.DiffSHA256
 		updateBudgetEvidence(&result, request.Budget)
-		if request.ArtifactsDir != "" && workerResult.Transcript != "" {
-			name := fmt.Sprintf("attempt-%d-worker.jsonl", attempt)
-			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), []byte(workerResult.Transcript)); err != nil {
-				return result, err
-			}
-			attemptResult.WorkerTranscript = name
-			setNodeArtifact(&result, "synthesize", name)
+		if builderErr != nil {
+			return result, builderErr
 		}
-		if workerErr != nil {
-			setNode(&result, "synthesize", "failed", attempt)
-			attemptResult.ScopeFindings = []string{"worker_error:" + workerErr.Error()}
-			result.Attempts = append(result.Attempts, attemptResult)
-			result.State = contract.StateNeedsHumanReview
-			result.StopReason = budgetOr("worker-error", request.Budget)
+		if builder.HardStop {
 			return result, nil
 		}
-		removedArtifacts, err := request.Workspace.RemoveKnownRuntimeArtifacts()
-		if err != nil {
-			return result, fmt.Errorf("remove worker runtime artifacts: %w", err)
-		}
-		attemptResult.RuntimeArtifacts = removedArtifacts
-		if err := validateFrozenFiles(request.Workspace.Root, frozenTestHashes); err != nil {
-			setNode(&result, "patch", "failed", attempt)
-			attemptResult.ScopeFindings = []string{err.Error()}
-			result.Attempts = append(result.Attempts, attemptResult)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "frozen-test-modified"
-			return result, nil
-		}
-		setNode(&result, "synthesize", "passed", attempt)
-		setNode(&result, "patch", "running", attempt)
-		if len(workerResult.Patch) > 0 {
-			if err := request.Workspace.ApplyPatch(workerResult.Patch); err != nil {
-				setNode(&result, "patch", "failed", attempt)
-				attemptResult.ScopeFindings = []string{"invalid_patch:" + err.Error()}
-				result.Attempts = append(result.Attempts, attemptResult)
-				feedback = failureEvidence("invalid-patch", nil, attemptResult.ScopeFindings)
-				if repeated(lastFingerprint, feedback.Fingerprint) {
-					result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
-					return result, nil
-				}
-				lastFingerprint = feedback.Fingerprint
-				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
-					return result, err
-				}
-				if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
-					return result, err
-				}
-				continue
-			}
-		}
-		changes, err := request.Workspace.Changes()
-		if err != nil {
+		if err := pauseExecutionPhase(ctx, request.phaseGate, builder.Outcome); err != nil {
 			return result, err
 		}
-		paths, findings := ValidateChanges(changes, request.Scope)
-		attemptResult.ChangedPaths, attemptResult.AcceptancePaths = partitionWorkerAndAcceptancePaths(paths, request.FrozenTestPaths)
-		attemptResult.DeliveryPaths = paths
-		attemptResult.ScopeFindings = findings
-		attemptResult.ScopeValid = len(findings) == 0
-		attemptResult.TargetLifecycle, err = updateTargetLifecycle(request.Workspace.Root, targetLifecycle, request.CandidateStore)
-		if err != nil {
-			return result, fmt.Errorf("update target lifecycle: %w", err)
-		}
-		result.TargetLifecycle = append([]graph.TargetLifecycle(nil), attemptResult.TargetLifecycle...)
-		if !attemptResult.ScopeValid {
-			setNode(&result, "patch", "failed", attempt)
-			result.Attempts = append(result.Attempts, attemptResult)
-			result.State, result.StopReason = contract.StateNeedsHumanReview, "scope-violation"
-			return result, nil
-		}
-		diff, diffHash, err := request.Workspace.CanonicalDiff()
-		if err != nil {
-			setNode(&result, "patch", "failed", attempt)
-			attemptResult.ScopeFindings = []string{err.Error()}
-			result.Attempts = append(result.Attempts, attemptResult)
-			feedback = failureEvidence("no-valid-change", nil, attemptResult.ScopeFindings)
-			if repeated(lastFingerprint, feedback.Fingerprint) {
-				result.State, result.StopReason = contract.StateNeedsHumanReview, "repeated-failure"
-				return result, nil
+		if builder.Outcome.NeedsRepair {
+			feedback = builder.NextFeedback
+			if feedback != nil {
+				lastFingerprint = feedback.Fingerprint
 			}
-			lastFingerprint = feedback.Fingerprint
-			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseVerify, Attempt: attempt, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
+			verifyOutcome := builder.Outcome
+			verifyOutcome.Phase = PhaseVerify
+			if err := pauseExecutionPhase(ctx, request.phaseGate, verifyOutcome); err != nil {
 				return result, err
 			}
-			if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{Phase: PhaseRepair, Attempt: attempt, Passed: true, NeedsRepair: true, Evidence: publishAttemptEvidence(attemptResult, feedback)}); err != nil {
+			repairOutcome := verifyOutcome
+			repairOutcome.Phase = PhaseRepair
+			repairOutcome.Passed = true
+			if err := pauseExecutionPhase(ctx, request.phaseGate, repairOutcome); err != nil {
 				return result, err
 			}
 			continue
 		}
-		attemptResult.PatchSHA256 = diffHash
-		checkpoint := graph.CandidateCheckpoint{
-			Version: graph.ExecutionStateVersion, Attempt: attempt, BaselineCommit: request.Workspace.BaselineCommit,
-			BaselineSnapshotHash: request.Workspace.SourceSnapshot.SHA256, CumulativePatchSHA256: diffHash,
-			ChangedPaths: append([]string(nil), paths...), TargetLifecycle: append([]graph.TargetLifecycle(nil), attemptResult.TargetLifecycle...),
-			VerificationStatus: "pending", CumulativePatch: append([]byte(nil), diff...),
-		}
-		if request.ArtifactsDir != "" {
-			name := fmt.Sprintf("attempt-%d.diff", attempt)
-			if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), diff); err != nil {
-				return result, err
-			}
-			attemptResult.PatchArtifact = name
-			checkpoint.PatchArtifact = name
-			setNodeArtifact(&result, "patch", name)
-		}
-		request.CandidateStore.Save(checkpoint)
-		checkpoint = checkpoint.Normalize()
-		attemptResult.CandidateCheckpoint = &checkpoint
-		result.CandidateCheckpoints = append(result.CandidateCheckpoints, checkpoint)
-		if request.ArtifactsDir != "" {
-			if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("candidate-checkpoint-%d.json", attempt)), checkpoint); err != nil {
-				return result, err
-			}
-		}
-		if err := pauseExecutionPhase(ctx, request.phaseGate, PhaseOutcome{
-			Phase: PhaseBuilder, Attempt: attempt, Passed: true,
-			Evidence: publishAttemptEvidence(attemptResult, nil, diff),
-		}); err != nil {
-			return result, err
-		}
-		setNode(&result, "patch", "passed", attempt)
 		setNode(&result, "run", "running", attempt)
 		commands, err := RunCommands(ctx, request.Workspace.Root, request.Commands)
 		if err != nil {

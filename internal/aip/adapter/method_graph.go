@@ -208,7 +208,10 @@ Read the frozen task and repository evidence. Produce a task-specific method
 plan with 1 to 12 bounded work packages. A work package may have responsibility
 L2, L3, research, or critic. Only L3 packages may request frozen write-scope
 references, and all L3 packages must be dependency-serialized. Read-only
-packages may use parallel_group, with at most four packages per group. The
+packages in this method plan must run before L3 and may use parallel_group,
+with at most four packages per group. Do not place a Critic after an L3 package:
+the outer Harness outcome Critic owns post-execution review and failure
+recovery. The
 dependency depth must not exceed six. You may only raise the assurance level.
 You may request at most five alternatives and these optional legacy reflection
 node kinds only: "generate-alternative" and "meta-check". If factual
@@ -286,6 +289,10 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 			VerificationRefs:  []string{"frozen-acceptance"},
 		}}
 	}
+	workPackages, delegated, err := delegatePostWriteReadOnlyPackages(workPackages)
+	if err != nil {
+		return MethodGraphResult{}, err
+	}
 	plan := graph.MethodPlan{
 		Revision:     1,
 		TaskHash:     "host-pending",
@@ -296,7 +303,95 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	if err := plan.Validate(graph.DefaultMethodGraphPolicy()); err != nil {
 		return MethodGraphResult{}, fmt.Errorf("invalid task method plan: %w", err)
 	}
-	return MethodGraphResult{Proposal: proposal, Plan: plan, Rationale: alternatives, CapabilityNeed: capabilityNeed}, nil
+	result := MethodGraphResult{Proposal: proposal, Plan: plan, Rationale: alternatives, CapabilityNeed: capabilityNeed}
+	if len(delegated) != 0 {
+		result.Degraded = true
+		result.DegradationReason = "Host delegated terminal post-write read-only packages to the outer Harness outcome lane: " + strings.Join(delegated, ", ")
+	}
+	return result, nil
+}
+
+// delegatePostWriteReadOnlyPackages removes only terminal analysis that the
+// trusted outer Harness -> OutcomeCritic lane already owns. An interleaved
+// L3 -> read-only -> L3 plan cannot be represented faithfully by the current
+// single-candidate Builder activity and therefore remains a hard error.
+func delegatePostWriteReadOnlyPackages(packages []graph.WorkPackage) ([]graph.WorkPackage, []string, error) {
+	items := make(map[string]graph.WorkPackage, len(packages))
+	for _, item := range packages {
+		if _, duplicate := items[item.ID]; duplicate {
+			return nil, nil, fmt.Errorf("duplicate work package %q", item.ID)
+		}
+		items[item.ID] = item
+	}
+	memo := map[string]bool{}
+	visiting := map[string]bool{}
+	var dependsOnWrite func(string) (bool, error)
+	dependsOnWrite = func(id string) (bool, error) {
+		if value, ok := memo[id]; ok {
+			return value, nil
+		}
+		if visiting[id] {
+			return false, fmt.Errorf("method plan contains a cycle at %q", id)
+		}
+		item, ok := items[id]
+		if !ok {
+			return false, nil
+		}
+		if item.Responsibility == graph.WorkL3 {
+			memo[id] = true
+			return true, nil
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		for _, dependency := range item.Dependencies {
+			found, err := dependsOnWrite(dependency)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				memo[id] = true
+				return true, nil
+			}
+		}
+		memo[id] = false
+		return false, nil
+	}
+
+	delegated := map[string]bool{}
+	delegatedIDs := make([]string, 0)
+	for _, item := range packages {
+		if !item.ReadOnly() {
+			continue
+		}
+		found, err := dependsOnWrite(item.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			delegated[item.ID] = true
+			delegatedIDs = append(delegatedIDs, item.ID)
+		}
+	}
+	for _, item := range packages {
+		if item.Responsibility != graph.WorkL3 {
+			continue
+		}
+		for _, dependency := range item.Dependencies {
+			if delegated[dependency] {
+				return nil, nil, fmt.Errorf("method plan interleaves write package %q after delegated post-write package %q", item.ID, dependency)
+			}
+		}
+	}
+	if len(delegatedIDs) == 0 {
+		return packages, nil, nil
+	}
+	projected := make([]graph.WorkPackage, 0, len(packages)-len(delegatedIDs))
+	for _, item := range packages {
+		if !delegated[item.ID] {
+			projected = append(projected, item)
+		}
+	}
+	return projected, delegatedIDs, nil
 }
 
 // normalizeJSONObject accepts only a single JSON object or a single fenced

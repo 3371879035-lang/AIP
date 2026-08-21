@@ -55,6 +55,27 @@ func TestParseMethodGraphCandidateBuildsTaskSpecificWorkPackages(t *testing.T) {
 	}
 }
 
+func TestParseMethodGraphCandidateDelegatesTerminalPostWriteCritic(t *testing.T) {
+	raw := `{"assurance":"A3","alternatives":[],"nodes":[],"work_packages":[{"id":"implement","goal":"create the frozen files","responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["candidate-patch"],"verification_refs":["frozen-acceptance"]},{"id":"review-result","goal":"review implementation outcome","dependencies":["implement"],"responsibility":"critic","expected_artifacts":["review"],"verification_refs":["frozen-acceptance"]}],"reason":"implementation followed by review"}`
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Plan.WorkPackages) != 1 || result.Plan.WorkPackages[0].ID != "implement" {
+		t.Fatalf("terminal post-write Critic was not delegated to the outer recovery graph: %+v", result.Plan.WorkPackages)
+	}
+	if !result.Degraded || !strings.Contains(result.DegradationReason, "review-result") {
+		t.Fatalf("Host projection was not made auditable: %+v", result)
+	}
+}
+
+func TestParseMethodGraphCandidateRejectsInterleavedWriteCriticWrite(t *testing.T) {
+	raw := `{"assurance":"A3","alternatives":[],"nodes":[],"work_packages":[{"id":"write-one","goal":"create part one","responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["part-one"],"verification_refs":["frozen-acceptance"]},{"id":"review-one","goal":"review part one","dependencies":["write-one"],"responsibility":"critic","expected_artifacts":["review"],"verification_refs":["frozen-acceptance"]},{"id":"write-two","goal":"change code after review","dependencies":["review-one"],"responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["part-two"],"verification_refs":["frozen-acceptance"]}],"reason":"interleaved writes"}`
+	if _, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2}); err == nil {
+		t.Fatal("unsupported L3-Critic-L3 interleaving was silently rewritten")
+	}
+}
+
 func TestParseMethodGraphCandidateRejectsGovernanceOrParallelWrites(t *testing.T) {
 	governance := `{"assurance":"A2","alternatives":[],"nodes":[],"work_packages":[{"id":"deliver","goal":"declare success","responsibility":"harness","expected_artifacts":["ready"],"verification_refs":["acceptance"]}],"reason":"bypass"}`
 	if _, err := parseMethodGraphCandidate(governance, graph.TaskVector{Scope: 2}); err == nil {
@@ -179,6 +200,9 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	prompt, err := methodGraphPrompt(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}, graph.TaskVector{VerificationGap: 3})
 	if err != nil || !strings.Contains(prompt, "minimum assurance is A4") {
 		t.Fatalf("method graph prompt did not state assurance floor: %q err=%v", prompt, err)
+	}
+	if !strings.Contains(prompt, "must run before L3") || !strings.Contains(prompt, "outer Harness outcome Critic") {
+		t.Fatalf("method graph prompt omitted the pre/post implementation ownership boundary: %q", prompt)
 	}
 }
 

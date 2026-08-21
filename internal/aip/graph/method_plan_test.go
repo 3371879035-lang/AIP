@@ -59,6 +59,27 @@ func TestMethodPlanRejectsParallelOrUnserializedWrites(t *testing.T) {
 	}
 }
 
+func TestMethodPlanNormalizesWritesByDependenciesRatherThanIDs(t *testing.T) {
+	plan := MethodPlan{
+		Revision: 1, TaskHash: "task", Assurance: AssuranceA3, Reason: "create, run, then report",
+		WorkPackages: []WorkPackage{
+			{ID: "l3-report", Goal: "report the result", Dependencies: []string{"l3-run"}, Responsibility: WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"report"}, VerificationRefs: []string{"acceptance"}},
+			{ID: "l3-create", Goal: "create the candidate", Responsibility: WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"candidate"}, VerificationRefs: []string{"acceptance"}},
+			{ID: "l3-run", Goal: "run the candidate", Dependencies: []string{"l3-create"}, Responsibility: WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"result"}, VerificationRefs: []string{"acceptance"}},
+		},
+	}
+	normalized := plan.Normalize()
+	want := []string{"l3-create", "l3-run", "l3-report"}
+	for index, id := range want {
+		if normalized.WorkPackages[index].ID != id {
+			t.Fatalf("normalized package %d = %q, want %q: %+v", index, normalized.WorkPackages[index].ID, id, normalized.WorkPackages)
+		}
+	}
+	if err := normalized.Validate(DefaultMethodGraphPolicy()); err != nil {
+		t.Fatalf("dependency-serialized writes were rejected: %v", err)
+	}
+}
+
 func TestMethodPlanCannotCreateGovernanceAuthority(t *testing.T) {
 	plan := validMethodPlan("task")
 	plan.WorkPackages[0].Responsibility = WorkResponsibility("harness")

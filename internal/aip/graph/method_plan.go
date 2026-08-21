@@ -78,8 +78,66 @@ func (p MethodPlan) Normalize() MethodPlan {
 		item.VerificationRefs = sortedTrim(item.VerificationRefs)
 		item.ParallelGroup = strings.TrimSpace(item.ParallelGroup)
 	}
-	sort.Slice(p.WorkPackages, func(i, j int) bool { return p.WorkPackages[i].ID < p.WorkPackages[j].ID })
+	p.WorkPackages = stableDependencyOrder(p.WorkPackages)
 	return p
+}
+
+// stableDependencyOrder makes the canonical representation independent of the
+// planner's array order without confusing lexical ID order with execution
+// order. Invalid plans still receive a deterministic lexical representation;
+// Validate reports their unknown dependency or cycle afterward.
+func stableDependencyOrder(packages []WorkPackage) []WorkPackage {
+	items := make(map[string]WorkPackage, len(packages))
+	indegree := make(map[string]int, len(packages))
+	dependents := make(map[string][]string, len(packages))
+	for _, item := range packages {
+		if _, duplicate := items[item.ID]; duplicate {
+			return lexicalWorkPackageOrder(packages)
+		}
+		items[item.ID] = item
+		indegree[item.ID] = 0
+	}
+	for _, item := range packages {
+		for _, dependency := range item.Dependencies {
+			if _, known := items[dependency]; !known {
+				continue
+			}
+			indegree[item.ID]++
+			dependents[dependency] = append(dependents[dependency], item.ID)
+		}
+	}
+	ready := make([]string, 0, len(packages))
+	for id, degree := range indegree {
+		if degree == 0 {
+			ready = append(ready, id)
+		}
+	}
+	sort.Strings(ready)
+	ordered := make([]WorkPackage, 0, len(packages))
+	for len(ready) != 0 {
+		id := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, items[id])
+		children := append([]string(nil), dependents[id]...)
+		sort.Strings(children)
+		for _, child := range children {
+			indegree[child]--
+			if indegree[child] == 0 {
+				ready = append(ready, child)
+				sort.Strings(ready)
+			}
+		}
+	}
+	if len(ordered) != len(packages) {
+		return lexicalWorkPackageOrder(packages)
+	}
+	return ordered
+}
+
+func lexicalWorkPackageOrder(packages []WorkPackage) []WorkPackage {
+	ordered := append([]WorkPackage(nil), packages...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	return ordered
 }
 
 func (p MethodPlan) Hash() (string, error) {

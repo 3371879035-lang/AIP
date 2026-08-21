@@ -804,7 +804,7 @@ func TestVerifierPromptUsesCompleteSourceForGreenfieldTest(t *testing.T) {
 
 func TestCriticPromptRequiresTrustedSemanticOracles(t *testing.T) {
 	prompt := criticPrompt(aipruntime.CriticInput{PublicTestPatch: []byte("diff --git a/test_feature.py b/test_feature.py\n+# frozen public assertion")})
-	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion", "same cases array", "existing frozen BehaviorCase"} {
+	for _, required := range []string{"Reuse approved test helpers", "arbitrary line counts", "AST node counts", "keyword presence", "frozen public assertion", "same cases array", "existing frozen BehaviorCase", "byte-for-byte"} {
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("critic prompt omitted oracle discipline %q", required)
 		}

@@ -21,6 +21,7 @@ var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
 
 type MethodGraphResult struct {
 	Proposal          graph.MethodGraphProposal
+	Plan              graph.MethodPlan
 	Rationale         []string
 	CapabilityNeed    string
 	SessionID         string
@@ -34,6 +35,7 @@ type methodGraphCandidate struct {
 	Alternatives   []string             `json:"alternatives"`
 	Nodes          []graph.NodeKind     `json:"nodes"`
 	CapabilityNeed string               `json:"capability_need"`
+	WorkPackages   []graph.WorkPackage  `json:"work_packages"`
 	Reason         string               `json:"reason"`
 }
 
@@ -78,15 +80,20 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 		transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
 		if repairErr != nil {
 			if errors.Is(repairErr, ErrMethodGraphFormat) {
-				return fallbackMethodGraphResult(vector, repairSession, transcript, err, repairErr)
+				fallback, fallbackErr := fallbackMethodGraphResult(vector, repairSession, transcript, err, repairErr)
+				if fallbackErr != nil {
+					return MethodGraphResult{}, fallbackErr
+				}
+				return bindMethodPlan(fallback, task), nil
 			}
 			return MethodGraphResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("method graph format repair remained invalid after %v: %w", err, repairErr)
 		}
+		repaired = bindMethodPlan(repaired, task)
 		repaired.SessionID = repairSession
 		repaired.Transcript = transcript
 		return repaired, nil
 	}
-	return completeMethodGraphResult(result, ctrl.SessionPath(), sink.JSONL()), nil
+	return completeMethodGraphResult(bindMethodPlan(result, task), ctrl.SessionPath(), sink.JSONL()), nil
 }
 
 // completeMethodGraphResult retains every constrained planner field when the
@@ -96,6 +103,12 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 func completeMethodGraphResult(result MethodGraphResult, sessionID, transcript string) MethodGraphResult {
 	result.SessionID = sessionID
 	result.Transcript = transcript
+	return result
+}
+
+func bindMethodPlan(result MethodGraphResult, task graph.FrozenTask) MethodGraphResult {
+	result.Plan.TaskHash = graph.HashTaskSemantics(task)
+	result.Plan = result.Plan.Normalize()
 	return result
 }
 
@@ -117,6 +130,20 @@ func fallbackMethodGraphResult(vector graph.TaskVector, sessionID, transcript st
 			Vector:    vector,
 			Assurance: floor,
 			Delta:     graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: reason},
+		},
+		Plan: graph.MethodPlan{
+			Revision:  1,
+			TaskHash:  "host-pending",
+			Assurance: floor,
+			Reason:    reason,
+			WorkPackages: []graph.WorkPackage{{
+				ID:                "implement",
+				Goal:              "implement the frozen task",
+				Responsibility:    graph.WorkL3,
+				WriteScopeRefs:    []string{"frozen-write-scope"},
+				ExpectedArtifacts: []string{"candidate-patch"},
+				VerificationRefs:  []string{"frozen-acceptance"},
+			}},
 		},
 		SessionID:         sessionID,
 		Transcript:        transcript,
@@ -145,10 +172,11 @@ func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoo
 	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	prompt := fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
 Convert the invalid output below into the exact JSON contract. Preserve its
-assurance level, alternatives, requested node kinds, capability need, and reason; do not add
+	assurance level, alternatives, requested node kinds, capability need, work
+packages, and reason; do not add
 new node kinds, graph edges, permissions, task requirements, scope, tests, or
 success claims. Return JSON only.
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","reason":"string"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
 Parse error: %s
 Invalid output:
 %s`, parseErr.Error(), invalidOutput)
@@ -176,9 +204,13 @@ func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector) (string, 
 		return "", err
 	}
 	return fmt.Sprintf(`You are the AIP L2 method planner.
-Read the frozen task and repository evidence. Decide whether this task needs
-additional bounded reflection before verification. You may only raise the
-assurance level. You may request at most five alternatives and these optional
+Read the frozen task and repository evidence. Produce a task-specific method
+plan with 1 to 12 bounded work packages. A work package may have responsibility
+L2, L3, research, or critic. Only L3 packages may request frozen write-scope
+references, and all L3 packages must be dependency-serialized. Read-only
+packages may use parallel_group, with at most four packages per group. The
+dependency depth must not exceed six. You may only raise the assurance level.
+You may request at most five alternatives and these optional legacy reflection
 node kinds only: "generate-alternative" and "meta-check". If factual
 research is needed to evaluate a possible Skill, MCP, or agent helper, state
 one short capability_need. This requests read-only research only, never a
@@ -187,7 +219,7 @@ download, installation, credential, external write, or enablement.
 You cannot change the task, scope, permissions, acceptance, test commands,
 worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
 Do not claim that work is verified. Return exactly one JSON object, no prose:
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","reason":"evidence-based reason"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
 
 The host-computed minimum assurance is %s. Your assurance value must be %s or
 higher. This is a mechanical safety floor, not a suggestion.
@@ -243,7 +275,28 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		Vector: vector, Assurance: candidate.Assurance, Alternatives: len(alternatives),
 		Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason), AddNodes: nodes},
 	}
-	return MethodGraphResult{Proposal: proposal, Rationale: alternatives, CapabilityNeed: capabilityNeed}, nil
+	workPackages := append([]graph.WorkPackage(nil), candidate.WorkPackages...)
+	if len(workPackages) == 0 {
+		workPackages = []graph.WorkPackage{{
+			ID:                "implement",
+			Goal:              "implement the frozen task",
+			Responsibility:    graph.WorkL3,
+			WriteScopeRefs:    []string{"frozen-write-scope"},
+			ExpectedArtifacts: []string{"candidate-patch"},
+			VerificationRefs:  []string{"frozen-acceptance"},
+		}}
+	}
+	plan := graph.MethodPlan{
+		Revision:     1,
+		TaskHash:     "host-pending",
+		Assurance:    candidate.Assurance,
+		Reason:       strings.TrimSpace(candidate.Reason),
+		WorkPackages: workPackages,
+	}.Normalize()
+	if err := plan.Validate(graph.DefaultMethodGraphPolicy()); err != nil {
+		return MethodGraphResult{}, fmt.Errorf("invalid task method plan: %w", err)
+	}
+	return MethodGraphResult{Proposal: proposal, Plan: plan, Rationale: alternatives, CapabilityNeed: capabilityNeed}, nil
 }
 
 // normalizeJSONObject accepts only a single JSON object or a single fenced

@@ -130,6 +130,9 @@ type NodeTemplate struct {
 	Contract    PromptContract `json:"contract"`
 	Loop        *LoopPolicy    `json:"loop,omitempty"`
 	ParallelKey string         `json:"parallel_key,omitempty"`
+	// WorkPackageID binds a Host-compiled method node to the immutable L2
+	// package that justified it. Empty means the node belongs to governance.
+	WorkPackageID string `json:"work_package_id,omitempty"`
 	// EventOnly nodes remain dormant until a bounded loop edge explicitly
 	// activates them. They are never implicit graph roots.
 	EventOnly bool `json:"event_only,omitempty"`
@@ -164,6 +167,7 @@ type GraphInstance struct {
 	AcceptanceHash   string                `json:"acceptance_hash,omitempty"`
 	FrozenTaskHash   string                `json:"frozen_task_hash"`
 	ExecutionHash    string                `json:"execution_hash"`
+	MethodPlanHash   string                `json:"method_plan_hash,omitempty"`
 	RevisionHash     string                `json:"revision_hash,omitempty"`
 	TaskFrozen       bool                  `json:"task_frozen"`
 	AcceptanceFrozen bool                  `json:"acceptance_frozen"`

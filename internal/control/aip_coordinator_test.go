@@ -29,17 +29,6 @@ type aipTestCoordinator struct {
 	run     func(context.Context) error
 }
 
-type aipFeedbackTestCoordinator struct {
-	aipTestCoordinator
-	feedbackCalls atomic.Int32
-	capture       bool
-}
-
-func (c *aipFeedbackTestCoordinator) ObserveUserFeedback(_ context.Context, _ AIPRunRequest) (bool, error) {
-	c.feedbackCalls.Add(1)
-	return c.capture, nil
-}
-
 func (c *aipTestCoordinator) ShouldHandle(input string) bool {
 	return input == "fix the parser"
 }
@@ -119,16 +108,13 @@ func TestControllerLeavesOrdinaryChatOnOriginalRunner(t *testing.T) {
 	}
 }
 
-func TestControllerRecordsFeedbackThenKeepsNormalL1Conversation(t *testing.T) {
+func TestControllerDoesNotRunFeedbackStateMachineBeforeNormalConversation(t *testing.T) {
 	runner := &aipTestRunner{}
-	coord := &aipFeedbackTestCoordinator{capture: true}
+	coord := &aipTestCoordinator{}
 	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir()})
 
 	if err := c.RunTurn(context.Background(), "这次结果不满意，需要调整"); err != nil {
 		t.Fatal(err)
-	}
-	if got := coord.feedbackCalls.Load(); got != 1 {
-		t.Fatalf("feedback capture calls = %d, want 1", got)
 	}
 	if got := coord.calls.Load(); got != 0 {
 		t.Fatalf("AIP graph calls = %d, want 0", got)

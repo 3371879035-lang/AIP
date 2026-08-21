@@ -14,7 +14,6 @@ import (
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/feedback"
 	"reasonix/internal/aip/forecast"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
@@ -251,24 +250,6 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	feedbackStore, _, feedbackStoreErr := store.FeedbackStore()
 	if feedbackStoreErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-store", feedbackStoreErr.Error(), false)
-	}
-	if candidate, pending, candidateErr := feedbackStore.PendingRevisionCandidate(); candidateErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-revision", candidateErr.Error(), false)
-	} else if pending && feedbackRevisionContinuation(req.RawInput) {
-		if _, resolutionErr := feedbackStore.AppendRevisionResolution(feedback.RevisionResolution{
-			ID:          "feedback-revision-confirmed-" + shortID(candidate.ID+"\n"+store.Status.SessionID),
-			CandidateID: candidate.ID, Decision: "confirmed", RunID: store.Status.SessionID,
-		}); resolutionErr != nil {
-			return c.stop(store, budget, contract.StateNeedsHumanReview, "feedback-revision", resolutionErr.Error(), false)
-		}
-		original := req.RawInput
-		req.RawInput = feedbackRevisionInput(candidate, original)
-		req.Input = req.RawInput
-		_, _ = store.WriteJSON("feedback-revision-context.json", struct {
-			Candidate        feedback.RevisionCandidate `json:"candidate"`
-			UserConfirmation string                     `json:"user_confirmation"`
-		}{Candidate: candidate, UserConfirmation: original})
-		_ = store.Record("feedback.revision.confirmed", "feedback-revision-context.json", candidate.ID)
 	}
 	defer func() { _, _ = store.WriteJSON("model-calls.json", budget.CallManifest()) }()
 	var taskCapabilityLease *graph.CapabilityLease
@@ -1895,25 +1876,6 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
 	c.emitL1DeliveryReport(graphExecutor.delivery)
 	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
-	// Feedback is deliberately non-blocking. A completed task remains ready or
-	// accepted according to Harness and the user's delivery decision; the offer
-	// merely gives the next normal L1 turn an auditable entry point.
-	if offer, offerErr := feedbackStore.AppendOffer(feedback.PendingFeedbackOffer{
-		ID: "feedback-offer-" + store.Status.SessionID, TaskHash: canonical.SemanticSHA256,
-		RevisionHash: frozenTask.RevisionHash, DeliveryID: string(delivery.Decision),
-		SourceGoal: frozenTask.Goal, SourceRequirements: frozenTask.Requirements, SourceNonGoals: frozenTask.NonGoals,
-	}); offerErr != nil {
-		_, _ = store.WriteJSON("feedback-offer-error.json", struct {
-			Error string `json:"error"`
-		}{Error: offerErr.Error()})
-		_ = store.Record("feedback.offer.failed", "feedback-offer-error.json", offerErr.Error())
-	} else {
-		_, _ = store.WriteJSON("feedback-offer.json", offer)
-		_ = store.Record("feedback.offer.created", "feedback-offer.json", offer.ID)
-		if c.Sink != nil && req.Interactive {
-			c.Sink.Emit(event.Event{Kind: event.Notice, Text: "这次结果还有哪里不满意或需要调整？也可以告诉我哪些做法希望保留，或直接跳过。", Source: "aip-l1"})
-		}
-	}
 	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
 	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
 	return deliveryErr

@@ -24,6 +24,46 @@ func TestParseMethodGraphCandidateBuildsOnlyHostBoundedNodes(t *testing.T) {
 	if result.Proposal.Delta.AddNodes[0].ID != "method-alternatives" || result.Proposal.Delta.AddNodes[1].Role != graph.RoleCritic {
 		t.Fatalf("host did not assign stable node identity and role: %+v", result.Proposal.Delta.AddNodes)
 	}
+	if len(result.Plan.WorkPackages) != 1 || result.Plan.WorkPackages[0].Responsibility != graph.WorkL3 {
+		t.Fatalf("legacy proposal did not receive a bounded implementation package: %+v", result.Plan)
+	}
+}
+
+func TestParseMethodGraphCandidateBuildsTaskSpecificWorkPackages(t *testing.T) {
+	raw := `{
+  "assurance":"A3",
+  "alternatives":[],
+  "nodes":[],
+  "capability_need":"",
+  "work_packages":[
+    {"id":"inspect-api","goal":"inspect the existing API contract","responsibility":"research","expected_artifacts":["api-notes"],"verification_refs":["frozen-acceptance"],"parallel_group":"discovery"},
+    {"id":"inspect-tests","goal":"inspect related public tests","responsibility":"critic","expected_artifacts":["test-notes"],"verification_refs":["frozen-acceptance"],"parallel_group":"discovery"},
+    {"id":"implement","goal":"implement the frozen behavior","dependencies":["inspect-api","inspect-tests"],"responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["candidate-patch"],"verification_refs":["frozen-acceptance"]}
+  ],
+  "reason":"cross-file behavior needs bounded discovery"
+}`
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Plan.WorkPackages) != 3 || result.Plan.Assurance != graph.AssuranceA3 {
+		t.Fatalf("method plan = %+v", result.Plan)
+	}
+	bound := bindMethodPlan(result, graph.FrozenTask{Goal: "g", Requirements: []string{"r"}})
+	if bound.Plan.TaskHash != graph.HashTaskSemantics(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}) {
+		t.Fatalf("method plan was not bound to frozen semantics: %+v", bound.Plan)
+	}
+}
+
+func TestParseMethodGraphCandidateRejectsGovernanceOrParallelWrites(t *testing.T) {
+	governance := `{"assurance":"A2","alternatives":[],"nodes":[],"work_packages":[{"id":"deliver","goal":"declare success","responsibility":"harness","expected_artifacts":["ready"],"verification_refs":["acceptance"]}],"reason":"bypass"}`
+	if _, err := parseMethodGraphCandidate(governance, graph.TaskVector{Scope: 2}); err == nil {
+		t.Fatal("governance work package was accepted")
+	}
+	parallelWrite := `{"assurance":"A2","alternatives":[],"nodes":[],"work_packages":[{"id":"write","goal":"write code","responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["patch"],"verification_refs":["acceptance"],"parallel_group":"writers"}],"reason":"unsafe parallel write"}`
+	if _, err := parseMethodGraphCandidate(parallelWrite, graph.TaskVector{Scope: 2}); err == nil {
+		t.Fatal("parallel write package was accepted")
+	}
 }
 
 func TestParseMethodGraphCandidateRejectsDowngradeAndUnsupportedNodes(t *testing.T) {

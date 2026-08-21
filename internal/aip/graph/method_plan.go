@@ -1,0 +1,329 @@
+package graph
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+const MethodPlanVersion = "aip.method-plan/v1"
+
+type WorkResponsibility string
+
+const (
+	WorkL2       WorkResponsibility = "L2"
+	WorkL3       WorkResponsibility = "L3"
+	WorkResearch WorkResponsibility = "research"
+	WorkCritic   WorkResponsibility = "critic"
+)
+
+type WorkPackage struct {
+	ID                string             `json:"id"`
+	Goal              string             `json:"goal"`
+	Dependencies      []string           `json:"dependencies,omitempty"`
+	Responsibility    WorkResponsibility `json:"responsibility"`
+	ContextRefs       []string           `json:"context_refs,omitempty"`
+	ToolRequests      []string           `json:"tool_requests,omitempty"`
+	WriteScopeRefs    []string           `json:"write_scope_refs,omitempty"`
+	ExpectedArtifacts []string           `json:"expected_artifacts"`
+	VerificationRefs  []string           `json:"verification_refs"`
+	ParallelGroup     string             `json:"parallel_group,omitempty"`
+}
+
+func (p WorkPackage) ReadOnly() bool { return p.Responsibility != WorkL3 }
+
+type MethodPlan struct {
+	Version      string         `json:"version"`
+	Revision     int            `json:"revision"`
+	TaskHash     string         `json:"task_hash"`
+	Assurance    AssuranceLevel `json:"assurance"`
+	Reason       string         `json:"reason"`
+	WorkPackages []WorkPackage  `json:"work_packages"`
+}
+
+type MethodPlanRevision struct {
+	PreviousHash string     `json:"previous_hash,omitempty"`
+	Plan         MethodPlan `json:"plan"`
+	Reason       string     `json:"reason"`
+}
+
+type MethodGraphPolicy struct {
+	MaxPackages         int `json:"max_packages"`
+	MaxDepth            int `json:"max_depth"`
+	MaxParallelReadOnly int `json:"max_parallel_read_only"`
+}
+
+func DefaultMethodGraphPolicy() MethodGraphPolicy {
+	return MethodGraphPolicy{MaxPackages: 12, MaxDepth: 6, MaxParallelReadOnly: 4}
+}
+
+var workPackageIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+
+func (p MethodPlan) Normalize() MethodPlan {
+	p.Version = MethodPlanVersion
+	p.TaskHash = strings.TrimSpace(p.TaskHash)
+	p.Reason = strings.TrimSpace(p.Reason)
+	p.WorkPackages = append([]WorkPackage(nil), p.WorkPackages...)
+	for index := range p.WorkPackages {
+		item := &p.WorkPackages[index]
+		item.ID = strings.TrimSpace(item.ID)
+		item.Goal = strings.TrimSpace(item.Goal)
+		item.Dependencies = sortedTrim(item.Dependencies)
+		item.ContextRefs = sortedTrim(item.ContextRefs)
+		item.ToolRequests = sortedTrim(item.ToolRequests)
+		item.WriteScopeRefs = sortedTrim(item.WriteScopeRefs)
+		item.ExpectedArtifacts = sortedTrim(item.ExpectedArtifacts)
+		item.VerificationRefs = sortedTrim(item.VerificationRefs)
+		item.ParallelGroup = strings.TrimSpace(item.ParallelGroup)
+	}
+	sort.Slice(p.WorkPackages, func(i, j int) bool { return p.WorkPackages[i].ID < p.WorkPackages[j].ID })
+	return p
+}
+
+func (p MethodPlan) Hash() (string, error) {
+	normalized := p.Normalize()
+	return HashJSON(normalized)
+}
+
+func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
+	p = p.Normalize()
+	if policy.MaxPackages <= 0 || policy.MaxDepth <= 0 || policy.MaxParallelReadOnly <= 0 {
+		return errors.New("method graph policy limits must be positive")
+	}
+	if p.Version != MethodPlanVersion || p.Revision < 1 || p.TaskHash == "" || p.Reason == "" {
+		return errors.New("method plan requires version, revision, task hash and reason")
+	}
+	if len(p.WorkPackages) == 0 || len(p.WorkPackages) > policy.MaxPackages {
+		return fmt.Errorf("method plan requires 1..%d work packages", policy.MaxPackages)
+	}
+	ids := make(map[string]WorkPackage, len(p.WorkPackages))
+	parallel := map[string]int{}
+	for _, item := range p.WorkPackages {
+		if !workPackageIDPattern.MatchString(item.ID) {
+			return fmt.Errorf("invalid work package id %q", item.ID)
+		}
+		if _, duplicate := ids[item.ID]; duplicate {
+			return fmt.Errorf("duplicate work package %q", item.ID)
+		}
+		if item.Goal == "" || len(item.ExpectedArtifacts) == 0 || len(item.VerificationRefs) == 0 {
+			return fmt.Errorf("work package %q requires goal, expected artifacts and verification refs", item.ID)
+		}
+		switch item.Responsibility {
+		case WorkL2, WorkResearch, WorkCritic:
+			if len(item.WriteScopeRefs) != 0 {
+				return fmt.Errorf("read-only work package %q requested write scope", item.ID)
+			}
+		case WorkL3:
+			if len(item.WriteScopeRefs) == 0 {
+				return fmt.Errorf("L3 work package %q requires frozen write-scope refs", item.ID)
+			}
+		default:
+			return fmt.Errorf("work package %q has unsupported responsibility %q", item.ID, item.Responsibility)
+		}
+		if item.ParallelGroup != "" {
+			if !item.ReadOnly() {
+				return fmt.Errorf("write package %q cannot run in parallel", item.ID)
+			}
+			parallel[item.ParallelGroup]++
+			if parallel[item.ParallelGroup] > policy.MaxParallelReadOnly {
+				return fmt.Errorf("parallel group %q exceeds %d read-only packages", item.ParallelGroup, policy.MaxParallelReadOnly)
+			}
+		}
+		ids[item.ID] = item
+	}
+	for _, item := range p.WorkPackages {
+		for _, dependency := range item.Dependencies {
+			if dependency == item.ID {
+				return fmt.Errorf("work package %q depends on itself", item.ID)
+			}
+			if _, ok := ids[dependency]; !ok {
+				return fmt.Errorf("work package %q depends on unknown package %q", item.ID, dependency)
+			}
+		}
+	}
+	depth, err := methodPlanDepth(ids)
+	if err != nil {
+		return err
+	}
+	if depth > policy.MaxDepth {
+		return fmt.Errorf("method plan depth %d exceeds %d", depth, policy.MaxDepth)
+	}
+	if err := validateSerializedWrites(p.WorkPackages, ids); err != nil {
+		return err
+	}
+	return nil
+}
+
+func methodPlanDepth(items map[string]WorkPackage) (int, error) {
+	visiting := map[string]bool{}
+	done := map[string]int{}
+	var visit func(string) (int, error)
+	visit = func(id string) (int, error) {
+		if visiting[id] {
+			return 0, fmt.Errorf("method plan contains a cycle at %q", id)
+		}
+		if depth := done[id]; depth > 0 {
+			return depth, nil
+		}
+		visiting[id] = true
+		depth := 1
+		for _, dependency := range items[id].Dependencies {
+			parentDepth, err := visit(dependency)
+			if err != nil {
+				return 0, err
+			}
+			if parentDepth+1 > depth {
+				depth = parentDepth + 1
+			}
+		}
+		delete(visiting, id)
+		done[id] = depth
+		return depth, nil
+	}
+	maxDepth := 0
+	for id := range items {
+		depth, err := visit(id)
+		if err != nil {
+			return 0, err
+		}
+		if depth > maxDepth {
+			maxDepth = depth
+		}
+	}
+	return maxDepth, nil
+}
+
+func validateSerializedWrites(packages []WorkPackage, items map[string]WorkPackage) error {
+	writers := make([]string, 0)
+	for _, item := range packages {
+		if item.Responsibility == WorkL3 {
+			writers = append(writers, item.ID)
+		}
+	}
+	for index := 1; index < len(writers); index++ {
+		if !methodDependsOn(items, writers[index], writers[index-1], map[string]bool{}) {
+			return fmt.Errorf("write package %q must depend on prior write package %q", writers[index], writers[index-1])
+		}
+	}
+	return nil
+}
+
+func methodDependsOn(items map[string]WorkPackage, current, target string, seen map[string]bool) bool {
+	if seen[current] {
+		return false
+	}
+	seen[current] = true
+	for _, dependency := range items[current].Dependencies {
+		if dependency == target || methodDependsOn(items, dependency, target, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// CompileMethodPlan inserts only Host-derived work nodes into a trusted lane.
+// L2 supplies package semantics, never node kinds, authority edges or powers.
+func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeID string, policy MethodGraphPolicy) (GraphInstance, error) {
+	plan = plan.Normalize()
+	if err := plan.Validate(policy); err != nil {
+		return GraphInstance{}, err
+	}
+	if instance.FrozenTaskHash == "" || plan.TaskHash != instance.FrozenTaskHash {
+		return GraphInstance{}, errors.New("method plan is not bound to the frozen task")
+	}
+	if _, ok := templateNode(instance.Template, afterID); !ok {
+		return GraphInstance{}, fmt.Errorf("method lane source %q does not exist", afterID)
+	}
+	if _, ok := templateNode(instance.Template, beforeID); !ok {
+		return GraphInstance{}, fmt.Errorf("method lane target %q does not exist", beforeID)
+	}
+	planIDs := make(map[string]string, len(plan.WorkPackages))
+	nodes := make([]NodeTemplate, 0, len(plan.WorkPackages))
+	for _, item := range plan.WorkPackages {
+		nodeID := "work-" + item.ID
+		if _, exists := templateNode(instance.Template, nodeID); exists {
+			return GraphInstance{}, fmt.Errorf("method node %q already exists", nodeID)
+		}
+		planIDs[item.ID] = nodeID
+		kind, role := methodNodeAuthority(item.Responsibility)
+		forbidden := []string{"modify-task", "modify-scope", "modify-acceptance", "declare-success", "connect-governance"}
+		nodes = append(nodes, NodeTemplate{
+			ID: nodeID, Kind: kind, Role: role, WorkPackageID: item.ID, ParallelKey: methodParallelKey(item),
+			Contract: PromptContract{Role: role, VisibleEvidence: append([]string(nil), item.ContextRefs...), AllowedTools: append([]string(nil), item.ToolRequests...), OutputSchema: "work-package-receipt", ForbiddenPowers: forbidden, StopConditions: []string{"package-complete", "evidence-insufficient", "permission-required"}},
+		})
+	}
+	template := normalizeTemplate(instance.Template)
+	edges := make([]Edge, 0, len(template.Edges)+len(nodes)*2)
+	removed := false
+	for _, edge := range template.Edges {
+		if edge.From == afterID && edge.To == beforeID && !edge.Loop {
+			removed = true
+			continue
+		}
+		edges = append(edges, edge)
+	}
+	if !removed {
+		return GraphInstance{}, fmt.Errorf("method lane %q -> %q does not exist", afterID, beforeID)
+	}
+	dependents := map[string]int{}
+	for _, item := range plan.WorkPackages {
+		if len(item.Dependencies) == 0 {
+			edges = append(edges, Edge{From: afterID, To: planIDs[item.ID]})
+		}
+		for _, dependency := range item.Dependencies {
+			edges = append(edges, Edge{From: planIDs[dependency], To: planIDs[item.ID]})
+			dependents[dependency]++
+		}
+	}
+	for _, item := range plan.WorkPackages {
+		if dependents[item.ID] == 0 {
+			edges = append(edges, Edge{From: planIDs[item.ID], To: beforeID})
+		}
+	}
+	template.Nodes = append(template.Nodes, nodes...)
+	template.Edges = edges
+	template = normalizeTemplate(template)
+	if err := ValidateTemplate(template); err != nil {
+		return GraphInstance{}, err
+	}
+	planHash, err := plan.Hash()
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	templateHash, err := HashJSON(template)
+	if err != nil {
+		return GraphInstance{}, err
+	}
+	instance.Template = template
+	instance.TemplateHash = templateHash
+	instance.MethodPlanHash = planHash
+	for _, node := range nodes {
+		instance.State[node.ID] = GraphState{Status: Pending}
+	}
+	if err := refreshInstanceHash(&instance); err != nil {
+		return GraphInstance{}, err
+	}
+	return instance, nil
+}
+
+func methodNodeAuthority(responsibility WorkResponsibility) (NodeKind, Role) {
+	switch responsibility {
+	case WorkL3:
+		return NodeBuilder, RoleBuilder
+	case WorkResearch:
+		return NodeResearch, RoleAligner
+	case WorkCritic:
+		return NodeCritic, RoleCritic
+	default:
+		return NodePlan, RoleAligner
+	}
+}
+
+func methodParallelKey(item WorkPackage) string {
+	if item.ParallelGroup == "" {
+		return ""
+	}
+	return "method-" + item.ParallelGroup
+}

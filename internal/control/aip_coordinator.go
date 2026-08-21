@@ -45,29 +45,8 @@ type AIPCoordinator interface {
 	Status() contract.AIPRunStatus
 }
 
-// AIPFeedbackObserver is an optional side-channel for a user's explicit reply
-// to AIP's non-blocking delivery-feedback offer. It records typed local
-// evidence, then leaves the normal user-facing Reasonix turn untouched.
-type AIPFeedbackObserver interface {
-	ObserveUserFeedback(context.Context, AIPRunRequest) (bool, error)
-}
-
 func (c *Controller) shouldRouteAIP(raw string) bool {
 	return c != nil && c.aipRole == AIPRoleUser && c.aipCoordinator != nil && c.aipCoordinator.ShouldHandle(raw)
-}
-
-func (c *Controller) observeAIPFeedback(ctx context.Context, input, raw, display string, interactive bool) (bool, error) {
-	if c == nil || c.aipRole != AIPRoleUser || c.aipCoordinator == nil {
-		return false, nil
-	}
-	observer, ok := c.aipCoordinator.(AIPFeedbackObserver)
-	if !ok {
-		return false, nil
-	}
-	return observer.ObserveUserFeedback(ctx, AIPRunRequest{
-		Input: input, RawInput: raw, Display: display, WorkspaceRoot: c.workspaceRoot,
-		SessionPath: c.SessionPath(), Interactive: interactive, Ask: c.Ask,
-	})
 }
 
 func (c *Controller) runAIPOr(ctx context.Context, input, raw, display string, interactive bool, fallback func() error) error {

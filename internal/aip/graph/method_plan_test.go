@@ -1,0 +1,65 @@
+package graph
+
+import (
+	"strings"
+	"testing"
+)
+
+func validMethodPlan(taskHash string) MethodPlan {
+	return MethodPlan{
+		Revision: 1, TaskHash: taskHash, Assurance: AssuranceA2, Reason: "inspect before implementing",
+		WorkPackages: []WorkPackage{
+			{ID: "inspect-api", Goal: "inspect the existing API", Responsibility: WorkResearch, ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"api-notes"}, VerificationRefs: []string{"frozen-task"}, ParallelGroup: "discovery"},
+			{ID: "inspect-tests", Goal: "inspect existing tests", Responsibility: WorkL2, ContextRefs: []string{"acceptance-plan"}, ExpectedArtifacts: []string{"test-notes"}, VerificationRefs: []string{"acceptance-plan"}, ParallelGroup: "discovery"},
+			{ID: "implement", Goal: "implement the frozen behavior", Dependencies: []string{"inspect-api", "inspect-tests"}, Responsibility: WorkL3, ContextRefs: []string{"frozen-task"}, WriteScopeRefs: []string{"scope-approval"}, ExpectedArtifacts: []string{"candidate-patch"}, VerificationRefs: []string{"acceptance-plan"}},
+		},
+	}
+}
+
+func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := validMethodPlan(instance.FrozenTaskHash)
+	compiled, err := CompileMethodPlan(instance, plan, "inspect", "builder", DefaultMethodGraphPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiled.MethodPlanHash == "" || compiled.TemplateHash == instance.TemplateHash {
+		t.Fatal("method plan did not change graph identity")
+	}
+	for _, id := range []string{"work-inspect-api", "work-inspect-tests", "work-implement"} {
+		node, ok := templateNode(compiled.Template, id)
+		if !ok || node.WorkPackageID == "" {
+			t.Fatalf("missing compiled work node %q", id)
+		}
+	}
+	if node, _ := templateNode(compiled.Template, "work-implement"); node.Kind != NodeBuilder || node.Role != RoleBuilder || node.ParallelKey != "" {
+		t.Fatalf("invalid L3 authority: %#v", node)
+	}
+	if node, _ := templateNode(compiled.Template, "work-inspect-api"); node.ParallelKey != "method-discovery" || node.Kind != NodeResearch {
+		t.Fatalf("invalid read-only package: %#v", node)
+	}
+}
+
+func TestMethodPlanRejectsParallelOrUnserializedWrites(t *testing.T) {
+	plan := validMethodPlan("task")
+	plan.WorkPackages[2].ParallelGroup = "unsafe"
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "cannot run in parallel") {
+		t.Fatalf("parallel write accepted: %v", err)
+	}
+	plan = validMethodPlan("task")
+	plan.WorkPackages = append(plan.WorkPackages, WorkPackage{ID: "second-write", Goal: "write again", Responsibility: WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"patch-2"}, VerificationRefs: []string{"acceptance"}})
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "must depend") {
+		t.Fatalf("unserialized writes accepted: %v", err)
+	}
+}
+
+func TestMethodPlanCannotCreateGovernanceAuthority(t *testing.T) {
+	plan := validMethodPlan("task")
+	plan.WorkPackages[0].Responsibility = WorkResponsibility("harness")
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "unsupported responsibility") {
+		t.Fatalf("governance package accepted: %v", err)
+	}
+}

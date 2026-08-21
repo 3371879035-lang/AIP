@@ -247,22 +247,15 @@ func recordExperienceUse(store *aipruntime.SessionStore, context experience.Cont
 // run is still an experience, and recalled memory must still receive an
 // auditable use receipt. Helpfulness remains unknown until independent
 // evidence supports a causal judgment.
-func persistRunExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string, evidence []graph.Evidence, context experience.ContextProjection, result aipruntime.ExecutionResult) {
-	if episode, err := recordExperience(store, task, repositoryHash, evidence, result); err != nil {
-		_, _ = store.WriteJSON("memory-episode-error.json", struct {
-			Error string `json:"error"`
-		}{Error: err.Error()})
-		_ = store.Record("memory.episode.failed", "memory-episode-error.json", err.Error())
-	} else {
-		_, _ = store.WriteJSON("memory-episode.json", episode)
-		_ = store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
+func persistRunExperience(store *aipruntime.SessionStore, task graph.FrozenTask, repositoryHash string, evidence []graph.Evidence, result aipruntime.ExecutionResult) error {
+	episode, err := recordExperience(store, task, repositoryHash, evidence, result)
+	if err != nil {
+		return err
 	}
-	if err := recordExperienceUse(store, context, result); err != nil {
-		_, _ = store.WriteJSON("memory-use-error.json", struct {
-			Error string `json:"error"`
-		}{Error: err.Error()})
-		_ = store.Record("memory.use.failed", "memory-use-error.json", err.Error())
+	if _, err := store.WriteJSON("memory-episode.json", episode); err != nil {
+		return err
 	}
+	return store.Record("memory.episode.appended", "memory-episode.json", episode.ID)
 }
 
 func memoryOutcomeEvidence(result aipruntime.ExecutionResult) []string {

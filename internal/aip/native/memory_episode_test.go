@@ -190,15 +190,14 @@ func TestPersistRunExperienceRecordsFailedRunAndAdvisoryMemoryUse(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	projection := experience.ContextProjection{Records: []experience.ContextProjectionRecord{{
-		EpisodeID: "prior", SuggestedUse: experience.UseAdapt, Differences: []string{"repository changed"},
-	}}}
 	result := aipruntime.ExecutionResult{
 		State: contract.StateNeedsHumanReview, StopReason: "l1-stop",
 		Receipt: aipruntime.VerificationReceipt{State: contract.StateNeedsHumanReview, StopReason: "l1-stop"},
 	}
 
-	persistRunExperience(store, graph.FrozenTask{Goal: "fix parser", RevisionHash: "new"}, "new-repo", nil, projection, result)
+	if err := persistRunExperience(store, graph.FrozenTask{Goal: "fix parser", RevisionHash: "new"}, "new-repo", nil, result); err != nil {
+		t.Fatal(err)
+	}
 
 	episodes, err := memoryStore.Episodes()
 	if err != nil {
@@ -211,7 +210,7 @@ func TestPersistRunExperienceRecordsFailedRunAndAdvisoryMemoryUse(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(uses) != 1 || uses[0].EpisodeID != "prior" || uses[0].Helpfulness != experience.Unknown {
-		t.Fatalf("failed run memory use was not recorded conservatively: %+v", uses)
+	if len(uses) != 0 {
+		t.Fatalf("archiving a run inferred an automatic historical use: %+v", uses)
 	}
 }

@@ -14,6 +14,12 @@ import (
 	"reasonix/internal/event"
 )
 
+type deliveryOutcome struct {
+	Decision            contract.DeliveryDecision `json:"decision"`
+	UserAcceptanceKnown bool                      `json:"user_acceptance_known"`
+	UserAccepted        bool                      `json:"user_accepted"`
+}
+
 // awaitDelivery is the human-facing part of the native runtime. Its labels are
 // stable UTF-8 decision tokens returned by the existing Reasonix Ask component.
 func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunRequest, store *aipruntime.SessionStore, budget *adapter.BudgetMeter, workspace aipruntime.Workspace, commands []aipruntime.CommandSpec, patch []byte) (deliveryOutcome, error) {

@@ -14,7 +14,6 @@ import (
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/experience"
-	"reasonix/internal/aip/forecast"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/reflection"
@@ -1796,96 +1795,84 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	}
 	result := graphExecutor.result
 	result = finalizeGraphFailure(executionRequest, result, finalGraph, lastExecutionReceipt, graphRunErr)
-	writeTerminalDelivery := func() {
+	writeTerminalDelivery := func() error {
 		report := buildTerminalL1DeliveryReport(deliveryContext, result, graphExecutor.publication, finalGraph, lastExecutionReceipt, graphRunErr)
 		graphExecutor.delivery = report
 		if _, writeErr := store.WriteJSON("l1-terminal-delivery-report.json", report); writeErr != nil {
-			_ = store.Record("l1.delivery.terminal.failed", "", writeErr.Error())
-		} else {
-			_ = store.Record("l1.delivery.terminal", "l1-terminal-delivery-report.json", result.StopReason)
+			return writeErr
 		}
-		if reportHash, hashErr := graph.HashJSON(report); hashErr == nil {
-			_ = evidenceGraph.Add(graph.Evidence{
-				ID: "l1-terminal-delivery", Kind: graph.EvidenceArtifact,
-				Summary: "terminal L1 delivery report", Source: "aip-l1-host",
-				Related: []string{"graph-compiled"}, Accepted: false,
-				Metadata: map[string]string{"report_sha256": reportHash, "stop_reason": result.StopReason},
-			})
-			_ = evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl"))
-			_ = evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph"))
+		if recordErr := store.Record("l1.delivery.terminal", "l1-terminal-delivery-report.json", result.StopReason); recordErr != nil {
+			return recordErr
+		}
+		reportHash, hashErr := graph.HashJSON(report)
+		if hashErr != nil {
+			return hashErr
+		}
+		if addErr := evidenceGraph.Add(graph.Evidence{
+			ID: "l1-terminal-delivery", Kind: graph.EvidenceArtifact,
+			Summary: "terminal L1 delivery report", Source: "aip-l1-host",
+			Related: []string{"graph-compiled"}, Accepted: false,
+			Metadata: map[string]string{"report_sha256": reportHash, "stop_reason": result.StopReason},
+		}); addErr != nil {
+			return addErr
+		}
+		if writeErr := evidenceGraph.WriteJSONL(filepath.Join(store.Dir, "evidence", "graph.jsonl")); writeErr != nil {
+			return writeErr
+		}
+		if writeErr := evidenceGraph.WriteProjections(filepath.Join(store.Dir, "evidence", "graph")); writeErr != nil {
+			return writeErr
 		}
 		c.emitL1DeliveryReport(report)
+		return nil
 	}
 	resultPath, err := persistExecutionArtifacts(store, executionRequest, result)
 	if err != nil {
 		return err
 	}
 	workerManifest := buildWorkerRunManifest(store.Status.SessionID, selectedWorker, taskView, result, budget.Status(), c.SyntheticProvider, workerStarted, time.Now().UTC())
-	_, _ = store.WriteJSON("worker-run-manifest.json", workerManifest)
+	if _, writeErr := store.WriteJSON("worker-run-manifest.json", workerManifest); writeErr != nil {
+		return writeErr
+	}
 	if graphRunErr != nil {
-		writeTerminalDelivery()
-		_ = store.UpdateBudget(budget.Status())
-		_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
-		persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
-		c.recordCapability(store, result, canonical.SemanticSHA256, "repository-change", proposal, complexity, deliveryOutcome{})
+		if writeErr := writeTerminalDelivery(); writeErr != nil {
+			return writeErr
+		}
+		if updateErr := store.UpdateBudget(budget.Status()); updateErr != nil {
+			return updateErr
+		}
+		if updateErr := store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0); updateErr != nil {
+			return updateErr
+		}
+		if experienceErr := persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); experienceErr != nil {
+			return experienceErr
+		}
 		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, result.CurrentNode, result.StopReason, false)
-		_ = c.writeRunSnapshot(store, budget, contract.DeliveryKeep)
+		if snapshotErr := c.writeRunSnapshot(store, budget, contract.DeliveryKeep); snapshotErr != nil {
+			return snapshotErr
+		}
 		return stopErr
 	}
-	capabilityKey := "repository-change"
-	if preReflection != nil {
-		postReflector := &adapter.ReasonixReflector{Options: adapter.ReasonixOptions{
-			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "post-reflector"),
-			Budget: budget, Factory: c.Factory, ModelCallTimeout: complexReflectionModelCallTimeout,
-		}}
-		postReflection, postReflectErr := postReflector.PostReflect(ctx, workspace.Root, canonical.Program, result.Receipt, "pre-reflection.json")
-		if postReflection.Transcript != "" {
-			_, _ = store.Write("post-reflection-transcript.jsonl", []byte(postReflection.Transcript))
-		}
-		if postReflectErr != nil {
-			_, _ = store.WriteJSON("post-reflection-error.json", struct {
-				Error string `json:"error"`
-			}{Error: postReflectErr.Error()})
-			disposition := decidePostReflectionFailure(result.State, postReflectErr)
-			result.State = disposition.State
-			_, _ = store.WriteJSON("post-reflection-advisory.json", disposition)
-		} else if _, err := store.WriteJSON("post-reflection.json", postReflection.Report); err != nil {
-			return err
-		} else {
-			c.emitReflectionNotice(postReflection.Report)
-		}
-		capabilityKey = strings.TrimSpace(preReflection.Report.Forecast.CapabilityKey)
-		if capabilityKey == "" {
-			capabilityKey = "repository-change"
-		}
-		prediction := forecast.IntervalPrediction{
-			CapabilityKey: capabilityKey, Model: preReflection.Report.Forecast.Model,
-			Low: preReflection.Report.Forecast.Low, High: preReflection.Report.Forecast.High,
-			Basis: preReflection.Report.Forecast.Basis, Assumptions: preReflection.Report.Forecast.Assumptions,
-			RecordedBeforeRun: preReflection.Report.Forecast.RecordedBeforeRun,
-		}
-		if comparison, comparisonErr := forecast.CompareInterval(prediction, result.Receipt.HarnessVerified); comparisonErr == nil {
-			_, _ = store.WriteJSON("forecast-outcome.json", comparison)
-		} else {
-			_, _ = store.WriteJSON("forecast-outcome-error.json", struct {
-				Error string `json:"error"`
-			}{Error: comparisonErr.Error()})
-		}
-	} else {
-		_, _ = store.WriteJSON("post-reflection-advisory.json", postReflectionDisposition{State: result.State, Advisory: true, Warning: "reflection skipped below assurance A3"})
+	if updateErr := store.UpdateBudget(budget.Status()); updateErr != nil {
+		return updateErr
 	}
-	_ = store.UpdateBudget(budget.Status())
-	_ = store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0)
-	persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), experienceContext, result)
+	if updateErr := store.UpdateResult(result.CurrentNode, result.StopReason, canonical.SemanticSHA256, result.FinalSHA256, 0); updateErr != nil {
+		return updateErr
+	}
+	if experienceErr := persistRunExperience(store, frozenTask, inspection.Snapshot.SHA256, evidenceGraph.List(), result); experienceErr != nil {
+		return experienceErr
+	}
 	if result.State != contract.StateReady {
-		writeTerminalDelivery()
-		c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, deliveryOutcome{})
+		if writeErr := writeTerminalDelivery(); writeErr != nil {
+			return writeErr
+		}
 		stage := result.CurrentNode
 		if result.StopReason == "manual-observation-required" {
 			stage = "manual-review"
 		}
 		stopErr := c.stop(store, budget, contract.StateNeedsHumanReview, stage, result.StopReason, false)
-		_ = c.writeRunSnapshot(store, budget, contract.DeliveryKeep)
+		if snapshotErr := c.writeRunSnapshot(store, budget, contract.DeliveryKeep); snapshotErr != nil {
+			return snapshotErr
+		}
 		return stopErr
 	}
 	if store.Status.State != contract.StateReady {
@@ -1896,8 +1883,9 @@ func (c *Coordinator) Run(ctx context.Context, req control.AIPRunRequest) error 
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, budget)
 	c.emitL1DeliveryReport(graphExecutor.delivery)
 	delivery, deliveryErr := c.awaitDelivery(ctx, req, store, budget, workspace, discovery.Commands, result.FinalDiff)
-	c.recordCapability(store, result, canonical.SemanticSHA256, capabilityKey, proposal, complexity, delivery)
-	_ = c.writeRunSnapshot(store, budget, delivery.Decision)
+	if snapshotErr := c.writeRunSnapshot(store, budget, delivery.Decision); snapshotErr != nil {
+		return snapshotErr
+	}
 	return deliveryErr
 }
 
@@ -2017,20 +2005,6 @@ func (c *Coordinator) profileForIntent(draft contract.IntentDraft) graph.UserPro
 	default:
 		return graph.Guided
 	}
-}
-
-type postReflectionDisposition struct {
-	State    contract.State `json:"execution_state"`
-	Advisory bool           `json:"advisory"`
-	Warning  string         `json:"warning"`
-}
-
-func decidePostReflectionFailure(executionState contract.State, err error) postReflectionDisposition {
-	warning := ""
-	if err != nil {
-		warning = err.Error()
-	}
-	return postReflectionDisposition{State: executionState, Advisory: true, Warning: warning}
 }
 
 func (c *Coordinator) worker(store *aipruntime.SessionStore, budget *adapter.BudgetMeter) (aipruntime.Worker, error) {

@@ -531,17 +531,6 @@ func TestFrozenIntentUsesOnlyOneProvenImplementationFileAsScopeFallback(t *testi
 	}
 }
 
-func TestPostReflectionFailureCannotDowngradeHarnessState(t *testing.T) {
-	disposition := decidePostReflectionFailure(contract.StateReady, errors.New("invalid advisory evidence reference"))
-	if disposition.State != contract.StateReady || !disposition.Advisory || disposition.Warning == "" {
-		t.Fatalf("post-reflection gained success authority: %#v", disposition)
-	}
-	disposition = decidePostReflectionFailure(contract.StateNeedsHumanReview, errors.New("invalid advisory output"))
-	if disposition.State != contract.StateNeedsHumanReview {
-		t.Fatalf("post-reflection changed an existing execution failure: %#v", disposition)
-	}
-}
-
 func TestMalformedAlignmentFallbackPreservesFailureAsHighImpactUnknown(t *testing.T) {
 	brief := fallbackBrief("build a file helper", nil, errors.New("truncated JSON"))
 	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, true)

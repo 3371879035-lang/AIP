@@ -30,6 +30,10 @@ func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.N
 		if err := graph.ValidateL2CriticRecord(record, e.publication); err != nil {
 			return stoppedReceipt(node, "l2-outcome-critic-evidence-conflict"), err
 		}
+		record = graph.ApplyHostFailureOwnership(e.publication, record)
+		if err := graph.ValidateL2CriticRecord(record, e.publication); err != nil {
+			return stoppedReceipt(node, "l2-outcome-critic-host-ownership-invalid"), err
+		}
 		e.critic, e.criticSession = record, sessionID
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
@@ -48,6 +52,7 @@ func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.N
 		EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...),
 		Assessment:  graph.FallbackFailureEvidenceAssessment(e.publication, recommendation),
 	}
+	e.critic = graph.ApplyHostFailureOwnership(e.publication, e.critic)
 	if err := graph.ValidateL2CriticRecord(e.critic, e.publication); err != nil {
 		return stoppedReceipt(node, "l2-outcome-critic-fallback-invalid"), err
 	}

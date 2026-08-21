@@ -94,3 +94,98 @@ func TestFallbackFailureEvidenceAssessmentReadsBothCommandStreams(t *testing.T) 
 		t.Fatalf("runtime-path failure did not request a read-only inspection: %#v", assessment)
 	}
 }
+
+func TestApplyHostFailureOwnershipStopsIntrinsicAcceptanceFailure(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason:         "public-test-failed",
+		AcceptancePaths:    []string{"experiments/test_probe.py"},
+		WorkerChangedPaths: []string{"experiments/train.py"},
+		EvidenceIDs:        []string{"harness"},
+		Commands: []PublicCommandEvidence{{
+			ID:     "unittest",
+			Stdout: "Traceback (most recent call last):\n  File \"/workspace/experiments/test_probe.py\", line 42, in test_contract\n    cls.text\nNameError: name 'cls' is not defined",
+		}},
+	}
+	record := L2CriticRecord{
+		PublicationHash: HashJSONOrEmpty(publication),
+		Findings:        []string{"L3 should repair the failing test"},
+		Recommendation:  "retry_l3",
+		EvidenceIDs:     []string{"harness"},
+		Assessment: &FailureEvidenceAssessment{
+			FailureClass: FailureImplementation, EvidenceSufficient: true,
+			RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"},
+		},
+	}
+
+	got := ApplyHostFailureOwnership(publication, record)
+	if got.Recommendation != "stop" || got.Assessment == nil || got.Assessment.FailureClass != FailureAcceptance || got.Assessment.CodeChangeRequired {
+		t.Fatalf("intrinsic acceptance failure was allowed to consume another Builder attempt: %#v", got)
+	}
+	if err := ValidateL2CriticRecord(got, publication); err != nil {
+		t.Fatalf("Host-owned acceptance assessment is invalid: %v", err)
+	}
+}
+
+func TestApplyHostFailureOwnershipDoesNotClaimWorkerFailure(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason:         "public-test-failed",
+		AcceptancePaths:    []string{"experiments/test_probe.py"},
+		WorkerChangedPaths: []string{"experiments/train.py"},
+		EvidenceIDs:        []string{"harness"},
+		Commands: []PublicCommandEvidence{{
+			ID:     "unittest",
+			Stderr: "Traceback (most recent call last):\n  File \"/workspace/experiments/test_probe.py\", line 10, in test_contract\n  File \"/workspace/experiments/train.py\", line 8, in run\n    missing_name\nNameError: name 'missing_name' is not defined",
+		}},
+	}
+	record := L2CriticRecord{Recommendation: "retry_l3", Assessment: &FailureEvidenceAssessment{
+		FailureClass: FailureImplementation, EvidenceSufficient: true,
+		RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"},
+	}}
+
+	got := ApplyHostFailureOwnership(publication, record)
+	if got.Recommendation != "retry_l3" || got.Assessment.FailureClass != FailureImplementation {
+		t.Fatalf("worker failure was incorrectly reassigned to frozen acceptance: %#v", got)
+	}
+}
+
+func TestApplyHostFailureOwnershipDoesNotClaimUnownedHelperFailure(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason:      "public-test-failed",
+		AcceptancePaths: []string{"experiments/test_probe.py"},
+		EvidenceIDs:     []string{"harness"},
+		Commands: []PublicCommandEvidence{{
+			ID:     "unittest",
+			Stderr: "Traceback (most recent call last):\n  File \"/workspace/experiments/test_probe.py\", line 10, in test_contract\n  File \"/workspace/shared/helper.py\", line 8, in run\n    missing_name\nNameError: name 'missing_name' is not defined",
+		}},
+	}
+	record := L2CriticRecord{Recommendation: "retry_l3", Assessment: &FailureEvidenceAssessment{
+		FailureClass: FailureImplementation, EvidenceSufficient: true,
+		RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"},
+	}}
+
+	got := ApplyHostFailureOwnership(publication, record)
+	if got.Recommendation != "retry_l3" || got.Assessment.FailureClass != FailureImplementation {
+		t.Fatalf("unowned helper failure was incorrectly reassigned to frozen acceptance: %#v", got)
+	}
+}
+
+func TestApplyHostFailureOwnershipDoesNotOverrideAssertionFailure(t *testing.T) {
+	publication := L3OutcomePublication{
+		StopReason:      "public-test-failed",
+		AcceptancePaths: []string{"experiments/test_probe.py"},
+		EvidenceIDs:     []string{"harness"},
+		Commands: []PublicCommandEvidence{{
+			ID:     "unittest",
+			Stdout: "Traceback (most recent call last):\n  File \"/workspace/experiments/test_probe.py\", line 42, in test_contract\n    self.assertEqual(actual, expected)\nAssertionError: 1 != 2",
+		}},
+	}
+	record := L2CriticRecord{Recommendation: "retry_l3", Assessment: &FailureEvidenceAssessment{
+		FailureClass: FailureImplementation, EvidenceSufficient: true,
+		RecommendedAction: "retry_l3", CodeChangeRequired: true, EvidenceIDs: []string{"harness"},
+	}}
+
+	got := ApplyHostFailureOwnership(publication, record)
+	if got.Recommendation != "retry_l3" || got.Assessment.FailureClass != FailureImplementation {
+		t.Fatalf("ordinary acceptance assertion was mistaken for a broken acceptance asset: %#v", got)
+	}
+}

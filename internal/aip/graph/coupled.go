@@ -641,6 +641,95 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	return assessment
 }
 
+// ApplyHostFailureOwnership prevents an intrinsic defect in a frozen
+// acceptance asset from being sent to L3 as an implementation repair. The
+// rule is intentionally narrow: ordinary assertion failures still describe
+// candidate behavior and remain eligible for Builder repair.
+func ApplyHostFailureOwnership(publication L3OutcomePublication, record L2CriticRecord) L2CriticRecord {
+	path, failure, ok := intrinsicAcceptanceFailure(publication)
+	if !ok {
+		return record
+	}
+	record.Findings = append(record.Findings, fmt.Sprintf("Host ownership override: frozen acceptance asset %q terminated with %s; L3 cannot repair or replace this asset.", path, failure))
+	record.Recommendation = "stop"
+	record.Assessment = &FailureEvidenceAssessment{
+		FailureClass:       FailureAcceptance,
+		EvidenceSufficient: true,
+		CompetingExplanations: []string{
+			"the frozen acceptance asset contains an intrinsic executable defect",
+			"the current candidate may still have separate failures that cannot be evaluated until acceptance is revised",
+		},
+		MissingDiscriminatingEvidence: []string{"a user-approved acceptance revision followed by a fresh execution revision"},
+		RecommendedAction:             "stop",
+		CodeChangeRequired:            false,
+		EvidenceIDs:                   append([]string(nil), publication.EvidenceIDs...),
+	}
+	return record
+}
+
+func intrinsicAcceptanceFailure(publication L3OutcomePublication) (string, string, bool) {
+	acceptance := normalizedEvidencePaths(publication.AcceptancePaths)
+	if len(acceptance) == 0 {
+		return "", "", false
+	}
+	worker := normalizedEvidencePaths(publication.WorkerChangedPaths)
+	for _, command := range publication.Commands {
+		for _, stream := range []string{command.Stdout, command.Stderr} {
+			lines := strings.Split(strings.ReplaceAll(strings.ToLower(stream), "\\", "/"), "\n")
+			for index, line := range lines {
+				failure := intrinsicSourceFailure(line)
+				if failure == "" {
+					continue
+				}
+				for frame := index; frame >= 0; frame-- {
+					if path := matchingEvidencePath(lines[frame], worker); path != "" {
+						break
+					}
+					if path := matchingEvidencePath(lines[frame], acceptance); path != "" {
+						return path, failure, true
+					}
+					// The nearest Python traceback frame owns the terminal
+					// exception. Do not walk through an unrelated helper frame
+					// and blame an older acceptance caller below it.
+					if frame != index && strings.Contains(lines[frame], "file \"") {
+						break
+					}
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
+func normalizedEvidencePaths(paths []string) []string {
+	result := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(strings.ToLower(path), "\\", "/")), "./")
+		if path != "" {
+			result = append(result, path)
+		}
+	}
+	return result
+}
+
+func matchingEvidencePath(line string, paths []string) string {
+	for _, path := range paths {
+		if strings.Contains(line, path) {
+			return path
+		}
+	}
+	return ""
+}
+
+func intrinsicSourceFailure(line string) string {
+	for _, failure := range []string{"nameerror:", "syntaxerror:", "indentationerror:", "taberror:", "unboundlocalerror:"} {
+		if strings.Contains(line, failure) {
+			return strings.TrimSuffix(failure, ":")
+		}
+	}
+	return ""
+}
+
 func ValidateL2ReplanRecord(record L2ReplanRecord, publication L3OutcomePublication, critic L2CriticRecord, arbitration L1ArbitrationRecord) error {
 	if !ValidL2RecoveryAction(record.Action) || strings.TrimSpace(record.Reason) == "" {
 		return fmt.Errorf("invalid L2 replan action")

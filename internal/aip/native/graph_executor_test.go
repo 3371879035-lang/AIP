@@ -424,6 +424,33 @@ func TestRunNodeExecutorMechanicalFailureSkipsChecker(t *testing.T) {
 	}
 }
 
+func TestRunNodeExecutorStopsBeforeBuilderForBrokenAcceptanceAsset(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		StopReason:      "public-test-failed",
+		AcceptancePaths: []string{"experiments/test_probe.py"},
+		EvidenceIDs:     []string{"harness"},
+		Commands: []graph.PublicCommandEvidence{{
+			ID:     "unittest",
+			Stdout: "Traceback (most recent call last):\n  File \"/workspace/experiments/test_probe.py\", line 42, in test_contract\n    cls.text\nNameError: name 'cls' is not defined",
+		}},
+	}
+	adapter := &runNodeExecutor{
+		publication: publication,
+		roles:       coupledRolePorts{OutcomeCritic: fixedReplanOutcomeCritic{}},
+	}
+
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed {
+		t.Fatalf("Host ownership correction rejected the Critic record: receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.critic.Recommendation != "stop" || adapter.critic.Assessment == nil || adapter.critic.Assessment.FailureClass != graph.FailureAcceptance {
+		t.Fatalf("broken frozen acceptance was not stopped before Builder: %#v", adapter.critic)
+	}
+	if action, _ := adapter.nonCodeRecoveryAction(); action != "stop" {
+		t.Fatalf("broken frozen acceptance could still route to Builder: %q", action)
+	}
+}
+
 func TestRunNodeExecutorPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,

@@ -1,0 +1,307 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"reasonix/internal/aip/adapter"
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
+	"reasonix/internal/control"
+)
+
+type taskFreezeInput struct {
+	Request       control.AIPRunRequest
+	Root          string
+	Route         scope.RouteDecision
+	Inspection    aipruntime.ProjectInspection
+	Budget        *adapter.BudgetMeter
+	Store         *aipruntime.SessionStore
+	Graph         graph.GraphInstance
+	Journal       graph.RunJournal
+	RecordReceipt func(graph.NodeReceipt) error
+	PersistState  func(graph.GraphInstance) error
+}
+
+type taskFreezeResult struct {
+	Graph         graph.GraphInstance
+	EvidencePaths []string
+	Brief         contract.IdeaBrief
+	Draft         contract.IntentDraft
+}
+
+// TaskFreezer owns the user-semantic portion of the application workflow. It
+// may ask bounded value questions and run isolated L1/spec-check sessions, but
+// it cannot derive write scope, acceptance commands, or execution readiness.
+type TaskFreezer struct {
+	Coordinator *Coordinator
+}
+
+func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFreezeResult, error) {
+	c := s.Coordinator
+	if c == nil {
+		return taskFreezeResult{}, errors.New("task freezer requires a coordinator")
+	}
+	requestGraph := input.Graph
+	evidencePaths := alignmentEvidence(input.Inspection, input.Request.RawInput)
+	var brief contract.IdeaBrief
+	var draft contract.IntentDraft
+	var meaningFrame semantic.MeaningFrame
+	stopState := contract.StateNeedsHumanReview
+	stopStage := "understand"
+	stopReason := ""
+	needsInput := false
+	fail := func(node graph.NodeTemplate, state contract.State, stage, reason string, ask bool, cause error) (graph.NodeReceipt, error) {
+		stopState, stopStage, stopReason, needsInput = state, stage, reason, ask
+		if cause == nil {
+			cause = errors.New(reason)
+		}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: reason}, cause
+	}
+
+	var graphErr error
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		bootstrap, bootstrapEnabled, bootstrapErr := bootstrapExperimentContractFromRequest(input.Request.RawInput)
+		if bootstrapErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "aligning", bootstrapErr.Error(), false, bootstrapErr)
+		}
+		var alignErr error
+		if bootstrapEnabled {
+			brief = bootstrapIdeaBrief(input.Request.RawInput, evidencePaths, bootstrap)
+		} else {
+			brief = fallbackBrief(input.Request.RawInput, evidencePaths, nil)
+			candidate, candidateErr := adapter.AlignIdeaBrief(ctx, input.Request.RawInput, input.Root, evidencePaths, adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
+				Budget: input.Budget, Factory: c.Factory,
+			})
+			alignErr = candidateErr
+			if candidate.Transcript != "" {
+				if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+				}
+			}
+			if alignErr != nil {
+				brief = fallbackBrief(input.Request.RawInput, evidencePaths, alignErr)
+				if _, writeErr := input.Store.WriteJSON("alignment-error.json", struct {
+					Error     string `json:"error"`
+					SessionID string `json:"session_id"`
+				}{Error: alignErr.Error(), SessionID: candidate.SessionID}); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+				}
+			} else {
+				brief = candidate.Brief
+				brief.ID = "idea-" + shortID(input.Request.RawInput)
+				brief.RawRequest = input.Request.RawInput
+				brief = contract.NormalizeBrief(brief)
+			}
+		}
+		if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+		}
+		meaningFrame = meaningFrameFromBrief(brief, input.Route, alignErr != nil)
+		var technical []semantic.MeaningRequirement
+		meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
+		if len(technical) > 0 {
+			if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", technical); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+			}
+		}
+		if _, writeErr := input.Store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+		}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "meaning-frame-created", Artifacts: []string{"idea-brief.json", "meaning-frame.json"}}, nil
+	}, input.RecordReceipt, input.PersistState, input.Journal)
+	if graphErr != nil {
+		if stopReason == "" {
+			stopReason = graphErr.Error()
+		}
+		return taskFreezeResult{}, c.stop(input.Store, input.Budget, stopState, stopStage, stopReason, needsInput)
+	}
+
+	guidanceRound := 0
+	stopStage = "guiding"
+	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "guidance", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		guidanceRound++
+		agenda, agendaErr := semantic.BuildDecisionAgenda(meaningFrame, 5)
+		if agendaErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "guiding", agendaErr.Error(), false, agendaErr)
+		}
+		unknown, hasQuestion := semantic.NextDecisionQuestion(agenda)
+		if hasQuestion {
+			if transitionErr := c.transition(input.Store, input.Budget, contract.StateGuiding, "guiding", "intent.guidance.requested", unknown.ID, false); transitionErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "guiding", transitionErr.Error(), false, transitionErr)
+			}
+			if !input.Request.Interactive || input.Request.Ask == nil {
+				return fail(node, contract.StateNeedsInput, "guiding", "unresolved-high-impact-intent:"+unknown.ID, true, nil)
+			}
+			selected, askErr := askGuidance(ctx, input.Request.Ask, unknown)
+			if askErr != nil {
+				return fail(node, contract.StateRejected, "guiding", askErr.Error(), false, askErr)
+			}
+			updated, decision, guidanceErr := applyMeaningGuidanceSelection(meaningFrame, unknown, selected, "user")
+			if guidanceErr != nil {
+				return fail(node, contract.StateRejected, "guiding", guidanceErr.Error(), false, guidanceErr)
+			}
+			meaningFrame = updated
+			if _, writeErr := input.Store.WriteJSON(fmt.Sprintf("guidance-%02d.json", guidanceRound), decision); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "guiding", writeErr.Error(), false, writeErr)
+			}
+			if _, writeErr := input.Store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "guiding", writeErr.Error(), false, writeErr)
+			}
+			nextAgenda, nextErr := semantic.BuildDecisionAgenda(meaningFrame, 5)
+			if nextErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "guiding", nextErr.Error(), false, nextErr)
+			}
+			if _, moreQuestions := semantic.NextDecisionQuestion(nextAgenda); moreQuestions {
+				if guidanceRound >= 5 {
+					stopState, stopStage, stopReason, needsInput = contract.StateNeedsInput, "guiding", "intent-alignment-limit", true
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: stopReason, Artifacts: []string{fmt.Sprintf("guidance-%02d.json", guidanceRound), "meaning-frame.json"}}, nil
+				}
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Running, StopReason: "guidance-answer-recorded", Artifacts: []string{fmt.Sprintf("guidance-%02d.json", guidanceRound), "meaning-frame.json"}}, nil
+			}
+		}
+		if agenda, agendaErr := semantic.BuildDecisionAgenda(meaningFrame, 5); agendaErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "guiding", agendaErr.Error(), false, agendaErr)
+		} else if _, hasQuestion := semantic.NextDecisionQuestion(agenda); hasQuestion {
+			return fail(node, contract.StateNeedsInput, "guiding", "intent-alignment-limit", true, nil)
+		}
+		if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
+			return fail(node, contract.StateNeedsInput, "meaning-frame", validateErr.Error(), true, validateErr)
+		}
+		currentState := c.Status().State
+		if currentState != contract.StateGuiding {
+			currentState = contract.StateAligning
+		}
+		if transitionErr := c.transition(input.Store, input.Budget, currentState, "semantic-checking", "spec-check.started", "", false); transitionErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", transitionErr.Error(), false, transitionErr)
+		}
+		specChecker := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "spec-checker"),
+			Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+		}}
+		specCheck, specTranscript, specErr := specChecker.Review(ctx, meaningFrame, input.Root, evidencePaths)
+		if specTranscript != "" {
+			if _, writeErr := input.Store.Write("spec-check-transcript.jsonl", []byte(specTranscript)); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+		}
+		if specErr != nil {
+			if _, writeErr := input.Store.WriteJSON("spec-check-error.json", struct {
+				Error string `json:"error"`
+			}{Error: specErr.Error()}); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
+		}
+		if _, writeErr := input.Store.WriteJSON("spec-check-result.json", specCheck); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+		}
+		if specCheckRequiresSemanticRepair(specCheck) {
+			repaired, repairErr := adapter.RepairIdeaBriefFromSpecCheck(ctx, input.Request.RawInput, input.Root, evidencePaths, meaningFrame, specCheck, adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner-semantic-repair"),
+				Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+			})
+			if repaired.Transcript != "" {
+				if _, writeErr := input.Store.Write("semantic-repair-transcript.jsonl", []byte(repaired.Transcript)); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+			}
+			if repairErr != nil {
+				if _, writeErr := input.Store.WriteJSON("semantic-repair-error.json", struct {
+					Error     string `json:"error"`
+					SessionID string `json:"session_id"`
+				}{Error: repairErr.Error(), SessionID: repaired.SessionID}); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+				return fail(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, repairErr)
+			}
+			brief = contract.NormalizeBrief(repaired.Brief)
+			brief.ID, brief.RawRequest = "idea-"+shortID(input.Request.RawInput), input.Request.RawInput
+			if _, writeErr := input.Store.WriteJSON("semantic-repair-idea-brief.json", brief); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+			}
+			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
+			var repairedTechnical []semantic.MeaningRequirement
+			meaningFrame, repairedTechnical = separateVerificationProcessRequirements(meaningFrame)
+			if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
+				return fail(node, contract.StateNeedsInput, "semantic-checking", "semantic-repair-invalid", true, validateErr)
+			}
+			if len(repairedTechnical) > 0 {
+				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", repairedTechnical); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+			}
+			for _, artifact := range []string{"meaning-frame-repair-01.json", "meaning-frame.json"} {
+				if _, writeErr := input.Store.WriteJSON(artifact, meaningFrame); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+			}
+			recheck := &adapter.ReasonixSpecChecker{Options: adapter.ReasonixOptions{
+				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "spec-checker-after-semantic-repair"),
+				Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+			}}
+			specCheck, specTranscript, specErr = recheck.Review(ctx, meaningFrame, input.Root, evidencePaths)
+			if specTranscript != "" {
+				if _, writeErr := input.Store.Write("spec-check-recheck-transcript.jsonl", []byte(specTranscript)); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+			}
+			if specErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", specErr.Error(), false, specErr)
+			}
+			for _, artifact := range []string{"spec-check-result-repair-01.json", "spec-check-result.json"} {
+				if _, writeErr := input.Store.WriteJSON(artifact, specCheck); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+				}
+			}
+			if specCheck.Verdict == semantic.SpecCheckNeedsInput {
+				return fail(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input-after-repair", true, nil)
+			}
+		}
+		if specCheck.Verdict != semantic.SpecCheckPass {
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", "spec-check-blocked", false, nil)
+		}
+		var compileErr error
+		draft, compileErr = semantic.CompileIntent(meaningFrame, specCheck)
+		if compileErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", compileErr.Error(), false, compileErr)
+		}
+		if _, writeErr := input.Store.WriteJSON("intent-draft.json", draft); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
+		}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "intent-and-spec-check-passed", Artifacts: []string{"meaning-frame.json", "spec-check-result.json", "intent-draft.json"}}, nil
+	}, input.RecordReceipt, input.PersistState, input.Journal)
+	if graphErr != nil {
+		if stopReason == "" {
+			stopReason = graphErr.Error()
+		}
+		return taskFreezeResult{}, c.stop(input.Store, input.Budget, stopState, stopStage, stopReason, needsInput)
+	}
+
+	requestGraph, graphErr = graph.FreezeTask(requestGraph, frozenTaskSemantics(draft))
+	if graphErr != nil {
+		return taskFreezeResult{}, c.stop(input.Store, input.Budget, contract.StateNeedsHumanReview, "freeze-task", graphErr.Error(), false)
+	}
+	requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "freeze-task", graph.Passed, "task-semantics-frozen", input.RecordReceipt, input.PersistState, input.Journal, "frozen-task-semantics.json")
+	if graphErr != nil {
+		return taskFreezeResult{}, c.stop(input.Store, input.Budget, contract.StateNeedsHumanReview, "graph.freeze-task", graphErr.Error(), false)
+	}
+	for name, value := range map[string]any{
+		"frozen-task-semantics.json": frozenTaskSemantics(draft),
+		"graph-instance.json":        requestGraph,
+		"graph-state.json":           requestGraph,
+	} {
+		if _, err := input.Store.WriteJSON(name, value); err != nil {
+			return taskFreezeResult{}, err
+		}
+	}
+	if err := c.transition(input.Store, input.Budget, contract.StateAwaitingScope, "awaiting_scope", "scope.derivation.started", input.Route.Reason, false); err != nil {
+		return taskFreezeResult{}, err
+	}
+	return taskFreezeResult{Graph: requestGraph, EvidencePaths: evidencePaths, Brief: brief, Draft: draft}, nil
+}

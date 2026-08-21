@@ -171,6 +171,32 @@ func (e *graphExecutionAdapter) Execute(ctx context.Context, node graph.NodeTemp
 	return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed}, nil
 }
 
+// PrepareNode is called by GraphRunner before it commits a node as Running.
+// Builder attempt ownership therefore becomes durable before any model call or
+// workspace write can begin.
+func (e *graphExecutionAdapter) PrepareNode(node graph.NodeTemplate, instance graph.GraphInstance) error {
+	if node.Kind != graph.NodeBuilder {
+		return nil
+	}
+	if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
+		return fmt.Errorf("Host stopped Builder entry: %s", stopReason)
+	}
+	if e.request.AttemptLedger == nil {
+		limit := 3
+		if node.Loop != nil && node.Loop.MaxIterations > 0 {
+			limit = node.Loop.MaxIterations
+		}
+		e.request.AttemptLedger = graph.NewBuilderAttemptLedger(limit)
+	}
+	aipruntime.EnsureExecutionAttemptState(&e.request)
+	reservation, allowed := e.request.AttemptLedger.Reserve("graph-node:" + node.ID)
+	if !allowed {
+		return errors.New("builder-attempts-exhausted")
+	}
+	e.reservedAttempt = &reservation
+	return nil
+}
+
 func (e *graphExecutionAdapter) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 	if e.roles.MethodWork == nil {
 		return stoppedReceipt(node, "method-work-runner-unavailable"), errors.New("method work runner is unavailable")

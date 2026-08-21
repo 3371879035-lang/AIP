@@ -307,7 +307,12 @@ func TestGraphExecutionAdapterHarnessOwnsVerifiedSignal(t *testing.T) {
 func TestGraphExecutionAdapterRoutesRecoverableBuilderFailureToOutcomeCritic(t *testing.T) {
 	phases := &fakeExecutionPhases{builder: aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: 1, StopReason: "worker-error"}, err: errors.New("worker-error")}
 	adapter := &graphExecutionAdapter{session: phases}
-	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder}, graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "rev"})
+	node := graph.NodeTemplate{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "rev"}
+	if err := adapter.PrepareNode(node, instance); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := adapter.Execute(context.Background(), node, instance)
 	if err != nil || receipt.Signals["needs_l2_critic"] != "true" || receipt.Status != graph.Passed {
 		t.Fatalf("builder failure did not publish to L2: receipt=%#v err=%v", receipt, err)
 	}
@@ -754,7 +759,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 		}},
 	}}
 	adapter := &graphExecutionAdapter{session: phases}
-	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
+	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("%v calls=%v", err, phases.calls)
 	}
@@ -828,7 +833,7 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 	}}
 	adapter := &graphExecutionAdapter{session: phases}
 	var receipts []graph.NodeReceipt
-	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) error {
+	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode, OnReceipt: func(receipt graph.NodeReceipt) error {
 		receipts = append(receipts, receipt)
 		return nil
 	}}).Run(context.Background(), instance)
@@ -902,7 +907,7 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 			Instructions: "inspect the failed boundary and repair the smallest implicated branch",
 		}},
 	}}
-	result, err := (graph.Runner{Executor: adapter}).Run(context.Background(), instance)
+	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatalf("replan branch failed: %v calls=%v", err, phases.calls)
 	}
@@ -954,7 +959,7 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 		roles: coupledRolePorts{OutcomeCritic: critic, L1Arbiter: l1},
 	}
 	var nodes []string
-	result, err := (graph.Runner{Executor: adapter, OnReceipt: func(receipt graph.NodeReceipt) error {
+	result, err := (graph.Runner{Executor: adapter, BeforeExecute: adapter.PrepareNode, OnReceipt: func(receipt graph.NodeReceipt) error {
 		nodes = append(nodes, receipt.NodeID)
 		return nil
 	}}).Run(context.Background(), instance)
@@ -995,7 +1000,7 @@ func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 		MethodWork: syntheticMethodWorkRunner{}, MethodTask: graph.FrozenTask{Goal: "inspect"},
 		MethodPlan: graph.MethodPlan{Revision: 1, TaskHash: instance.FrozenTaskHash, Reason: "inspect", WorkPackages: []graph.WorkPackage{item}},
 	}}
-	result, err := (graph.Runner{Executor: executor}).Run(context.Background(), instance)
+	result, err := (graph.Runner{Executor: executor, BeforeExecute: executor.PrepareNode}).Run(context.Background(), instance)
 	if err != nil {
 		t.Fatal(err)
 	}

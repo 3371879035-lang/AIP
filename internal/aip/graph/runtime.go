@@ -20,9 +20,14 @@ func (f NodeExecutorFunc) Execute(ctx context.Context, node NodeTemplate, instan
 }
 
 type Runner struct {
-	Executor       NodeExecutor
-	Journal        RunJournal
-	Snapshot       func(GraphInstance) (RunSnapshot, error)
+	Executor NodeExecutor
+	Journal  RunJournal
+	Snapshot func(GraphInstance) (RunSnapshot, error)
+	// BeforeExecute lets GraphRunner atomically reserve Host-owned resources,
+	// such as a Builder attempt, before a node activity starts. Any resulting
+	// authority state must be exposed through Snapshot and is committed with
+	// the node's Running state before Executor is called.
+	BeforeExecute  func(NodeTemplate, GraphInstance) error
 	CompileOutcome func(GraphInstance, NodeTemplate, NodeReceipt) (GraphInstance, error)
 	OnReceipt      func(NodeReceipt) error
 	OnState        func(GraphInstance) error
@@ -240,6 +245,17 @@ func (r Runner) runOne(ctx context.Context, instance *GraphInstance, node NodeTe
 		return stopErr
 	}
 	for attempt := 0; attempt < remaining; attempt++ {
+		if r.BeforeExecute != nil {
+			if err := r.BeforeExecute(node, *instance); err != nil {
+				state.Status = Blocked
+				state.Reason = err.Error()
+				instance.State[node.ID] = state
+				if persistErr := r.persist(ctx, instance, nil); persistErr != nil {
+					return errors.Join(fmt.Errorf("prepare node %s: %w", node.ID, err), persistErr)
+				}
+				return fmt.Errorf("prepare node %s: %w", node.ID, err)
+			}
+		}
 		state.Status = Running
 		instance.State[node.ID] = state
 		if err := r.persist(ctx, instance, nil); err != nil {
@@ -336,6 +352,17 @@ func (r Runner) runParallel(ctx context.Context, instance *GraphInstance, nodes 
 				first = fmt.Errorf("node %s stopped: %s", node.ID, reason)
 			}
 			continue
+		}
+		if r.BeforeExecute != nil {
+			if err := r.BeforeExecute(node, *instance); err != nil {
+				state.Status = Blocked
+				state.Reason = err.Error()
+				instance.State[node.ID] = state
+				if first == nil {
+					first = fmt.Errorf("prepare node %s: %w", node.ID, err)
+				}
+				continue
+			}
 		}
 		state.Status = Running
 		instance.State[node.ID] = state

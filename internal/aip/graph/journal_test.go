@@ -204,6 +204,64 @@ func TestRunnerStopsBeforeExecutingWhenJournalWriteFails(t *testing.T) {
 	}
 }
 
+func TestRunnerCommitsPreparedAuthorityBeforeExecutingNode(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := NewFileRunJournal(t.TempDir())
+	prepared := false
+	executed := false
+	runner := Runner{
+		Journal: journal,
+		BeforeExecute: func(node NodeTemplate, _ GraphInstance) error {
+			if node.ID != "inspect" {
+				t.Fatalf("prepared unexpected node %q", node.ID)
+			}
+			prepared = true
+			return nil
+		},
+		Executor: NodeExecutorFunc(func(_ context.Context, node NodeTemplate, _ GraphInstance) (NodeReceipt, error) {
+			executed = true
+			commit, loadErr := journal.Load(context.Background())
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if !prepared || commit.Snapshot.Graph.State[node.ID].Status != Running {
+				t.Fatalf("node executed before prepared authority was committed: prepared=%v state=%+v", prepared, commit.Snapshot.Graph.State[node.ID])
+			}
+			return NodeReceipt{NodeID: node.ID, Role: node.Role, Status: Passed}, nil
+		}),
+	}
+	if _, err := runner.RunUntil(context.Background(), instance, "inspect"); err != nil {
+		t.Fatal(err)
+	}
+	if !executed {
+		t.Fatal("node was not executed")
+	}
+}
+
+func TestRunnerPreparationFailureStopsBeforeNodeExecution(t *testing.T) {
+	instance, err := Compile(testTemplate(), testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	executed := false
+	result, err := (Runner{
+		BeforeExecute: func(NodeTemplate, GraphInstance) error { return errors.New("attempt ledger exhausted") },
+		Executor: NodeExecutorFunc(func(context.Context, NodeTemplate, GraphInstance) (NodeReceipt, error) {
+			executed = true
+			return NodeReceipt{}, nil
+		}),
+	}).RunUntil(context.Background(), instance, "inspect")
+	if err == nil || !strings.Contains(err.Error(), "attempt ledger exhausted") {
+		t.Fatalf("preparation failure = %v", err)
+	}
+	if executed || result.State["inspect"].Status != Blocked {
+		t.Fatalf("executor ran after preparation failure: executed=%v state=%+v", executed, result.State["inspect"])
+	}
+}
+
 func TestExecutorRegistryRoutesByNodeKind(t *testing.T) {
 	registry := NewExecutorRegistry()
 	if err := registry.Register(NodeInspect, NodeExecutorFunc(func(_ context.Context, node NodeTemplate, _ GraphInstance) (NodeReceipt, error) {

@@ -51,22 +51,9 @@ func (e *graphExecutionAdapter) executePrecheck(ctx context.Context, node graph.
 }
 
 func (e *graphExecutionAdapter) executeBuilder(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
-	if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
-		return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped Builder entry: %s", stopReason)
+	if e.reservedAttempt == nil {
+		return stoppedReceipt(node, "builder-attempt-not-reserved"), errors.New("GraphRunner did not reserve the Builder attempt")
 	}
-	if e.request.AttemptLedger == nil {
-		limit := 3
-		if node.Loop != nil && node.Loop.MaxIterations > 0 {
-			limit = node.Loop.MaxIterations
-		}
-		e.request.AttemptLedger = graph.NewBuilderAttemptLedger(limit)
-	}
-	aipruntime.EnsureExecutionAttemptState(&e.request)
-	reservation, allowed := e.request.AttemptLedger.Reserve("graph-node:" + node.ID)
-	if !allowed {
-		return stoppedReceipt(node, "builder-attempts-exhausted"), errors.New("Builder attempt ledger is exhausted")
-	}
-	e.reservedAttempt = &reservation
 	outcome, err := e.session.RunBuilderAttempt(ctx)
 	_, nativeRunner := e.session.(*aipruntime.ActivityRunner)
 	if e.reservedAttempt != nil && nativeRunner {

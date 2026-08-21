@@ -29,21 +29,20 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 		t.Fatal("complexity changed fixed graph template")
 	}
 	foundCritic := false
-	foundMemoryRecall := false
 	foundReflector := false
 	for _, node := range simple.Nodes {
 		if node.Kind == graph.NodeCritic {
 			foundCritic = true
 		}
 		if node.Kind == graph.NodeMemoryRecall {
-			foundMemoryRecall = true
+			t.Fatal("ordinary fixed graph contains a dormant history node")
 		}
 		if node.ID == "reflection" && node.Kind == graph.NodeMetaCheck && node.Role == graph.RoleCritic {
 			foundReflector = true
 		}
 	}
-	if !foundCritic || !foundMemoryRecall || !foundReflector {
-		t.Fatalf("fixed graph omitted governed nodes: critic=%t reflection=%t memory=%t", foundCritic, foundReflector, foundMemoryRecall)
+	if !foundCritic || !foundReflector {
+		t.Fatalf("fixed graph omitted governed nodes: critic=%t reflection=%t", foundCritic, foundReflector)
 	}
 	if err := graph.ValidateTemplate(complex); err != nil {
 		t.Fatal(err)

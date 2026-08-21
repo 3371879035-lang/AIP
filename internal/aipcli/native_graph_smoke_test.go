@@ -84,7 +84,7 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if err := json.Unmarshal(data, &instance); err != nil {
 				t.Fatal(err)
 			}
-			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"} {
+			for _, nodeID := range []string{"inspect", "understand", "guidance", "freeze-task", "scope", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"} {
 				state := instance.State[nodeID]
 				if state.Status != graph.Passed && state.Status != graph.Skipped {
 					t.Fatalf("node %s ended as %s: %s", nodeID, state.Status, state.Reason)
@@ -98,8 +98,8 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			if reflection := instance.State["reflection"]; reflection.Status != graph.Skipped || reflection.Reason != "assurance-below-a3" {
 				t.Fatalf("low-risk smoke task unexpectedly ran reflection: %#v", reflection)
 			}
-			if memory := instance.State["memory-recall"]; memory.Status != graph.Skipped || memory.Reason != "historical-experience-requires-explicit-user-request" {
-				t.Fatalf("ordinary low-risk task unexpectedly reconstructed project experience: %#v", memory)
+			if _, exists := instance.State["history-query"]; exists {
+				t.Fatal("ordinary low-risk task precompiled a dormant history node")
 			}
 			if _, err := os.Stat(filepath.Join(sessionDir, "memory-context.json")); !os.IsNotExist(err) {
 				t.Fatalf("ordinary low-risk task persisted an unexpected historical memory context: %v", err)

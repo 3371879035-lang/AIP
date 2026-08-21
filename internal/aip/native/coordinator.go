@@ -1262,64 +1262,61 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	var historicalSuggestions []graph.HistoricalExperienceSuggestion
 	var historicalAuditSuggestions []graph.HistoricalExperienceSuggestion
 	historyRequest, historyRequested := historicalExperienceRequestFromUser(originalRawInput, frozenTask)
-	// Archived experience remains durable evidence, but it is not a default
-	// source of instructions. AIP only reconstructs it when the current
-	// top-level user message explicitly asks for prior experience.
-	graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "memory-recall", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-		if !historyRequested {
-			artifact, writeErr := store.WriteJSON("memory-access-policy.json", struct {
-				CurrentRun   graph.MemoryAccessPolicy `json:"current_run"`
-				ProjectFacts graph.MemoryAccessPolicy `json:"project_facts"`
-				History      graph.MemoryAccessPolicy `json:"historical_experience"`
-				Private      graph.MemoryAccessPolicy `json:"private_context"`
-			}{
-				CurrentRun: graph.MemoryAutomatic, ProjectFacts: graph.MemoryAutomatic,
-				History: graph.MemoryExplicitRequestOnly, Private: graph.MemoryNever,
-			})
-			if writeErr != nil {
+	if _, writeErr := store.WriteJSON("memory-access-policy.json", struct {
+		CurrentRun   graph.MemoryAccessPolicy `json:"current_run"`
+		ProjectFacts graph.MemoryAccessPolicy `json:"project_facts"`
+		History      graph.MemoryAccessPolicy `json:"historical_experience"`
+		Private      graph.MemoryAccessPolicy `json:"private_context"`
+	}{
+		CurrentRun: graph.MemoryAutomatic, ProjectFacts: graph.MemoryAutomatic,
+		History: graph.MemoryExplicitRequestOnly, Private: graph.MemoryNever,
+	}); writeErr != nil {
+		return writeErr
+	}
+	// Archived experience is not a dormant node in every run. The Host adds a
+	// one-shot L1 history query only for an attributable top-level request.
+	if historyRequested {
+		graphInstance, graphErr = graph.ActivateHistoryQuery(graphInstance)
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "history-query", graphErr.Error(), false)
+		}
+		graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "history-query", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+			review, projection, suggestions, recallErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, historyRequest)
+			if recallErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
+			}
+			experienceReview = review
+			// Historical records are an L1 advisory source. They never become the
+			// Builder's Experience projection or inherit an old success state.
+			_ = projection
+			experienceContext = experience.ContextProjection{Version: experience.Version}
+			historicalSuggestions = reusableHistoricalSuggestions(suggestions)
+			historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
+			if _, writeErr := store.WriteJSON("historical-experience-request.json", historyRequest); writeErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 			}
+			if _, writeErr := store.WriteJSON("historical-experience-suggestions.json", historicalAuditSuggestions); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			if _, writeErr := store.WriteJSON("memory-review.json", experienceReview); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			if _, writeErr := store.WriteJSON("memory-context.json", experienceContext); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			artifacts := []string{"historical-experience-request.json", "historical-experience-suggestions.json", "memory-review.json", "memory-context.json"}
 			return graph.NodeReceipt{
-				NodeID: node.ID, Role: node.Role, Status: graph.Skipped,
-				StopReason: "historical-experience-requires-explicit-user-request", Artifacts: []string{filepath.Base(artifact)},
-				Signals: map[string]string{"memory_candidates": "0", "memory_context_records": "0", "history_policy": string(graph.MemoryExplicitRequestOnly)},
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "l1-historical-advice-reconstructed",
+				Artifacts: artifacts,
+				Signals: map[string]string{
+					"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(experienceContext.Records)),
+					"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_visibility": "l1-only",
+				},
 			}, nil
+		}, recordPreparationReceipt, persistPreparationState, runJournal)
+		if graphErr != nil {
+			return c.stop(store, budget, contract.StateNeedsHumanReview, "history-query", graphErr.Error(), false)
 		}
-		review, projection, suggestions, recallErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, historyRequest)
-		if recallErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
-		}
-		experienceReview = review
-		// Historical records are an L1 advisory source. They never become the
-		// Builder's Experience projection or inherit an old success state.
-		_ = projection
-		experienceContext = experience.ContextProjection{Version: experience.Version}
-		historicalSuggestions = reusableHistoricalSuggestions(suggestions)
-		historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
-		if _, writeErr := store.WriteJSON("historical-experience-request.json", historyRequest); writeErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-		}
-		if _, writeErr := store.WriteJSON("historical-experience-suggestions.json", historicalAuditSuggestions); writeErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-		}
-		if _, writeErr := store.WriteJSON("memory-review.json", experienceReview); writeErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-		}
-		if _, writeErr := store.WriteJSON("memory-context.json", experienceContext); writeErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-		}
-		artifacts := []string{"historical-experience-request.json", "historical-experience-suggestions.json", "memory-review.json", "memory-context.json"}
-		return graph.NodeReceipt{
-			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "l1-historical-advice-reconstructed",
-			Artifacts: artifacts,
-			Signals: map[string]string{
-				"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(experienceContext.Records)),
-				"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_visibility": "l1-only",
-			},
-		}, nil
-	}, recordPreparationReceipt, persistPreparationState, runJournal)
-	if graphErr != nil {
-		return c.stop(store, budget, contract.StateNeedsHumanReview, "memory-recall", graphErr.Error(), false)
 	}
 	evidenceGraph := graph.NewEvidenceGraph()
 	if err := evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true}); err != nil {

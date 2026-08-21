@@ -113,7 +113,6 @@ func buildGraphTemplate(complex bool) graph.GraphTemplate {
 		{ID: "baseline", Kind: graph.NodeBaseline, Role: graph.RoleHarness, Contract: harness},
 		{ID: "verifier", Kind: graph.NodeVerifier, Role: graph.RoleVerifier, Contract: verifier},
 		{ID: "freeze-acceptance", Kind: graph.NodeFreezeAcceptance, Role: graph.RoleHarness, Contract: harness},
-		{ID: "memory-recall", Kind: graph.NodeMemoryRecall, Role: graph.RoleAligner, Contract: read},
 		{ID: "plan", Kind: graph.NodePlan, Role: graph.RoleAligner, Contract: read},
 		{ID: "precheck", Kind: graph.NodePrecheck, Role: graph.RoleHarness, Contract: harness, Loop: &graph.LoopPolicy{MaxIterations: 3}},
 		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Contract: builder, Loop: &graph.LoopPolicy{MaxIterations: 3}},

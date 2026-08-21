@@ -742,10 +742,6 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	instance, err = advancePreparedGraphNode(context.Background(), instance, "plan", graph.Passed, "fixture", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -821,10 +817,6 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	instance, err = advancePreparedGraphNode(context.Background(), instance, "plan", graph.Passed, "fixture", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -891,10 +883,6 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 		t.Fatal(err)
 	}
 	instance, err = advancePreparedGraphNode(context.Background(), instance, "freeze-acceptance", graph.Passed, "fixture", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	instance, err = advancePreparedGraphNode(context.Background(), instance, "memory-recall", graph.Skipped, "assurance-below-a3", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1030,7 +1018,7 @@ func TestNativeGraphKeepsGuidanceAndCriticInAuthorityOrder(t *testing.T) {
 			guidance = node
 		}
 	}
-	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "memory-recall", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"}
+	want := []string{"inspect", "understand", "guidance", "freeze-task", "scope", "method-graph", "reflection", "baseline", "verifier", "acceptance-critic", "freeze-acceptance", "plan", "precheck", "builder", "harness", "checker", "l1-delivery-report", "deliver"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected native graph order:\n got %#v\nwant %#v", got, want)
 	}

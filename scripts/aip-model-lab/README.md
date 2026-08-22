@@ -45,9 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Start-OllamaLabServer.ps1 
 ## Pull one model and probe its protocol
 
 ```powershell
-$env:OLLAMA_HOST = '127.0.0.1:11435'
-$env:OLLAMA_MODELS = 'D:\AI编程项目\AIP-model-lab\models'
-ollama pull qwen3:0.6b
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Pull-OllamaLabModel.ps1 -Model qwen3:0.6b -LabRoot D:\AI编程项目\AIP-model-lab -Port 11435
 
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Invoke-OllamaProtocolProbe.ps1 `
   -Model qwen3:0.6b -LabRoot D:\AI编程项目\AIP-model-lab -Port 11435

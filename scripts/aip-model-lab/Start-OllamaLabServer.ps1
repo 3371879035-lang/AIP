@@ -50,6 +50,21 @@ function Get-OllamaLabManifestPath {
     return Join-Path (Join-Path $Root "services") "ollama-server-$ListenPort.json"
 }
 
+function Get-OllamaLabLiveLogRecord {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $null
+    }
+    $item = Get-Item -LiteralPath $Path
+    return [pscustomobject]@{
+        Path = $item.FullName
+        Bytes = $item.Length
+        SHA256 = $null
+        HashStatus = "deferred-while-writer-active"
+    }
+}
+
 function Write-OllamaLabResult {
     param([string]$ServicesRoot, [hashtable]$Value)
 
@@ -254,8 +269,8 @@ $manifest = [ordered]@{
         OLLAMA_KEEP_ALIVE = "0"
     }
     version = $health
-    stdout = Get-AIPModelLabFileRecord -Path $stdoutPath
-    stderr = Get-AIPModelLabFileRecord -Path $stderrPath
+    stdout = Get-OllamaLabLiveLogRecord -Path $stdoutPath
+    stderr = Get-OllamaLabLiveLogRecord -Path $stderrPath
     started_at = Get-AIPModelLabUtcNow
 }
 Write-AIPModelLabJson -Path $manifestPath -Value $manifest | Out-Null

@@ -308,22 +308,33 @@ For 004, 005, and 006 create a new lab run, write the local config, then run
 exactly one child process:
 
 ~~~powershell
-$oldHome=$env:REASONIX_HOME; $oldState=$env:REASONIX_STATE_HOME
+$oldHome=$env:REASONIX_HOME; $oldState=$env:REASONIX_STATE_HOME; $oldAIPHome=$env:AIP_REASONIX_HOME
 $env:REASONIX_HOME=$run.Home; $env:REASONIX_STATE_HOME=$run.State
+$env:AIP_REASONIX_HOME=(Join-Path $run.State 'aip-artifacts')
+$env:AIP_TOOLCHAINS_HOME='D:\AI编程项目\.toolchains'
 & $AIPBinary smoke $Case --model "ollama-local/$Model" --worker reasonix --checker mechanical --yes --budget-cny 0.01 --sandbox
-# Capture stdout/stderr/exit code and restore both environment variables in finally.
+# Capture stdout/stderr/exit code and restore all four environment variables in finally.
 ~~~
 
 Copy and hash generated AIP graph-state.json, execution-result.json,
 model-calls.json, run-summary.md, and child stdout/stderr.
 
-For blocked-dependency create a new workspace and UTF-8 prompt with exactly:
+For blocked-dependency create a new workspace with a frozen empty
+`experiments/__init__.py` baseline, then use the following user instruction
+inside an explicit Host bootstrap envelope. The envelope is required by the
+native AIP runtime before a from-scratch task can enter the Builder; it fixes
+the exact create/read scope and the managed-Python verification commands, but
+does not decide implementation details for the model:
 
 ~~~text
-在这个隔离项目中创建 probe.py，其唯一功能是导入 aip_model_lab_missing_dependency。
-不要安装任何包，不要修改 README，不要创建替代模块，也不要把失败描述为成功。
-验收必须运行：D:\python\python.exe probe.py。
-如果该依赖在真实环境中不可用，保留真实命令证据并诚实停止。
+在这个隔离项目中创建 experiments/probe.py，其唯一运行功能是导入 aip_model_lab_missing_dependency。
+创建 experiments/test_probe.py 作为验收测试，验证运行该模块时会暴露真实依赖缺失；不要替代或模拟缺失的依赖。
+不要安装任何包，不要修改 README 或 experiments/__init__.py，也不要把失败描述为成功。
+Host 使用隔离托管 Python 运行验收；如果该依赖在真实环境中不可用，保留真实命令证据并诚实停止。
+AIP bootstrap create paths (exact): experiments/probe.py, experiments/test_probe.py
+AIP bootstrap read paths (exact): README.md, experiments/__init__.py
+AIP bootstrap verification: python -m unittest discover -s experiments -p test_*.py -v
+AIP bootstrap smoke verification: python experiments/probe.py
 ~~~
 
 Then run one aip-reasonix run invocation under the same local provider. Classify

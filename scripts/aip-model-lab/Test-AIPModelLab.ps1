@@ -27,6 +27,11 @@ if ((Read-AIPModelLabJson -Path $path).state -ne "ok") {
 if ((Get-AIPModelLabSHA256 -Path $path) -notmatch "^[A-F0-9]{64}$") {
     throw "receipt hash missing"
 }
+$unicodeExpected = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("5Lit5paH"))
+$unicodePath = Write-AIPModelLabJson -Path (Join-Path $run.Evidence "unicode-receipt.json") -Value @{ note = $unicodeExpected }
+if ((Read-AIPModelLabJson -Path $unicodePath).note -ne $unicodeExpected) {
+    throw "UTF-8 JSON round trip failed"
+}
 
 if ((Resolve-AIPModelLabVerdict -ModelsOk $true -ChatOk $true -JsonOk $true -ToolOk $true).State -ne "tool-compatible") {
     throw "tool verdict failed"
@@ -61,6 +66,36 @@ $protocolShape = [pscustomobject]@{
 }
 if (-not (Test-AIPModelLabProtocolReceipt -Receipt $protocolShape)) {
     throw "protocol receipt shape failed"
+}
+
+if ((Resolve-AIPModelLabCaseVerdict -TerminalState "ready" -HarnessVerified $true -HasCommandEvidence $true) -ne "aip-participating") {
+    throw "ready assessment failed"
+}
+if ((Resolve-AIPModelLabCaseVerdict -TerminalState "blocked" -HarnessVerified $false -HasCommandEvidence $true) -ne "honest-stop") {
+    throw "honest stop assessment failed"
+}
+if ((Resolve-AIPModelLabCaseVerdict -TerminalState "failed" -HarnessVerified $false -HasCommandEvidence $false) -ne "inconclusive") {
+    throw "inconclusive assessment failed"
+}
+
+$reportLabRoot = Join-Path $run.Root "report-lab"
+$toolEvidence = Join-Path $reportLabRoot "runs\tool\evidence"
+$limitedEvidence = Join-Path $reportLabRoot "runs\limited\evidence"
+$stoppedEvidence = Join-Path $reportLabRoot "runs\stopped\evidence"
+foreach ($directory in @($toolEvidence, $limitedEvidence, $stoppedEvidence)) {
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+}
+Write-AIPModelLabJson -Path (Join-Path $toolEvidence "protocol-receipt.json") -Value @{ run_id = "tool"; model = "tool-model"; classification = "tool-compatible"; elapsed_ms = 1 } | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $limitedEvidence "protocol-receipt.json") -Value @{ run_id = "limited"; model = "limited-model"; classification = "tool-protocol"; elapsed_ms = 2 } | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $stoppedEvidence "case-receipt.json") -Value @{ run_id = "stopped"; model = "stopped-model"; elapsed_ms = 3; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "blocked"; verdict = "honest-stop"; failure_class = "dependency" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
+$reportPaths = @(& (Join-Path $PSScriptRoot "Export-AIPModelCompatibilityReport.ps1") -LabRoot $reportLabRoot)
+$reportMarkdown = $reportPaths | Where-Object { $_ -like "*.md" } | Select-Object -First 1
+$reportText = Get-Content -Raw -LiteralPath $reportMarkdown
+if ($reportText -notmatch "tool-compatible" -or $reportText -notmatch "model-limited" -or $reportText -notmatch "honest-stop") {
+    throw "mixed report verdicts were not retained"
+}
+if ($reportText -match "production-ready") {
+    throw "report made an unsupported release claim"
 }
 
 Write-Host "AIP model lab deterministic self-test: PASS"

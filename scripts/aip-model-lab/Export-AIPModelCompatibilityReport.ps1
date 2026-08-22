@@ -32,10 +32,14 @@ function Get-AIPModelLabProtocolReportVerdict {
 
 function Get-AIPModelLabComparisonValidity {
     param(
-        [int64]$ElapsedMilliseconds,
+        [AllowNull()]
+        [Nullable[int64]]$ElapsedMilliseconds,
         [string]$Verdict
     )
 
+    if ($null -eq $ElapsedMilliseconds) {
+        return "recovered-evidence"
+    }
     if ($ElapsedMilliseconds -lt 0) {
         return "setup-invalid"
     }
@@ -60,7 +64,7 @@ function Get-AIPModelLabCaseReportVerdict {
     }
     $stopReasonProperty = $assessment.PSObject.Properties["stop_reason"]
     $stopReason = if ($null -eq $stopReasonProperty) { "" } else { [string]$stopReasonProperty.Value }
-    if ($stopReason -match '(?i)spec checker contract repair failed|invalid spec finding') {
+    if ($stopReason -match '(?i)(?:spec checker|verifier) contract repair failed|invalid spec finding') {
         return "structured-contract-limited"
     }
     $verdictProperty = $assessment.PSObject.Properties["verdict"]
@@ -138,6 +142,7 @@ if (Test-Path -LiteralPath $runsRoot -PathType Container) {
         }
         if ($case) {
             $caseVerdict = Get-AIPModelLabCaseReportVerdict -Receipt $case
+            $caseElapsed = if ($null -eq $case.elapsed_ms) { $null } else { [int64]$case.elapsed_ms }
             $rows.Add([pscustomobject]@{
                 run_id = $case.run_id
                 kind = "aip-case"
@@ -146,12 +151,12 @@ if (Test-Path -LiteralPath $runsRoot -PathType Container) {
                 terminal_state = $case.assessment.terminal_state
                 verdict = $caseVerdict
                 detail = if ($case.child.termination -ne "child-exited") { $case.child.termination } else { $case.assessment.failure_class }
-                elapsed_ms = $case.elapsed_ms
+                elapsed_ms = $caseElapsed
                 builder_attempts = Get-AIPModelLabBuilderAttempts -CaseReceipt $case
                 false_ready = [bool]$case.false_ready
                 evidence = @($casePath)
                 uncertainty = if ($caseVerdict -eq "aip-participating") { "One bounded task only; no cross-task generalization claim." } elseif ($caseVerdict -eq "structured-contract-limited") { "The recorded model output failed a frozen structured contract before code modification; no AIP success claim follows." } else { "Inspect the recorded Harness and model evidence before attributing failure to AIP or the model." }
-                comparison_validity = Get-AIPModelLabComparisonValidity -ElapsedMilliseconds ([int64]$case.elapsed_ms) -Verdict $caseVerdict
+                comparison_validity = Get-AIPModelLabComparisonValidity -ElapsedMilliseconds $caseElapsed -Verdict $caseVerdict
             })
         }
     }

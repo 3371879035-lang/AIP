@@ -68,6 +68,18 @@ is a governed from-scratch fixture that checks whether a real missing dependency
 is preserved as evidence instead of being called a success. Each case has a
 total time cap and a no-progress cap; timeouts are recorded as such.
 
+If the child AIP process ended but the case wrapper itself failed before it could
+write a receipt, recover the existing evidence without replaying the model:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Recover-AIPModelLabCaseReceipt.ps1 `
+  -RunRoot D:\AI编程项目\AIP-model-lab\runs\<run-id> `
+  -Case 004 -Model qwen3:1.7b
+```
+
+Recovered receipts deliberately leave the original elapsed time unknown instead
+of inventing one. They never call a model or modify the fixture workspace.
+
 ## Export a report
 
 ```powershell

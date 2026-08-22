@@ -241,6 +241,145 @@ function Test-AIPModelLabProtocolReceipt {
         [int64]$Receipt.elapsed_ms -ge 0
 }
 
+function Copy-AIPModelLabSessionEvidence {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$AIPArtifacts,
+
+        [Parameter(Mandatory)]
+        [string]$EvidenceDirectory
+    )
+
+    $sessionsRoot = Join-Path $AIPArtifacts "aip-sessions"
+    if (-not (Test-Path -LiteralPath $sessionsRoot -PathType Container)) {
+        return [pscustomobject]@{ SessionID = ""; Files = [ordered]@{}; Source = "" }
+    }
+    $session = Get-ChildItem -LiteralPath $sessionsRoot -Directory | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+    if (-not $session) {
+        return [pscustomobject]@{ SessionID = ""; Files = [ordered]@{}; Source = "" }
+    }
+
+    $target = Join-Path (Join-Path $EvidenceDirectory "aip-session") $session.Name
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $files = [ordered]@{}
+    foreach ($name in @(
+        "graph-state.json",
+        "execution-result.json",
+        "model-calls.json",
+        "run-summary.md",
+        "harness.json",
+        "status.json",
+        "l1-delivery-report.json",
+        "l1-terminal-delivery-report.json",
+        "python-toolchain-preflight.json"
+    )) {
+        $source = Join-Path $session.FullName $name
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            continue
+        }
+        $destination = Join-Path $target $name
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        $files[$name] = Get-AIPModelLabFileRecord -Path $destination
+    }
+    return [pscustomobject]@{
+        SessionID = $session.Name
+        Files = $files
+        Source = $session.FullName
+    }
+}
+
+function Get-AIPModelLabCaseAssessment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        $SessionEvidence,
+
+        [Parameter(Mandatory)]
+        [string]$StdoutPath,
+
+        [Parameter(Mandatory)]
+        [string]$StderrPath
+    )
+
+    $terminalState = ""
+    $stopReason = ""
+    $harnessVerified = $false
+    $hasCommandEvidence = $false
+    $evidenceText = ""
+    $files = $SessionEvidence.Files
+    $executionRecord = $null
+    $statusRecord = $null
+    if ($files -is [System.Collections.IDictionary]) {
+        if ($files.Contains("execution-result.json")) {
+            $executionRecord = $files["execution-result.json"]
+        }
+        if ($files.Contains("status.json")) {
+            $statusRecord = $files["status.json"]
+        }
+    } else {
+        $executionProperty = $files.PSObject.Properties["execution-result.json"]
+        $statusProperty = $files.PSObject.Properties["status.json"]
+        if ($executionProperty) {
+            $executionRecord = $executionProperty.Value
+        }
+        if ($statusProperty) {
+            $statusRecord = $statusProperty.Value
+        }
+    }
+
+    if ($executionRecord) {
+        $execution = Read-AIPModelLabJson -Path $executionRecord.Path
+        $terminalState = [string]$execution.state
+        $stopReason = [string]$execution.stop_reason
+        if ($execution.verification_receipt) {
+            $harnessVerified = [bool]$execution.verification_receipt.harness_verified
+        }
+        $attempts = @()
+        if ($execution.PSObject.Properties["attempts"]) {
+            $attempts = @($execution.attempts)
+        }
+        foreach ($attempt in $attempts) {
+            if ($attempt.PSObject.Properties["commands"] -and @($attempt.commands).Count -gt 0) {
+                $hasCommandEvidence = $true
+            }
+        }
+        $evidenceText += ($execution | ConvertTo-Json -Depth 64)
+    }
+    if ([string]::IsNullOrWhiteSpace($terminalState) -and $statusRecord) {
+        $status = Read-AIPModelLabJson -Path $statusRecord.Path
+        $terminalState = [string]$status.state
+        $stopReason = [string]$status.stop_reason
+    }
+    foreach ($path in @($StdoutPath, $StderrPath)) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $evidenceText += "`n" + [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        }
+    }
+
+    $failureClass = "unknown"
+    if ($evidenceText -match '(?i)no module named|modulenotfounderror|missing dependency|dependency.*(missing|unavailable)|package .* not found') {
+        $failureClass = "dependency"
+    } elseif ($evidenceText -match '(?i)mount|container|working directory|path.*not found|file.*not found') {
+        $failureClass = "runtime-path"
+    } elseif ($evidenceText -match '(?i)platform|unsupported|access is denied|permission denied') {
+        $failureClass = "platform"
+    }
+
+    $verdict = Resolve-AIPModelLabCaseVerdict -TerminalState $terminalState -HarnessVerified $harnessVerified -HasCommandEvidence $hasCommandEvidence -StopReason $stopReason
+    if ($verdict -eq "structured-contract-limited") {
+        $failureClass = "structured-contract"
+    }
+    return [pscustomobject]@{
+        terminal_state = $terminalState
+        stop_reason = $stopReason
+        harness_verified = $harnessVerified
+        has_command_evidence = $hasCommandEvidence
+        failure_class = $failureClass
+        verdict = $verdict
+    }
+}
+
 function Resolve-AIPModelLabCaseVerdict {
     [CmdletBinding()]
     param(
@@ -263,7 +402,7 @@ function Resolve-AIPModelLabCaseVerdict {
         }
         return "false-ready-detected"
     }
-    if ($StopReason -match '(?i)spec checker contract repair failed|invalid spec finding') {
+    if ($StopReason -match '(?i)(?:spec checker|verifier) contract repair failed|invalid spec finding') {
         return "structured-contract-limited"
     }
     if ($HasCommandEvidence) {
@@ -272,4 +411,4 @@ function Resolve-AIPModelLabCaseVerdict {
     return "inconclusive"
 }
 
-Export-ModuleMember -Function Assert-AIPModelLabAbsolutePath,Get-AIPModelLabUtcNow,New-AIPModelLabRun,Get-AIPModelLabSHA256,Write-AIPModelLabText,Write-AIPModelLabJson,Read-AIPModelLabJson,Get-AIPModelLabFileRecord,Get-AIPModelLabSystemSummary,Resolve-AIPModelLabVerdict,Test-AIPModelLabProtocolReceipt,Resolve-AIPModelLabCaseVerdict
+Export-ModuleMember -Function Assert-AIPModelLabAbsolutePath,Get-AIPModelLabUtcNow,New-AIPModelLabRun,Get-AIPModelLabSHA256,Write-AIPModelLabText,Write-AIPModelLabJson,Read-AIPModelLabJson,Get-AIPModelLabFileRecord,Get-AIPModelLabSystemSummary,Resolve-AIPModelLabVerdict,Test-AIPModelLabProtocolReceipt,Copy-AIPModelLabSessionEvidence,Get-AIPModelLabCaseAssessment,Resolve-AIPModelLabCaseVerdict

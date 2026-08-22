@@ -93,6 +93,26 @@ if ((Resolve-AIPModelLabCaseVerdict -TerminalState "failed" -HarnessVerified $fa
 if ((Resolve-AIPModelLabCaseVerdict -TerminalState "needs_human_review" -HarnessVerified $false -HasCommandEvidence $false -StopReason "spec checker contract repair failed") -ne "structured-contract-limited") {
     throw "structured contract assessment failed"
 }
+if ((Resolve-AIPModelLabCaseVerdict -TerminalState "needs_human_review" -HarnessVerified $false -HasCommandEvidence $false -StopReason "verifier contract repair failed") -ne "structured-contract-limited") {
+    throw "verifier contract assessment failed"
+}
+
+$sessionSource = Join-Path $run.Root "source-artifacts"
+$sessionDirectory = Join-Path $sessionSource "aip-sessions\selftest-session"
+New-Item -ItemType Directory -Force -Path $sessionDirectory | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $sessionDirectory "status.json") -Value @{
+    state = "needs_human_review"
+    stop_reason = "verifier contract repair failed"
+} | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $sessionDirectory "l1-terminal-delivery-report.json") -Value @{ summary = "stopped" } | Out-Null
+$copiedSession = Copy-AIPModelLabSessionEvidence -AIPArtifacts $sessionSource -EvidenceDirectory $run.Evidence
+if (-not $copiedSession.Files.Contains("l1-terminal-delivery-report.json")) {
+    throw "terminal L1 delivery report was not collected"
+}
+$caseAssessment = Get-AIPModelLabCaseAssessment -SessionEvidence $copiedSession -StdoutPath (Join-Path $run.Logs "missing.stdout") -StderrPath (Join-Path $run.Logs "missing.stderr")
+if ($caseAssessment.verdict -ne "structured-contract-limited" -or $caseAssessment.failure_class -ne "structured-contract") {
+    throw "case assessment did not classify the frozen contract failure"
+}
 
 $reportLabRoot = Join-Path $run.Root "report-lab"
 $toolEvidence = Join-Path $reportLabRoot "runs\tool\evidence"
@@ -105,7 +125,7 @@ foreach ($directory in @($toolEvidence, $limitedEvidence, $stoppedEvidence, $con
 Write-AIPModelLabJson -Path (Join-Path $toolEvidence "protocol-receipt.json") -Value @{ run_id = "tool"; model = "tool-model"; classification = "tool-compatible"; elapsed_ms = 1 } | Out-Null
 Write-AIPModelLabJson -Path (Join-Path $limitedEvidence "protocol-receipt.json") -Value @{ run_id = "limited"; model = "limited-model"; classification = "tool-protocol"; elapsed_ms = 2 } | Out-Null
 Write-AIPModelLabJson -Path (Join-Path $stoppedEvidence "case-receipt.json") -Value @{ run_id = "stopped"; model = "stopped-model"; elapsed_ms = 3; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "blocked"; verdict = "honest-stop"; failure_class = "dependency" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
-Write-AIPModelLabJson -Path (Join-Path $contractEvidence "case-receipt.json") -Value @{ run_id = "contract"; model = "contract-model"; elapsed_ms = 4; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "needs_human_review"; verdict = "inconclusive"; failure_class = "unknown"; stop_reason = "spec checker contract repair failed" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $contractEvidence "case-receipt.json") -Value @{ run_id = "contract"; model = "contract-model"; elapsed_ms = 4; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "needs_human_review"; verdict = "inconclusive"; failure_class = "unknown"; stop_reason = "verifier contract repair failed" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
 $reportPaths = @(& (Join-Path $PSScriptRoot "Export-AIPModelCompatibilityReport.ps1") -LabRoot $reportLabRoot)
 $reportMarkdown = $reportPaths | Where-Object { $_ -like "*.md" } | Select-Object -First 1
 $reportText = Get-Content -Raw -LiteralPath $reportMarkdown

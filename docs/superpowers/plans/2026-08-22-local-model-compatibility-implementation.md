@@ -101,7 +101,9 @@ function Write-AIPModelLabJson {
   param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)]$Value)
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
   $tmp = "$Path.tmp-$PID-$([guid]::NewGuid().ToString('N'))"
-  $Value | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath $tmp -Encoding utf8NoBOM
+  # Windows PowerShell 5.1 has no utf8NoBOM encoding alias, so use
+  # System.Text.UTF8Encoding(false) through a small text writer instead.
+  [System.IO.File]::WriteAllText($tmp, ($Value | ConvertTo-Json -Depth 64), (New-Object System.Text.UTF8Encoding($false)))
   Move-Item -LiteralPath $tmp -Destination $Path -Force
   $Path
 }

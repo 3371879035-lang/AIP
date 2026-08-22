@@ -251,7 +251,10 @@ function Resolve-AIPModelLabCaseVerdict {
         [bool]$HarnessVerified,
 
         [Parameter(Mandatory)]
-        [bool]$HasCommandEvidence
+        [bool]$HasCommandEvidence,
+
+        [AllowEmptyString()]
+        [string]$StopReason = ""
     )
 
     if ($TerminalState -eq "ready") {
@@ -259,6 +262,9 @@ function Resolve-AIPModelLabCaseVerdict {
             return "aip-participating"
         }
         return "false-ready-detected"
+    }
+    if ($StopReason -match '(?i)spec checker contract repair failed|invalid spec finding') {
+        return "structured-contract-limited"
     }
     if ($HasCommandEvidence) {
         return "honest-stop"

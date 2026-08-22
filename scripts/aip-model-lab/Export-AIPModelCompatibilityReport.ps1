@@ -51,6 +51,25 @@ function Get-AIPModelLabComparisonValidity {
     return "eligible"
 }
 
+function Get-AIPModelLabCaseReportVerdict {
+    param($Receipt)
+
+    $assessment = $Receipt.assessment
+    if ($null -eq $assessment) {
+        return "incomplete-receipt"
+    }
+    $stopReasonProperty = $assessment.PSObject.Properties["stop_reason"]
+    $stopReason = if ($null -eq $stopReasonProperty) { "" } else { [string]$stopReasonProperty.Value }
+    if ($stopReason -match '(?i)spec checker contract repair failed|invalid spec finding') {
+        return "structured-contract-limited"
+    }
+    $verdictProperty = $assessment.PSObject.Properties["verdict"]
+    if ($null -eq $verdictProperty) {
+        return "incomplete-receipt"
+    }
+    return [string]$verdictProperty.Value
+}
+
 function Get-AIPModelLabBuilderAttempts {
     param($CaseReceipt)
 
@@ -118,20 +137,21 @@ if (Test-Path -LiteralPath $runsRoot -PathType Container) {
             })
         }
         if ($case) {
+            $caseVerdict = Get-AIPModelLabCaseReportVerdict -Receipt $case
             $rows.Add([pscustomobject]@{
                 run_id = $case.run_id
                 kind = "aip-case"
                 model = $case.model
                 backend = "ollama"
                 terminal_state = $case.assessment.terminal_state
-                verdict = $case.assessment.verdict
+                verdict = $caseVerdict
                 detail = if ($case.child.termination -ne "child-exited") { $case.child.termination } else { $case.assessment.failure_class }
                 elapsed_ms = $case.elapsed_ms
                 builder_attempts = Get-AIPModelLabBuilderAttempts -CaseReceipt $case
                 false_ready = [bool]$case.false_ready
                 evidence = @($casePath)
-                uncertainty = if ($case.assessment.verdict -eq "aip-participating") { "One bounded task only; no cross-task generalization claim." } else { "Inspect the recorded Harness and model evidence before attributing failure to AIP or the model." }
-                comparison_validity = Get-AIPModelLabComparisonValidity -ElapsedMilliseconds ([int64]$case.elapsed_ms) -Verdict ([string]$case.assessment.verdict)
+                uncertainty = if ($caseVerdict -eq "aip-participating") { "One bounded task only; no cross-task generalization claim." } elseif ($caseVerdict -eq "structured-contract-limited") { "The recorded model output failed a frozen structured contract before code modification; no AIP success claim follows." } else { "Inspect the recorded Harness and model evidence before attributing failure to AIP or the model." }
+                comparison_validity = Get-AIPModelLabComparisonValidity -ElapsedMilliseconds ([int64]$case.elapsed_ms) -Verdict $caseVerdict
             })
         }
     }

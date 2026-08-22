@@ -90,21 +90,26 @@ if ((Resolve-AIPModelLabCaseVerdict -TerminalState "blocked" -HarnessVerified $f
 if ((Resolve-AIPModelLabCaseVerdict -TerminalState "failed" -HarnessVerified $false -HasCommandEvidence $false) -ne "inconclusive") {
     throw "inconclusive assessment failed"
 }
+if ((Resolve-AIPModelLabCaseVerdict -TerminalState "needs_human_review" -HarnessVerified $false -HasCommandEvidence $false -StopReason "spec checker contract repair failed") -ne "structured-contract-limited") {
+    throw "structured contract assessment failed"
+}
 
 $reportLabRoot = Join-Path $run.Root "report-lab"
 $toolEvidence = Join-Path $reportLabRoot "runs\tool\evidence"
 $limitedEvidence = Join-Path $reportLabRoot "runs\limited\evidence"
 $stoppedEvidence = Join-Path $reportLabRoot "runs\stopped\evidence"
-foreach ($directory in @($toolEvidence, $limitedEvidence, $stoppedEvidence)) {
+$contractEvidence = Join-Path $reportLabRoot "runs\contract\evidence"
+foreach ($directory in @($toolEvidence, $limitedEvidence, $stoppedEvidence, $contractEvidence)) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
 Write-AIPModelLabJson -Path (Join-Path $toolEvidence "protocol-receipt.json") -Value @{ run_id = "tool"; model = "tool-model"; classification = "tool-compatible"; elapsed_ms = 1 } | Out-Null
 Write-AIPModelLabJson -Path (Join-Path $limitedEvidence "protocol-receipt.json") -Value @{ run_id = "limited"; model = "limited-model"; classification = "tool-protocol"; elapsed_ms = 2 } | Out-Null
 Write-AIPModelLabJson -Path (Join-Path $stoppedEvidence "case-receipt.json") -Value @{ run_id = "stopped"; model = "stopped-model"; elapsed_ms = 3; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "blocked"; verdict = "honest-stop"; failure_class = "dependency" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
+Write-AIPModelLabJson -Path (Join-Path $contractEvidence "case-receipt.json") -Value @{ run_id = "contract"; model = "contract-model"; elapsed_ms = 4; child = @{ termination = "child-exited" }; assessment = @{ terminal_state = "needs_human_review"; verdict = "inconclusive"; failure_class = "unknown"; stop_reason = "spec checker contract repair failed" }; false_ready = $false; session = @{ Files = @{} } } | Out-Null
 $reportPaths = @(& (Join-Path $PSScriptRoot "Export-AIPModelCompatibilityReport.ps1") -LabRoot $reportLabRoot)
 $reportMarkdown = $reportPaths | Where-Object { $_ -like "*.md" } | Select-Object -First 1
 $reportText = Get-Content -Raw -LiteralPath $reportMarkdown
-if ($reportText -notmatch "tool-compatible" -or $reportText -notmatch "model-limited" -or $reportText -notmatch "honest-stop") {
+if ($reportText -notmatch "tool-compatible" -or $reportText -notmatch "model-limited" -or $reportText -notmatch "honest-stop" -or $reportText -notmatch "structured-contract-limited") {
     throw "mixed report verdicts were not retained"
 }
 if ($reportText -match "production-ready") {

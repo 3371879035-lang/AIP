@@ -4,11 +4,9 @@
 
 ## 当前判定
 
-当前源码已经完成“单一运行时权威与动态方法图”重构，免费 Go 回归通过，但 **AIP 第一版尚未正式完成，也未生成 Final2 发布包**。
+当前源码已完成“单一运行时权威与动态方法图”重构，并完成免费回归、一次受限的真实 MoE 失败恢复复验、Windows 便携包、日常安装替换和回滚包验证。第一版 Alpha 按本记录的完成边界登记为：**`v1.19.5-aip-v1.20260821-final2` 已完成**。
 
-剩余发布门只有一项：使用当前源码完成一次全新的真实 MoE 复验，证明动态方法图能够进入 Builder，并在 Harness 发现 dependency/platform 故障后，不消耗第二次 Builder Attempt，最终生成准确的 L1 失败交付。四次已执行复验均诚实停止且未产生 false-ready，但每次都在到达该目标路径前暴露了一个新的方法图或验收缺陷。
-
-旧的 `v1.19.5-aip-v1.20260813-final1` 构建仅作为历史版本保留。它不包含本记录所述的当前重构，不能代表 Final2。
+Final2 源码 revision 为 `a9ef080984bb5bc14a4cf5771c418c4944931a71`。它包含事件 Burst、显式关闭的跨任务历史查询、候选连续性和失败恢复证据门。旧的 `v1.19.5-aip-v1.20260813-final1` 仅作为历史版本保留，不能代表 Final2。
 
 ## 产品与权力边界
 
@@ -59,7 +57,7 @@ AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，�
 
 ## 本轮代码检查点
 
-当前代码基线为 `65934bb4`，其前连续修复包括：
+当前代码基线为 `a9ef0809`，其前连续修复包括：
 
 | Revision | 内容 |
 | --- | --- |
@@ -68,8 +66,9 @@ AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，�
 | `28ee7bbe` | MethodPlan 改为稳定拓扑排序 |
 | `de3e722b` | Worker 后只读 Host 活动委托给 Harness 链 |
 | `65934bb4` | 删除旧的人类询问兼容路径 |
+| `a9ef0809` | 删除跨任务历史查询、重构和建议回灌路径；保留当前任务证据记忆与归档审计 |
 
-`Coordinator.Run` 已缩为应用服务门面。`RunSupervisor.Run` 仍然较大，是明确的维护债务；它不再拥有第二套流程状态，但后续应继续按 Intake、Freeze、Compile、Supervise 和 Finalize 边界拆分，避免重新长成新的巨型协调器。
+`Coordinator.Run` 已缩为应用服务门面。`RunSupervisor.Run` 仍然较大，是非发布阻塞的维护债务；它不再拥有第二套流程状态。后续若重构，只能按 Intake、Freeze、Compile、Supervise 和 Finalize 边界拆分，不能重新引入第二套状态机。
 
 ## 免费验证
 
@@ -86,7 +85,7 @@ AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，�
 
 ## 真实 MoE 复验
 
-四次复验均使用干净的 HOK worktree/profile。Codex 没有替 Reasonix 编写或修改 MoE 实验代码，源项目保持未修改，也没有任何一次进入 `ready`。
+全部复验均使用干净的 HOK worktree/profile。Codex 没有替 Reasonix 编写或修改 MoE 实验代码，源项目保持未修改，也没有任何一次进入 `ready`。
 
 | Run ID | 调用/成本 | 结果与暴露问题 |
 | --- | --- | --- |
@@ -94,12 +93,13 @@ AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，�
 | `20260821T192129.890Z-4bd6327d` | 4 calls / CNY 0.07764396 | MethodGraph 因 post-write Critic 依赖停止 |
 | `20260821T195226.747Z-cf0f9945` | 4 calls / CNY 0.06731660 | MethodGraph 因按 ID 排序破坏合法 L3 依赖停止 |
 | `20260821T201821.320Z-e1144cf8` | 4 calls / CNY 0.08361188 | MethodGraph 因 L3 后只读验证包没有写入范围而停止 |
+| `20260822T031338.072Z-f6abd2e1` | 15 calls / CNY 0.46997724 | Final2 真实依赖边界复验通过：Builder 创建受限 probe 候选后，Harness 同时发布公开 stdout/stderr；`ModuleNotFoundError: hok` 被最终 OutcomeCritic 判为 `dependency`，`code_change_required=false`；一次 Host `outcome-inspect` 不消耗 Builder Attempt，L1 进入 `ask_user`，无第二 Checkpoint、无 post-failure research、无 `ready` |
 
-合计成本约 CNY 0.80263828。每个问题都已形成针对性代码修复和免费回归；第四次运行使用的是 `de3e722b` 之前的临时二进制，因此最新源码尚未由第五次真实运行证明。按照既定停止原则，本轮不为消耗余额继续启动付费实验。
+前四次探索性复验合计 CNY 0.80263828；Final2 受限复验另用 CNY 0.46997724，累计 CNY 1.27261552。Final2 运行的隔离证据目录为 `D:\AI编程项目\AIP-experiments\final2-historyless-replay-20260822\profile\aip-reasonix\aip-sessions\20260822T031338.072Z-f6abd2e1`。模型在第一次 OutcomeCritic 的结构化输出中触发了一次受控格式修复；Host 没有把它当成成功，最终仍以发布证据、第二次 Critic 和 L1 仲裁形成停止结论。
 
 ## Final2 发布门
 
-Final2 只能在一次新的真实 MoE 复验同时满足以下条件后构建：
+Final2 真实复验已经满足以下条件：
 
 1. MethodGraph 合法进入 Builder，源工程仍由 Reasonix 独立修改。
 2. Harness 将真实 dependency/platform 故障发布为完整公开证据。
@@ -107,18 +107,28 @@ Final2 只能在一次新的真实 MoE 复验同时满足以下条件后构建�
 4. BuilderAttemptLedger 保持为 1，不创建 CandidateCheckpoint 2，不重复相同方法。
 5. 生成完整 L1DeliveryReport，不进入 `ready`，不修改冻结内容或隐藏证据。
 
-通过后才允许构建新的 CLI、Desktop、便携包和回滚包，写入对应 revision、SHA-256 与启动 smoke。当前不存在可被称为 Final2 的发布产物。
+已构建、部署并验证以下本地 Alpha 产物：
+
+| 产物 | 路径 | SHA-256 |
+| --- | --- | --- |
+| AIP CLI | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\aip-reasonix.exe` | `8EDEC82F4E123AF18E9FE962A6FF4786F6C3E5A12256B0D0F17ED0B1B356A0C4` |
+| Reasonix CLI | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\reasonix-cli.exe` | `E991C0AFFFF1C82CA3E07DFD2043516132E55BE463EA3685251DDAA6FAB0C490` |
+| Desktop | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\reasonix-desktop.exe` | `846F143FC671088E08C1BAC7AE1CD77FE47D418AE09013BE3F503B338D385826` |
+| 便携包 | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\Reasonix-AIP-v1-windows-amd64-portable.zip` | `9AF68A0E28056EA51A7D74EFBE138A5490C420BB9FF51CE5FA5BD74725C918B0` |
+| 回滚包 | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\Reasonix-before-final2-rollback.zip` | `C0BDA94DFBDDE5E8798DD87B5C1D69116FC7D72F5A3D10B399D4EFB632E011B8` |
+
+`build-manifest.json`、`portable-verification.json`、`rollback-verification.json`、`installation-verification.json`、CLI smoke 和 Desktop smoke 均在同一 release 目录。三个 executable 是本地未签名 Alpha 构建，不应被误称为官方签名 Release。日常 `D:\AI编程项目\Reasonix-AIP-v1` 已在无运行中 Reasonix/AIP 进程时替换三个活动二进制文件，并再次通过隔离 CLI/桌面启动检查。
 
 ## 已知边界
 
 - 第一版仍是个人日常 Alpha，不承诺公众无监督可靠性。
 - 跨任务历史查询已从第一版删除；历史记录只保留为可审计归档，未来若重新引入必须作为独立设计和验证项。
-- `RunSupervisor.Run` 仍较长，需要后续继续做纯结构拆分，但不得重新引入第二套状态机。
+- `RunSupervisor.Run` 仍较长，是后续维护债务；不影响本版的单一状态权威，但后续纯结构拆分不得重新引入第二套状态机。
 - 王者荣耀实验只用于验证复杂工程构建和故障恢复；完整训练受官方 SDK、平台和许可约束。
-- 用户反馈学习、自动能力生成、Agent 自迭代、ANN 和脑机制模拟不属于第一版。
+- 小参数本地模型兼容性、强化学习实验、用户反馈学习、自动能力生成、Agent 自迭代、ANN 和脑机制模拟不属于第一版完成门槛。它们应以当前 Final2 为固定运行时基线，单独进行可区分的兼容性研究。
 
 ## 结论
 
-当前代码已经完成这轮去屎山重构的主体，并通过核心和全仓 Go 回归。它能够诚实拒绝无效图、固有验收缺陷和重复失败，没有用 false-ready 掩盖问题。
+当前代码已经完成这轮去屎山重构主体，并通过核心、全仓、Desktop、前端和实验室免费回归。真实 MoE 复验证明：当冻结运行时缺少依赖时，AIP 会先发布证据、区分依赖问题与代码问题、保留候选而不浪费第二次 Builder Attempt，并形成诚实的 L1 用户协商交付，而不是 false-ready。
 
-但“代码修复存在”不等于“真实路径已经验证”。在新的真实 MoE 复验跨过动态 MethodGraph 并证明失败恢复证据门之前，AIP 第一版状态必须保持为：**源码候选已收束，正式 Final2 未完成。**
+因此第一版 Alpha 状态为：**Final2 已完成并已部署为本地 AIP-Reasonix 工作环境。** 这一结论只覆盖本记录所列的运行时、恢复和交付边界；它不声称小模型、强化学习或完整王者荣耀训练已经有效。

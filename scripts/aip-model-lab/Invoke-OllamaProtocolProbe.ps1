@@ -13,9 +13,7 @@ param(
     [int]$TotalSeconds = 480,
 
     [ValidateRange(10, 180)]
-    [int]$NoProgressSeconds = 180,
-
-    [string]$OllamaExe = ""
+    [int]$NoProgressSeconds = 180
 )
 
 Set-StrictMode -Version Latest
@@ -176,41 +174,43 @@ function Invoke-AIPModelLabProtocolRequest {
     }
 }
 
+function Get-AIPModelLabPropertyValue {
+    param(
+        $Object,
+        [string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
 function Get-AIPModelLabFirstChoiceMessage {
     param($Response)
 
-    if ($null -eq $Response -or $null -eq $Response.choices -or @($Response.choices).Count -lt 1) {
+    $choices = Get-AIPModelLabPropertyValue -Object $Response -Name "choices"
+    if ($null -eq $choices -or @($choices).Count -lt 1) {
         return $null
     }
-    return @($Response.choices)[0].message
+    return Get-AIPModelLabPropertyValue -Object (@($choices)[0]) -Name "message"
 }
 
 function Get-AIPModelLabOllamaShowRecord {
     param(
-        [string]$Executable,
         [string]$RequestedModel,
-        [string]$OllamaHost,
         [string]$EvidenceDirectory
     )
 
     $path = Join-Path $EvidenceDirectory "ollama-show.json"
-    if (-not $Executable) {
-        Write-AIPModelLabJson -Path $path -Value @{ classification = "ollama-executable-unavailable" } | Out-Null
-        return Get-AIPModelLabFileRecord -Path $path
-    }
-
-    $previousHost = [Environment]::GetEnvironmentVariable("OLLAMA_HOST", "Process")
-    try {
-        [Environment]::SetEnvironmentVariable("OLLAMA_HOST", $OllamaHost, "Process")
-        $output = & $Executable show $RequestedModel --json 2>&1 | Out-String
-        $exitCode = $LASTEXITCODE
-    } finally {
-        [Environment]::SetEnvironmentVariable("OLLAMA_HOST", $previousHost, "Process")
-    }
     Write-AIPModelLabJson -Path $path -Value ([ordered]@{
-        command = @("show", $RequestedModel, "--json")
-        exit_code = $exitCode
-        output = $output
+        requested_model = $RequestedModel
+        classification = "not-collected"
+        reason = "Protocol classification relies on recorded OpenAI-compatible requests, not a version-specific Ollama CLI metadata command."
     }) | Out-Null
     return Get-AIPModelLabFileRecord -Path $path
 }
@@ -234,6 +234,8 @@ $chatOk = $false
 $jsonOk = $false
 $toolOk = $false
 $stopClassification = ""
+# Thinking-capable local models need room to emit the final answer after reasoning.
+$probeMaxTokens = 256
 
 $modelsProbe = Invoke-AIPModelLabProtocolRequest -Name "models" -Method "GET" -Uri "$endpoint/models" -Body $null -EvidenceDirectory $run.Evidence -Stopwatch $stopwatch -TotalLimitSeconds $TotalSeconds -NoProgressLimitSeconds $NoProgressSeconds
 $requests.models = if ($modelsProbe.Request) { $modelsProbe.Request.SHA256 } else { $null }
@@ -251,7 +253,7 @@ if ($modelsOk) {
     $chatBody = [ordered]@{
         model = $model
         temperature = 0
-        max_tokens = 32
+        max_tokens = $probeMaxTokens
         stream = $false
         messages = @(
             [ordered]@{ role = "user"; content = "Reply exactly: AIP_LOCAL_OK" }
@@ -275,7 +277,7 @@ if ($modelsOk -and $chatOk) {
     $jsonBody = [ordered]@{
         model = $model
         temperature = 0
-        max_tokens = 64
+        max_tokens = $probeMaxTokens
         stream = $false
         response_format = [ordered]@{
             type = "json_schema"
@@ -302,8 +304,12 @@ if ($modelsOk -and $chatOk) {
     if ($jsonProbe.Ok) {
         $message = Get-AIPModelLabFirstChoiceMessage -Response $jsonProbe.Value
         try {
-            $structured = $message.content | ConvertFrom-Json
-            $jsonOk = $structured.status -eq "ok" -and $structured.PSObject.Properties.Count -eq 1
+            $content = Get-AIPModelLabPropertyValue -Object $message -Name "content"
+            if ([string]::IsNullOrWhiteSpace([string]$content)) {
+                throw "JSON response has no content"
+            }
+            $structured = $content | ConvertFrom-Json
+            $jsonOk = $structured.status -eq "ok" -and @($structured.PSObject.Properties).Count -eq 1
         } catch {
             $jsonOk = $false
         }
@@ -319,7 +325,7 @@ if ($modelsOk -and $chatOk -and $jsonOk) {
     $toolBody = [ordered]@{
         model = $model
         temperature = 0
-        max_tokens = 64
+        max_tokens = $probeMaxTokens
         stream = $false
         messages = @(
             [ordered]@{ role = "system"; content = "Use exactly one supplied tool call. Do not return normal text." },
@@ -348,11 +354,20 @@ if ($modelsOk -and $chatOk -and $jsonOk) {
     $responses.tool = if ($toolProbe.Response) { $toolProbe.Response.SHA256 } else { $null }
     if ($toolProbe.Ok) {
         $message = Get-AIPModelLabFirstChoiceMessage -Response $toolProbe.Value
-        $toolCalls = if ($message -and $message.tool_calls) { @($message.tool_calls) } else { @() }
-        if ($toolCalls.Count -eq 1 -and $toolCalls[0].function.name -eq "echo_probe") {
+        $toolCallsValue = Get-AIPModelLabPropertyValue -Object $message -Name "tool_calls"
+        $toolCalls = @(
+            if ($null -ne $toolCallsValue) {
+                $toolCallsValue
+            }
+        )
+        $toolCall = if ($toolCalls.Count -eq 1) { $toolCalls[0] } else { $null }
+        $function = Get-AIPModelLabPropertyValue -Object $toolCall -Name "function"
+        $functionName = Get-AIPModelLabPropertyValue -Object $function -Name "name"
+        if ($functionName -eq "echo_probe") {
             try {
-                $arguments = $toolCalls[0].function.arguments | ConvertFrom-Json
-                $toolOk = $arguments.token -eq "AIP_LOCAL_TOOL" -and $arguments.PSObject.Properties.Count -eq 1
+                $argumentsText = Get-AIPModelLabPropertyValue -Object $function -Name "arguments"
+                $arguments = $argumentsText | ConvertFrom-Json
+                $toolOk = $arguments.token -eq "AIP_LOCAL_TOOL" -and @($arguments.PSObject.Properties).Count -eq 1
             } catch {
                 $toolOk = $false
             }
@@ -366,7 +381,7 @@ if ($modelsOk -and $chatOk -and $jsonOk) {
 }
 
 $verdict = Resolve-AIPModelLabVerdict -ModelsOk $modelsOk -ChatOk $chatOk -JsonOk $jsonOk -ToolOk $toolOk
-$show = Get-AIPModelLabOllamaShowRecord -Executable (Resolve-OllamaProtocolExecutable -RequestedPath $OllamaExe) -RequestedModel $model -OllamaHost "127.0.0.1:$Port" -EvidenceDirectory $run.Evidence
+$show = Get-AIPModelLabOllamaShowRecord -RequestedModel $model -EvidenceDirectory $run.Evidence
 $stopwatch.Stop()
 
 $receipt = [ordered]@{

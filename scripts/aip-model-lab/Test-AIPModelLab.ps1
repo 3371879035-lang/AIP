@@ -32,6 +32,19 @@ $unicodePath = Write-AIPModelLabJson -Path (Join-Path $run.Evidence "unicode-rec
 if ((Read-AIPModelLabJson -Path $unicodePath).note -ne $unicodeExpected) {
     throw "UTF-8 JSON round trip failed"
 }
+$singlePropertyObject = (@{ status = "ok" } | ConvertTo-Json -Compress | ConvertFrom-Json)
+if (@($singlePropertyObject.PSObject.Properties).Count -ne 1) {
+    throw "strict-mode single-property count failed"
+}
+$missingToolCalls = $null
+$normalizedMissingToolCalls = @(
+    if ($null -ne $missingToolCalls) {
+        $missingToolCalls
+    }
+)
+if ($normalizedMissingToolCalls.Count -ne 0) {
+    throw "missing tool calls did not normalize to an empty array"
+}
 
 if ((Resolve-AIPModelLabVerdict -ModelsOk $true -ChatOk $true -JsonOk $true -ToolOk $true).State -ne "tool-compatible") {
     throw "tool verdict failed"

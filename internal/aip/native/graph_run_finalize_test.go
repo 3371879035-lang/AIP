@@ -160,7 +160,7 @@ func TestBuildTerminalL1DeliveryReportSeparatesWorkerAndAcceptancePaths(t *testi
 }
 
 func TestBuildPreExecutionTerminalL1DeliveryReportNeverClaimsCodeWasVerified(t *testing.T) {
-	report := buildPreExecutionTerminalL1DeliveryReport(contract.StateNeedsInput, "history-confirmation", "historical-experience-awaiting-user-confirmation", "terminal-stop-evidence", true)
+	report := buildPreExecutionTerminalL1DeliveryReport(contract.StateNeedsInput, "value-question", "awaiting-user-value-decision", "terminal-stop-evidence", true)
 	if report.Summary == "" || len(report.Decisions) != 1 || len(report.Claims) != 1 {
 		t.Fatalf("pre-execution terminal report is incomplete: %#v", report)
 	}

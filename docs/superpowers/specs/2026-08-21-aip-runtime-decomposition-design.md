@@ -73,9 +73,9 @@ after its decision boundary and exchanges only typed evidence packets.
 ## Memory and deferred features
 
 Current-run evidence is automatic task memory. Historical episodes remain on
-disk but are never injected automatically. L1 alone may call `history_query`
-during planning, continuation, or failure recovery. L2/L3 receive only an L1
-publication and all reused advice is revalidated by the current Harness.
+disk only as append-only audit records. AIP v1 has no cross-task query,
+reconstruction, or publication path, so L1/L2/L3 cannot receive an archived
+episode as runtime context or inherit an earlier success state.
 
 Automatic experience-to-Skill/Loop/Graph promotion and the AIP feedback
 observer are removed. Explicit interaction preferences use Reasonix's normal
@@ -97,7 +97,7 @@ with one runtime only.
 - Coordinator.Run is a small application facade.
 - L2 can create a bounded task-specific work DAG.
 - Same-method retries without new evidence are rejected.
-- Historical experience is L1-query-only and archived episodes are excluded.
+- Cross-task historical experience is archived only and excluded from runtime.
 - There is no default feedback-learning or automatic capability-promotion hot
   path.
 - Existing deterministic, mock, isolation, and real-failure fixtures retain

@@ -13,7 +13,6 @@ import (
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/reflection"
@@ -192,7 +191,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if err != nil {
 		return err
 	}
-	req, originalRawInput, userAssurance, route, root := intake.Request, intake.OriginalInput, intake.Assurance, intake.Route, intake.Root
+	req, userAssurance, route, root := intake.Request, intake.Assurance, intake.Route, intake.Root
 	budget, store, requestGraph, runJournal := intake.Budget, intake.Store, intake.Graph, intake.Journal
 	defer func() {
 		if _, err := store.WriteJSON("model-calls.json", budget.CallManifest()); err != nil && runErr == nil {
@@ -981,67 +980,6 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if _, err := store.WriteJSON("graph-instance.json", graphInstance); err != nil {
 		return err
 	}
-	var experienceContext experience.ContextProjection
-	var experienceReview experience.MemoryReview
-	var historicalSuggestions []graph.HistoricalExperienceSuggestion
-	var historicalAuditSuggestions []graph.HistoricalExperienceSuggestion
-	historyRequest, historyRequested := historicalExperienceRequestFromUser(originalRawInput, frozenTask)
-	if _, writeErr := store.WriteJSON("memory-access-policy.json", struct {
-		CurrentRun   graph.MemoryAccessPolicy `json:"current_run"`
-		ProjectFacts graph.MemoryAccessPolicy `json:"project_facts"`
-		History      graph.MemoryAccessPolicy `json:"historical_experience"`
-		Private      graph.MemoryAccessPolicy `json:"private_context"`
-	}{
-		CurrentRun: graph.MemoryAutomatic, ProjectFacts: graph.MemoryAutomatic,
-		History: graph.MemoryExplicitRequestOnly, Private: graph.MemoryNever,
-	}); writeErr != nil {
-		return writeErr
-	}
-	// Archived experience is not a dormant node in every run. The Host adds a
-	// one-shot L1 history query only for an attributable top-level request.
-	if historyRequested {
-		graphInstance, graphErr = graph.ActivateHistoryQuery(graphInstance)
-		if graphErr != nil {
-			return c.stop(store, budget, contract.StateNeedsHumanReview, "history-query", graphErr.Error(), false)
-		}
-		graphInstance, graphErr = executePreparationGraphNodePersisted(ctx, graphInstance, "history-query", func(_ context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-			review, projection, suggestions, recallErr := reconstructRequestedExperience(store, frozenTask, inspection.Snapshot.SHA256, historyRequest)
-			if recallErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: recallErr.Error()}, recallErr
-			}
-			experienceReview = review
-			// Historical records are an L1 advisory source. They never become the
-			// Builder's Experience projection or inherit an old success state.
-			_ = projection
-			experienceContext = experience.ContextProjection{Version: experience.Version}
-			historicalSuggestions = reusableHistoricalSuggestions(suggestions)
-			historicalAuditSuggestions = append([]graph.HistoricalExperienceSuggestion(nil), suggestions...)
-			if _, writeErr := store.WriteJSON("historical-experience-request.json", historyRequest); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			if _, writeErr := store.WriteJSON("historical-experience-suggestions.json", historicalAuditSuggestions); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			if _, writeErr := store.WriteJSON("memory-review.json", experienceReview); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			if _, writeErr := store.WriteJSON("memory-context.json", experienceContext); writeErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-			}
-			artifacts := []string{"historical-experience-request.json", "historical-experience-suggestions.json", "memory-review.json", "memory-context.json"}
-			return graph.NodeReceipt{
-				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "l1-historical-advice-reconstructed",
-				Artifacts: artifacts,
-				Signals: map[string]string{
-					"memory_candidates": fmt.Sprintf("%d", len(experienceReview.Candidates)), "memory_context_records": fmt.Sprintf("%d", len(experienceContext.Records)),
-					"history_mode": string(historyRequest.Mode), "history_suggestions": fmt.Sprintf("%d", len(historicalAuditSuggestions)), "history_visibility": "l1-only",
-				},
-			}, nil
-		}, recordPreparationReceipt, persistPreparationState, runJournal)
-		if graphErr != nil {
-			return c.stop(store, budget, contract.StateNeedsHumanReview, "history-query", graphErr.Error(), false)
-		}
-	}
 	evidenceGraph := graph.NewEvidenceGraph()
 	if err := evidenceGraph.Add(graph.Evidence{ID: "frozen-task", Kind: graph.EvidenceFact, Summary: frozenTask.Goal, Source: "aip-harness", Accepted: true}); err != nil {
 		return err
@@ -1132,7 +1070,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return responsibilityErr
 	}
 	preferences := loadInteractionPreferences(c.MemoryStore)
-	arbitration, arbitrationErr := arbitrateResponsibilitiesWithHistory(frozenTask, taskVector, assurance, methodGraphResult, experienceReview, historicalSuggestions, taskCapabilityResolution, preferences...)
+	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, taskCapabilityResolution, preferences...)
 	if arbitrationErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
 	}

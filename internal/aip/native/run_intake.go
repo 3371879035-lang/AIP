@@ -17,7 +17,6 @@ import (
 
 type runIntakeResult struct {
 	Request          control.AIPRunRequest
-	OriginalInput    string
 	Assurance        userAssurancePreference
 	Route            scope.RouteDecision
 	Root             string
@@ -43,7 +42,6 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if err != nil {
 		return runIntakeResult{}, err
 	}
-	taskInput = stripHistoricalExperienceDirective(taskInput)
 	route, err := routeForRequest(taskInput)
 	if err != nil {
 		return runIntakeResult{}, err
@@ -104,7 +102,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 		return runIntakeResult{}, err
 	}
 	return runIntakeResult{
-		Request: request, OriginalInput: original, Assurance: assurance, Route: route, Root: root,
+		Request: request, Assurance: assurance, Route: route, Root: root,
 		Budget: budget, Store: store, Graph: compiled, Journal: journal, PreparationLimit: 10,
 	}, nil
 }

@@ -5,13 +5,12 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/adapter"
-	"reasonix/internal/aip/experience"
 	"reasonix/internal/aip/graph"
 )
 
 func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, experience.MemoryReview{})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +25,7 @@ func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testin
 func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	preference := interactionPreference{ID: "concise", EvidenceID: "reasonix-feedback:project:concise", Statement: "keep delivery explanations concise"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, experience.MemoryReview{}, preference)
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +48,7 @@ func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) 
 func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	preference := interactionPreference{ID: "questions", EvidenceID: "reasonix-feedback:project:questions", Statement: "ask one value question at a time"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, experience.MemoryReview{}, preference)
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,63 +65,10 @@ func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.
 	}
 }
 
-func TestArbitrateResponsibilitiesKeepsHistoryInL1Advice(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	review := experience.MemoryReview{Candidates: []experience.MemoryCandidate{{
-		Episode: experience.MemoryEpisode{ID: "prior", Facts: []experience.MemoryFact{{ID: "fact", Statement: "prior approach", EvidenceIDs: []string{"evidence"}}}}, SuggestedUse: experience.UseAdapt,
-	}}}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, review)
-	if err != nil {
-		t.Fatal(err)
-	}
-	containsHistory := func(view graph.ContextArbitrationView) bool {
-		for _, item := range append(view.Focal, view.Ambient...) {
-			if strings.Contains(item.ID, "explicit-history") {
-				return true
-			}
-		}
-		return false
-	}
-	if containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
-		t.Fatalf("automatic memory review leaked into role context: %#v", views)
-	}
-
-	suggestion := graph.HistoricalExperienceSuggestion{
-		RequestID: "history-request", EpisodeID: "prior", SuggestedUse: string(experience.UseAdapt), Facts: []string{"prior approach"},
-		EvidenceIDs: []string{"memory-review"}, Mode: graph.HistoricalSuggest,
-	}
-	views, err = arbitrateResponsibilitiesWithHistory(task, graph.TaskVector{}, graph.AssuranceA2, nil, review, []graph.HistoricalExperienceSuggestion{suggestion}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
-		t.Fatalf("historical advice did not stay L1-only: L1:%t L2:%t L3:%t", containsHistory(views.L1), containsHistory(views.L2), containsHistory(views.L3))
-	}
-
-	suggestion.Mode = graph.HistoricalReuse
-	suggestion.ReuseConfirmedByUser = true
-	views, err = arbitrateResponsibilitiesWithHistory(task, graph.TaskVector{}, graph.AssuranceA2, nil, review, []graph.HistoricalExperienceSuggestion{suggestion}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
-		t.Fatalf("explicit reuse bypassed L1 publication boundary: %#v", views)
-	}
-
-	suggestion.SuggestedUse = string(experience.UseReject)
-	views, err = arbitrateResponsibilitiesWithHistory(task, graph.TaskVector{}, graph.AssuranceA2, nil, review, []graph.HistoricalExperienceSuggestion{suggestion}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if containsHistory(views.L1) || containsHistory(views.L2) || containsHistory(views.L3) {
-		t.Fatalf("rejected history escaped the role projection guard: %#v", views)
-	}
-}
-
 func TestArbitrateResponsibilitiesSharesCapabilityNeedOnlyWithL1AndL2(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	method := &adapter.MethodGraphResult{CapabilityNeed: "compare official documentation for a read-only parser helper"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, method, experience.MemoryReview{})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, method, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +100,7 @@ func TestArbitrateResponsibilitiesSharesLeaseStatusOnlyWithL1AndL2(t *testing.T)
 		ToolchainPath: "D:/toolchains/aip-capability-leases/task/inspector", ExpiresAfterNode: "deliver", Status: graph.CapabilityLeaseActive,
 		Receipt: &graph.CapabilityReceipt{CandidateID: "official-inspector", Version: "abc123", ToolchainPath: "D:/toolchains/aip-capability-leases/task/inspector", ArtifactSHA256: strings.Repeat("a", 64), ContentSHA256: strings.Repeat("b", 64), Files: []string{"SKILL.md"}, Enabled: true, Observed: []string{"metadata-validated"}},
 	}
-	views, err := arbitrateResponsibilitiesWithHistory(task, graph.TaskVector{}, graph.AssuranceA2, nil, experience.MemoryReview{}, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: taskHash, RevisionHash: "revision"}, Status: "active-read-only", Lease: &lease})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: taskHash, RevisionHash: "revision"}, Status: "active-read-only", Lease: &lease})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +130,7 @@ func TestArbitrateResponsibilitiesRejectsLeaseFromOtherTaskOrRevision(t *testing
 		ToolchainPath: "D:/toolchains/aip-capability-leases/other/inspector", ExpiresAfterNode: "deliver", Status: graph.CapabilityLeasePreflight,
 		Receipt: &graph.CapabilityReceipt{CandidateID: "official-inspector", ToolchainPath: "D:/toolchains/aip-capability-leases/other/inspector"},
 	}
-	views, err := arbitrateResponsibilitiesWithHistory(task, graph.TaskVector{}, graph.AssuranceA2, nil, experience.MemoryReview{}, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: "other-task", RevisionHash: "old-revision"}, Status: "preflight-complete", Lease: &lease})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: "other-task", RevisionHash: "old-revision"}, Status: "preflight-complete", Lease: &lease})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +146,7 @@ func TestArbitrateResponsibilitiesRejectsLeaseFromOtherTaskOrRevision(t *testing
 func TestArbitrateResponsibilitiesExpandsOnlyForProtectedLongTaskContext(t *testing.T) {
 	goal := strings.Repeat("preserve the bounded experiment contract ", 100)
 	task := graph.FrozenTask{TaskID: "task", Goal: goal, Requirements: []string{"implement the experiment"}, RevisionHash: "revision", WritePaths: []string{"experiment.py"}, Commands: []string{"python-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "implement the experiment", Kind: "command", Expected: "pass"}}}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, experience.MemoryReview{})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +172,7 @@ func TestArbitrateResponsibilitiesKeepsFrozenRequirementsFocalForL1AndL2(t *test
 		RevisionHash: "revision", WritePaths: []string{"experiments/real/train.py"}, Commands: []string{"real-smoke"},
 		Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "real training", Kind: "command", Expected: "pass"}},
 	}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, experience.MemoryReview{})
+	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

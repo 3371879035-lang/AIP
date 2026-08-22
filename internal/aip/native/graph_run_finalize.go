@@ -240,7 +240,7 @@ func terminalDeliverySummary(node, reason string, verificationFacts []string) st
 
 // buildPreExecutionTerminalL1DeliveryReport covers terminal states that occur
 // before GraphRunner owns an ExecutionResult, such as unresolved value
-// questions, scope rejection, or an explicit-history confirmation pause. It
+// questions, scope rejection, or another pre-execution pause. It
 // is a Host fallback rather than a model completion, so it never claims that
 // code was written or that a requirement was verified.
 func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reason, evidenceID string, needsInput bool) graph.L1DeliveryReport {
@@ -258,7 +258,7 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 		claimStatus = graph.ClaimUnknown
 		claimStatement = "本次任务等待用户决定或补充信息；尚未启动可验证的代码执行。"
 		choice = "等待用户的明确决定"
-		why = "当前缺少用户授权、价值取舍或历史建议复用确认，继续执行会越过人—AI 协作边界。"
+		why = "当前缺少用户授权、价值取舍或必要的任务信息，继续执行会越过人—AI 协作边界。"
 	}
 	return graph.L1DeliveryReport{
 		Summary: "任务在 " + firstNonEmpty(stage, "准备阶段") + " 停止：" + firstNonEmpty(reason, "未提供停止原因") + "。以下是状态说明，不是成功声明。",

@@ -35,7 +35,7 @@ func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
 			foundCritic = true
 		}
 		if node.Kind == graph.NodeMemoryRecall {
-			t.Fatal("ordinary fixed graph contains a dormant history node")
+			t.Fatal("ordinary fixed graph contains a dormant memory-recall node")
 		}
 		if node.ID == "reflection" && node.Kind == graph.NodeMetaCheck && node.Role == graph.RoleCritic {
 			foundReflector = true

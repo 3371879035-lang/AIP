@@ -430,7 +430,7 @@ func (e *runNodeExecutor) publishOutcome(outcome aipruntime.PhaseOutcome, reason
 		e.failureRecords = append(e.failureRecords, graph.FailureRecord{
 			Attempt: publication.Attempt, StopReason: publication.StopReason,
 			FailureFingerprint: publication.FailureFingerprint,
-			MethodFingerprint:  graph.HashJSONOrEmpty(strings.TrimSpace(e.decisionContext)),
+			MethodFingerprint:  e.methodFingerprint(e.methodBaseContext),
 			CandidateHash:      publication.PatchHash,
 			EvidenceHash:       currentPublicationEvidenceHash(publication),
 			EvidenceIDs:        append([]string(nil), publication.EvidenceIDs...),
@@ -539,7 +539,7 @@ func (e *runNodeExecutor) applyHostL2RecoveryGuards(record graph.L2ReplanRecord,
 		instructions := strings.TrimSpace(record.Instructions)
 		currentFingerprint := ""
 		if instructions != "" {
-			currentFingerprint = graph.HashJSONOrEmpty(instructions)
+			currentFingerprint = e.methodFingerprint(instructions)
 		}
 		delta := graph.MethodDelta{
 			PreviousFingerprint: previous.MethodFingerprint,
@@ -601,6 +601,21 @@ func (e *runNodeExecutor) applyHostL2RecoveryGuards(record graph.L2ReplanRecord,
 		record.Instructions = ""
 	}
 	return record
+}
+
+func (e *runNodeExecutor) methodFingerprint(contextView string) string {
+	contextView = strings.TrimSpace(contextView)
+	if contextView == "" {
+		contextView = strings.TrimSpace(e.decisionContext)
+	}
+	planHash, err := e.roles.MethodPlan.Hash()
+	if err != nil {
+		planHash = graph.HashJSONOrEmpty(e.roles.MethodPlan)
+	}
+	return graph.HashJSONOrEmpty(struct {
+		PlanHash string `json:"method_plan_hash,omitempty"`
+		Context  string `json:"l3_method_context,omitempty"`
+	}{PlanHash: planHash, Context: contextView})
 }
 
 func currentPublicationEvidenceHash(publication graph.L3OutcomePublication) string {

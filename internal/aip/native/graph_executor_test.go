@@ -562,6 +562,21 @@ func TestRunNodeExecutorReplansThenStopsRepeatedFailure(t *testing.T) {
 	}
 }
 
+func TestL2ReplanCannotRepeatTheFailedMethodWithoutNewEvidence(t *testing.T) {
+	method := "repeat the same implementation method"
+	executor := &runNodeExecutor{
+		decisionContext: `{"l3_context":"` + method + `","published_method_evidence":[{"summary":"repository fact"}]}`, methodBaseContext: method,
+		request: aipruntime.ExecutionRequest{AttemptLedger: graph.NewBuilderAttemptLedger(3)},
+		roles:   coupledRolePorts{MethodPlan: graph.MethodPlan{Revision: 1, TaskHash: "task", Reason: "implement", WorkPackages: []graph.WorkPackage{{ID: "implement", Goal: "implement", Responsibility: graph.WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"patch"}, VerificationRefs: []string{"acceptance"}}}}},
+	}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
+	executor.publishOutcome(aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true, Evidence: &aipruntime.AttemptEvidencePublication{PatchSHA256: "candidate", FailureFingerprint: "failure", StopReason: "verification-failed"}}, "mechanical-verification-failed", instance)
+	record := executor.applyHostL2RecoveryGuards(graph.L2ReplanRecord{Action: "retry_l3", Instructions: method}, instance)
+	if record.Action != "stop" || record.Recovery == nil || record.Recovery.Delta.Substantial() {
+		t.Fatalf("unchanged failed method was allowed to consume another Builder attempt: %+v", record)
+	}
+}
+
 func TestRunNodeExecutorCheckerAndDeliveryNeedEvidence(t *testing.T) {
 	result := aipruntime.ExecutionResult{
 		State:   contract.StateReady,
@@ -1191,11 +1206,27 @@ func TestL2ReplanRejectsUnchangedMethodCandidateAndEvidence(t *testing.T) {
 		Commands: []graph.PublicCommandEvidence{{ID: "test", ExitCode: 1}},
 		Findings: []string{"same failure"}, EvidenceIDs: []string{"harness"},
 	}
+	adapter := &runNodeExecutor{
+		publication: publication,
+		roles: coupledRolePorts{MethodPlan: graph.MethodPlan{
+			Revision: 1,
+			TaskHash: "task",
+			Reason:   "repair",
+			WorkPackages: []graph.WorkPackage{{
+				ID:                "implement",
+				Goal:              "repair parser",
+				Responsibility:    graph.WorkL3,
+				WriteScopeRefs:    []string{"scope"},
+				ExpectedArtifacts: []string{"patch"},
+				VerificationRefs:  []string{"acceptance"},
+			}},
+		}},
+	}
 	previous := graph.FailureRecord{
 		Attempt: 1, FailureFingerprint: "failure", CandidateHash: "candidate",
-		MethodFingerprint: graph.HashJSONOrEmpty(instructions), EvidenceHash: currentPublicationEvidenceHash(publication),
+		MethodFingerprint: adapter.methodFingerprint(instructions), EvidenceHash: currentPublicationEvidenceHash(publication),
 	}
-	adapter := &runNodeExecutor{publication: publication, failureRecords: []graph.FailureRecord{previous}}
+	adapter.failureRecords = []graph.FailureRecord{previous}
 	record := adapter.applyHostL2RecoveryGuards(graph.L2ReplanRecord{
 		Action: "retry_l3", Instructions: instructions, EvidenceIDs: []string{"harness"},
 	}, graph.GraphInstance{})

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
@@ -189,6 +190,45 @@ func TestCLIGraphAskAutoApprovesOnlyHostOwnedScope(t *testing.T) {
 		if len(answers[i].Selected) != 1 || answers[i].Selected[0] != want[i] {
 			t.Fatalf("answer %d = %#v, want %q", i, answers[i], want[i])
 		}
+	}
+}
+
+func TestAIPRunEventSinkReturnsCLIAskAnswerToController(t *testing.T) {
+	var out bytes.Buffer
+	streams := IO{In: strings.NewReader("2\n"), Out: &out, Err: &out}
+	answered := make(chan struct {
+		id      string
+		answers []event.AskAnswer
+	}, 1)
+	sink := &aipRunEventSink{
+		ctx:     context.Background(),
+		streams: streams,
+		ask:     cliGraphAsk(streams, false),
+	}
+	sink.bindAnswer(func(id string, answers []event.AskAnswer) {
+		answered <- struct {
+			id      string
+			answers []event.AskAnswer
+		}{id: id, answers: answers}
+	})
+	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{
+		ID: "ask-understanding",
+		Questions: []event.AskQuestion{{
+			ID: "aip-understanding", Header: "AIP L1 需求理解", Prompt: "以上理解是否准确？",
+			Options: []event.AskOption{{Label: "准确，继续"}, {Label: "存在偏差"}},
+		}},
+	}})
+
+	select {
+	case got := <-answered:
+		if got.id != "ask-understanding" || len(got.answers) != 1 || len(got.answers[0].Selected) != 1 || got.answers[0].Selected[0] != "存在偏差" {
+			t.Fatalf("controller answer = %#v", got)
+		}
+		if !strings.Contains(out.String(), "以上理解是否准确") || !strings.Contains(out.String(), "Select one option") {
+			t.Fatalf("CLI did not render the L1 question: %q", out.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("CLI AskRequest was not returned to the parent Controller")
 	}
 }
 

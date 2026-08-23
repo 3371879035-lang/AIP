@@ -181,13 +181,14 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	if options.yes {
 		headlessApproval = control.ToolApprovalAuto
 	}
-	sink := &aipRunEventSink{streams: streams}
+	sink := &aipRunEventSink{ctx: ctx, streams: streams, ask: cliGraphAsk(streams, options.yes)}
 	controller, err := boot.Build(ctx, nativeRunBootOptions(projectRoot, home, options, sink, headlessApproval, fallback, streams.Err))
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
 	defer controller.Close()
+	sink.bindAnswer(controller.AnswerQuestion)
 	controller.EnsureSessionPath()
 	runErr := controller.Run(ctx, options.request)
 	status := controller.AIPStatus()
@@ -232,11 +233,18 @@ func nativeRunBootOptions(projectRoot, home string, options runOptions, sink eve
 // delivery is emitted as both Text and Message for existing frontends; the
 // command prints the Message form once.
 type aipRunEventSink struct {
+	ctx     context.Context
 	streams IO
 	mu      sync.Mutex
+	ask     func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
+	answer  func(string, []event.AskAnswer)
 }
 
 func (s *aipRunEventSink) Emit(e event.Event) {
+	if e.Kind == event.AskRequest {
+		s.dispatchAsk(e.Ask)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch e.Kind {
@@ -249,6 +257,43 @@ func (s *aipRunEventSink) Emit(e event.Event) {
 			fmt.Fprintln(s.streams.Err, "aip-reasonix:", e.Text)
 		}
 	}
+}
+
+func (s *aipRunEventSink) bindAnswer(answer func(string, []event.AskAnswer)) {
+	s.mu.Lock()
+	s.answer = answer
+	s.mu.Unlock()
+}
+
+func (s *aipRunEventSink) dispatchAsk(askEvent event.Ask) {
+	s.mu.Lock()
+	ask := s.ask
+	answer := s.answer
+	ctx := s.ctx
+	s.mu.Unlock()
+	if ask == nil || answer == nil {
+		s.mu.Lock()
+		fmt.Fprintln(s.streams.Err, "aip-reasonix: interactive Ask bridge is unavailable")
+		s.mu.Unlock()
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		// Keep event output from interleaving with the interactive prompt. Release
+		// the lock before answering so the resumed controller can emit immediately.
+		s.mu.Lock()
+		answers, err := ask(ctx, askEvent.Questions)
+		if err != nil {
+			fmt.Fprintln(s.streams.Err, "aip-reasonix:", err)
+			s.mu.Unlock()
+			answer(askEvent.ID, nil)
+			return
+		}
+		s.mu.Unlock()
+		answer(askEvent.ID, answers)
+	}()
 }
 
 func standaloneWindowsIsolatedFallback(sandboxRequested bool) bool {

@@ -816,7 +816,8 @@ func RepairIdeaBriefFromSpecCheck(ctx context.Context, request, workspaceRoot st
 	if err != nil {
 		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
-	if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
+	brief, err = normalizeIdeaBriefEvidence(brief, evidencePaths)
+	if err != nil {
 		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	return IdeaBriefCandidate{Brief: brief, CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
@@ -837,10 +838,7 @@ func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidence
 			if err != nil {
 				return contract.IdeaBrief{}, err
 			}
-			if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
-				return contract.IdeaBrief{}, err
-			}
-			return brief, nil
+			return normalizeIdeaBriefEvidence(brief, evidencePaths)
 		},
 		ShouldRepair: func(err error) bool {
 			return errors.Is(err, ErrIdeaBriefFormat)
@@ -856,16 +854,31 @@ func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidence
 }
 
 func validateIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) error {
+	_, err := normalizeIdeaBriefEvidence(brief, allowed)
+	return err
+}
+
+func normalizeIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) (contract.IdeaBrief, error) {
 	approved := map[string]bool{"source:user-request": true}
 	for _, ref := range contract.NormalizeStrings(allowed) {
 		approved[ref] = true
 	}
+	normalized := make([]string, 0, len(brief.EvidenceRefs))
 	for _, ref := range contract.NormalizeStrings(brief.EvidenceRefs) {
-		if !isApprovedEvidenceReference(ref, approved) {
-			return fmt.Errorf("idea brief references evidence outside supplied context %q", ref)
+		canonical := ref
+		if !isApprovedEvidenceReference(canonical, approved) && strings.HasPrefix(canonical, "source:") {
+			candidate := strings.TrimSpace(strings.TrimPrefix(canonical, "source:"))
+			if isApprovedEvidenceReference(candidate, approved) {
+				canonical = candidate
+			}
 		}
+		if !isApprovedEvidenceReference(canonical, approved) {
+			return contract.IdeaBrief{}, fmt.Errorf("idea brief references evidence outside supplied context %q", ref)
+		}
+		normalized = append(normalized, canonical)
 	}
-	return nil
+	brief.EvidenceRefs = contract.NormalizeStrings(normalized)
+	return brief, nil
 }
 
 func isApprovedEvidenceReference(ref string, approved map[string]bool) bool {

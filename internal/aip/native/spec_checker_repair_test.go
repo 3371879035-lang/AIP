@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"reasonix/internal/aip/adapter"
@@ -93,6 +94,31 @@ func TestAlignerRepairsGroupedIdeaBriefOnceWithoutChangingUserSemantics(t *testi
 	}
 	if candidate.Transcript == "" || candidate.SessionID == "" {
 		t.Fatalf("repair receipt missing: %#v", candidate)
+	}
+}
+
+func TestAlignerCanonicalizesSourcePrefixedApprovedEvidenceWithoutRepair(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("official platform notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &specRepairProvider{outputs: []string{
+		`{"intent_summary":"build a bounded experiment","requirements":["create only experiments/new/"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request","source:README.md"]}`,
+	}}
+	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.30, Currency: "CNY"}, 4)
+	candidate, err := adapter.AlignIdeaBrief(context.Background(), "authoritative request", root, []string{"README.md"}, adapter.ReasonixOptions{
+		Model: "test", MaxSteps: 2, SessionDir: filepath.Join(t.TempDir(), "sessions"), Budget: budget,
+		Factory: &Factory{Provider: backend, SystemPrompt: "AIP test", MaxSteps: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.calls != 1 || budget.Status().Calls != 1 {
+		t.Fatalf("equivalent evidence label invoked repair: provider=%d budget=%d", backend.calls, budget.Status().Calls)
+	}
+	want := []string{"README.md", "source:user-request"}
+	if !slices.Equal(candidate.Brief.EvidenceRefs, want) {
+		t.Fatalf("canonical evidence refs = %#v, want %#v", candidate.Brief.EvidenceRefs, want)
 	}
 }
 

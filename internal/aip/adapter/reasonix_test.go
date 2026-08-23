@@ -62,6 +62,24 @@ func TestIdeaBriefEvidenceAcceptsLocationsWithinApprovedPathOnly(t *testing.T) {
 	}
 }
 
+func TestIdeaBriefEvidenceCanonicalizesSourcePrefixedApprovedPaths(t *testing.T) {
+	brief, err := normalizeIdeaBriefEvidence(contract.IdeaBrief{EvidenceRefs: []string{
+		"source:user-request",
+		"source:README.md",
+		"source:README.md:L10-L20",
+	}}, []string{"README.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"README.md", "README.md:L10-L20", "source:user-request"}
+	if !slices.Equal(brief.EvidenceRefs, want) {
+		t.Fatalf("canonical evidence refs = %#v, want %#v", brief.EvidenceRefs, want)
+	}
+	if _, err := normalizeIdeaBriefEvidence(contract.IdeaBrief{EvidenceRefs: []string{"source:forbidden.md"}}, []string{"README.md"}); err == nil {
+		t.Fatal("source prefix expanded evidence authority")
+	}
+}
+
 func TestParseSpecCheckBindsRuntimeIdentityAndRejectsInventedRefs(t *testing.T) {
 	frame := semantic.NormalizeMeaningFrame(semantic.MeaningFrame{
 		ID: "meaning-1", RawRequest: "fix parser", Goal: "fix parser",

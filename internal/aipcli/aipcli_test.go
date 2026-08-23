@@ -273,6 +273,38 @@ func TestSmokeMockRunsNativePipelineWithoutWritingSource(t *testing.T) {
 	}
 }
 
+func TestSmokeMockUsesWindowsIsolatedFallbackByDefault(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows isolated workspace fallback is Windows-specific")
+	}
+	configureSandboxPython(t)
+	home := t.TempDir()
+	t.Setenv("AIP_REASONIX_HOME", home)
+	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"smoke", "004", "--worker", "mock", "--checker", "mechanical", "--yes"}, "test", IO{
+		In: strings.NewReader(""), Out: &stdout, Err: &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	id, err := aipruntime.LatestSessionID(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := aipruntime.OpenSessionStore(home, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(store.Dir, "windows-isolated-preflight.json"))
+	if err != nil {
+		t.Fatalf("smoke did not use the Windows isolated workspace fallback: %v", err)
+	}
+	if !bytes.Contains(data, []byte(`"mode": "windows-restricted-workspace-fallback"`)) {
+		t.Fatalf("unexpected Windows fallback receipt: %s", data)
+	}
+}
+
 func TestDiscoverToolchainsDirFindsManagedPythonForDevelopmentBuild(t *testing.T) {
 	dir := discoverToolchainsDir()
 	if dir == "" {

@@ -82,6 +82,7 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 24,
 		Model: modelIdentity.Model, Provider: modelIdentity.Provider, Endpoint: modelIdentity.Endpoint,
 		WorkerKind: workerKind, ToolchainsDir: discoverToolchainsDir(), DisableSandbox: !options.sandbox,
+		WindowsIsolatedFallback: standaloneWindowsIsolatedFallback(options.sandbox),
 	}
 	if options.checker == "mechanical" {
 		coordinator.Checker = mechanicalChecker{}

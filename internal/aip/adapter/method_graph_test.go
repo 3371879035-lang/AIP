@@ -248,6 +248,47 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	}
 }
 
+func TestMethodGraphPromptIncludesAuthorizedExistingFileManifest(t *testing.T) {
+	prompt, err := methodGraphPromptWithProjectPaths(
+		graph.FrozenTask{Goal: "build a bounded experiment", Requirements: []string{"use the official API"}},
+		graph.TaskVector{Novelty: 2},
+		[]string{"README.md", "aiarena/1v1/actor/agent.py", "hok_env/hok/hok1v1/unit_test/test_env.py"},
+		contract.AuthorityEnvelope{ProjectRoot: ".", ReadRoots: []string{"README.md", "aiarena", "hok_env"}, CreateRoots: []string{"experiments/new_run"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"authorized_existing_files", "aiarena/1v1/actor/agent.py", "never use directory roots or glob patterns"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("method graph prompt omitted %q: %s", want, prompt)
+		}
+	}
+}
+
+func TestValidateMethodScopeRepresentationRejectsGlobReadPaths(t *testing.T) {
+	err := validateMethodScopeRepresentation(contract.MethodScopeProposal{
+		ReadPaths:            []string{"README.md", "aiarena/**"},
+		CreatePaths:          []string{"experiments/new_run/main.py"},
+		VerificationCommands: []string{"python3.8 -m compileall experiments/new_run"},
+		Reason:               "inspect the official implementation",
+	}, []string{"README.md", "aiarena/1v1/actor/agent.py"})
+	if !errors.Is(err, ErrMethodGraphFormat) || !strings.Contains(err.Error(), "exact file") {
+		t.Fatalf("glob read path error = %v, want repairable exact-file failure", err)
+	}
+}
+
+func TestValidateMethodScopeRepresentationRejectsCompoundVerificationCommand(t *testing.T) {
+	err := validateMethodScopeRepresentation(contract.MethodScopeProposal{
+		ReadPaths:            []string{"README.md"},
+		CreatePaths:          []string{"experiments/new_run/main.py"},
+		VerificationCommands: []string{"cd experiments/new_run && python3.8 -m unittest"},
+		Reason:               "run the bounded verification",
+	}, []string{"README.md"})
+	if !errors.Is(err, ErrMethodGraphFormat) || !strings.Contains(err.Error(), "one static argv") {
+		t.Fatalf("compound verification error = %v, want repairable static-command failure", err)
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

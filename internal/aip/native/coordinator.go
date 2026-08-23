@@ -350,7 +350,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
 			Budget: budget, Factory: c.Factory, ModelCallTimeout: methodPlannerModelCallTimeout,
-		}}
+		}, ProjectPaths: authorityMetadata}
 		result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), preScopeVector, root, evidencePaths, authorityEnvelope)
 		if result.Transcript != "" {
 			if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
@@ -395,8 +395,13 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
 		if scopeErr != nil {
 			scopeStopState = contract.StateNeedsHumanReview
-			scopeStopReason = "method-scope-invalid"
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+			scopeStopReason = "method-scope-invalid: " + scopeErr.Error()
+			if _, writeErr := store.WriteJSON("method-scope-validation-error.json", struct {
+				Error string `json:"error"`
+			}{Error: scopeErr.Error()}); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason, Artifacts: []string{"method-scope-validation-error.json"}}, scopeErr
 		}
 		if scopeErr = aipruntime.AttachObservationCommands(&discovery, observationStarts); scopeErr != nil {
 			scopeStopReason = scopeErr.Error()

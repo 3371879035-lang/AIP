@@ -18,7 +18,10 @@ import (
 // configured Reasonix model. It proposes a task-local method plan and exact
 // technical scope inside an AuthorityEnvelope; the Host constructs node
 // identities, edges, permissions, and all authority-bearing graph sections.
-type ReasonixMethodPlanner struct{ Options ReasonixOptions }
+type ReasonixMethodPlanner struct {
+	Options      ReasonixOptions
+	ProjectPaths []string
+}
 
 var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
 
@@ -54,7 +57,7 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 			return MethodGraphResult{}, fmt.Errorf("AIP cannot start method graph planning: %w", err)
 		}
 	}
-	prompt, err := methodGraphPrompt(task, vector, authority...)
+	prompt, err := methodGraphPromptWithProjectPaths(task, vector, p.ProjectPaths, authority...)
 	if err != nil {
 		return MethodGraphResult{}, err
 	}
@@ -63,13 +66,20 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 		Label: "method-planner", RepairLabel: "method-planner-format-repair", ContractName: "Method graph",
 		Prompt: prompt, ReadPaths: evidencePaths,
 		Parse: func(raw string) (MethodGraphResult, error) {
-			return parseMethodGraphCandidate(raw, vector)
+			result, parseErr := parseMethodGraphCandidate(raw, vector)
+			if parseErr != nil {
+				return MethodGraphResult{}, parseErr
+			}
+			if scopeErr := validateMethodScopeRepresentation(result.Scope, p.ProjectPaths); scopeErr != nil {
+				return MethodGraphResult{}, scopeErr
+			}
+			return result, nil
 		},
 		ShouldRepair: func(err error) bool {
 			return errors.Is(err, ErrMethodGraphFormat)
 		},
 		RepairPrompt: func(raw string, parseErr error) (string, error) {
-			return methodGraphFormatRepairPrompt(raw, parseErr)
+			return methodGraphFormatRepairPromptWithProjectPaths(raw, parseErr, p.ProjectPaths)
 		},
 	})
 	if err != nil {
@@ -95,8 +105,20 @@ func bindMethodPlan(result MethodGraphResult, task graph.FrozenTask) MethodGraph
 }
 
 func methodGraphFormatRepairPrompt(invalidOutput string, parseErr error) (string, error) {
+	return methodGraphFormatRepairPromptWithProjectPaths(invalidOutput, parseErr, nil)
+}
+
+func methodGraphFormatRepairPromptWithProjectPaths(invalidOutput string, parseErr error, projectPaths []string) (string, error) {
 	if strings.TrimSpace(invalidOutput) == "" {
 		return "", errors.New("method graph format repair requires the invalid output")
+	}
+	manifest := ""
+	if normalized := contract.NormalizeStrings(projectPaths); len(normalized) > 0 {
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return "", err
+		}
+		manifest = "\nAuthorized existing project files. Choose read_paths as exact entries from this list; never use directory roots or glob patterns:\n" + string(encoded)
 	}
 	return fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
 Convert the invalid output below into the exact JSON contract. Preserve its
@@ -106,18 +128,26 @@ new node kinds, graph edges, permissions, task requirements, scope, tests, or
 success claims. Each verification_commands item must be one complete command
 string, never one argv token. For example, use
 ["python3.8 -m compileall experiments/new_run"] rather than
-["python3.8", "-m", "compileall", "experiments/new_run"]. Every L3 work
+["python3.8", "-m", "compileall", "experiments/new_run"]. It must be one
+static argv command and must not contain cd, &&, pipes, redirects, or another
+shell command. Every read_paths, write_paths, and create_paths item must name
+one exact file; never use a directory root or glob such as src/**. Every L3 work
 package must name at least one verification_refs entry. A read-only L2,
 research, or critic package may use an empty verification_refs array only when
 it names at least one context_refs or tool_requests evidence source, and it
 must not claim verification. Return JSON only.
 {"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
 Parse error: %s
+%s
 Invalid output:
-%s`, parseErr.Error(), invalidOutput), nil
+%s`, parseErr.Error(), manifest, invalidOutput), nil
 }
 
 func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector, authority ...contract.AuthorityEnvelope) (string, error) {
+	return methodGraphPromptWithProjectPaths(task, vector, nil, authority...)
+}
+
+func methodGraphPromptWithProjectPaths(task graph.FrozenTask, vector graph.TaskVector, projectPaths []string, authority ...contract.AuthorityEnvelope) (string, error) {
 	floor, err := vector.MinimumAssurance()
 	if err != nil {
 		return "", err
@@ -127,10 +157,11 @@ func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector, authority
 		envelope = contract.NormalizeAuthorityEnvelope(authority[0])
 	}
 	payload, err := contract.CanonicalJSON(struct {
-		Task       graph.FrozenTask           `json:"frozen_task"`
-		TaskVector graph.TaskVector           `json:"task_vector"`
-		Authority  contract.AuthorityEnvelope `json:"authority_envelope,omitempty"`
-	}{Task: task, TaskVector: vector, Authority: envelope})
+		Task                    graph.FrozenTask           `json:"frozen_task"`
+		TaskVector              graph.TaskVector           `json:"task_vector"`
+		Authority               contract.AuthorityEnvelope `json:"authority_envelope,omitempty"`
+		AuthorizedExistingFiles []string                   `json:"authorized_existing_files,omitempty"`
+	}{Task: task, TaskVector: vector, Authority: envelope, AuthorizedExistingFiles: contract.NormalizeStrings(projectPaths)})
 	if err != nil {
 		return "", err
 	}
@@ -156,7 +187,9 @@ Do not claim that work is verified. When an authority envelope is present,
 propose the exact existing read/write files, new create files, and static
 verification commands needed inside those roots. Each verification_commands
 array entry is one complete command string, not a separate argv token. For
-example: ["python3.8 -m compileall experiments/new_run"]. The Host validates them; a
+example: ["python3.8 -m compileall experiments/new_run"]. Do not emit cd, &&,
+pipes, redirects, or multiple shell commands. Select existing read paths from
+authorized_existing_files and never use directory roots or glob patterns. The Host validates them; a
 path outside the envelope is a hard stop, not a request for broader authority.
 Every L3 work package must name at least one verification_refs entry. A
 read-only L2, research, or critic package may return an empty verification_refs
@@ -171,6 +204,54 @@ higher. This is a mechanical safety floor, not a suggestion.
 
 Frozen task and deterministic task vector:
 %s`, floor, floor, string(payload)), nil
+}
+
+func validateMethodScopeRepresentation(scope contract.MethodScopeProposal, projectPaths []string) error {
+	scope = contract.NormalizeMethodScopeProposal(scope)
+	if scope.Reason == "" {
+		return fmt.Errorf("%w: method scope requires a reason", ErrMethodGraphFormat)
+	}
+	if len(scope.WritePaths)+len(scope.CreatePaths) == 0 {
+		return fmt.Errorf("%w: method scope requires at least one exact write or create file", ErrMethodGraphFormat)
+	}
+	known := make(map[string]struct{}, len(projectPaths))
+	for _, path := range contract.NormalizeStrings(projectPaths) {
+		known[filepath.ToSlash(filepath.Clean(path))] = struct{}{}
+	}
+	pathGroups := []struct {
+		label string
+		paths []string
+	}{
+		{label: "read_paths", paths: scope.ReadPaths},
+		{label: "write_paths", paths: scope.WritePaths},
+		{label: "create_paths", paths: scope.CreatePaths},
+	}
+	for _, group := range pathGroups {
+		for _, path := range group.paths {
+			clean := filepath.ToSlash(filepath.Clean(path))
+			if strings.ContainsAny(clean, "*?[") {
+				return fmt.Errorf("%w: %s must name one exact file, got %q", ErrMethodGraphFormat, group.label, path)
+			}
+			if group.label == "read_paths" && len(known) > 0 {
+				if _, ok := known[clean]; !ok {
+					return fmt.Errorf("%w: read_paths must select an exact authorized existing file, got %q", ErrMethodGraphFormat, path)
+				}
+			}
+		}
+	}
+	if len(scope.CommandIDs)+len(scope.VerificationCommands) == 0 {
+		return fmt.Errorf("%w: method scope requires at least one verification command", ErrMethodGraphFormat)
+	}
+	for _, raw := range scope.VerificationCommands {
+		static, err := shellparse.ParseStaticCommand(raw, shellparse.StaticCommandPolicy{})
+		if err != nil || len(static.Argv) == 0 {
+			return fmt.Errorf("%w: verification command must be one static argv: %q", ErrMethodGraphFormat, raw)
+		}
+		if !isLikelyMethodVerificationExecutable(static.Argv[0]) {
+			return fmt.Errorf("%w: verification command executable is unsupported: %q", ErrMethodGraphFormat, static.Argv[0])
+		}
+	}
+	return nil
 }
 
 func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraphResult, error) {

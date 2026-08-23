@@ -82,9 +82,9 @@ type Coordinator struct {
 	// projected here for desktop visibility and ordinary-session recall.
 	MemoryStore memory.Store
 
-	mu                sync.RWMutex
-	status            contract.AIPRunStatus
-	publishL1Delivery func(context.Context, string)
+	mu               sync.RWMutex
+	status           contract.AIPRunStatus
+	publishL1Message func(context.Context, string)
 }
 
 const (
@@ -326,7 +326,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 
 	freezeResult, err := (TaskFreezer{Coordinator: c}).Freeze(ctx, taskFreezeInput{
-		Request: req, Root: root, Route: route, Inspection: inspection,
+		Request: req, Assurance: userAssurance, Root: root, Route: route, Inspection: inspection,
 		Budget: budget, Store: store, Graph: requestGraph, Journal: runJournal,
 		RecordReceipt: recordPreparationReceipt, PersistState: persistPreparationState,
 	})

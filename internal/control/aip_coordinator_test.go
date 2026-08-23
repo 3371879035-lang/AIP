@@ -70,13 +70,14 @@ func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	}
 }
 
-func TestControllerAIPTurnKeepsUserAndL1DeliveryInParentSession(t *testing.T) {
+func TestControllerAIPTurnKeepsUserUnderstandingAndDeliveryInParentSession(t *testing.T) {
 	coord := &aipTestCoordinator{}
 	coord.run = func(ctx context.Context) error {
-		if coord.request.PublishL1Report == nil {
-			t.Fatal("AIP request omitted parent L1 delivery publisher")
+		if coord.request.PublishL1Message == nil {
+			t.Fatal("AIP request omitted parent L1 message publisher")
 		}
-		coord.request.PublishL1Report(ctx, "已完成 L1 证据化交付")
+		coord.request.PublishL1Message(ctx, "我的理解：修复解析器且保持现有接口")
+		coord.request.PublishL1Message(ctx, "已完成 L1 证据化交付")
 		return nil
 	}
 	exec := agent.New(nil, nil, agent.NewSession("system"), agent.Options{}, event.Discard)
@@ -97,11 +98,14 @@ func TestControllerAIPTurnKeepsUserAndL1DeliveryInParentSession(t *testing.T) {
 		t.Fatalf("AIP parent session = %q", got)
 	}
 	history := c.History()
-	if len(history) < 2 {
-		t.Fatalf("parent history = %#v, want user request and L1 delivery", history)
+	if len(history) < 3 {
+		t.Fatalf("parent history = %#v, want user request, L1 understanding and delivery", history)
 	}
-	if history[len(history)-2].Role != provider.RoleUser || history[len(history)-2].Content != "fix the parser" {
-		t.Fatalf("parent request = %#v", history[len(history)-2])
+	if history[len(history)-3].Role != provider.RoleUser || history[len(history)-3].Content != "fix the parser" {
+		t.Fatalf("parent request = %#v", history[len(history)-3])
+	}
+	if history[len(history)-2].Role != provider.RoleAssistant || history[len(history)-2].Content != "我的理解：修复解析器且保持现有接口" {
+		t.Fatalf("parent understanding = %#v", history[len(history)-2])
 	}
 	if history[len(history)-1].Role != provider.RoleAssistant || history[len(history)-1].Content != "已完成 L1 证据化交付" {
 		t.Fatalf("parent delivery = %#v", history[len(history)-1])

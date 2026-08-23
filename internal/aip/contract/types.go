@@ -188,6 +188,27 @@ type IdeaBrief struct {
 	EvidenceRefs  []string   `json:"evidence_refs"`
 }
 
+// L1UnderstandingPublication is the user-visible interpretation checkpoint
+// produced before FrozenTask is sealed. It separates the model's explanation
+// from the user-authored semantic source: showing an interpretation never
+// grants authority or silently changes the request.
+type L1UnderstandingPublication struct {
+	Version                  string           `json:"version"`
+	IntentID                 string           `json:"intent_id"`
+	Interpretation           string           `json:"interpretation"`
+	Goal                     string           `json:"goal"`
+	ObservableOutcomes       []string         `json:"observable_outcomes"`
+	Requirements             []string         `json:"requirements"`
+	Boundaries               []string         `json:"boundaries"`
+	UnresolvedValueQuestions []string         `json:"unresolved_value_questions,omitempty"`
+	ExplanationLevel         ExplanationLevel `json:"explanation_level"`
+	ConfirmationRequired     bool             `json:"confirmation_required"`
+	ConfirmationReason       string           `json:"confirmation_reason,omitempty"`
+	ConfirmationStatus       string           `json:"confirmation_status"`
+	UserResponse             string           `json:"user_response,omitempty"`
+	EvidenceRefs             []string         `json:"evidence_refs,omitempty"`
+}
+
 type ScopeRisk string
 
 const (

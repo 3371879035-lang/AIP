@@ -40,11 +40,11 @@ type AIPRunRequest struct {
 	SessionPath   string
 	Interactive   bool
 	Ask           func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
-	// PublishL1Report is the only path by which a native AIP run can add its
-	// public L1 delivery back to the user-facing Reasonix conversation. It
-	// accepts rendered, evidence-bound text only: child role transcripts and
-	// hidden verification assets never cross this boundary.
-	PublishL1Report func(context.Context, string)
+	// PublishL1Message is the only path by which a native AIP run can add a
+	// public L1 understanding or delivery message to the user-facing Reasonix
+	// conversation. Child transcripts and hidden verification assets never
+	// cross this boundary.
+	PublishL1Message func(context.Context, string)
 }
 
 // AIPCoordinator is the Controller-facing port for the native programming
@@ -112,16 +112,16 @@ func (c *Controller) runNativeAIPTurn(ctx context.Context, input, raw, display s
 	req := AIPRunRequest{
 		Input: input, RawInput: raw, Display: display, WorkspaceRoot: c.workspaceRoot,
 		SessionPath: c.SessionPath(), Interactive: interactive, Ask: c.Ask,
-		PublishL1Report: func(_ context.Context, report string) {
-			report = strings.TrimSpace(report)
-			if report == "" {
+		PublishL1Message: func(_ context.Context, message string) {
+			message = strings.TrimSpace(message)
+			if message == "" {
 				return
 			}
 			if c.executor != nil {
-				c.executor.Session().Add(provider.Message{Role: provider.RoleAssistant, Content: report, CreatedAt: time.Now().UnixMilli()})
+				c.executor.Session().Add(provider.Message{Role: provider.RoleAssistant, Content: message, CreatedAt: time.Now().UnixMilli()})
 			}
-			c.sink.Emit(event.Event{Kind: event.Text, Text: report, Source: "aip-l1"})
-			c.sink.Emit(event.Event{Kind: event.Message, Text: report, Source: "aip-l1"})
+			c.sink.Emit(event.Event{Kind: event.Text, Text: message, Source: "aip-l1"})
+			c.sink.Emit(event.Event{Kind: event.Message, Text: message, Source: "aip-l1"})
 		},
 	}
 	return c.aipCoordinator.Run(ctx, req)

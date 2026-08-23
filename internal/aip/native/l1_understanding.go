@@ -1,0 +1,184 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
+	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
+	"reasonix/internal/event"
+)
+
+const (
+	understandingConfirmedLabel = "理解一致，继续"
+	understandingRevisionLabel  = "有偏差，暂停本轮"
+)
+
+func buildL1UnderstandingPublication(
+	brief contract.IdeaBrief,
+	frame semantic.MeaningFrame,
+	draft contract.IntentDraft,
+	route scope.RouteDecision,
+	preference userAssurancePreference,
+) contract.L1UnderstandingPublication {
+	brief = contract.NormalizeBrief(brief)
+	frame = semantic.NormalizeMeaningFrame(frame)
+	draft = contract.NormalizeIntentDraft(draft)
+
+	requirements := make([]string, 0, len(frame.Requirements)+len(brief.Requirements))
+	for _, requirement := range frame.Requirements {
+		requirements = append(requirements, requirement.Description)
+	}
+	requirements = contract.NormalizeStrings(append(requirements, brief.Requirements...))
+	boundaries := append([]string(nil), frame.NonGoals...)
+	boundaries = append(boundaries, frame.Invariants...)
+	boundaries = append(boundaries, frame.PrivacyBoundaries...)
+	boundaries = contract.NormalizeStrings(append(boundaries, draft.NonGoals...))
+	unresolved := make([]string, 0, len(frame.Unknowns))
+	for _, unknown := range frame.Unknowns {
+		if strings.TrimSpace(unknown.Question) != "" {
+			unresolved = append(unresolved, unknown.Question)
+		}
+	}
+
+	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference)
+	status := "not-required"
+	if len(reasons) > 0 {
+		status = "awaiting-user"
+	}
+	interpretation := strings.TrimSpace(brief.IntentSummary)
+	if interpretation == "" {
+		interpretation = strings.TrimSpace(frame.Goal)
+	}
+	return contract.L1UnderstandingPublication{
+		Version: contract.Version, IntentID: draft.ID,
+		Interpretation: interpretation, Goal: frame.Goal,
+		ObservableOutcomes:       contract.NormalizeStrings(append([]string(nil), frame.ObservableOutcomes...)),
+		Requirements:             requirements,
+		Boundaries:               boundaries,
+		UnresolvedValueQuestions: contract.NormalizeStrings(unresolved),
+		ExplanationLevel:         draft.ExplanationLevel,
+		ConfirmationRequired:     len(reasons) > 0,
+		ConfirmationReason:       strings.Join(reasons, ","),
+		ConfirmationStatus:       status,
+		EvidenceRefs: contract.NormalizeStrings(append(
+			[]string{"source:user-request", "idea-brief.json", "meaning-frame.json"},
+			frame.EvidenceRefs...,
+		)),
+	}
+}
+
+func understandingConfirmationReasons(
+	brief contract.IdeaBrief,
+	frame semantic.MeaningFrame,
+	draft contract.IntentDraft,
+	route scope.RouteDecision,
+	preference userAssurancePreference,
+) []string {
+	reasons := make([]string, 0, 6)
+	if route.Kind == scope.RouteAmbiguousProgramming {
+		reasons = append(reasons, "ambiguous-request")
+	}
+	if len(frame.Decisions) > 0 || len(draft.Decisions) > 0 {
+		reasons = append(reasons, "confirmed-value-decisions")
+	}
+	irreversible, external, _ := requestRiskSignals(frame.RawRequest)
+	if irreversible > 0 {
+		reasons = append(reasons, "irreversible-or-sensitive-work")
+	}
+	if external > 0 {
+		reasons = append(reasons, "external-capability-or-dependency")
+	}
+	lower := strings.ToLower(frame.RawRequest)
+	for _, marker := range []string{
+		"from zero", "from scratch", "new project", "new experiment", "training platform",
+		"从零", "从头", "新项目", "新实验", "训练平台",
+	} {
+		if strings.Contains(lower, marker) {
+			reasons = append(reasons, "from-zero-or-experimental-work")
+			break
+		}
+	}
+	if len(brief.Requirements) > 3 || len([]rune(frame.RawRequest)) > 600 || strings.Count(frame.RawRequest, "\n") >= 8 {
+		reasons = append(reasons, "broad-or-multipart-request")
+	}
+	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
+		reasons = append(reasons, "user-requested-planned-or-full-mode")
+	}
+	return contract.NormalizeStrings(reasons)
+}
+
+func formatL1UnderstandingPublication(publication contract.L1UnderstandingPublication, profile graph.UserProfile) string {
+	lines := []string{"我对需求的理解：" + publication.Interpretation}
+	if strings.TrimSpace(publication.Goal) != "" && strings.TrimSpace(publication.Goal) != strings.TrimSpace(publication.Interpretation) {
+		lines = append(lines, "你最终要得到："+publication.Goal)
+	}
+	if len(publication.ObservableOutcomes) > 0 {
+		lines = append(lines, "完成后可观察到："+strings.Join(publication.ObservableOutcomes, "；"))
+	}
+	if len(publication.Requirements) > 0 {
+		lines = append(lines, "需要满足："+strings.Join(publication.Requirements, "；"))
+	}
+	if len(publication.Boundaries) > 0 {
+		lines = append(lines, "不会越过的边界："+strings.Join(publication.Boundaries, "；"))
+	}
+	if len(publication.UnresolvedValueQuestions) > 0 {
+		lines = append(lines, "仍需你决定："+strings.Join(publication.UnresolvedValueQuestions, "；"))
+	}
+	if profile == graph.Guided || profile == graph.Foundational {
+		lines = append(lines, "具体实现由 AIP 在这些边界内规划，不需要你选择文件、框架或命令。")
+	}
+	if profile == graph.Foundational {
+		lines = append(lines, "你只需要确认想得到的功能、不能发生的事情和验收结果；真实测试仍由 Harness 负责。")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func askL1UnderstandingConfirmation(
+	ctx context.Context,
+	ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error),
+	publication contract.L1UnderstandingPublication,
+) (string, bool, error) {
+	if ask == nil {
+		return "", false, errors.New("L1 understanding confirmation requires an Ask channel")
+	}
+	answers, err := ask(ctx, []event.AskQuestion{{
+		ID:     "aip-understanding-" + publication.IntentID,
+		Header: "AIP 理解确认",
+		Prompt: "以上理解有没有偏差？可以选择继续，也可以直接输入需要纠正或补充的内容。",
+		Options: []event.AskOption{
+			{Label: understandingConfirmedLabel, Description: "按已经说明的目标、边界和可观察结果进入技术规划。"},
+			{Label: understandingRevisionLabel, Description: "本轮不冻结需求、不修改代码，回到会话补充后再继续。"},
+		},
+	}})
+	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
+		return "", false, errors.New("L1 understanding confirmation was not answered")
+	}
+	answer := strings.TrimSpace(answers[0].Selected[0])
+	if answer == "" {
+		return "", false, errors.New("L1 understanding confirmation was empty")
+	}
+	return answer, answer == understandingConfirmedLabel, nil
+}
+
+func (c *Coordinator) emitL1UnderstandingPublication(publication contract.L1UnderstandingPublication, profile graph.UserProfile) {
+	formatted := formatL1UnderstandingPublication(publication, profile)
+	if strings.TrimSpace(formatted) == "" {
+		return
+	}
+	c.mu.RLock()
+	publish := c.publishL1Message
+	c.mu.RUnlock()
+	if publish != nil {
+		publish(context.Background(), formatted)
+	}
+	if c.Sink != nil {
+		c.Sink.Emit(event.Event{
+			Kind: event.Notice, Level: event.LevelInfo, Text: "AIP L1 需求理解",
+			Detail: formatted, Source: "aip-l1",
+		})
+	}
+}

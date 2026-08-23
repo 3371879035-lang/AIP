@@ -132,7 +132,7 @@ func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport) {
 	}
 	formatted := formatL1DeliveryReport(report)
 	c.mu.RLock()
-	publish := c.publishL1Delivery
+	publish := c.publishL1Message
 	c.mu.RUnlock()
 	if publish != nil {
 		publish(context.Background(), formatted)

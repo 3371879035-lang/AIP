@@ -16,6 +16,7 @@ import (
 
 type taskFreezeInput struct {
 	Request       control.AIPRunRequest
+	Assurance     userAssurancePreference
 	Root          string
 	Route         scope.RouteDecision
 	Inspection    aipruntime.ProjectInspection
@@ -262,7 +263,42 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		if _, writeErr := input.Store.WriteJSON("intent-draft.json", draft); writeErr != nil {
 			return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 		}
-		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "intent-and-spec-check-passed", Artifacts: []string{"meaning-frame.json", "spec-check-result.json", "intent-draft.json"}}, nil
+		profile := c.profileForIntent(draft)
+		understanding := buildL1UnderstandingPublication(brief, meaningFrame, draft, input.Route, input.Assurance)
+		if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
+		}
+		c.emitL1UnderstandingPublication(understanding, profile)
+		if understanding.ConfirmationRequired {
+			if !input.Request.Interactive || input.Request.Ask == nil {
+				// A headless call cannot answer an Ask prompt. An explicit request
+				// whose semantic agenda is already complete may continue, but the
+				// receipt must not pretend that a human confirmation occurred.
+				understanding.ConfirmationStatus = "recorded-headless-explicit"
+			} else {
+				answer, confirmed, confirmationErr := askL1UnderstandingConfirmation(ctx, input.Request.Ask, understanding)
+				understanding.UserResponse = answer
+				if confirmationErr != nil {
+					understanding.ConfirmationStatus = "unanswered"
+					if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
+						return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
+					}
+					return fail(node, contract.StateNeedsInput, "understanding", "understanding-confirmation-unanswered", true, confirmationErr)
+				}
+				if !confirmed {
+					understanding.ConfirmationStatus = "revision-requested"
+					if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
+						return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
+					}
+					return fail(node, contract.StateNeedsInput, "understanding", "understanding-revision-required", true, nil)
+				}
+				understanding.ConfirmationStatus = "confirmed"
+			}
+		}
+		if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
+			return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
+		}
+		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "intent-understanding-and-spec-check-passed", Artifacts: []string{"meaning-frame.json", "spec-check-result.json", "intent-draft.json", "l1-understanding.json"}}, nil
 	}, input.RecordReceipt, input.PersistState, input.Journal)
 	if graphErr != nil {
 		if stopReason == "" {

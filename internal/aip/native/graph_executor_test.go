@@ -26,6 +26,37 @@ type fakeExecutionPhases struct {
 	err       error
 }
 
+type fakeMethodBuilderPhases struct {
+	fakeExecutionPhases
+	active   bool
+	attempt  int
+	packages []string
+	contexts []string
+}
+
+func (f *fakeMethodBuilderPhases) RunBuilderWorkPackage(_ context.Context, item graph.WorkPackage) (aipruntime.PhaseOutcome, error) {
+	if !f.active {
+		f.active = true
+		f.attempt++
+	}
+	f.packages = append(f.packages, item.ID)
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *fakeMethodBuilderPhases) FinalizeBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
+	if !f.active {
+		return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder}, errors.New("no active method Builder")
+	}
+	f.active = false
+	return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseBuilder, Attempt: f.attempt, Passed: true}, nil
+}
+
+func (f *fakeMethodBuilderPhases) MethodBuilderActive() bool { return f.active }
+func (f *fakeMethodBuilderPhases) PrepareRepairAttempt()     { f.active = false }
+func (f *fakeMethodBuilderPhases) SetDecisionContext(value string) {
+	f.contexts = append(f.contexts, value)
+}
+
 func (f *fakeExecutionPhases) RunPrecheck(context.Context) (aipruntime.PhaseOutcome, error) {
 	return f.precheck, f.err
 }
@@ -1061,6 +1092,48 @@ func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 	artifact, ok := executor.CoupledArtifact("work-inspect-api").(adapter.MethodWorkResult)
 	if !ok || artifact.PackageID != item.ID || artifact.SessionID == "" {
 		t.Fatalf("dynamic package artifact = %#v", executor.CoupledArtifact("work-inspect-api"))
+	}
+}
+
+func TestDynamicL3PackagesUseOneGraphRunnerBuilderAttempt(t *testing.T) {
+	inspect := graph.WorkPackage{ID: "inspect", Goal: "inspect repository", Responsibility: graph.WorkResearch, ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"notes"}}
+	first := graph.WorkPackage{ID: "create-core", Goal: "create core", Responsibility: graph.WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"core"}, VerificationRefs: []string{"acceptance"}}
+	second := graph.WorkPackage{ID: "connect-core", Goal: "connect core", Dependencies: []string{first.ID}, Responsibility: graph.WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"integration"}, VerificationRefs: []string{"acceptance"}}
+	ledger := graph.NewBuilderAttemptLedger(3)
+	phases := &fakeMethodBuilderPhases{}
+	executor := &runNodeExecutor{
+		request: aipruntime.ExecutionRequest{AttemptLedger: ledger}, session: phases,
+		methodBaseContext: "l3-frozen-view",
+		roles:             coupledRolePorts{MethodContext: "l2-method-view", MethodPlan: graph.MethodPlan{TaskHash: "task", WorkPackages: []graph.WorkPackage{inspect, first, second}}},
+		methodWorkResults: map[string]adapter.MethodWorkResult{"inspect": {PackageID: "inspect", Summary: "repository fact", EvidenceIDs: []string{"repository-index"}, Transcript: "private transcript must not cross roles"}},
+	}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
+	for _, item := range []graph.WorkPackage{first, second} {
+		node := graph.NodeTemplate{ID: "work-" + item.ID, Kind: graph.NodeBuilder, Role: graph.RoleBuilder, WorkPackageID: item.ID}
+		if err := executor.PrepareNode(node, instance); err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := executor.Execute(context.Background(), node, instance)
+		if err != nil || receipt.Signals["builder_succeeded"] != "true" {
+			t.Fatalf("package %s receipt=%+v err=%v", item.ID, receipt, err)
+		}
+	}
+	finalizer := graph.NodeTemplate{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, WorkPackageID: "method-plan:hash"}
+	if err := executor.PrepareNode(finalizer, instance); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := executor.Execute(context.Background(), finalizer, instance)
+	if err != nil || receipt.Signals["method_plan_finalized"] != "true" {
+		t.Fatalf("finalizer receipt=%+v err=%v", receipt, err)
+	}
+	if !slices.Equal(phases.packages, []string{first.ID, second.ID}) {
+		t.Fatalf("executed packages = %v", phases.packages)
+	}
+	if len(phases.contexts) != 2 || !strings.Contains(phases.contexts[0], "repository fact") || !strings.Contains(phases.contexts[0], "repository-index") || strings.Contains(phases.contexts[0], "private transcript") {
+		t.Fatalf("L3 context did not receive the safe shared evidence projection: %q", phases.contexts)
+	}
+	if reservations := ledger.Snapshot().Reservations; len(reservations) != 1 || reservations[0].Reason != "graph-node:work-create-core" {
+		t.Fatalf("method graph consumed the wrong Builder attempts: %+v", ledger.Snapshot())
 	}
 }
 

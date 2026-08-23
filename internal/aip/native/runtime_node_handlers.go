@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
@@ -29,6 +30,9 @@ func (e *runNodeExecutor) executePrecheck(ctx context.Context, node graph.NodeTe
 		return stoppedReceipt(node, stopReason), fmt.Errorf("Host stopped recovery before precheck: %s", stopReason)
 	}
 	if e.precheckRuns > 0 && e.repairSessionReady {
+		if phases, ok := e.session.(repairAttemptPhases); ok {
+			phases.PrepareRepairAttempt()
+		}
 		e.repairSessionReady = false
 		e.precheckRuns++
 		return graph.NodeReceipt{
@@ -51,6 +55,22 @@ func (e *runNodeExecutor) executePrecheck(ctx context.Context, node graph.NodeTe
 }
 
 func (e *runNodeExecutor) executeBuilder(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.methodPlanHasWrites() {
+		phases, ok := e.session.(methodBuilderExecutionPhases)
+		if !ok {
+			return stoppedReceipt(node, "method-builder-runner-unavailable"), errors.New("method Builder runner is unavailable")
+		}
+		outcome, err := phases.FinalizeBuilderAttempt(ctx)
+		if err != nil {
+			e.captureResult()
+			return stoppedReceipt(node, phaseStop(outcome, err)), err
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			Signals:   map[string]string{"attempt": fmt.Sprintf("%d", outcome.Attempt), "builder_succeeded": "true", "method_plan_finalized": "true"},
+			Artifacts: []string{fmt.Sprintf("attempt-%d-work-%s.patch", outcome.Attempt, e.lastMethodWritePackageID())},
+		}, nil
+	}
 	if e.reservedAttempt == nil {
 		return stoppedReceipt(node, "builder-attempt-not-reserved"), errors.New("GraphRunner did not reserve the Builder attempt")
 	}

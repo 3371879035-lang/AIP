@@ -31,18 +31,19 @@ type PhaseOutcome struct {
 // ActivityRunner holds immutable outputs between GraphRunner node calls. It
 // performs no background work, has no phase gate, and cannot advance itself.
 type ActivityRunner struct {
-	request     ExecutionRequest
-	result      ExecutionResult
-	precheck    PrecheckActivityState
-	builder     BuilderActivityState
-	verify      VerifyActivityState
-	checker     CheckerActivityState
-	prechecked  bool
-	built       bool
-	verified    bool
-	postchecked bool
-	feedback    *FailureEvidence
-	fingerprint string
+	request       ExecutionRequest
+	result        ExecutionResult
+	precheck      PrecheckActivityState
+	builder       BuilderActivityState
+	methodBuilder MethodBuilderActivityState
+	verify        VerifyActivityState
+	checker       CheckerActivityState
+	prechecked    bool
+	built         bool
+	verified      bool
+	postchecked   bool
+	feedback      *FailureEvidence
+	fingerprint   string
 }
 
 func NewActivityRunner(request ExecutionRequest) *ActivityRunner {
@@ -67,6 +68,9 @@ func (r *ActivityRunner) RunPrecheck(ctx context.Context) (PhaseOutcome, error) 
 func (r *ActivityRunner) RunBuilderAttempt(ctx context.Context) (PhaseOutcome, error) {
 	if !r.prechecked {
 		return PhaseOutcome{Phase: PhaseBuilder}, errors.New("precheck required before builder")
+	}
+	if r.methodBuilder.Active {
+		return PhaseOutcome{Phase: PhaseBuilder, Attempt: r.methodBuilder.Attempt.Attempt}, errors.New("L3 work packages require Builder finalization")
 	}
 	state, err := BuilderActivity(ctx, BuilderActivityInput{
 		Request: r.request, Result: r.result, FrozenTestHashes: r.precheck.FrozenTestHashes,
@@ -192,6 +196,17 @@ func (r *ActivityRunner) PrepareDelivery(_ context.Context) (ExecutionResult, er
 func (r *ActivityRunner) Result() ExecutionResult { return r.result }
 
 func (r *ActivityRunner) SetDecisionContext(value string) { r.request.DecisionContext = value }
+
+// PrepareRepairAttempt clears only attempt-local activity handoffs. The
+// frozen precheck, failure evidence, attempt ledger, and cumulative candidate
+// remain intact for the next GraphRunner-authorized Builder entry.
+func (r *ActivityRunner) PrepareRepairAttempt() {
+	r.builder = BuilderActivityState{}
+	r.methodBuilder = MethodBuilderActivityState{}
+	r.verify = VerifyActivityState{}
+	r.checker = CheckerActivityState{}
+	r.built, r.verified, r.postchecked = false, false, false
+}
 
 func (r *ActivityRunner) Close() {}
 

@@ -86,6 +86,10 @@ type PublicFailureEvidence struct {
 type WorkerRequest struct {
 	Program  contract.Program
 	TaskView WorkerTaskView
+	// WorkPackage is present only when L2 compiled this call into a concrete
+	// L3 node. Each package gets a fresh Worker session while the Host keeps the
+	// cumulative candidate and Builder attempt outside model context.
+	WorkPackage *graph.WorkPackage
 	// DecisionContext is an arbitration-produced, role-specific projection of
 	// shared AIP memory. It is advisory and must never alter frozen authority.
 	DecisionContext string

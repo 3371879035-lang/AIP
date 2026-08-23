@@ -294,9 +294,11 @@ func methodDependsOn(items map[string]WorkPackage, current, target string, seen 
 	return false
 }
 
-// CompileMethodPlan inserts only Host-derived work nodes into a trusted lane.
-// L2 supplies package semantics, never node kinds, authority edges or powers.
-func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeID string, policy MethodGraphPolicy) (GraphInstance, error) {
+// CompileMethodPlan inserts Host-derived work nodes around the mechanical
+// precheck boundary. Read-only packages run before precheck; serialized L3
+// packages run afterward and feed one Host-owned candidate finalizer. L2
+// supplies package semantics, never node kinds, governance edges or powers.
+func CompileMethodPlan(instance GraphInstance, plan MethodPlan, readAfterID, precheckID, builderID string, policy MethodGraphPolicy) (GraphInstance, error) {
 	plan = plan.Normalize()
 	if err := plan.Validate(policy); err != nil {
 		return GraphInstance{}, err
@@ -304,11 +306,14 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 	if instance.FrozenTaskHash == "" || plan.TaskHash != instance.FrozenTaskHash {
 		return GraphInstance{}, errors.New("method plan is not bound to the frozen task")
 	}
-	if _, ok := templateNode(instance.Template, afterID); !ok {
-		return GraphInstance{}, fmt.Errorf("method lane source %q does not exist", afterID)
+	if _, ok := templateNode(instance.Template, readAfterID); !ok {
+		return GraphInstance{}, fmt.Errorf("method read lane source %q does not exist", readAfterID)
 	}
-	if _, ok := templateNode(instance.Template, beforeID); !ok {
-		return GraphInstance{}, fmt.Errorf("method lane target %q does not exist", beforeID)
+	if node, ok := templateNode(instance.Template, precheckID); !ok || node.Kind != NodePrecheck {
+		return GraphInstance{}, fmt.Errorf("method precheck boundary %q does not exist", precheckID)
+	}
+	if node, ok := templateNode(instance.Template, builderID); !ok || node.Kind != NodeBuilder {
+		return GraphInstance{}, fmt.Errorf("method Builder finalizer %q does not exist", builderID)
 	}
 	planHash, err := plan.Hash()
 	if err != nil {
@@ -317,9 +322,6 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 	planIDs := make(map[string]string, len(plan.WorkPackages))
 	nodes := make([]NodeTemplate, 0, len(plan.WorkPackages))
 	for _, item := range plan.WorkPackages {
-		if !item.ReadOnly() {
-			continue
-		}
 		nodeID := "work-" + item.ID
 		if _, exists := templateNode(instance.Template, nodeID); exists {
 			return GraphInstance{}, fmt.Errorf("method node %q already exists", nodeID)
@@ -335,7 +337,7 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 	template := normalizeTemplate(instance.Template)
 	builderBound := false
 	for index := range template.Nodes {
-		if template.Nodes[index].Kind != NodeBuilder || template.Nodes[index].WorkPackageID != "" {
+		if template.Nodes[index].ID != builderID || template.Nodes[index].Kind != NodeBuilder || template.Nodes[index].WorkPackageID != "" {
 			continue
 		}
 		template.Nodes[index].WorkPackageID = "method-plan:" + planHash
@@ -346,43 +348,80 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 		return GraphInstance{}, errors.New("method plan requires one unbound Host Builder node")
 	}
 	edges := make([]Edge, 0, len(template.Edges)+len(nodes)*2)
-	removed := false
+	removedReadLane := false
+	removedWriteLane := false
+	hasReadOnly := false
+	hasWrites := false
+	for _, item := range plan.WorkPackages {
+		hasReadOnly = hasReadOnly || item.ReadOnly()
+		hasWrites = hasWrites || !item.ReadOnly()
+	}
 	for _, edge := range template.Edges {
-		if edge.From == afterID && edge.To == beforeID && !edge.Loop {
-			removed = true
+		if hasReadOnly && edge.From == readAfterID && edge.To == precheckID && !edge.Loop {
+			removedReadLane = true
+			continue
+		}
+		if hasWrites && edge.From == precheckID && edge.To == builderID && !edge.Loop {
+			removedWriteLane = true
 			continue
 		}
 		edges = append(edges, edge)
 	}
-	if !removed {
-		return GraphInstance{}, fmt.Errorf("method lane %q -> %q does not exist", afterID, beforeID)
+	if hasReadOnly && !removedReadLane {
+		return GraphInstance{}, fmt.Errorf("method read lane %q -> %q does not exist", readAfterID, precheckID)
 	}
-	dependents := map[string]int{}
+	if hasWrites && !removedWriteLane {
+		return GraphInstance{}, fmt.Errorf("method write lane %q -> %q does not exist", precheckID, builderID)
+	}
+	readDependents := map[string]int{}
 	for _, item := range plan.WorkPackages {
 		if !item.ReadOnly() {
 			continue
 		}
 		if len(item.Dependencies) == 0 {
-			edges = append(edges, Edge{From: afterID, To: planIDs[item.ID]})
+			edges = append(edges, Edge{From: readAfterID, To: planIDs[item.ID]})
 		}
 		for _, dependency := range item.Dependencies {
-			if _, dynamicDependency := planIDs[dependency]; !dynamicDependency {
+			dependencyItem := methodWorkPackage(plan.WorkPackages, dependency)
+			if dependencyItem == nil || !dependencyItem.ReadOnly() {
 				continue
 			}
 			edges = append(edges, Edge{From: planIDs[dependency], To: planIDs[item.ID]})
-			dependents[dependency]++
+			readDependents[dependency]++
 		}
 	}
 	for _, item := range plan.WorkPackages {
 		if !item.ReadOnly() {
 			continue
 		}
-		if dependents[item.ID] == 0 {
-			edges = append(edges, Edge{From: planIDs[item.ID], To: beforeID})
+		if readDependents[item.ID] == 0 {
+			edges = append(edges, Edge{From: planIDs[item.ID], To: precheckID})
 		}
 	}
-	if len(nodes) == 0 {
-		edges = append(edges, Edge{From: afterID, To: beforeID})
+	writeDependents := map[string]int{}
+	for _, item := range plan.WorkPackages {
+		if item.ReadOnly() {
+			continue
+		}
+		hasWriteDependency := false
+		for _, dependency := range item.Dependencies {
+			dependencyItem := methodWorkPackage(plan.WorkPackages, dependency)
+			if dependencyItem == nil || dependencyItem.ReadOnly() {
+				continue
+			}
+			hasWriteDependency = true
+			edges = append(edges, Edge{From: planIDs[dependency], To: planIDs[item.ID], Condition: "builder_succeeded"})
+			writeDependents[dependency]++
+		}
+		if !hasWriteDependency {
+			edges = append(edges, Edge{From: precheckID, To: planIDs[item.ID]})
+		}
+	}
+	for _, item := range plan.WorkPackages {
+		if item.ReadOnly() || writeDependents[item.ID] != 0 {
+			continue
+		}
+		edges = append(edges, Edge{From: planIDs[item.ID], To: builderID, Condition: "builder_succeeded"})
 	}
 	template.Nodes = append(template.Nodes, nodes...)
 	template.Edges = edges
@@ -404,6 +443,15 @@ func CompileMethodPlan(instance GraphInstance, plan MethodPlan, afterID, beforeI
 		return GraphInstance{}, err
 	}
 	return instance, nil
+}
+
+func methodWorkPackage(packages []WorkPackage, id string) *WorkPackage {
+	for index := range packages {
+		if packages[index].ID == id {
+			return &packages[index]
+		}
+	}
+	return nil
 }
 
 func methodNodeAuthority(responsibility WorkResponsibility) (NodeKind, Role) {

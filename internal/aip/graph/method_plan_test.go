@@ -17,7 +17,10 @@ func validMethodPlan(taskHash string) MethodPlan {
 }
 
 func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	template := testTemplate()
+	template.Nodes = append(template.Nodes, NodeTemplate{ID: "precheck", Kind: NodePrecheck, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "precheck"}})
+	template.Edges = []Edge{{From: "inspect", To: "precheck"}, {From: "precheck", To: "builder"}, {From: "builder", To: "harness"}, {From: "harness", To: "checker"}}
+	instance, err := Compile(template, testTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,21 +28,21 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 	// Research establishes intermediate evidence from the repository index; it
 	// intentionally has no frozen acceptance result to cite yet.
 	plan.WorkPackages[0].VerificationRefs = nil
-	compiled, err := CompileMethodPlan(instance, plan, "inspect", "builder", DefaultMethodGraphPolicy())
+	compiled, err := CompileMethodPlan(instance, plan, "inspect", "precheck", "builder", DefaultMethodGraphPolicy())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if compiled.MethodPlanHash == "" || compiled.TemplateHash == instance.TemplateHash {
 		t.Fatal("method plan did not change graph identity")
 	}
-	for _, id := range []string{"work-inspect-api", "work-inspect-tests"} {
+	for _, id := range []string{"work-inspect-api", "work-inspect-tests", "work-implement"} {
 		node, ok := templateNode(compiled.Template, id)
 		if !ok || node.WorkPackageID == "" {
 			t.Fatalf("missing compiled work node %q", id)
 		}
 	}
-	if _, ok := templateNode(compiled.Template, "work-implement"); ok {
-		t.Fatal("write work package became a second Builder attempt")
+	if node, _ := templateNode(compiled.Template, "work-implement"); node.Kind != NodeBuilder || node.Role != RoleBuilder {
+		t.Fatalf("L3 work package was not compiled as a real Builder node: %#v", node)
 	}
 	if node, _ := templateNode(compiled.Template, "builder"); node.Kind != NodeBuilder || node.Role != RoleBuilder || !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
 		t.Fatalf("Host Builder was not bound to the complete write plan: %#v", node)
@@ -47,6 +50,25 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 	if node, _ := templateNode(compiled.Template, "work-inspect-api"); node.ParallelKey != "method-discovery" || node.Kind != NodeResearch {
 		t.Fatalf("invalid read-only package: %#v", node)
 	}
+	for _, edge := range []Edge{
+		{From: "work-inspect-api", To: "precheck"},
+		{From: "work-inspect-tests", To: "precheck"},
+		{From: "precheck", To: "work-implement"},
+		{From: "work-implement", To: "builder", Condition: "builder_succeeded"},
+	} {
+		if !containsMethodEdge(compiled.Template.Edges, edge) {
+			t.Fatalf("compiled method graph is missing edge %s -> %s: %+v", edge.From, edge.To, compiled.Template.Edges)
+		}
+	}
+}
+
+func containsMethodEdge(edges []Edge, want Edge) bool {
+	for _, edge := range edges {
+		if edge.From == want.From && edge.To == want.To && edge.Condition == want.Condition && edge.Loop == want.Loop {
+			return true
+		}
+	}
+	return false
 }
 
 func TestMethodPlanRejectsParallelOrUnserializedWrites(t *testing.T) {

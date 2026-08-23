@@ -26,6 +26,13 @@ type ActivityRunnerSnapshot struct {
 	BuilderWorkerSession         string                   `json:"builder_worker_session,omitempty"`
 	BuilderWorkerCall            string                   `json:"builder_worker_call,omitempty"`
 	BuilderDiffSHA256            string                   `json:"builder_diff_sha256,omitempty"`
+	MethodBuilderActive          bool                     `json:"method_builder_active,omitempty"`
+	MethodBuilderFinalized       bool                     `json:"method_builder_finalized,omitempty"`
+	MethodBuilderAttempt         AttemptResult            `json:"method_builder_attempt,omitempty"`
+	MethodBuilderWorkerSession   string                   `json:"method_builder_worker_session,omitempty"`
+	MethodBuilderWorkerCall      string                   `json:"method_builder_worker_call,omitempty"`
+	MethodBuilderPackages        []string                 `json:"method_builder_packages,omitempty"`
+	MethodBuilderDiffSHA256      string                   `json:"method_builder_diff_sha256,omitempty"`
 	VerifyAttempt                AttemptResult            `json:"verify_attempt,omitempty"`
 	MechanicalPass               bool                     `json:"mechanical_pass,omitempty"`
 	MechanicalFeedback           *FailureEvidence         `json:"mechanical_feedback,omitempty"`
@@ -54,8 +61,14 @@ func (r *ActivityRunner) Snapshot() ActivityRunnerSnapshot {
 		AcceptanceFailureFingerprint: r.precheck.AcceptanceFailureFingerprint,
 		BuilderAttempt:               sanitizeAttemptForSnapshot(r.builder.Attempt),
 		BuilderWorkerSession:         r.builder.Worker.SessionID, BuilderWorkerCall: r.builder.Worker.CallID,
-		BuilderDiffSHA256: r.builder.DiffSHA256,
-		VerifyAttempt:     sanitizeAttemptForSnapshot(r.verify.Attempt), MechanicalPass: r.verify.MechanicalPass,
+		BuilderDiffSHA256:   r.builder.DiffSHA256,
+		MethodBuilderActive: r.methodBuilder.Active, MethodBuilderFinalized: r.methodBuilder.Finalized,
+		MethodBuilderAttempt:       sanitizeAttemptForSnapshot(r.methodBuilder.Attempt),
+		MethodBuilderWorkerSession: r.methodBuilder.LastWorker.SessionID,
+		MethodBuilderWorkerCall:    r.methodBuilder.LastWorker.CallID,
+		MethodBuilderPackages:      append([]string(nil), r.methodBuilder.CompletedPackages...),
+		MethodBuilderDiffSHA256:    r.methodBuilder.DiffSHA256,
+		VerifyAttempt:              sanitizeAttemptForSnapshot(r.verify.Attempt), MechanicalPass: r.verify.MechanicalPass,
 		MechanicalFeedback: cloneFailureEvidence(r.verify.MechanicalFeedback),
 		CheckerAttempt:     sanitizeAttemptForSnapshot(r.checker.Attempt), CheckerPassed: r.checker.Passed,
 		CheckerFeedback: cloneFailureEvidence(r.checker.Feedback),
@@ -83,6 +96,18 @@ func RestoreActivityRunner(request ExecutionRequest, snapshot ActivityRunnerSnap
 	if snapshot.Built && len(candidatePatch) == 0 {
 		return nil, errors.New("activity snapshot is missing the committed candidate patch")
 	}
+	if snapshot.MethodBuilderActive && !snapshot.Prechecked {
+		return nil, errors.New("activity snapshot has method Builder state without precheck state")
+	}
+	if snapshot.MethodBuilderActive && len(snapshot.MethodBuilderPackages) == 0 {
+		return nil, errors.New("activity snapshot has an empty method Builder batch")
+	}
+	if snapshot.MethodBuilderActive && len(candidatePatch) == 0 {
+		return nil, errors.New("activity snapshot is missing the method Builder candidate patch")
+	}
+	if snapshot.MethodBuilderFinalized != snapshot.Built && snapshot.MethodBuilderActive {
+		return nil, errors.New("activity snapshot method Builder finalization disagrees with Builder state")
+	}
 	ensureExecutionAttemptState(&request)
 	result := sanitizeExecutionResultForSnapshot(snapshot.Result)
 	result.onNode = request.OnNode
@@ -99,6 +124,13 @@ func RestoreActivityRunner(request ExecutionRequest, snapshot ActivityRunnerSnap
 			Request: request, Result: result, Attempt: sanitizeAttemptForSnapshot(snapshot.BuilderAttempt),
 			Worker: WorkerResult{SessionID: snapshot.BuilderWorkerSession, CallID: snapshot.BuilderWorkerCall},
 			Diff:   append([]byte(nil), candidatePatch...), DiffSHA256: snapshot.BuilderDiffSHA256,
+		},
+		methodBuilder: MethodBuilderActivityState{
+			Active: snapshot.MethodBuilderActive, Finalized: snapshot.MethodBuilderFinalized,
+			Attempt:           sanitizeAttemptForSnapshot(snapshot.MethodBuilderAttempt),
+			LastWorker:        WorkerResult{SessionID: snapshot.MethodBuilderWorkerSession, CallID: snapshot.MethodBuilderWorkerCall},
+			CompletedPackages: append([]string(nil), snapshot.MethodBuilderPackages...),
+			Diff:              append([]byte(nil), candidatePatch...), DiffSHA256: snapshot.MethodBuilderDiffSHA256,
 		},
 		verify: VerifyActivityState{
 			Request: request, Result: result, Attempt: sanitizeAttemptForSnapshot(snapshot.VerifyAttempt),

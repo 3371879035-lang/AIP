@@ -622,7 +622,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}
-		requestGraph, graphErr = graph.CompileMethodPlan(requestGraph, methodGraphResult.Plan, "plan", "precheck", graph.DefaultMethodGraphPolicy())
+		requestGraph, graphErr = graph.CompileMethodPlan(requestGraph, methodGraphResult.Plan, "plan", "precheck", "builder", graph.DefaultMethodGraphPolicy())
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-plan", graphErr.Error(), false)
 		}

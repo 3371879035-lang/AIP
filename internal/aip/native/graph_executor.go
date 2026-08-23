@@ -24,6 +24,16 @@ type executionPhases interface {
 	Close()
 }
 
+type methodBuilderExecutionPhases interface {
+	RunBuilderWorkPackage(context.Context, graph.WorkPackage) (aipruntime.PhaseOutcome, error)
+	FinalizeBuilderAttempt(context.Context) (aipruntime.PhaseOutcome, error)
+	MethodBuilderActive() bool
+}
+
+type repairAttemptPhases interface {
+	PrepareRepairAttempt()
+}
+
 type outcomeCriticPort interface {
 	Review(context.Context, string, graph.L3OutcomePublication, string) (graph.L2CriticRecord, string, error)
 }
@@ -90,6 +100,7 @@ type runNodeExecutor struct {
 	requireManualDelivery     bool
 	outcomeReviewRequired     bool
 	decisionContext           string
+	methodBaseContext         string
 	publishedFeedback         *aipruntime.FailureEvidence
 	repairSessionReady        bool
 	publication               graph.L3OutcomePublication
@@ -123,7 +134,7 @@ func newRunNodeExecutor(request aipruntime.ExecutionRequest, roles ...coupledRol
 	request.Critic = nil
 	request.OnNode = nil
 	aipruntime.EnsureExecutionAttemptState(&request)
-	executor := &runNodeExecutor{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext}
+	executor := &runNodeExecutor{requireManualDelivery: request.RequireManualDelivery, outcomeReviewRequired: request.OutcomeReviewRequired, decisionContext: request.DecisionContext, methodBaseContext: request.DecisionContext}
 	request.DecisionContextProvider = func() string { return executor.decisionContext }
 	request.FeedbackProvider = func(_ *aipruntime.FailureEvidence) *aipruntime.FailureEvidence { return executor.publishedFeedback }
 	request.AttemptReservationProvider = executor.consumeBuilderAttempt
@@ -138,6 +149,7 @@ func newRunNodeExecutor(request aipruntime.ExecutionRequest, roles ...coupledRol
 
 func (e *runNodeExecutor) publishDecisionContext(value string, feedback *aipruntime.FailureEvidence) {
 	e.decisionContext = value
+	e.methodBaseContext = value
 	e.publishedFeedback = feedback
 	if e.session != nil {
 		e.session.SetDecisionContext(value)
@@ -152,7 +164,7 @@ func (e *runNodeExecutor) Close() {
 
 func (e *runNodeExecutor) Execute(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	if node.WorkPackageID != "" && !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
-		return e.executeMethodWorkPackage(ctx, node)
+		return e.executeMethodWorkPackage(ctx, node, instance)
 	}
 	if state, ok := instance.State["outcome-research"]; ok && state.Iterations > 0 && state.Signals["research_completed"] == "true" {
 		e.recoveryResearchCompleted = true
@@ -177,6 +189,14 @@ func (e *runNodeExecutor) PrepareNode(node graph.NodeTemplate, instance graph.Gr
 	if node.Kind != graph.NodeBuilder {
 		return nil
 	}
+	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.methodPlanHasWrites() {
+		return nil
+	}
+	if item, ok := e.methodPackage(node.WorkPackageID); ok && item.Responsibility == graph.WorkL3 {
+		if phases, supported := e.session.(methodBuilderExecutionPhases); supported && phases.MethodBuilderActive() {
+			return nil
+		}
+	}
 	if stopReason := e.builderRecoveryStopReason(instance); stopReason != "" {
 		return fmt.Errorf("Host stopped Builder entry: %s", stopReason)
 	}
@@ -196,20 +216,16 @@ func (e *runNodeExecutor) PrepareNode(node graph.NodeTemplate, instance graph.Gr
 	return nil
 }
 
-func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	item, found := e.methodPackage(node.WorkPackageID)
+	if !found {
+		return stoppedReceipt(node, "method-work-package-invalid"), fmt.Errorf("method work package %q is not authorized", node.WorkPackageID)
+	}
+	if item.Responsibility == graph.WorkL3 {
+		return e.executeMethodBuilderWorkPackage(ctx, node, item, instance)
+	}
 	if e.roles.MethodWork == nil {
 		return stoppedReceipt(node, "method-work-runner-unavailable"), errors.New("method work runner is unavailable")
-	}
-	var item graph.WorkPackage
-	found := false
-	for _, candidate := range e.roles.MethodPlan.WorkPackages {
-		if candidate.ID == node.WorkPackageID {
-			item, found = candidate, true
-			break
-		}
-	}
-	if !found || !item.ReadOnly() {
-		return stoppedReceipt(node, "method-work-package-invalid"), fmt.Errorf("method work package %q is not an authorized read-only package", node.WorkPackageID)
 	}
 	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, item, e.roles.MethodContext)
 	if err != nil {
@@ -233,6 +249,98 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 		return receipt, fmt.Errorf("method work package %s stopped: %s", item.ID, result.StopReason)
 	}
 	return receipt, nil
+}
+
+func (e *runNodeExecutor) executeMethodBuilderWorkPackage(ctx context.Context, node graph.NodeTemplate, item graph.WorkPackage, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	phases, ok := e.session.(methodBuilderExecutionPhases)
+	if !ok {
+		return stoppedReceipt(node, "method-builder-runner-unavailable"), errors.New("method Builder runner is unavailable")
+	}
+	contextView, contextErr := e.methodBuilderContextView()
+	if contextErr != nil {
+		return stoppedReceipt(node, "method-builder-context-invalid"), contextErr
+	}
+	e.decisionContext = contextView
+	e.session.SetDecisionContext(contextView)
+	outcome, err := phases.RunBuilderWorkPackage(ctx, item)
+	_, nativeRunner := e.session.(*aipruntime.ActivityRunner)
+	if e.reservedAttempt != nil && nativeRunner {
+		e.reservedAttempt = nil
+		if err == nil {
+			err = errors.New("runtime did not consume the GraphRunner Builder reservation")
+		}
+	} else if !nativeRunner {
+		e.reservedAttempt = nil
+	}
+	if outcome.Evidence != nil {
+		e.lastBuilderSession = outcome.Evidence.WorkerSessionID
+	}
+	if err != nil {
+		e.captureResult()
+		reason := phaseStop(outcome, err)
+		if builderFailureMustStop(reason) {
+			return stoppedReceipt(node, reason), err
+		}
+		e.repairSessionReady = true
+		e.publishOutcome(outcome, "builder-package-"+reason, instance)
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: reason,
+			Signals:   map[string]string{"needs_l2_critic": "true", "builder_failure": "true", "method_package": item.ID},
+			Artifacts: []string{fmt.Sprintf("attempt-%d-work-%s-worker.jsonl", outcome.Attempt, item.ID)},
+		}, nil
+	}
+	return graph.NodeReceipt{
+		NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+		Signals:   map[string]string{"builder_succeeded": "true", "attempt": fmt.Sprintf("%d", outcome.Attempt), "method_package": item.ID},
+		Artifacts: []string{fmt.Sprintf("attempt-%d-work-%s-worker.jsonl", outcome.Attempt, item.ID)},
+	}, nil
+}
+
+func (e *runNodeExecutor) methodBuilderContextView() (string, error) {
+	results := make([]adapter.MethodWorkResult, 0, len(e.methodWorkResults))
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		if result, ok := e.methodWorkResults[item.ID]; ok {
+			result.Transcript = ""
+			results = append(results, result)
+		}
+	}
+	data, err := contract.CanonicalJSON(struct {
+		L3Context         string                     `json:"l3_context,omitempty"`
+		L2MethodContext   string                     `json:"l2_method_context,omitempty"`
+		PublishedEvidence []adapter.MethodWorkResult `json:"published_method_evidence,omitempty"`
+	}{L3Context: strings.TrimSpace(e.methodBaseContext), L2MethodContext: strings.TrimSpace(e.roles.MethodContext), PublishedEvidence: results})
+	if err != nil {
+		return "", fmt.Errorf("assemble method Builder context: %w", err)
+	}
+	return string(data), nil
+}
+
+func (e *runNodeExecutor) methodPackage(id string) (graph.WorkPackage, bool) {
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return graph.WorkPackage{}, false
+}
+
+func (e *runNodeExecutor) methodPlanHasWrites() bool {
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		if item.Responsibility == graph.WorkL3 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *runNodeExecutor) lastMethodWritePackageID() string {
+	last := ""
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		if item.Responsibility == graph.WorkL3 {
+			last = item.ID
+		}
+	}
+	return last
 }
 
 func (e *runNodeExecutor) consumeBuilderAttempt(_ string) (graph.BuilderAttemptReservation, bool) {

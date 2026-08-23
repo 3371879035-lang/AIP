@@ -30,18 +30,24 @@ type BuilderActivityState struct {
 	HardStop     bool
 }
 
+type builderCandidateInput struct {
+	Request          ExecutionRequest
+	Result           ExecutionResult
+	FrozenTestHashes map[string]string
+	TargetLifecycle  []graph.TargetLifecycle
+	LastFingerprint  string
+	Attempt          int
+	Worker           WorkerResult
+	WorkerErr        error
+	ArtifactStem     string
+}
+
 // BuilderActivity creates exactly one complete candidate version. It never
 // runs acceptance commands, invokes Checker, retries, or advances the graph.
 func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state BuilderActivityState, err error) {
 	request := input.Request
 	result := input.Result
-	state.Request = request
-	state.Result = result
-	defer func() {
-		state.Request = request
-		state.Result = result
-	}()
-
+	state.Request, state.Result = request, result
 	reservation, allowed := graph.BuilderAttemptReservation{}, false
 	if request.AttemptReservationProvider != nil {
 		reservation, allowed = request.AttemptReservationProvider("builder")
@@ -74,20 +80,41 @@ func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state Bui
 		Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt,
 		Feedback: workerFeedback, Commands: request.Commands,
 	})
-	result.SpentUSD += workerResult.CostUSD
+	return completeBuilderCandidate(builderCandidateInput{
+		Request: request, Result: result, FrozenTestHashes: input.FrozenTestHashes,
+		TargetLifecycle: input.TargetLifecycle, LastFingerprint: input.LastFingerprint,
+		Attempt: attempt, Worker: workerResult, WorkerErr: workerErr,
+		ArtifactStem: fmt.Sprintf("attempt-%d", attempt),
+	})
+}
+
+// completeBuilderCandidate applies one Worker result to the current isolated
+// workspace and records a cumulative candidate checkpoint. It deliberately
+// does not reserve an attempt or run verification, so both the ordinary
+// Builder and a sequence of L2-compiled L3 packages share one mechanical path.
+func completeBuilderCandidate(input builderCandidateInput) (state BuilderActivityState, err error) {
+	request := input.Request
+	result := input.Result
+	attempt := input.Attempt
+	workerResult := input.Worker
 	attemptResult := AttemptResult{Attempt: attempt, WorkerSession: workerResult.SessionID, WorkerCall: workerResult.CallID, CostUSD: workerResult.CostUSD, Cost: workerResult.Cost}
-	state.Worker = workerResult
+	state.Request, state.Result, state.Worker = request, result, workerResult
+	defer func() {
+		state.Request = request
+		state.Result = result
+	}()
+	result.SpentUSD += workerResult.CostUSD
 	if request.ArtifactsDir != "" && workerResult.Transcript != "" {
-		name := fmt.Sprintf("attempt-%d-worker.jsonl", attempt)
+		name := input.ArtifactStem + "-worker.jsonl"
 		if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), []byte(workerResult.Transcript)); err != nil {
 			return state, err
 		}
 		attemptResult.WorkerTranscript = name
 		setNodeArtifact(&result, "synthesize", name)
 	}
-	if workerErr != nil {
+	if input.WorkerErr != nil {
 		setNode(&result, "synthesize", "failed", attempt)
-		attemptResult.ScopeFindings = []string{"worker_error:" + workerErr.Error()}
+		attemptResult.ScopeFindings = []string{"worker_error:" + input.WorkerErr.Error()}
 		result.Attempts = append(result.Attempts, attemptResult)
 		result.State, result.StopReason = contract.StateNeedsHumanReview, budgetOr("worker-error", request.Budget)
 		state.Attempt, state.HardStop = attemptResult, true
@@ -170,7 +197,7 @@ func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state Bui
 		VerificationStatus: "pending", CumulativePatch: append([]byte(nil), diff...),
 	}
 	if request.ArtifactsDir != "" {
-		name := fmt.Sprintf("attempt-%d.patch", attempt)
+		name := input.ArtifactStem + ".patch"
 		if err := WriteArtifact(filepath.Join(request.ArtifactsDir, name), diff); err != nil {
 			return state, err
 		}
@@ -183,9 +210,13 @@ func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state Bui
 	}
 	checkpoint = checkpoint.Normalize()
 	attemptResult.CandidateCheckpoint = &checkpoint
-	result.CandidateCheckpoints = append(result.CandidateCheckpoints, checkpoint)
+	if count := len(result.CandidateCheckpoints); count > 0 && result.CandidateCheckpoints[count-1].Attempt == checkpoint.Attempt {
+		result.CandidateCheckpoints[count-1] = checkpoint
+	} else {
+		result.CandidateCheckpoints = append(result.CandidateCheckpoints, checkpoint)
+	}
 	if request.ArtifactsDir != "" {
-		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, fmt.Sprintf("candidate-checkpoint-%d.json", attempt)), checkpoint); err != nil {
+		if err := writeJSONArtifact(filepath.Join(request.ArtifactsDir, input.ArtifactStem+"-candidate-checkpoint.json"), checkpoint); err != nil {
 			return state, err
 		}
 	}

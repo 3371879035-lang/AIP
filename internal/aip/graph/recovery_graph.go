@@ -55,6 +55,11 @@ func ActivateRecoverySubgraph(instance GraphInstance) (GraphInstance, error) {
 		Edge{From: "l1-arbitrate", To: "checker", Condition: "continue_checker"},
 		Edge{From: "checker", To: "outcome-critic", Condition: "repair", Loop: true},
 	)
+	for _, node := range instance.Template.Nodes {
+		if node.Kind == NodeBuilder && node.WorkPackageID != "" && node.ID != "builder" {
+			instance.Template.Edges = append(instance.Template.Edges, Edge{From: node.ID, To: "outcome-critic", Condition: "needs_l2_critic"})
+		}
+	}
 	instance.Template = normalizeTemplate(instance.Template)
 	if err := ValidateTemplate(instance.Template); err != nil {
 		return GraphInstance{}, err
@@ -73,10 +78,10 @@ func RecoveryRequired(node NodeTemplate, receipt NodeReceipt) bool {
 	// custom templates. Only the native AIP governance shell has the authority
 	// anchors required by ActivateRecoverySubgraph; callers verify those anchors
 	// before applying this Host-owned expansion.
-	switch node.ID {
-	case "builder", "harness":
+	switch {
+	case node.Kind == NodeBuilder, node.ID == "harness":
 		return receipt.Signals["needs_l2_critic"] == "true"
-	case "checker":
+	case node.ID == "checker":
 		return receipt.Signals["repair"] == "true"
 	default:
 		return false

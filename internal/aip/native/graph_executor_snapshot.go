@@ -25,6 +25,7 @@ type runNodeExecutorSnapshot struct {
 	RequireManualDelivery     bool                                `json:"require_manual_delivery"`
 	OutcomeReviewRequired     bool                                `json:"outcome_review_required"`
 	DecisionContext           string                              `json:"decision_context,omitempty"`
+	MethodBaseContext         string                              `json:"method_base_context,omitempty"`
 	PublishedFeedback         *aipruntime.FailureEvidence         `json:"published_feedback,omitempty"`
 	RepairSessionReady        bool                                `json:"repair_session_ready"`
 	Publication               graph.L3OutcomePublication          `json:"publication"`
@@ -55,7 +56,7 @@ func (e *runNodeExecutor) marshalActivityState() (json.RawMessage, error) {
 	state := runNodeExecutorSnapshot{
 		Version:      runNodeExecutorSnapshotVersion,
 		PrecheckRuns: e.precheckRuns, RequireManualDelivery: e.requireManualDelivery,
-		OutcomeReviewRequired: e.outcomeReviewRequired, DecisionContext: e.decisionContext,
+		OutcomeReviewRequired: e.outcomeReviewRequired, DecisionContext: e.decisionContext, MethodBaseContext: e.methodBaseContext,
 		PublishedFeedback: e.publishedFeedback, RepairSessionReady: e.repairSessionReady,
 		Publication: e.publication, Critic: e.critic, Arbitration: e.arbitration,
 		Replan: e.replan, Delivery: e.delivery, RecoveryResearch: e.recoveryResearch,
@@ -129,6 +130,10 @@ func (e *runNodeExecutor) restoreExecutorState(state runNodeExecutorSnapshot) {
 	e.requireManualDelivery = state.RequireManualDelivery
 	e.outcomeReviewRequired = state.OutcomeReviewRequired
 	e.decisionContext = state.DecisionContext
+	e.methodBaseContext = state.MethodBaseContext
+	if e.methodBaseContext == "" {
+		e.methodBaseContext = state.DecisionContext
+	}
 	e.publishedFeedback = state.PublishedFeedback
 	e.repairSessionReady = state.RepairSessionReady
 	e.publication, e.critic, e.arbitration = state.Publication, state.Critic, state.Arbitration

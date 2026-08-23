@@ -252,6 +252,17 @@ func applyDirectoryAuthorityRisk(proposal contract.ScopeProposal, envelope contr
 	return proposal
 }
 
+func approveScopeWithinAuthority(
+	proposal contract.ScopeProposal,
+	envelope contract.AuthorityEnvelope,
+	approvedBy string,
+	nonce string,
+) (contract.ScopeProposal, contract.ScopeApproval, error) {
+	proposal = applyDirectoryAuthorityRisk(proposal, envelope)
+	approval, err := scope.Approve(proposal, approvedBy, nonce)
+	return proposal, approval, err
+}
+
 func authorityMetadataPaths(inspection aipruntime.ProjectInspection, envelope contract.AuthorityEnvelope) []string {
 	paths := make([]string, 0, len(inspection.Snapshot.Files))
 	for _, file := range inspection.Snapshot.Files {

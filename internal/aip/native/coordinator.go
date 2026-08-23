@@ -488,7 +488,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
-		approval, scopeErr = scope.Approve(proposal, "authority-envelope", fmt.Sprintf("%d", time.Now().UnixNano()))
+		proposal, approval, scopeErr = approveScopeWithinAuthority(
+			proposal,
+			authorityEnvelope,
+			"authority-envelope",
+			fmt.Sprintf("%d", time.Now().UnixNano()),
+		)
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr

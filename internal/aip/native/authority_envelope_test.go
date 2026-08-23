@@ -142,6 +142,36 @@ func TestDirectoryAuthorizedCreateScopeDoesNotBecomeHighRiskFromFileCountAlone(t
 	}
 }
 
+func TestDirectoryAuthorizedFinalScopeCanBeApproved(t *testing.T) {
+	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"experiments/memory_run"}}
+	proposal := contract.ScopeProposal{
+		Version:        contract.Version,
+		ID:             "scope-l2-method",
+		SnapshotSHA256: "snapshot",
+		Risk:           contract.ScopeHigh,
+		BlockedReasons: []string{"more_than_8_write_paths"},
+		CreatePaths: []string{
+			"experiments/memory_run/__init__.py",
+			"experiments/memory_run/agent.py",
+			"experiments/memory_run/config.py",
+			"experiments/memory_run/memory.py",
+			"experiments/memory_run/model.py",
+			"experiments/memory_run/platform.py",
+			"experiments/memory_run/processes.py",
+			"experiments/memory_run/schema.py",
+			"experiments/memory_run/train.py",
+		},
+	}
+
+	approvedProposal, approval, err := approveScopeWithinAuthority(proposal, envelope, "authority-envelope", "nonce")
+	if err != nil {
+		t.Fatalf("final directory-authorized scope was rejected: %v", err)
+	}
+	if approvedProposal.Risk != contract.ScopeMedium || !approval.Approved {
+		t.Fatalf("proposal = %+v, approval = %+v", approvedProposal, approval)
+	}
+}
+
 func TestDirectoryAuthorityRiskDoesNotRelaxExistingWritesOrOtherBlockers(t *testing.T) {
 	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"experiments/memory_run"}}
 	tests := []contract.ScopeProposal{

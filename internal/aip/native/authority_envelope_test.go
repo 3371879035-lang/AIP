@@ -114,3 +114,55 @@ func TestMethodScopeAllowsPinnedPythonMinorVersion(t *testing.T) {
 		t.Fatalf("commands = %#v", commands)
 	}
 }
+
+func TestDirectoryAuthorizedCreateScopeDoesNotBecomeHighRiskFromFileCountAlone(t *testing.T) {
+	envelope := contract.AuthorityEnvelope{
+		CreateRoots: []string{"experiments/memory_run"},
+		DeniedRoots: []string{"archive", "checkpoints"},
+	}
+	proposal := contract.ScopeProposal{
+		Risk:           contract.ScopeHigh,
+		BlockedReasons: []string{"more_than_8_write_paths"},
+		CreatePaths: []string{
+			"experiments/memory_run/__init__.py",
+			"experiments/memory_run/agent.py",
+			"experiments/memory_run/config.py",
+			"experiments/memory_run/memory.py",
+			"experiments/memory_run/model.py",
+			"experiments/memory_run/platform.py",
+			"experiments/memory_run/processes.py",
+			"experiments/memory_run/schema.py",
+			"experiments/memory_run/train.py",
+		},
+	}
+
+	got := applyDirectoryAuthorityRisk(proposal, envelope)
+	if got.Risk != contract.ScopeMedium || len(got.BlockedReasons) != 0 {
+		t.Fatalf("proposal = %+v, want bounded medium-risk create scope", got)
+	}
+}
+
+func TestDirectoryAuthorityRiskDoesNotRelaxExistingWritesOrOtherBlockers(t *testing.T) {
+	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"experiments/memory_run"}}
+	tests := []contract.ScopeProposal{
+		{
+			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths"},
+			WritePaths:  []string{"experiments/memory_run/existing.py"},
+			CreatePaths: []string{"experiments/memory_run/new.py"},
+		},
+		{
+			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths", "network_publish"},
+			CreatePaths: []string{"experiments/memory_run/new.py"},
+		},
+		{
+			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths"},
+			CreatePaths: []string{"src/outside.py"},
+		},
+	}
+	for i, proposal := range tests {
+		got := applyDirectoryAuthorityRisk(proposal, envelope)
+		if got.Risk != contract.ScopeHigh || len(got.BlockedReasons) == 0 {
+			t.Fatalf("case %d proposal = %+v, high-risk boundary was relaxed", i, got)
+		}
+	}
+}

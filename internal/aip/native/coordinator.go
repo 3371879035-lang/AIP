@@ -412,6 +412,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			scopeStopReason = proposeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, proposeErr
 		}
+		preview = applyDirectoryAuthorityRisk(preview, authorityEnvelope)
 		if _, scopeErr = store.WriteJSON("scope-preview.json", preview); scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr

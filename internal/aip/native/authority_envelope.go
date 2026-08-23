@@ -222,6 +222,36 @@ func pathInsideAuthorityRoot(path, root string) bool {
 	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
+// applyDirectoryAuthorityRisk keeps a complex from-zero implementation from
+// being blocked solely because L2 split it into more than eight new files. The
+// relaxation is deliberately narrow: every path must be a creation beneath one
+// explicit user-authorized root, and no other high-risk reason may be present.
+func applyDirectoryAuthorityRisk(proposal contract.ScopeProposal, envelope contract.AuthorityEnvelope) contract.ScopeProposal {
+	if proposal.Risk != contract.ScopeHigh || len(proposal.BlockedReasons) != 1 ||
+		proposal.BlockedReasons[0] != "more_than_8_write_paths" || len(proposal.WritePaths) != 0 ||
+		len(proposal.CreatePaths) <= 8 {
+		return proposal
+	}
+	for _, root := range contract.NormalizeStrings(envelope.CreateRoots) {
+		if root == "." {
+			continue
+		}
+		allInside := true
+		for _, path := range proposal.CreatePaths {
+			if !pathInsideAuthorityRoot(path, root) || !authorityAllowsPath(envelope, path, envelope.CreateRoots) {
+				allInside = false
+				break
+			}
+		}
+		if allInside {
+			proposal.Risk = contract.ScopeMedium
+			proposal.BlockedReasons = nil
+			return proposal
+		}
+	}
+	return proposal
+}
+
 func authorityMetadataPaths(inspection aipruntime.ProjectInspection, envelope contract.AuthorityEnvelope) []string {
 	paths := make([]string, 0, len(inspection.Snapshot.Files))
 	for _, file := range inspection.Snapshot.Files {

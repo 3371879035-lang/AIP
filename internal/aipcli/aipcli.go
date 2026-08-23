@@ -190,7 +190,7 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	defer controller.Close()
 	sink.bindAnswer(controller.AnswerQuestion)
 	controller.EnsureSessionPath()
-	runErr := controller.Run(ctx, options.request)
+	runErr := runInteractiveProgrammingTurn(ctx, controller, options.request)
 	status := controller.AIPStatus()
 	if runErr == nil && status.RunID == "" {
 		runErr = errors.New("standard Reasonix programming turn did not enter the native AIP runtime")
@@ -213,6 +213,14 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		return 0
 	}
 	return 3
+}
+
+type interactiveProgrammingTurnController interface {
+	RunTurn(context.Context, string) error
+}
+
+func runInteractiveProgrammingTurn(ctx context.Context, controller interactiveProgrammingTurnController, request string) error {
+	return controller.RunTurn(ctx, request)
 }
 
 func nativeRunBootOptions(projectRoot, home string, options runOptions, sink event.Sink, headlessApproval string, fallback bool, stderr io.Writer) boot.Options {

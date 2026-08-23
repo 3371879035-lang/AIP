@@ -232,6 +232,27 @@ func TestAIPRunEventSinkReturnsCLIAskAnswerToController(t *testing.T) {
 	}
 }
 
+type recordingInteractiveTurnController struct {
+	request string
+	calls   int
+}
+
+func (c *recordingInteractiveTurnController) RunTurn(_ context.Context, request string) error {
+	c.request = request
+	c.calls++
+	return nil
+}
+
+func TestProductionAIPRunUsesInteractiveReasonixTurn(t *testing.T) {
+	controller := &recordingInteractiveTurnController{}
+	if err := runInteractiveProgrammingTurn(context.Background(), controller, "build the experiment"); err != nil {
+		t.Fatal(err)
+	}
+	if controller.calls != 1 || controller.request != "build the experiment" {
+		t.Fatalf("interactive turn calls=%d request=%q", controller.calls, controller.request)
+	}
+}
+
 func TestMechanicalCheckerDoesNotPassFailedVerification(t *testing.T) {
 	review, err := (mechanicalChecker{}).Review(context.Background(), checker.Input{
 		CheckerSessionID: "checker-1", CallID: "postcheck-1", Phase: "postcheck",

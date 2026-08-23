@@ -65,40 +65,28 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 
 	var graphErr error
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-		bootstrap, bootstrapEnabled, bootstrapErr := bootstrapExperimentContractFromRequest(input.Request.RawInput)
-		if bootstrapErr != nil {
-			return fail(node, contract.StateNeedsHumanReview, "aligning", bootstrapErr.Error(), false, bootstrapErr)
-		}
-		var alignErr error
-		if bootstrapEnabled {
-			brief = bootstrapIdeaBrief(input.Request.RawInput, evidencePaths, bootstrap)
-		} else {
-			brief = fallbackBrief(input.Request.RawInput, evidencePaths, nil)
-			candidate, candidateErr := adapter.AlignIdeaBrief(ctx, input.Request.RawInput, input.Root, evidencePaths, adapter.ReasonixOptions{
-				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
-				Budget: input.Budget, Factory: c.Factory,
-			})
-			alignErr = candidateErr
-			if candidate.Transcript != "" {
-				if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
-				}
-			}
-			if alignErr != nil {
-				brief = fallbackBrief(input.Request.RawInput, evidencePaths, alignErr)
-				if _, writeErr := input.Store.WriteJSON("alignment-error.json", struct {
-					Error     string `json:"error"`
-					SessionID string `json:"session_id"`
-				}{Error: alignErr.Error(), SessionID: candidate.SessionID}); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
-				}
-			} else {
-				brief = candidate.Brief
-				brief.ID = "idea-" + shortID(input.Request.RawInput)
-				brief.RawRequest = input.Request.RawInput
-				brief = contract.NormalizeBrief(brief)
+		candidate, alignErr := adapter.AlignIdeaBrief(ctx, input.Request.RawInput, input.Root, evidencePaths, adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
+			Budget: input.Budget, Factory: c.Factory,
+		})
+		if candidate.Transcript != "" {
+			if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
 			}
 		}
+		if alignErr != nil {
+			if _, writeErr := input.Store.WriteJSON("alignment-error.json", struct {
+				Error     string `json:"error"`
+				SessionID string `json:"session_id"`
+			}{Error: alignErr.Error(), SessionID: candidate.SessionID}); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
+			}
+			return fail(node, contract.StateNeedsHumanReview, "aligning", "alignment-output-invalid", false, alignErr)
+		}
+		brief = candidate.Brief
+		brief.ID = "idea-" + shortID(input.Request.RawInput)
+		brief.RawRequest = input.Request.RawInput
+		brief = contract.NormalizeBrief(brief)
 		if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 			return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
 		}

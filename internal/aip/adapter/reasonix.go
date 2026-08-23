@@ -828,36 +828,31 @@ func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidence
 			return IdeaBriefCandidate{}, fmt.Errorf("AIP cannot start alignment call: %w", err)
 		}
 	}
-	sink := &captureSink{}
-	policy := alignmentPolicy(evidencePaths)
-	ctrl, err := buildController(ctx, workspaceRoot, options, control.AIPRoleAligner, policy, sink)
+	result, err := runStructuredRoleWithReceipt(ctx, structuredRoleCall[contract.IdeaBrief]{
+		Options: options, Workspace: workspaceRoot, Role: control.AIPRoleAligner,
+		Label: "aligner", RepairLabel: "aligner-format-repair", ContractName: "Idea Brief",
+		Prompt: alignmentPrompt(request, evidencePaths, advisory), ReadPaths: evidencePaths,
+		Parse: func(raw string) (contract.IdeaBrief, error) {
+			brief, err := parseIdeaBrief(raw, request)
+			if err != nil {
+				return contract.IdeaBrief{}, err
+			}
+			if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
+				return contract.IdeaBrief{}, err
+			}
+			return brief, nil
+		},
+		ShouldRepair: func(err error) bool {
+			return errors.Is(err, ErrIdeaBriefFormat)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return alignmentFormatRepairPrompt(request, evidencePaths, raw, parseErr.Error())
+		},
+	})
 	if err != nil {
-		return IdeaBriefCandidate{}, err
+		return IdeaBriefCandidate{SessionID: result.SessionID, Transcript: result.Transcript}, err
 	}
-	defer ctrl.Close()
-	ctrl.SetAIPPolicy(policy)
-	prompt := alignmentPrompt(request, evidencePaths, advisory)
-	if err := options.Budget.BeginRoleCall("aligner", ctrl.SessionPath()); err != nil {
-		return IdeaBriefCandidate{}, err
-	}
-	defer func() { options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
-		money := sink.Money()
-		_ = options.Budget.AddMoney(money)
-		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	money := sink.Money()
-	if err := options.Budget.AddMoney(money); err != nil {
-		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	brief, err := parseIdeaBrief(sink.LastMessage(), request)
-	if err != nil {
-		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	if err := validateIdeaBriefEvidence(brief, evidencePaths); err != nil {
-		return IdeaBriefCandidate{CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	return IdeaBriefCandidate{Brief: brief, CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+	return IdeaBriefCandidate{Brief: result.Value, SessionID: result.SessionID, Transcript: result.Transcript}, nil
 }
 
 func validateIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) error {
@@ -1066,7 +1061,8 @@ func alignmentPrompt(request string, evidencePaths []string, advisory *reflectio
 Understand the user's desired outcome without choosing frameworks or starting implementation.
 Separate facts, requirements, non-goals, and unknowns. Do not widen file scope.
 The pre-work reflection is advisory evidence about feasibility, tradeoffs, research, and uncertainty. Use it to notice issues, but do not silently convert an option, approximation, external claim, or model forecast into a confirmed user requirement.
-Return JSON only with keys: intent_summary, requirements, non_goals, unknowns, evidence_refs.
+Return one JSON object only. requirements, non_goals, unknowns, and evidence_refs MUST each be JSON arrays of strings. Do not group requirements by headings and do not emit evidence reference objects.
+Exact schema: {"intent_summary":"string","requirements":["string"],"non_goals":["string"],"unknowns":["string"],"evidence_refs":["source:user-request or an available evidence path"]}.
 
 User request:
 %s
@@ -1075,7 +1071,30 @@ Available evidence path labels:
 %s
 
 Pre-work reflection:
-%s`, request, paths, advisoryJSON)
+	%s`, request, paths, advisoryJSON)
+}
+
+func alignmentFormatRepairPrompt(request string, evidencePaths []string, invalidOutput, parseError string) (string, error) {
+	paths, err := contract.CanonicalJSON(contract.NormalizeStrings(evidencePaths))
+	if err != nil {
+		return "", err
+	}
+	payload, err := contract.CanonicalJSON(struct {
+		ParseError    string   `json:"parse_error"`
+		InvalidOutput string   `json:"invalid_output"`
+		Request       string   `json:"authoritative_user_request"`
+		EvidencePaths []string `json:"allowed_evidence_path_labels"`
+	}{parseError, invalidOutput, request, contract.NormalizeStrings(evidencePaths)})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`You are performing one constrained AIP Idea Brief format repair in a new independent session.
+Do not call tools. Preserve only user-supported intent from authoritative_user_request. Do not invent file scope, commands, frameworks, acceptance criteria, or facts.
+The previous response was rejected because it did not satisfy the exact JSON contract. Flatten any grouped requirements into a single string array, and convert any evidence objects into only their exact allowed path label when possible; otherwise omit the evidence reference.
+Return one JSON object only with this exact schema:
+{"intent_summary":"string","requirements":["string"],"non_goals":["string"],"unknowns":["string"],"evidence_refs":["source:user-request or exact allowed path"]}
+Allowed evidence path labels: %s
+Repair input: %s`, string(paths), string(payload)), nil
 }
 
 func semanticRepairPrompt(request string, evidencePaths []string, frame semantic.MeaningFrame, check semantic.SpecCheckResult) (string, error) {
@@ -2250,6 +2269,8 @@ func addMoney(left, right contract.Money) contract.Money {
 	return left
 }
 
+var ErrIdeaBriefFormat = errors.New("idea-brief-format-invalid")
+
 type ideaBriefRequirements []string
 
 func (requirements *ideaBriefRequirements) UnmarshalJSON(data []byte) error {
@@ -2284,13 +2305,13 @@ func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 		EvidenceRefs  []string              `json:"evidence_refs"`
 	}
 	if err := decodeModelJSON(text, &value); err != nil {
-		return contract.IdeaBrief{}, fmt.Errorf("invalid Idea Brief candidate: %w", err)
+		return contract.IdeaBrief{}, fmt.Errorf("%w: invalid Idea Brief candidate: %v", ErrIdeaBriefFormat, err)
 	}
 	if strings.TrimSpace(value.IntentSummary) == "" {
-		return contract.IdeaBrief{}, errors.New("invalid Idea Brief candidate: intent_summary is empty")
+		return contract.IdeaBrief{}, fmt.Errorf("%w: intent_summary is empty", ErrIdeaBriefFormat)
 	}
 	if len(value.Requirements) == 0 {
-		value.Requirements = []string{rawRequest}
+		return contract.IdeaBrief{}, fmt.Errorf("%w: requirements is empty", ErrIdeaBriefFormat)
 	}
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-candidate", RawRequest: rawRequest,

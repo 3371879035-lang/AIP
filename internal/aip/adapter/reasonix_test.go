@@ -150,6 +150,50 @@ func TestParseIdeaBriefAcceptsMeaningRequirementObjectsWithoutTrustingExtraField
 	}
 }
 
+func TestGroupedIdeaBriefRequiresOneFormatRepairWithoutCollapsingTheRequest(t *testing.T) {
+	grouped := `{
+		"intent_summary":"build a bounded training experiment",
+		"requirements":{
+			"immutable boundaries":["create only the new experiment directory","leave the platform and license read-only"],
+			"training evidence":["send real platform observations through forward","save and reload a checkpoint"]
+		},
+		"non_goals":[],"unknowns":[],
+		"evidence_refs":[{"path":"README.md","role":"platform-documentation"}]
+	}`
+	if _, err := parseIdeaBrief(grouped, "authoritative request"); !errors.Is(err, ErrIdeaBriefFormat) {
+		t.Fatalf("grouped requirements error = %v, want bounded format error", err)
+	}
+	prompt, err := alignmentFormatRepairPrompt("authoritative request", []string{"README.md"}, grouped, "requirements must be an array")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"new independent session", "Flatten any grouped requirements", "exact schema", "README.md"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("format repair prompt missing %q: %s", want, prompt)
+		}
+	}
+	repaired := `{
+		"intent_summary":"build a bounded training experiment",
+		"requirements":["create only the new experiment directory","leave the platform and license read-only","send real platform observations through forward","save and reload a checkpoint"],
+		"non_goals":[],"unknowns":[],"evidence_refs":["README.md"]
+	}`
+	brief, err := parseIdeaBrief(repaired, "authoritative request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(brief.Requirements, []string{
+		"create only the new experiment directory",
+		"leave the platform and license read-only",
+		"save and reload a checkpoint",
+		"send real platform observations through forward",
+	}) {
+		t.Fatalf("repair lost grouped requirements: %#v", brief.Requirements)
+	}
+	if len(brief.Requirements) == 1 && brief.Requirements[0] == "authoritative request" {
+		t.Fatalf("repair collapsed the request into fallback text: %#v", brief.Requirements)
+	}
+}
+
 func TestDecodeModelJSONPrefersFinalJSONFenceAfterProseBraces(t *testing.T) {
 	var value struct {
 		Cases []contract.BehaviorCase `json:"cases"`

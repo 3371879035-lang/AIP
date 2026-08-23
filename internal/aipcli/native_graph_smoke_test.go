@@ -120,8 +120,13 @@ func configureSandboxPython(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		return
 	}
+	managed := ""
+	if toolchains := discoverToolchainsDir(); toolchains != "" {
+		managed = filepath.Join(toolchains, "python-3.12-standalone", "python", "python.exe")
+	}
 	candidates := []string{
 		os.Getenv("AIP_PYTHON"),
+		managed,
 		`C:\Program Files (x86)\Microsoft Visual Studio\Shared\Python39_64\python.exe`,
 	}
 	for _, candidate := range candidates {

@@ -1,6 +1,7 @@
 package native
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -126,11 +127,20 @@ func noticeList(values []string) string {
 }
 
 func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport) {
-	if c.Sink == nil || strings.TrimSpace(report.Summary) == "" {
+	if strings.TrimSpace(report.Summary) == "" {
 		return
 	}
-	c.Sink.Emit(event.Event{
-		Kind: event.Notice, Level: event.LevelInfo, Text: "AIP L1 工程交付说明",
-		Detail: formatL1DeliveryReport(report), Source: "aip-l1",
-	})
+	formatted := formatL1DeliveryReport(report)
+	c.mu.RLock()
+	publish := c.publishL1Delivery
+	c.mu.RUnlock()
+	if publish != nil {
+		publish(context.Background(), formatted)
+	}
+	if c.Sink != nil {
+		c.Sink.Emit(event.Event{
+			Kind: event.Notice, Level: event.LevelInfo, Text: "AIP L1 工程交付说明",
+			Detail: formatted, Source: "aip-l1",
+		})
+	}
 }

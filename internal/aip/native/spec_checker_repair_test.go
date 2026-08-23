@@ -67,3 +67,53 @@ func TestSpecCheckerGetsOneConstrainedRepairForInvalidFindingReferences(t *testi
 		t.Fatalf("repair evidence was not recorded: transcript=%q budget=%#v", transcript, budget.Status())
 	}
 }
+
+func TestAlignerRepairsGroupedIdeaBriefOnceWithoutChangingUserSemantics(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("official platform notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &specRepairProvider{outputs: []string{
+		`{"intent_summary":"build a bounded experiment","requirements":{"boundaries":["create only experiments/new/","keep platform read-only"],"evidence":["use real observations"]},"non_goals":[],"unknowns":[],"evidence_refs":{"path":"README.md"}}`,
+		`{"intent_summary":"build a bounded experiment","requirements":["create only experiments/new/","keep platform read-only","use real observations"],"non_goals":[],"unknowns":[],"evidence_refs":["README.md"]}`,
+	}}
+	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.30, Currency: "CNY"}, 4)
+	candidate, err := adapter.AlignIdeaBrief(context.Background(), "authoritative request", root, []string{"README.md"}, adapter.ReasonixOptions{
+		Model: "test", MaxSteps: 2, SessionDir: filepath.Join(t.TempDir(), "sessions"), Budget: budget,
+		Factory: &Factory{Provider: backend, SystemPrompt: "AIP test", MaxSteps: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.calls != 2 || budget.Status().Calls != 2 {
+		t.Fatalf("grouped format repair calls: provider=%d budget=%d", backend.calls, budget.Status().Calls)
+	}
+	if len(candidate.Brief.Requirements) != 3 || candidate.Brief.Requirements[0] != "create only experiments/new/" {
+		t.Fatalf("repaired brief lost user semantics: %#v", candidate.Brief)
+	}
+	if candidate.Transcript == "" || candidate.SessionID == "" {
+		t.Fatalf("repair receipt missing: %#v", candidate)
+	}
+}
+
+func TestAlignerDoesNotRepairEvidenceAuthorityViolation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("official platform notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &specRepairProvider{outputs: []string{
+		`{"intent_summary":"build a bounded experiment","requirements":["create only experiments/new/"],"non_goals":[],"unknowns":[],"evidence_refs":["forbidden.md"]}`,
+		`{"intent_summary":"should never be called","requirements":["ignore authority"],"non_goals":[],"unknowns":[],"evidence_refs":["README.md"]}`,
+	}}
+	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.30, Currency: "CNY"}, 4)
+	_, err := adapter.AlignIdeaBrief(context.Background(), "authoritative request", root, []string{"README.md"}, adapter.ReasonixOptions{
+		Model: "test", MaxSteps: 2, SessionDir: filepath.Join(t.TempDir(), "sessions"), Budget: budget,
+		Factory: &Factory{Provider: backend, SystemPrompt: "AIP test", MaxSteps: 2},
+	})
+	if err == nil {
+		t.Fatal("evidence authority violation was accepted")
+	}
+	if backend.calls != 1 || budget.Status().Calls != 1 {
+		t.Fatalf("semantic authority failure invoked repair: provider=%d budget=%d", backend.calls, budget.Status().Calls)
+	}
+}

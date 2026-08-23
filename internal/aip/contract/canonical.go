@@ -247,6 +247,28 @@ func NormalizeScope(in ScopeProposal) ScopeProposal {
 	return in
 }
 
+func NormalizeAuthorityEnvelope(in AuthorityEnvelope) AuthorityEnvelope {
+	in.Version = Version
+	in.ProjectRoot = strings.TrimSpace(in.ProjectRoot)
+	in.ReadRoots = NormalizeStrings(in.ReadRoots)
+	in.WriteRoots = NormalizeStrings(in.WriteRoots)
+	in.CreateRoots = NormalizeStrings(in.CreateRoots)
+	in.DeniedRoots = NormalizeStrings(in.DeniedRoots)
+	in.Permissions = NormalizeStrings(in.Permissions)
+	in.RiskBounds = NormalizeStrings(in.RiskBounds)
+	return in
+}
+
+func NormalizeMethodScopeProposal(in MethodScopeProposal) MethodScopeProposal {
+	in.ReadPaths = NormalizeStrings(in.ReadPaths)
+	in.WritePaths = NormalizeStrings(in.WritePaths)
+	in.CreatePaths = NormalizeStrings(in.CreatePaths)
+	in.CommandIDs = NormalizeStrings(in.CommandIDs)
+	in.VerificationCommands = NormalizeStrings(in.VerificationCommands)
+	in.Reason = strings.TrimSpace(in.Reason)
+	return in
+}
+
 func NormalizeProgram(in Program) Program {
 	in.Version = Version
 	in.NonGoals = NormalizeStrings(in.NonGoals)

@@ -19,5 +19,17 @@ func (c *Coordinator) Run(ctx context.Context, request control.AIPRunRequest) er
 	if c == nil || c.Factory == nil {
 		return errors.New("native AIP coordinator has no agent factory")
 	}
+	c.mu.Lock()
+	if c.publishL1Delivery != nil {
+		c.mu.Unlock()
+		return errors.New("native AIP coordinator is already associated with an active parent session")
+	}
+	c.publishL1Delivery = request.PublishL1Report
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.publishL1Delivery = nil
+		c.mu.Unlock()
+	}()
 	return (RunSupervisor{Coordinator: c}).Run(ctx, request)
 }

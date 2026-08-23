@@ -3,6 +3,7 @@ package aipcli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,9 +14,92 @@ import (
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/config"
+	"reasonix/internal/control"
 	"reasonix/internal/event"
 	"reasonix/internal/sandbox"
 )
+
+func TestRunRejectsMechanicalCheckerOutsideSmoke(t *testing.T) {
+	var stderr bytes.Buffer
+	code := runAIP(context.Background(), t.TempDir(), runOptions{checker: "mechanical"}, IO{Err: &stderr})
+	if code != 2 {
+		t.Fatalf("code = %d, want 2; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "deterministic smoke fixtures") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestNativeRunBootOptionsForceTheStandardReasonixAIPRoute(t *testing.T) {
+	fallback := false
+	budget := contract.Money{Amount: 2, Currency: "CNY"}
+	opts := nativeRunBootOptions(
+		t.TempDir(), t.TempDir(), runOptions{model: "deepseek-v4-flash", budget: budget, sandbox: true},
+		event.Discard, control.ToolApprovalAuto, fallback, io.Discard,
+	)
+	if !opts.ForceNativeAIP {
+		t.Fatal("production CLI did not force the standard native AIP route")
+	}
+	if opts.NativeAIPRunOptions == nil {
+		t.Fatal("production CLI omitted host-owned native AIP run bounds")
+	}
+	if opts.NativeAIPRunOptions.Budget != budget || opts.NativeAIPRunOptions.MaxModelCalls != 24 {
+		t.Fatalf("native bounds = %+v", opts.NativeAIPRunOptions)
+	}
+	if opts.NativeAIPRunOptions.DisableSandbox {
+		t.Fatal("sandbox request was not preserved")
+	}
+	if opts.NativeAIPRunOptions.WindowsIsolatedFallback == nil || *opts.NativeAIPRunOptions.WindowsIsolatedFallback {
+		t.Fatalf("isolated fallback = %+v, want explicit false", opts.NativeAIPRunOptions.WindowsIsolatedFallback)
+	}
+	if opts.SessionDir == "" || opts.WorkspaceRoot == "" || opts.Stderr == nil {
+		t.Fatalf("incomplete standard boot options: %+v", opts)
+	}
+}
+
+func TestAIPCommandHomeUsesReasonixSessionsForProductionAndArtifactsForSmoke(t *testing.T) {
+	reasonixHome := t.TempDir()
+	diagnosticHome := t.TempDir()
+	t.Setenv("REASONIX_HOME", reasonixHome)
+	t.Setenv("AIP_REASONIX_HOME", diagnosticHome)
+
+	production, err := aipCommandHome("run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(reasonixHome, "sessions"); filepath.Clean(production) != filepath.Clean(want) {
+		t.Fatalf("production home = %q, want standard Reasonix sessions %q", production, want)
+	}
+	diagnostic, err := aipCommandHome("smoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Clean(diagnosticHome); filepath.Clean(diagnostic) != want {
+		t.Fatalf("diagnostic home = %q, want %q", diagnostic, want)
+	}
+}
+
+func TestOpenSessionAnyLayoutFindsLinkedRunUnderReasonixParentSession(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions")
+	parent := filepath.Join(sessions, "parent.jsonl")
+	if err := os.MkdirAll(filepath.Dir(parent), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parent, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := aipruntime.NewLinkedSessionStore(parent, "create training experiment", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := openSessionAnyLayout(sessions, store.Status.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(got.Dir) != filepath.Clean(store.Dir) || filepath.Clean(got.Status.ParentSessionID) != filepath.Clean(parent) {
+		t.Fatalf("linked store = %+v, want parent-linked run %q", got.Status, store.Dir)
+	}
+}
 
 func TestRunAndSmokeResolveFrozenModelIdentityFromReasonixConfig(t *testing.T) {
 	cfg := &config.Config{Providers: []config.ProviderEntry{{
@@ -203,6 +287,7 @@ func TestDiscoverToolchainsDirFindsManagedPythonForDevelopmentBuild(t *testing.T
 func TestSmokeAcceptAndRollbackWriteOnlyAfterExplicitAcceptance(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AIP_REASONIX_HOME", home)
+	t.Setenv("REASONIX_HOME", t.TempDir())
 	streams := IO{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}
 	if code := Run([]string{"smoke", "004", "--worker", "mock", "--checker", "mechanical", "--yes", "--sandbox=false"}, "test", streams); code != 0 {
 		t.Fatalf("smoke code=%d", code)

@@ -69,7 +69,7 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 	if options.worker == "mock" {
 		factory, scripted = smokefixture.NewScriptedFactory(descriptor)
 	} else {
-		factory = legacyAIPFactory{}
+		factory = diagnosticAIPFactory{}
 	}
 	workerKind := options.worker
 	if workerKind == "mock" {

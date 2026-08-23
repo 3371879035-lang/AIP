@@ -254,11 +254,15 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 	claimStatement := "本次任务在进入完整代码执行前停止，尚未产生可验证的完成结果。"
 	choice := "停止当前运行并保留证据"
 	why := "Host 根据当前图状态和用户/环境事实停止；模型不能通过说明文字把未执行或未验证的工作声明为完成。"
+	alternatives := []string{"修复或重试内部规划/运行时问题后，按相同冻结任务重新运行", "停止当前需求并保留证据"}
+	mitigations := []string{"保持冻结边界", "由 Host/AIP 修复内部故障后再重新启动受控运行；不要求用户补充技术文件或命令"}
 	if needsInput || state == contract.StateNeedsInput {
 		claimStatus = graph.ClaimUnknown
 		claimStatement = "本次任务等待用户决定或补充信息；尚未启动可验证的代码执行。"
 		choice = "等待用户的明确决定"
 		why = "当前缺少用户授权、价值取舍或必要的任务信息，继续执行会越过人—AI 协作边界。"
+		alternatives = []string{"补充必要信息后重新运行", "创建新的任务修订或停止当前需求"}
+		mitigations = []string{"保持冻结边界", "由用户提供下一步决定后再启动新的受控运行"}
 	}
 	return graph.L1DeliveryReport{
 		Summary: "任务在 " + firstNonEmpty(stage, "准备阶段") + " 停止：" + firstNonEmpty(reason, "未提供停止原因") + "。以下是状态说明，不是成功声明。",
@@ -267,9 +271,9 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 			Basis:         []string{"停止阶段：" + firstNonEmpty(stage, "准备阶段"), "停止原因：" + firstNonEmpty(reason, "未提供停止原因")},
 			Benefits:      []string{"不把未执行或未验证的工作误报为完成", "保留后续继续所需的事实记录"},
 			Drawbacks:     []string{"用户尚未得到目标功能的可验证结果"},
-			Alternatives:  []string{"补充必要信息后重新运行", "创建新的任务修订或停止当前需求"},
+			Alternatives:  alternatives,
 			Risks:         []string{"在缺少确认或验证时继续执行会造成需求漂移或虚假完成"},
-			Mitigations:   []string{"保持冻结边界", "由用户提供下一步决定后再启动新的受控运行"},
+			Mitigations:   mitigations,
 			Reversibility: "尚未写入源项目；可以直接重新开始或创建新修订。",
 			EvidenceIDs:   evidenceIDs,
 		}},

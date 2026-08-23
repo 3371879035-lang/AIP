@@ -24,7 +24,6 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
 	aipnative "reasonix/internal/aip/native"
-	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/capability"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -90,12 +89,35 @@ func nativeAIPRunLimits() (contract.Money, int) {
 	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
 }
 
-func nativeAIPStoreHome() string {
-	home, err := aipruntime.DefaultHome()
-	if err != nil {
-		return ""
+// NativeAIPRunOptions carries explicit, process-local bounds for a frontend
+// that deliberately enters the native programming runtime. It is intentionally
+// separate from model-visible task data: a model cannot raise its own budget,
+// change its sandbox posture, or select a toolchain through a MethodPlan.
+//
+// The ordinary Reasonix frontends leave this nil and retain the host defaults
+// above. The thin aip-reasonix CLI alias supplies it so it enters the same
+// boot-built Controller and GraphRunner as Desktop rather than constructing a
+// second Coordinator itself.
+type NativeAIPRunOptions struct {
+	Budget                  contract.Money
+	MaxModelCalls           int
+	DisableSandbox          bool
+	WindowsIsolatedFallback *bool
+	ToolchainsDir           string
+}
+
+func nativeAIPRunLimitsFor(overrides *NativeAIPRunOptions) (contract.Money, int) {
+	budget, maxCalls := nativeAIPRunLimits()
+	if overrides == nil {
+		return budget, maxCalls
 	}
-	return home
+	if overrides.Budget.Currency == "CNY" && overrides.Budget.Amount > 0 && overrides.Budget.Amount <= maxNativeAIPBudgetCNY {
+		budget = overrides.Budget
+	}
+	if overrides.MaxModelCalls > 0 && overrides.MaxModelCalls <= maxNativeAIPMaxModelCalls {
+		maxCalls = overrides.MaxModelCalls
+	}
+	return budget, maxCalls
 }
 
 // nativeAIPPricingCurrency binds the local model price table to the native
@@ -262,6 +284,13 @@ type Options struct {
 	// AIPRole marks an isolated internal role. The zero value is the
 	// user-facing controller and enables the native AIP programming router.
 	AIPRole control.AIPRole
+	// ForceNativeAIP makes an explicit AIP entrypoint route programming turns
+	// through the native runtime even when the optional process-wide default was
+	// disabled for ordinary chat. It never affects internal role sessions.
+	ForceNativeAIP bool
+	// NativeAIPRunOptions applies host-owned bounds to one explicitly requested
+	// native AIP session. Nil keeps the ordinary configured defaults.
+	NativeAIPRunOptions *NativeAIPRunOptions
 	// DisablePlanner is a process-local hard override used by supervised ACP
 	// workers. It wins over user/project planner_model configuration without
 	// mutating config or changing the provider-visible prompt/tool surface.
@@ -282,8 +311,11 @@ func recoveryHeadlessMode(opts Options) bool {
 // returned controller owns plugin subprocesses; call Close (via Controller.Close)
 // to release them.
 func Build(ctx context.Context, opts Options) (*control.Controller, error) {
-	nativeAIPEnabled := nativeAIPUserRoleEnabled(opts.AIPRole)
-	aipRole := nativeAIPUserRole(opts.AIPRole)
+	nativeAIPEnabled := opts.ForceNativeAIP || nativeAIPUserRoleEnabled(opts.AIPRole)
+	aipRole := opts.AIPRole
+	if nativeAIPEnabled && aipRole == control.AIPRoleUser {
+		aipRole = control.AIPRoleUser
+	}
 	stderr := opts.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
@@ -1811,7 +1843,17 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		OnSessionRecovered:  opts.OnSessionRecovered,
 	}
 	if shouldAttachNativeAIP(nativeAIPEnabled, aipRole) {
-		aipBudget, aipMaxModelCalls := nativeAIPRunLimits()
+		aipBudget, aipMaxModelCalls := nativeAIPRunLimitsFor(opts.NativeAIPRunOptions)
+		windowsFallback := nativeAIPWindowsIsolatedFallback()
+		toolchainsDir := ""
+		disableSandbox := false
+		if opts.NativeAIPRunOptions != nil {
+			disableSandbox = opts.NativeAIPRunOptions.DisableSandbox
+			toolchainsDir = opts.NativeAIPRunOptions.ToolchainsDir
+			if opts.NativeAIPRunOptions.WindowsIsolatedFallback != nil {
+				windowsFallback = *opts.NativeAIPRunOptions.WindowsIsolatedFallback
+			}
+		}
 		capabilityHost := aipnative.NewGitHubReadOnlySkillHost()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
@@ -1819,11 +1861,12 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		}
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,
-			StoreHome: nativeAIPStoreHome(),
-			Budget:    aipBudget, MaxModelCalls: aipMaxModelCalls,
+			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
 			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
-			WindowsIsolatedFallback: nativeAIPWindowsIsolatedFallback(),
+			ToolchainsDir:           toolchainsDir,
+			DisableSandbox:          disableSandbox,
+			WindowsIsolatedFallback: windowsFallback,
 			MemoryStore:             memory.StoreFor(config.MemoryUserDir(), root),
 			CapabilityResolver:      capabilityHost,
 			CapabilityAcquirer:      capabilityHost,

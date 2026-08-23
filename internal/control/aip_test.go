@@ -45,6 +45,31 @@ func TestAIPPermissionGateEnforcesRuntimeScope(t *testing.T) {
 	}
 }
 
+func TestAIPPermissionGateDoesNotListParentDirectoryOfPublishedFiles(t *testing.T) {
+	root := t.TempDir()
+	gate := newAIPPermissionGate(root, AIPPolicySpec{ReadPaths: []string{"README.md", "docs/guide.md"}, ReadOnly: true})
+	for _, request := range []struct {
+		tool string
+		args string
+	}{
+		{tool: "ls", args: `{"path":"."}`},
+		{tool: "directory_tree", args: `{"path":"."}`},
+		{tool: "glob", args: `{"pattern":"**/*"}`},
+	} {
+		allow, _, err := gate.Check(context.Background(), request.tool, json.RawMessage(request.args), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if allow {
+			t.Fatalf("%s unexpectedly listed a parent directory", request.tool)
+		}
+	}
+	allow, _, err := gate.Check(context.Background(), "read_file", json.RawMessage(`{"path":"README.md"}`), true)
+	if err != nil || !allow {
+		t.Fatalf("published file read allow=%t err=%v", allow, err)
+	}
+}
+
 func TestAIPCheckerGateHasNoWriteOrShellAuthority(t *testing.T) {
 	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{ReadPaths: []string{"a.go"}, WritePaths: []string{"a.go"}, Commands: []string{"go test"}, ReadOnly: true})
 	for _, call := range []struct{ tool, args string }{

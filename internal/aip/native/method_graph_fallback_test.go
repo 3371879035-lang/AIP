@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/adapter"
@@ -11,7 +12,7 @@ import (
 	"reasonix/internal/aip/graph"
 )
 
-func TestMethodPlannerFallsBackOnlyAfterTwoJSONFormatFailures(t *testing.T) {
+func TestMethodPlannerStopsAfterTwoJSONFormatFailures(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("project evidence\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -26,24 +27,18 @@ func TestMethodPlannerFallsBackOnlyAfterTwoJSONFormatFailures(t *testing.T) {
 		Budget: budget, Factory: &Factory{Provider: backend, SystemPrompt: "AIP test", MaxSteps: 2},
 	}}
 
-	result, err := planner.Propose(
+	_, err := planner.Propose(
 		context.Background(),
 		graph.FrozenTask{Goal: "build a bounded experiment", Requirements: []string{"use project evidence"}},
 		graph.TaskVector{Novelty: 2},
 		root,
 		[]string{"README.md"},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Degraded || result.Proposal.Assurance != graph.AssuranceA3 {
-		t.Fatalf("method graph fallback = %+v", result)
+	if err == nil || !strings.Contains(err.Error(), "contract repair remained invalid") {
+		t.Fatalf("format failure = %v, want explicit bounded contract failure", err)
 	}
 	if backend.calls != 2 || budget.Status().Calls != 2 {
 		t.Fatalf("format repair calls: provider=%d budget=%d", backend.calls, budget.Status().Calls)
-	}
-	if len(result.Proposal.Delta.AddNodes) != 0 || result.CapabilityNeed != "" {
-		t.Fatalf("fallback gained optional authority: %+v", result)
 	}
 }
 

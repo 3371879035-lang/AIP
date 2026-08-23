@@ -18,7 +18,7 @@ type pairedCorpusFactory struct {
 
 func (f pairedCorpusFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
 	switch role {
-	case control.AIPRoleReflector, control.AIPRoleAligner, control.AIPRoleSpecChecker,
+	case control.AIPRoleReflector, control.AIPRoleAligner, control.AIPRolePlanner, control.AIPRoleSpecChecker,
 		control.AIPRoleVerifier, control.AIPRoleCritic:
 		return f.semantic.NewAIPController(ctx, root, options, role, policy, sink)
 	default:

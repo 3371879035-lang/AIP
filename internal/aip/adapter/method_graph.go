@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/control"
+	"reasonix/internal/shellparse"
 )
 
-// ReasonixMethodPlanner is the L2 responsibility view of the same Reasonix
-// model. It proposes only extra reflection work; the host constructs node
+// ReasonixMethodPlanner is the isolated L2 responsibility view of the same
+// configured Reasonix model. It proposes a task-local method plan and exact
+// technical scope inside an AuthorityEnvelope; the Host constructs node
 // identities, edges, permissions, and all authority-bearing graph sections.
 type ReasonixMethodPlanner struct{ Options ReasonixOptions }
 
@@ -22,6 +25,7 @@ var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
 type MethodGraphResult struct {
 	Proposal          graph.MethodGraphProposal
 	Plan              graph.MethodPlan
+	Scope             contract.MethodScopeProposal
 	Rationale         []string
 	CapabilityNeed    string
 	SessionID         string
@@ -31,69 +35,47 @@ type MethodGraphResult struct {
 }
 
 type methodGraphCandidate struct {
-	Assurance      graph.AssuranceLevel `json:"assurance"`
-	Alternatives   []string             `json:"alternatives"`
-	Nodes          []graph.NodeKind     `json:"nodes"`
-	CapabilityNeed string               `json:"capability_need"`
-	WorkPackages   []graph.WorkPackage  `json:"work_packages"`
-	Reason         string               `json:"reason"`
+	Assurance      graph.AssuranceLevel         `json:"assurance"`
+	Alternatives   []string                     `json:"alternatives"`
+	Nodes          []graph.NodeKind             `json:"nodes"`
+	CapabilityNeed string                       `json:"capability_need"`
+	Scope          contract.MethodScopeProposal `json:"scope"`
+	WorkPackages   []graph.WorkPackage          `json:"work_packages"`
+	Reason         string                       `json:"reason"`
 }
 
-// Propose receives frozen semantics and project evidence only. The model may
-// raise assurance and request a bounded alternative/meta-check lane, but may
-// not invent graph IDs, edges, permissions, scope, tests, or success states.
-func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTask, vector graph.TaskVector, workspaceRoot string, evidencePaths []string) (MethodGraphResult, error) {
+// Propose receives frozen semantics, bounded project evidence, and an optional
+// AuthorityEnvelope. The model may raise assurance and propose a local method
+// plan and exact scope within that envelope, but may not invent governance
+// nodes, broader permissions, acceptance tests, or success states.
+func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTask, vector graph.TaskVector, workspaceRoot string, evidencePaths []string, authority ...contract.AuthorityEnvelope) (MethodGraphResult, error) {
 	if p.Options.Budget != nil {
 		if err := p.Options.Budget.StartError(); err != nil {
 			return MethodGraphResult{}, fmt.Errorf("AIP cannot start method graph planning: %w", err)
 		}
 	}
-	sink := &captureSink{}
-	policy := alignmentPolicy(evidencePaths)
-	ctrl, err := buildController(ctx, workspaceRoot, p.Options, control.AIPRoleAligner, policy, sink)
+	prompt, err := methodGraphPrompt(task, vector, authority...)
 	if err != nil {
 		return MethodGraphResult{}, err
 	}
-	defer ctrl.Close()
-	ctrl.SetAIPPolicy(policy)
-	if err := p.Options.Budget.BeginRoleCall("method-planner", ctrl.SessionPath()); err != nil {
-		return MethodGraphResult{}, err
-	}
-	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	prompt, err := methodGraphPrompt(task, vector)
+	result, err := runStructuredRoleWithReceipt(ctx, structuredRoleCall[MethodGraphResult]{
+		Options: p.Options, Workspace: workspaceRoot, Role: control.AIPRolePlanner,
+		Label: "method-planner", RepairLabel: "method-planner-format-repair", ContractName: "Method graph",
+		Prompt: prompt, ReadPaths: evidencePaths,
+		Parse: func(raw string) (MethodGraphResult, error) {
+			return parseMethodGraphCandidate(raw, vector)
+		},
+		ShouldRepair: func(err error) bool {
+			return errors.Is(err, ErrMethodGraphFormat)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return methodGraphFormatRepairPrompt(raw, parseErr)
+		},
+	})
 	if err != nil {
-		return MethodGraphResult{}, err
+		return MethodGraphResult{SessionID: result.SessionID, Transcript: result.Transcript}, err
 	}
-	if err := p.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
-		_ = p.Options.Budget.AddMoney(sink.Money())
-		return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	if err := p.Options.Budget.AddMoney(sink.Money()); err != nil {
-		return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	result, err := parseMethodGraphCandidate(sink.LastMessage(), vector)
-	if err != nil {
-		if !errors.Is(err, ErrMethodGraphFormat) {
-			return MethodGraphResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-		}
-		repaired, repairSession, repairTranscript, repairErr := p.repairProposal(ctx, workspaceRoot, sink.LastMessage(), err, vector)
-		transcript := strings.TrimSpace(sink.JSONL() + "\n" + repairTranscript)
-		if repairErr != nil {
-			if errors.Is(repairErr, ErrMethodGraphFormat) {
-				fallback, fallbackErr := fallbackMethodGraphResult(vector, repairSession, transcript, err, repairErr)
-				if fallbackErr != nil {
-					return MethodGraphResult{}, fallbackErr
-				}
-				return bindMethodPlan(fallback, task), nil
-			}
-			return MethodGraphResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("method graph format repair remained invalid after %v: %w", err, repairErr)
-		}
-		repaired = bindMethodPlan(repaired, task)
-		repaired.SessionID = repairSession
-		repaired.Transcript = transcript
-		return repaired, nil
-	}
-	return completeMethodGraphResult(bindMethodPlan(result, task), ctrl.SessionPath(), sink.JSONL()), nil
+	return completeMethodGraphResult(bindMethodPlan(result.Value, task), result.SessionID, result.Transcript), nil
 }
 
 // completeMethodGraphResult retains every constrained planner field when the
@@ -112,94 +94,43 @@ func bindMethodPlan(result MethodGraphResult, task graph.FrozenTask) MethodGraph
 	return result
 }
 
-// fallbackMethodGraphResult is deliberately narrower than a general planner
-// fallback. It is valid only after two syntactically unusable model replies.
-// The host keeps its fixed graph and deterministic assurance floor, and adds
-// no model-proposed nodes, capabilities, permissions, or alternatives.
-func fallbackMethodGraphResult(vector graph.TaskVector, sessionID, transcript string, initialErr, repairErr error) (MethodGraphResult, error) {
-	if !errors.Is(initialErr, ErrMethodGraphFormat) || !errors.Is(repairErr, ErrMethodGraphFormat) {
-		return MethodGraphResult{}, fmt.Errorf("method graph fallback requires two format failures: initial=%v repair=%v", initialErr, repairErr)
+func methodGraphFormatRepairPrompt(invalidOutput string, parseErr error) (string, error) {
+	if strings.TrimSpace(invalidOutput) == "" {
+		return "", errors.New("method graph format repair requires the invalid output")
 	}
-	floor, err := vector.MinimumAssurance()
-	if err != nil {
-		return MethodGraphResult{}, err
-	}
-	const reason = "host fixed method graph retained after two model JSON format failures"
-	return MethodGraphResult{
-		Proposal: graph.MethodGraphProposal{
-			Vector:    vector,
-			Assurance: floor,
-			Delta:     graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: reason},
-		},
-		Plan: graph.MethodPlan{
-			Revision:  1,
-			TaskHash:  "host-pending",
-			Assurance: floor,
-			Reason:    reason,
-			WorkPackages: []graph.WorkPackage{{
-				ID:                "implement",
-				Goal:              "implement the frozen task",
-				Responsibility:    graph.WorkL3,
-				WriteScopeRefs:    []string{"frozen-write-scope"},
-				ExpectedArtifacts: []string{"candidate-patch"},
-				VerificationRefs:  []string{"frozen-acceptance"},
-			}},
-		},
-		SessionID:         sessionID,
-		Transcript:        transcript,
-		Degraded:          true,
-		DegradationReason: reason,
-	}, nil
-}
-
-func (p *ReasonixMethodPlanner) repairProposal(ctx context.Context, workspaceRoot, invalidOutput string, parseErr error, vector graph.TaskVector) (MethodGraphResult, string, string, error) {
-	if p.Options.Budget != nil {
-		if err := p.Options.Budget.StartError(); err != nil {
-			return MethodGraphResult{}, "", "", fmt.Errorf("AIP cannot start method graph format repair: %w", err)
-		}
-	}
-	sink := &captureSink{}
-	policy := control.AIPPolicySpec{ReadOnly: true}
-	ctrl, err := buildController(ctx, workspaceRoot, p.Options, control.AIPRoleAligner, policy, sink)
-	if err != nil {
-		return MethodGraphResult{}, "", "", err
-	}
-	defer ctrl.Close()
-	ctrl.SetAIPPolicy(policy)
-	if err := p.Options.Budget.BeginRoleCall("method-planner-format-repair", ctrl.SessionPath()); err != nil {
-		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
-	}
-	defer func() { p.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	prompt := fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
+	return fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
 Convert the invalid output below into the exact JSON contract. Preserve its
 	assurance level, alternatives, requested node kinds, capability need, work
-packages, and reason; do not add
+packages, scope proposal, and reason; do not add
 new node kinds, graph edges, permissions, task requirements, scope, tests, or
-success claims. Return JSON only.
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
+success claims. Each verification_commands item must be one complete command
+string, never one argv token. For example, use
+["python3.8 -m compileall experiments/new_run"] rather than
+["python3.8", "-m", "compileall", "experiments/new_run"]. Every L3 work
+package must name at least one verification_refs entry. A read-only L2,
+research, or critic package may use an empty verification_refs array only when
+it names at least one context_refs or tool_requests evidence source, and it
+must not claim verification. Return JSON only.
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
 Parse error: %s
 Invalid output:
-%s`, parseErr.Error(), invalidOutput)
-	if err := p.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
-		_ = p.Options.Budget.AddMoney(sink.Money())
-		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
-	}
-	if err := p.Options.Budget.AddMoney(sink.Money()); err != nil {
-		return MethodGraphResult{}, ctrl.SessionPath(), sink.JSONL(), err
-	}
-	result, err := parseMethodGraphCandidate(sink.LastMessage(), vector)
-	return result, ctrl.SessionPath(), sink.JSONL(), err
+%s`, parseErr.Error(), invalidOutput), nil
 }
 
-func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector) (string, error) {
+func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector, authority ...contract.AuthorityEnvelope) (string, error) {
 	floor, err := vector.MinimumAssurance()
 	if err != nil {
 		return "", err
 	}
+	var envelope contract.AuthorityEnvelope
+	if len(authority) > 0 {
+		envelope = contract.NormalizeAuthorityEnvelope(authority[0])
+	}
 	payload, err := contract.CanonicalJSON(struct {
-		Task       graph.FrozenTask `json:"frozen_task"`
-		TaskVector graph.TaskVector `json:"task_vector"`
-	}{Task: task, TaskVector: vector})
+		Task       graph.FrozenTask           `json:"frozen_task"`
+		TaskVector graph.TaskVector           `json:"task_vector"`
+		Authority  contract.AuthorityEnvelope `json:"authority_envelope,omitempty"`
+	}{Task: task, TaskVector: vector, Authority: envelope})
 	if err != nil {
 		return "", err
 	}
@@ -219,10 +150,21 @@ research is needed to evaluate a possible Skill, MCP, or agent helper, state
 one short capability_need. This requests read-only research only, never a
 download, installation, credential, external write, or enablement.
 
-You cannot change the task, scope, permissions, acceptance, test commands,
+You cannot change the task, authority envelope, permissions, acceptance, test commands,
 worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
-Do not claim that work is verified. Return exactly one JSON object, no prose:
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
+Do not claim that work is verified. When an authority envelope is present,
+propose the exact existing read/write files, new create files, and static
+verification commands needed inside those roots. Each verification_commands
+array entry is one complete command string, not a separate argv token. For
+example: ["python3.8 -m compileall experiments/new_run"]. The Host validates them; a
+path outside the envelope is a hard stop, not a request for broader authority.
+Every L3 work package must name at least one verification_refs entry. A
+read-only L2, research, or critic package may return an empty verification_refs
+array only when it includes at least one context_refs or tool_requests evidence
+source; such a package produces intermediate evidence and must not claim
+verification.
+Return exactly one JSON object, no prose:
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"why these exact paths and commands are needed"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
 
 The host-computed minimum assurance is %s. Your assurance value must be %s or
 higher. This is a mechanical safety floor, not a suggestion.
@@ -303,12 +245,83 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	if err := plan.Validate(graph.DefaultMethodGraphPolicy()); err != nil {
 		return MethodGraphResult{}, fmt.Errorf("invalid task method plan: %w", err)
 	}
-	result := MethodGraphResult{Proposal: proposal, Plan: plan, Rationale: alternatives, CapabilityNeed: capabilityNeed}
+	verificationCommands, err := normalizeMethodScopeVerificationCommands(candidate.Scope.VerificationCommands)
+	if err != nil {
+		return MethodGraphResult{}, err
+	}
+	candidate.Scope.VerificationCommands = verificationCommands
+	result := MethodGraphResult{Proposal: proposal, Plan: plan, Scope: contract.NormalizeMethodScopeProposal(candidate.Scope), Rationale: alternatives, CapabilityNeed: capabilityNeed}
 	if len(delegated) != 0 {
 		result.Degraded = true
 		result.DegradationReason = "Host delegated terminal post-write packages to the outer Harness, outcome Critic, and L1 delivery lane: " + strings.Join(delegated, ", ")
 	}
 	return result, nil
+}
+
+// normalizeMethodScopeVerificationCommands accepts the equivalent vector form
+// some providers emit for one argv. It only reconstructs a command when there
+// is exactly one recognizable executable and every item is a static token;
+// ambiguous or shell-shaped output still goes through the normal format repair.
+func normalizeMethodScopeVerificationCommands(commands []string) ([]string, error) {
+	trimmed := make([]string, 0, len(commands))
+	for _, command := range commands {
+		command = strings.TrimSpace(command)
+		if command != "" {
+			trimmed = append(trimmed, command)
+		}
+	}
+	if len(trimmed) < 2 {
+		return trimmed, nil
+	}
+	for _, command := range trimmed {
+		if strings.ContainsAny(command, " \t") {
+			return trimmed, nil
+		}
+	}
+	executableIndex := -1
+	for index, token := range trimmed {
+		if !isLikelyMethodVerificationExecutable(token) {
+			continue
+		}
+		if executableIndex >= 0 {
+			return nil, fmt.Errorf("%w: verification command argv has multiple executables", ErrMethodGraphFormat)
+		}
+		executableIndex = index
+	}
+	if executableIndex < 0 {
+		return trimmed, nil
+	}
+	argv := make([]string, 0, len(trimmed))
+	argv = append(argv, trimmed[executableIndex])
+	argv = append(argv, trimmed[:executableIndex]...)
+	argv = append(argv, trimmed[executableIndex+1:]...)
+	command := strings.Join(argv, " ")
+	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
+	if err != nil || len(static.Argv) == 0 {
+		return nil, fmt.Errorf("%w: verification command argv is not static", ErrMethodGraphFormat)
+	}
+	return []string{command}, nil
+}
+
+func isLikelyMethodVerificationExecutable(token string) bool {
+	name := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(token))), ".exe")
+	switch name {
+	case "python", "python3", "go", "node", "npm", "pnpm", "powershell", "pwsh":
+		return true
+	}
+	if !strings.HasPrefix(name, "python3.") {
+		return false
+	}
+	version := strings.TrimPrefix(name, "python3.")
+	if version == "" {
+		return false
+	}
+	for _, value := range version {
+		if value < '0' || value > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // delegatePostWriteHostOwnedPackages removes terminal verification, review,

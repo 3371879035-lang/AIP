@@ -82,15 +82,20 @@ type Coordinator struct {
 	// projected here for desktop visibility and ordinary-session recall.
 	MemoryStore memory.Store
 
-	mu     sync.RWMutex
-	status contract.AIPRunStatus
+	mu                sync.RWMutex
+	status            contract.AIPRunStatus
+	publishL1Delivery func(context.Context, string)
 }
 
 const (
 	complexReflectionModelCallTimeout = 10 * time.Minute
-	specCheckerModelCallTimeout       = 10 * time.Minute
-	l1ArbitrationModelCallTimeout     = 10 * time.Minute
-	l1DeliveryModelCallTimeout        = 5 * time.Minute
+	// Method planning can synthesize a bounded work graph, exact scope proposal,
+	// and verification approach for an A2/A3 task. It is not a terse lookup, so
+	// do not apply the short read-only timeout used for lightweight roles.
+	methodPlannerModelCallTimeout = 10 * time.Minute
+	specCheckerModelCallTimeout   = 10 * time.Minute
+	l1ArbitrationModelCallTimeout = 10 * time.Minute
+	l1DeliveryModelCallTimeout    = 5 * time.Minute
 )
 
 func verifierModelCallTimeout(assurance graph.AssuranceLevel) time.Duration {
@@ -136,21 +141,15 @@ func (c *Coordinator) ShouldHandle(input string) bool {
 }
 
 // routeForRequest keeps admission and execution on the same route decision.
-// A valid bootstrap contract is an explicit bounded programming request, even
-// if its long safety preamble is otherwise classified as ordinary chat.
+// Programming admission is based on the user's request, not on a legacy
+// implementation-path annotation. Technical scope is established later by L2
+// inside the user-approved AuthorityEnvelope.
 func routeForRequest(input string) (scope.RouteDecision, error) {
 	taskInput, _, splitErr := splitUserAssurancePreference(input)
 	if splitErr != nil {
 		return scope.RouteDecision{}, splitErr
 	}
-	route := scope.ClassifyRoute(taskInput)
-	if _, enabled, err := bootstrapExperimentContractFromRequest(taskInput); enabled {
-		if err != nil {
-			return route, err
-		}
-		return scope.RouteDecision{Kind: scope.RouteProgramming, Reason: "bootstrap-experiment-contract"}, nil
-	}
-	return route, nil
+	return scope.ClassifyRoute(taskInput), nil
 }
 
 func (c *Coordinator) Status() contract.AIPRunStatus {
@@ -233,32 +232,20 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	var observers map[semantic.InteractionTarget]observation.RuntimeObserver
 	var selectedWorker aipruntime.Worker
 	var pythonToolchains []aipruntime.PythonToolchainReceipt
-	bootstrapContract, bootstrapEnabled, bootstrapContractErr := bootstrapExperimentContractFromRequest(req.RawInput)
-	if bootstrapContractErr != nil {
-		return bootstrapContractErr
+	authorityEnvelope, authorityErr := authorityEnvelopeFromRequest(root, req.RawInput)
+	if authorityErr != nil {
+		return authorityErr
 	}
-	explicitReadPaths, explicitReadRestricted, explicitReadErr := explicitReadPathsFromRequest(root, req.RawInput)
-	restrictedReadPaths := explicitReadPaths
-	if bootstrapEnabled {
-		restrictedReadPaths = bootstrapContract.ReadPaths
-	}
-	restrictedInspection := bootstrapEnabled || explicitReadRestricted
+	var authorityMetadata []string
 	inspectStage := "inspect"
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "inspect", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var inspectErr error
-		if explicitReadErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: explicitReadErr.Error()}, explicitReadErr
-		}
-		if restrictedInspection {
-			inspection, inspectErr = aipruntime.InspectProjectPaths(root, restrictedReadPaths)
-		} else {
-			inspection, inspectErr = aipruntime.InspectProject(root)
-		}
+		inspection, inspectErr = aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(authorityEnvelope))
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
-		inspection, inspectErr = applyBootstrapVerificationContract(inspection, req.RawInput)
-		if inspectErr != nil {
+		authorityMetadata = authorityMetadataPaths(inspection, authorityEnvelope)
+		if _, inspectErr = store.WriteJSON("authority-envelope.json", authorityEnvelope); inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
 		if c.sandboxDisabled() {
@@ -278,11 +265,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 			}
 		}
-		if restrictedInspection {
-			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(restrictedReadPaths)
-		} else {
-			repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndex(ctx, root)
-		}
+		repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(authorityMetadata)
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "repository-index: " + inspectErr.Error()}, inspectErr
 		}
@@ -294,50 +277,15 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
-		// All sandbox, command, observer, and worker preflights complete before
-		// the Aligner can spend a token. Windows has no OS-level Bash sandbox,
-		// so an explicitly enabled host fallback proves command startup only in a
-		// disposable source copy and records that weaker boundary.
-		inspectStage = "preflight"
-		if c.windowsIsolatedFallbackEnabled() {
-			preflightDestination := filepath.Join(store.Dir, "preflight-workspace")
-			var preflightWorkspace aipruntime.Workspace
-			var preflightErr error
-			if restrictedInspection {
-				preflightDestination = filepath.Join(store.Dir, "preflight-restricted-workspace")
-				preflightWorkspace, preflightErr = aipruntime.PrepareReusableRestrictedIsolatedWorkspace(root, preflightDestination, restrictedReadPaths)
-			} else {
-				preflightWorkspace, preflightErr = aipruntime.PrepareReusableIsolatedWorkspace(root, preflightDestination)
-			}
-			if preflightErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
-			}
-			if preflightWorkspace.SourceSnapshot.SHA256 != inspection.Snapshot.SHA256 {
-				preflightErr = errors.New("project-snapshot-changed")
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
-			}
-			if preflightErr = aipruntime.PreflightIsolatedWorkspaceCommands(ctx, preflightWorkspace.Root, inspection.Commands); preflightErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
-			}
-			if _, preflightErr = store.WriteJSON("windows-isolated-preflight.json", struct {
-				Mode           string   `json:"mode"`
-				SourceRoot     string   `json:"source_root"`
-				WorkspaceRoot  string   `json:"workspace_root"`
-				SnapshotSHA256 string   `json:"snapshot_sha256"`
-				CommandIDs     []string `json:"command_ids"`
-			}{
-				Mode: "windows-isolated-workspace-fallback", SourceRoot: root, WorkspaceRoot: preflightWorkspace.Root,
-				SnapshotSHA256: preflightWorkspace.SourceSnapshot.SHA256, CommandIDs: commandIDs(inspection.Commands),
-			}); preflightErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
-			}
-		} else {
-			if inspectErr = verificationPreflight(inspection.Commands, true); inspectErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-			}
-			if inspectErr = aipruntime.PreflightCommands(ctx, root, inspection.Commands); inspectErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-			}
+		// Exact commands and files are not known until L2 proposes a method
+		// scope. Preflighting a whole repository here used to copy forbidden
+		// historical experiments into the AIP workspace. The Host defers command
+		// preflight to the approved restricted workspace below.
+		inspectStage = "preflight-deferred"
+		if _, inspectErr = store.WriteJSON("preflight-deferred.json", struct {
+			Reason string `json:"reason"`
+		}{Reason: "awaiting-host-validated-method-scope"}); inspectErr != nil {
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
 		if len(observationStarts) > 0 {
 			inspectStage = "observer-preflight"
@@ -360,10 +308,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}
 		}
-		artifacts := []string{"project-inspection.json", "repository-index.json"}
-		if c.windowsIsolatedFallbackEnabled() {
-			artifacts = append(artifacts, "windows-isolated-preflight.json")
-		}
+		artifacts := []string{"authority-envelope.json", "project-inspection.json", "repository-index.json", "preflight-deferred.json"}
 		if len(pythonToolchains) > 0 {
 			artifacts = append(artifacts, "python-toolchain-preflight.json")
 		}
@@ -391,6 +336,41 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	requestGraph = freezeResult.Graph
 	evidencePaths, brief, draft := freezeResult.EvidencePaths, freezeResult.Brief, freezeResult.Draft
 	var preReflection *adapter.ReflectionResult
+	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
+	preScopeVector := preScopeAssessment.Vector
+	preScopeAssurance, _, preScopeAssuranceErr := resolveUserAssurancePreference(preScopeVector, userAssurance)
+	if preScopeAssuranceErr != nil {
+		return c.stop(store, budget, contract.StateNeedsHumanReview, "assurance", preScopeAssuranceErr.Error(), false)
+	}
+	var methodGraphResult *adapter.MethodGraphResult
+	proposeMethodScope := func(ctx context.Context) error {
+		if methodGraphResult != nil {
+			return nil
+		}
+		planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
+			Budget: budget, Factory: c.Factory, ModelCallTimeout: methodPlannerModelCallTimeout,
+		}}
+		result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), preScopeVector, root, evidencePaths, authorityEnvelope)
+		if result.Transcript != "" {
+			if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
+				return writeErr
+			}
+		}
+		if planErr != nil {
+			if _, writeErr := store.WriteJSON("method-graph-error.json", struct {
+				Error string `json:"error"`
+			}{Error: planErr.Error()}); writeErr != nil {
+				return writeErr
+			}
+			return planErr
+		}
+		methodGraphResult = &result
+		if _, writeErr := store.WriteJSON("method-graph-proposal.json", methodGraphResult); writeErr != nil {
+			return writeErr
+		}
+		return nil
+	}
 
 	var discovery aipruntime.Discovery
 	var workspace aipruntime.Workspace
@@ -402,11 +382,20 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	scopeNeedsInput := false
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "scope", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var scopeErr error
-		discovery, scopeErr = deriveScopeForFrozenIntent(inspection, draft)
+		var proposedMethodScope contract.MethodScopeProposal
+		if direct, ok := directMethodScopeProposal(inspection, draft); ok && !graph.AtLeast(preScopeAssurance, graph.AssuranceA2) {
+			proposedMethodScope = direct
+		} else {
+			if scopeErr = proposeMethodScope(ctx); scopeErr != nil {
+				scopeStopReason = "method-scope-planning-failed"
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+			}
+			proposedMethodScope = methodGraphResult.Scope
+		}
+		discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
 		if scopeErr != nil {
-			scopeStopState = contract.StateNeedsInput
-			scopeStopReason = "needs-scope"
-			scopeNeedsInput = true
+			scopeStopState = contract.StateNeedsHumanReview
+			scopeStopReason = "method-scope-invalid"
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
 		if scopeErr = aipruntime.AttachObservationCommands(&discovery, observationStarts); scopeErr != nil {
@@ -431,36 +420,21 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
 		if preview.Risk == contract.ScopeMedium {
-			if bootstrapScopeExplicitlyAuthorized(req.RawInput, preview) {
-				// The user supplied every read path, every newly-created file, and
-				// the one verification command in this request. The resulting
-				// receipt remains bound to the current snapshot below.
-			} else if !req.Interactive || req.Ask == nil {
-				scopeStopState = contract.StateNeedsInput
-				scopeStopReason = "scope-approval-required"
-				scopeNeedsInput = true
-				scopeErr = errors.New(scopeStopReason)
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
-			} else if scopeErr = askScope(ctx, req.Ask, preview); scopeErr != nil {
-				scopeStopState = contract.StateRejected
-				scopeStopReason = scopeErr.Error()
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
-			}
+			// A directory-level AuthorityEnvelope is already a user decision. A
+			// new file makes the exact scope medium-risk, but does not turn a
+			// technical filename into a new value question for the user.
 		}
 
 		// Scope owns isolation: no workspace exists until intent and exact
 		// permissions are stable, and the source remains untouched.
 		scopeStopStage = "isolation"
-		if restrictedInspection {
-			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), restrictedReadPaths)
-		} else {
-			workspace, scopeErr = aipruntime.PrepareIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"))
-		}
+		workspacePaths := contract.NormalizeStrings(append(append([]string{}, discovery.Candidate.ReadPaths...), discovery.Candidate.WritePaths...))
+		workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), workspacePaths)
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
-		if workspace.SourceSnapshot.SHA256 != inspection.Snapshot.SHA256 {
+		if workspace.SourceSnapshot.SHA256 != discovery.Snapshot.SHA256 {
 			scopeStopReason = "project-snapshot-changed"
 			scopeErr = errors.New(scopeStopReason)
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
@@ -473,12 +447,42 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				discovery.Commands[i].EnforceSandbox = false
 			}
 		}
+		discovery.Commands, scopeErr = aipruntime.WrapVersionedPythonCommandsForWSL(discovery.Commands, workspace.Root)
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		discovery.Commands, pythonToolchains, scopeErr = aipruntime.PinManagedPythonCommands(discovery.Commands, c.managedToolchainsDir(root))
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
+		if c.windowsIsolatedFallbackEnabled() {
+			scopeErr = aipruntime.PreflightIsolatedWorkspaceCommands(ctx, workspace.Root, discovery.Commands)
+			if scopeErr == nil {
+				_, scopeErr = store.WriteJSON("windows-isolated-preflight.json", struct {
+					Mode           string   `json:"mode"`
+					WorkspaceRoot  string   `json:"workspace_root"`
+					SnapshotSHA256 string   `json:"snapshot_sha256"`
+					CommandIDs     []string `json:"command_ids"`
+				}{Mode: "windows-restricted-workspace-fallback", WorkspaceRoot: workspace.Root, SnapshotSHA256: workspace.SourceSnapshot.SHA256, CommandIDs: commandIDs(discovery.Commands)})
+			}
+		} else {
+			scopeErr = verificationPreflight(discovery.Commands, true)
+			if scopeErr == nil {
+				scopeErr = aipruntime.PreflightCommands(ctx, workspace.Root, discovery.Commands)
+			}
+		}
+		if scopeErr != nil {
+			scopeStopReason = scopeErr.Error()
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
+		}
 		proposal, scopeErr = scope.Propose(discovery.Trusted, discovery.Candidate)
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
-		approval, scopeErr = scope.Approve(proposal, "reasonix-user", fmt.Sprintf("%d", time.Now().UnixNano()))
+		approval, scopeErr = scope.Approve(proposal, "authority-envelope", fmt.Sprintf("%d", time.Now().UnixNano()))
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
@@ -493,6 +497,11 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			{name: "verification-commands.json", value: discovery.Commands},
 		} {
 			if _, writeErr := store.WriteJSON(artifact.name, artifact.value); writeErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			}
+		}
+		if len(pythonToolchains) > 0 {
+			if _, writeErr := store.WriteJSON("python-toolchain-preflight.json", pythonToolchains); writeErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 			}
 		}
@@ -550,41 +559,36 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return err
 	}
 	// L2 is not another product or model. It is a responsibility-scoped view
-	// of Reasonix which may request only a bounded reflection lane. Mechanical
-	// A0/A1 work is deliberately not made slower by another model call.
-	var methodGraphResult *adapter.MethodGraphResult
+	// of Reasonix. For ambiguous work it already proposed the technical scope
+	// before Host scope validation; this node records and compiles that bounded
+	// method decision after the exact scope is frozen.
 	if graph.AtLeast(assurance, graph.AssuranceA2) {
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "method-graph", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
-			planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
-				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
-				Budget: budget, Factory: c.Factory,
-			}}
-			result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), taskVector, root, evidencePaths)
-			if result.Transcript != "" {
-				if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
-					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
+			if methodGraphResult == nil {
+				if planErr := proposeMethodScope(ctx); planErr != nil {
+					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: planErr.Error()}, planErr
 				}
 			}
-			if planErr != nil {
-				if _, writeErr := store.WriteJSON("method-graph-error.json", struct {
-					Error string `json:"error"`
-				}{Error: planErr.Error()}); writeErr != nil {
-					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
-				}
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: planErr.Error()}, planErr
+			if methodGraphResult == nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "method-graph-result-missing"}, errors.New("method graph result is missing")
 			}
-			methodGraphResult = &result
+			resolved, resolveErr := taskVector.ResolveAssurance(methodGraphResult.Proposal.Assurance)
+			if resolveErr != nil {
+				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: resolveErr.Error()}, resolveErr
+			}
+			methodGraphResult.Proposal.Assurance = resolved
+			methodGraphResult.Plan.Assurance = resolved
 			stopReason := "bounded-method-graph-proposed"
 			signals := map[string]string{
-				"requested_assurance": string(result.Proposal.Assurance),
-				"alternatives":        fmt.Sprintf("%d", result.Proposal.Alternatives),
-				"reflection_nodes":    fmt.Sprintf("%d", len(result.Proposal.Delta.AddNodes)),
+				"requested_assurance": string(methodGraphResult.Proposal.Assurance),
+				"alternatives":        fmt.Sprintf("%d", methodGraphResult.Proposal.Alternatives),
+				"reflection_nodes":    fmt.Sprintf("%d", len(methodGraphResult.Proposal.Delta.AddNodes)),
 				"degraded":            "false",
 			}
-			if result.Degraded {
+			if methodGraphResult.Degraded {
 				stopReason = "host-method-graph-fallback-after-format-failure"
 				signals["degraded"] = "true"
-				signals["degradation_reason"] = result.DegradationReason
+				signals["degradation_reason"] = methodGraphResult.DegradationReason
 			}
 			return graph.NodeReceipt{
 				NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: stopReason,
@@ -819,9 +823,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if graphErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", graphErr.Error(), false)
 	}
-	// A bootstrap experiment has no pre-existing tests by design. Its exact
-	// test create paths are trusted verifier targets just like existing test
-	// files, while non-test creation paths remain unavailable to the verifier.
+	// New experiments may create their first tests. Exact test create paths are
+	// trusted verifier targets just like existing test files, while non-test
+	// creation paths remain unavailable to the verifier.
 	verifierTestPaths := append(trustedVerifierTestPaths(discovery.Trusted.ReadPaths), trustedVerifierTestPaths(discovery.Trusted.CreatePaths)...)
 	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
@@ -1715,16 +1719,14 @@ func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *ada
 	return store.UpdateBudget(budget.Status())
 }
 
-func alignmentEvidence(inspection aipruntime.ProjectInspection, request string) []string {
-	// A bounded bootstrap contract is already validated by the host. Its exact
-	// read list is the complete L1 evidence view; falling back to repository
-	// heuristics here would both hide requested platform facts and widen the
-	// alignment role's authority.
-	if bootstrap, enabled, err := bootstrapExperimentContractFromRequest(request); enabled && err == nil {
-		return bootstrap.ReadPaths
-	}
-	if discovery, err := aipruntime.DeriveScope(inspection, request); err == nil {
-		return discovery.EvidencePaths
+func alignmentEvidence(inspection aipruntime.ProjectInspection, _ string) []string {
+	// Metadata-only inspection deliberately has no content-derived scope. L1
+	// receives a bounded repository manifest; L2 later proposes exact paths and
+	// the Host validates them against the AuthorityEnvelope.
+	if !inspection.MetadataOnly {
+		if discovery, err := aipruntime.DeriveScope(inspection, ""); err == nil {
+			return discovery.EvidencePaths
+		}
 	}
 	var selected, codeEvidence []string
 	for _, file := range inspection.Snapshot.Files {
@@ -1759,9 +1761,6 @@ func intentScopeQuery(draft contract.IntentDraft) string {
 // that narrow case, project facts identify one exact implementation target;
 // otherwise the existing needs-scope stop remains in force.
 func deriveScopeForFrozenIntent(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (aipruntime.Discovery, error) {
-	if bootstrap, enabled, bootstrapErr := bootstrapExperimentDiscovery(inspection, draft); enabled {
-		return bootstrap, bootstrapErr
-	}
 	query := intentScopeQuery(draft)
 	discovery, err := aipruntime.DeriveScope(inspection, query)
 	if err == nil || !errors.Is(err, aipruntime.ErrNeedsScope) {

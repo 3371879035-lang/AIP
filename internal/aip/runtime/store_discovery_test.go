@@ -207,6 +207,38 @@ func TestSessionStoreTransitionsAndReopensTrace(t *testing.T) {
 	}
 }
 
+func TestLinkedSessionStoreLivesBesideParentReasonixSession(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "sessions", "parent.jsonl")
+	if err := os.MkdirAll(filepath.Dir(parent), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewLinkedSessionStore(parent, "create a new experiment", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := filepath.Join(filepath.Dir(parent), "aip-runs")
+	if filepath.Clean(store.Home) != filepath.Clean(wantRoot) {
+		t.Fatalf("linked run home = %q, want %q", store.Home, wantRoot)
+	}
+	if filepath.Clean(filepath.Dir(store.Dir)) != filepath.Clean(wantRoot) {
+		t.Fatalf("linked run dir = %q, want direct child of %q", store.Dir, wantRoot)
+	}
+	parent, err = filepath.Abs(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Status.ParentSessionID != parent {
+		t.Fatalf("parent session = %q, want %q", store.Status.ParentSessionID, parent)
+	}
+	reopened, err := OpenLinkedSessionStore(parent, store.Status.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(reopened.Dir) != filepath.Clean(store.Dir) {
+		t.Fatalf("reopened dir = %q, want %q", reopened.Dir, store.Dir)
+	}
+}
+
 func TestSessionStoreProjectsGraphAuthorityWithoutRevalidatingWorkflow(t *testing.T) {
 	store, err := NewSessionStore(t.TempDir(), "graph projection", t.TempDir())
 	if err != nil {

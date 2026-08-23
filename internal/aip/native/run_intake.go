@@ -37,6 +37,13 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if c == nil {
 		return runIntakeResult{}, errors.New("run intake requires a coordinator")
 	}
+	if strings.TrimSpace(request.SessionPath) != "" {
+		parentSessionPath, err := filepath.Abs(request.SessionPath)
+		if err != nil {
+			return runIntakeResult{}, fmt.Errorf("resolve parent Reasonix session path: %w", err)
+		}
+		request.SessionPath = parentSessionPath
+	}
 	original := request.RawInput
 	taskInput, assurance, err := splitUserAssurancePreference(original)
 	if err != nil {
@@ -76,7 +83,15 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 		budget.MarkSynthetic(c.SyntheticProvider)
 	}
 
-	store, err := aipruntime.NewSessionStore(c.linkedRunHome(request.SessionPath), original, root)
+	var store *aipruntime.SessionStore
+	if strings.TrimSpace(request.SessionPath) != "" && strings.TrimSpace(c.StoreHome) == "" {
+		store, err = aipruntime.NewLinkedSessionStore(request.SessionPath, original, root)
+	} else {
+		// Standalone diagnostics retain their explicitly configured artifact
+		// home. The normal Reasonix production route leaves StoreHome empty and
+		// therefore always uses the parent-session layout above.
+		store, err = aipruntime.NewSessionStore(c.linkedRunHome(request.SessionPath), original, root)
+	}
 	if err != nil {
 		return runIntakeResult{}, err
 	}

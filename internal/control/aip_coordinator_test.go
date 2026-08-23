@@ -3,12 +3,16 @@ package control
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/event"
+	"reasonix/internal/provider"
 )
 
 type aipTestRunner struct {
@@ -63,6 +67,44 @@ func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	}
 	if got := c.AIPStatus(); got.RunID != "run-1" || got.State != contract.StateAligning {
 		t.Fatalf("AIPStatus() = %+v", got)
+	}
+}
+
+func TestControllerAIPTurnKeepsUserAndL1DeliveryInParentSession(t *testing.T) {
+	coord := &aipTestCoordinator{}
+	coord.run = func(ctx context.Context) error {
+		if coord.request.PublishL1Report == nil {
+			t.Fatal("AIP request omitted parent L1 delivery publisher")
+		}
+		coord.request.PublishL1Report(ctx, "已完成 L1 证据化交付")
+		return nil
+	}
+	exec := agent.New(nil, nil, agent.NewSession("system"), agent.Options{}, event.Discard)
+	dir := t.TempDir()
+	c := New(Options{
+		Runner:         &aipTestRunner{},
+		Executor:       exec,
+		AIPCoordinator: coord,
+		WorkspaceRoot:  dir,
+		SessionDir:     dir,
+		SessionPath:    filepath.Join(dir, "parent.jsonl"),
+		Sink:           event.Discard,
+	})
+	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if got := coord.request.SessionPath; got != filepath.Join(dir, "parent.jsonl") {
+		t.Fatalf("AIP parent session = %q", got)
+	}
+	history := c.History()
+	if len(history) < 2 {
+		t.Fatalf("parent history = %#v, want user request and L1 delivery", history)
+	}
+	if history[len(history)-2].Role != provider.RoleUser || history[len(history)-2].Content != "fix the parser" {
+		t.Fatalf("parent request = %#v", history[len(history)-2])
+	}
+	if history[len(history)-1].Role != provider.RoleAssistant || history[len(history)-1].Content != "已完成 L1 证据化交付" {
+		t.Fatalf("parent delivery = %#v", history[len(history)-1])
 	}
 }
 

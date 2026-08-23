@@ -170,9 +170,9 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 		factory, scripted = descriptor.NewScriptedFactory()
 	}
 	if options.worker != "mock" && options.frozenSupport {
-		factory = pairedCorpusFactory{semantic: factory, runtime: legacyAIPFactory{}}
+		factory = pairedCorpusFactory{semantic: factory, runtime: diagnosticAIPFactory{}}
 	} else if options.worker != "mock" {
-		factory = legacyAIPFactory{}
+		factory = diagnosticAIPFactory{}
 	}
 	runtimeWorker := options.worker
 	if runtimeWorker == "mock" {

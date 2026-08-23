@@ -54,6 +54,95 @@ func PinManagedPythonCommands(commands []CommandSpec, toolchainsDir string) ([]C
 	return result, []PythonToolchainReceipt{receipt}, nil
 }
 
+// WrapVersionedPythonCommandsForWSL preserves an explicit Python minor-version
+// request when the task's compatible interpreter exists only inside WSL. The
+// Host owns the distro and workspace mapping; the model never supplies a host
+// path or a shell wrapper. Leaving AIP_WSL_DISTRO unset keeps ordinary projects
+// on their normal managed-Python path.
+func WrapVersionedPythonCommandsForWSL(commands []CommandSpec, workspaceRoot string) ([]CommandSpec, error) {
+	if runtime.GOOS != "windows" {
+		return append([]CommandSpec(nil), commands...), nil
+	}
+	distro := strings.TrimSpace(os.Getenv("AIP_WSL_DISTRO"))
+	if distro == "" {
+		return append([]CommandSpec(nil), commands...), nil
+	}
+	if !validWSLDistro(distro) {
+		return nil, errors.New("python-preflight: AIP_WSL_DISTRO contains unsupported characters")
+	}
+	wslRoot, err := windowsWorkspaceToWSL(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	result := append([]CommandSpec(nil), commands...)
+	for index := range result {
+		static, parseErr := shellparse.ParseStaticCommand(result[index].Command, shellparse.StaticCommandPolicy{})
+		if parseErr != nil || len(static.Argv) == 0 || !isVersionedPythonExecutable(static.Argv[0]) {
+			continue
+		}
+		argv := make([]string, 0, len(static.Argv)+6)
+		argv = append(argv, "wsl.exe", "--distribution", distro, "--cd", wslRoot, "--")
+		argv = append(argv, static.Argv...)
+		result[index].Command = joinStaticCommand(argv)
+		// The WSL command owns its interpreter; do not later replace it with
+		// a Windows managed Python executable.
+		result[index].ExecutableOverride = ""
+	}
+	return result, nil
+}
+
+func isVersionedPythonExecutable(command string) bool {
+	name := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(command))), ".exe"), ".com")
+	if !strings.HasPrefix(name, "python3.") {
+		return false
+	}
+	version := strings.TrimPrefix(name, "python3.")
+	if version == "" {
+		return false
+	}
+	for _, value := range version {
+		if value < '0' || value > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validWSLDistro(value string) bool {
+	for _, runeValue := range value {
+		if (runeValue >= 'a' && runeValue <= 'z') || (runeValue >= 'A' && runeValue <= 'Z') || (runeValue >= '0' && runeValue <= '9') || runeValue == '.' || runeValue == '_' || runeValue == '-' {
+			continue
+		}
+		return false
+	}
+	return value != ""
+}
+
+func windowsWorkspaceToWSL(path string) (string, error) {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	volume := filepath.VolumeName(clean)
+	if len(volume) != 2 || volume[1] != ':' {
+		return "", errors.New("python-preflight: WSL workspace must be on a Windows drive")
+	}
+	relative, err := filepath.Rel(volume+string(filepath.Separator), clean)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", errors.New("python-preflight: WSL workspace path is invalid")
+	}
+	return "/mnt/" + strings.ToLower(volume[:1]) + "/" + strings.TrimPrefix(filepath.ToSlash(relative), "/"), nil
+}
+
+func joinStaticCommand(argv []string) string {
+	parts := make([]string, 0, len(argv))
+	for _, argument := range argv {
+		if argument != "" && !strings.ContainsAny(argument, " \t\r\n'\";&|<>()$`\\") {
+			parts = append(parts, argument)
+			continue
+		}
+		parts = append(parts, "'"+strings.ReplaceAll(argument, "'", "'\\''")+"'")
+	}
+	return strings.Join(parts, " ")
+}
+
 type pythonInterpreter struct {
 	path   string
 	source string

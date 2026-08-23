@@ -6,16 +6,9 @@ import (
 	"runtime"
 	"testing"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/control"
 )
-
-func TestNativeAIPStoreHomeUsesArtifactHomeOverride(t *testing.T) {
-	want := filepath.Join(t.TempDir(), "short-aip-home")
-	t.Setenv("AIP_REASONIX_HOME", want)
-	if got := nativeAIPStoreHome(); got != want {
-		t.Fatalf("native AIP store home = %q, want %q", got, want)
-	}
-}
 
 func TestNativeAIPRunLimitsDefaults(t *testing.T) {
 	t.Setenv("AIP_RUN_BUDGET_CNY", "")
@@ -53,6 +46,24 @@ func TestNativeAIPRunLimitsRejectsUnsafeOverrides(t *testing.T) {
 	}
 	if maxCalls != defaultNativeAIPMaxModelCalls {
 		t.Fatalf("max calls = %d, want default", maxCalls)
+	}
+}
+
+func TestNativeAIPRunLimitsUseBoundedExplicitFrontendOptions(t *testing.T) {
+	t.Setenv("AIP_RUN_BUDGET_CNY", "1")
+	t.Setenv("AIP_RUN_MAX_MODEL_CALLS", "8")
+	budget, maxCalls := nativeAIPRunLimitsFor(&NativeAIPRunOptions{
+		Budget: contract.Money{Amount: 2, Currency: "CNY"}, MaxModelCalls: 24,
+	})
+	if budget.Amount != 2 || budget.Currency != "CNY" || maxCalls != 24 {
+		t.Fatalf("explicit options = budget=%+v maxCalls=%d", budget, maxCalls)
+	}
+
+	budget, maxCalls = nativeAIPRunLimitsFor(&NativeAIPRunOptions{
+		Budget: contract.Money{Amount: 21, Currency: "CNY"}, MaxModelCalls: 49,
+	})
+	if budget.Amount != 1 || maxCalls != 8 {
+		t.Fatalf("unsafe explicit options bypassed host bounds: budget=%+v maxCalls=%d", budget, maxCalls)
 	}
 }
 

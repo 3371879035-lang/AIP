@@ -165,17 +165,27 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 		if _, duplicate := ids[item.ID]; duplicate {
 			return fmt.Errorf("duplicate work package %q", item.ID)
 		}
-		if item.Goal == "" || len(item.ExpectedArtifacts) == 0 || len(item.VerificationRefs) == 0 {
-			return fmt.Errorf("work package %q requires goal, expected artifacts and verification refs", item.ID)
+		if item.Goal == "" || len(item.ExpectedArtifacts) == 0 {
+			return fmt.Errorf("work package %q requires a goal and expected artifacts", item.ID)
 		}
 		switch item.Responsibility {
 		case WorkL2, WorkResearch, WorkCritic:
 			if len(item.WriteScopeRefs) != 0 {
 				return fmt.Errorf("read-only work package %q requested write scope", item.ID)
 			}
+			// Read-only discovery and review can establish an intermediate
+			// evidence artifact before a frozen acceptance check exists. It must
+			// still be grounded in a declared source rather than becoming an
+			// untraceable free-form model call.
+			if len(item.VerificationRefs) == 0 && len(item.ContextRefs) == 0 && len(item.ToolRequests) == 0 {
+				return fmt.Errorf("read-only work package %q without verification refs requires context or tool evidence", item.ID)
+			}
 		case WorkL3:
 			if len(item.WriteScopeRefs) == 0 {
 				return fmt.Errorf("L3 work package %q requires frozen write-scope refs", item.ID)
+			}
+			if len(item.VerificationRefs) == 0 {
+				return fmt.Errorf("L3 work package %q requires verification refs", item.ID)
 			}
 		default:
 			return fmt.Errorf("work package %q has unsupported responsibility %q", item.ID, item.Responsibility)

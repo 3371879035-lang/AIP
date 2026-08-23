@@ -142,7 +142,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	if options.worker == "mock" {
 		factory, scripted = fileadvisorfixture.NewScriptedFactory(descriptor)
 	} else {
-		factory = legacyAIPFactory{}
+		factory = diagnosticAIPFactory{}
 		cfg, configErr := config.LoadForRootReadOnly(sourceRoot)
 		if configErr != nil {
 			fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", configErr)

@@ -174,3 +174,21 @@ func TestBuildPreExecutionTerminalL1DeliveryReportNeverClaimsCodeWasVerified(t *
 		t.Fatalf("pre-execution report has invalid evidence: %v", err)
 	}
 }
+
+func TestBuildPreExecutionTerminalL1DeliveryReportDoesNotAskForTechnicalInputOnInternalStop(t *testing.T) {
+	report := buildPreExecutionTerminalL1DeliveryReport(contract.StateNeedsHumanReview, "awaiting-scope", "method-scope-planning-failed", "terminal-stop-evidence", false)
+	if len(report.Decisions) != 1 {
+		t.Fatalf("decision count = %d, want 1", len(report.Decisions))
+	}
+	decision := report.Decisions[0]
+	if decision.Choice != "停止当前运行并保留证据" {
+		t.Fatalf("choice = %q, want internal stop", decision.Choice)
+	}
+	joined := strings.Join(append(append([]string{}, decision.Alternatives...), decision.Mitigations...), "\n")
+	if strings.Contains(joined, "由用户提供下一步决定") || strings.Contains(joined, "补充必要信息") {
+		t.Fatalf("internal stop incorrectly asks user for technical input: %q", joined)
+	}
+	if !strings.Contains(joined, "不要求用户补充技术文件或命令") {
+		t.Fatalf("internal stop did not explain that technical input is unnecessary: %q", joined)
+	}
+}

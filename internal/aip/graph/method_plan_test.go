@@ -22,6 +22,9 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := validMethodPlan(instance.FrozenTaskHash)
+	// Research establishes intermediate evidence from the repository index; it
+	// intentionally has no frozen acceptance result to cite yet.
+	plan.WorkPackages[0].VerificationRefs = nil
 	compiled, err := CompileMethodPlan(instance, plan, "inspect", "builder", DefaultMethodGraphPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +59,30 @@ func TestMethodPlanRejectsParallelOrUnserializedWrites(t *testing.T) {
 	plan.WorkPackages = append(plan.WorkPackages, WorkPackage{ID: "second-write", Goal: "write again", Responsibility: WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"patch-2"}, VerificationRefs: []string{"acceptance"}})
 	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "must depend") {
 		t.Fatalf("unserialized writes accepted: %v", err)
+	}
+}
+
+func TestMethodPlanAllowsReadOnlyEvidencePackageWithoutAcceptanceReference(t *testing.T) {
+	plan := validMethodPlan("task")
+	plan.WorkPackages[0].VerificationRefs = nil
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err != nil {
+		t.Fatalf("read-only discovery backed by context was rejected: %v", err)
+	}
+}
+
+func TestMethodPlanRejectsUnanchoredReadOnlyPackageAndUnverifiedWriter(t *testing.T) {
+	plan := validMethodPlan("task")
+	plan.WorkPackages[0].VerificationRefs = nil
+	plan.WorkPackages[0].ContextRefs = nil
+	plan.WorkPackages[0].ToolRequests = nil
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "requires context or tool evidence") {
+		t.Fatalf("unanchored read-only package was accepted: %v", err)
+	}
+
+	plan = validMethodPlan("task")
+	plan.WorkPackages[2].VerificationRefs = nil
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "L3 work package") {
+		t.Fatalf("unverified writer was accepted: %v", err)
 	}
 }
 

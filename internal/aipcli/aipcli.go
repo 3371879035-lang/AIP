@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -56,13 +57,24 @@ func Run(args []string, version string, streams IO) int {
 	if len(args) > 0 && args[0] == sandbox.WindowsHelperCommand {
 		return sandbox.RunWindowsSandboxHelper(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
-	home, err := aipruntime.ConfigureProcessHome()
+	if len(args) == 0 {
+		return cli.Run(args, version)
+	}
+	switch args[0] {
+	case "version", "--version", "-v":
+		fmt.Fprintln(streams.Out, "aip-reasonix", version)
+		return 0
+	case "help", "--help", "-h":
+		usage(streams.Out)
+		return 0
+	}
+	if !aipCommandNeedsHome(args[0]) {
+		return cli.Run(args, version)
+	}
+	home, err := aipCommandHome(args[0])
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip-reasonix:", err)
 		return 1
-	}
-	if len(args) == 0 {
-		return cli.Run(args, version)
 	}
 	switch args[0] {
 	case "run":
@@ -107,20 +119,49 @@ func Run(args []string, version string, streams IO) int {
 		return rejectCommand(home, args[1:], streams)
 	case "rollback":
 		return rollbackCommand(home, args[1:], streams)
-	case "version", "--version", "-v":
-		fmt.Fprintln(streams.Out, "aip-reasonix", version)
-		return 0
-	case "help", "--help", "-h":
-		usage(streams.Out)
-		return 0
 	default:
-		// setup/chat/code/acp and the Windows helper stay native Reasonix, but
-		// run under the isolated AIP_REASONIX_HOME configured above.
 		return cli.Run(args, version)
 	}
 }
 
+func aipCommandNeedsHome(command string) bool {
+	switch strings.TrimSpace(command) {
+	case "run", "smoke", "behavior-smoke", "semantic-smoke", "corpus-smoke", "status", "trace", "review", "accept", "reject", "rollback":
+		return true
+	default:
+		return false
+	}
+}
+
+// aipCommandHome deliberately gives production programming work the same
+// Reasonix session root used by ordinary CLI and Desktop turns. Standalone
+// smoke/corpus diagnostics retain their explicitly isolated artifact home so
+// they cannot pollute a user's real conversation history.
+func aipCommandHome(command string) (string, error) {
+	switch strings.TrimSpace(command) {
+	case "smoke", "behavior-smoke", "semantic-smoke", "corpus-smoke":
+		return aipruntime.ConfigureProcessHome()
+	default:
+		home := strings.TrimSpace(config.SessionDir())
+		if home == "" {
+			return "", errors.New("Reasonix session directory is unavailable")
+		}
+		absolute, err := filepath.Abs(home)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(absolute, 0o700); err != nil {
+			return "", err
+		}
+		return absolute, nil
+	}
+}
+
 func runAIP(ctx context.Context, home string, options runOptions, streams IO) int {
+	if options.checker != "reasonix" {
+		fmt.Fprintln(streams.Err, "aip-reasonix run: --checker mechanical is available only to deterministic smoke fixtures; production turns use the isolated Reasonix Checker")
+		return 2
+	}
 	projectRoot, err := filepath.Abs(options.projectDir)
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
@@ -131,32 +172,28 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
-	cfg, err := config.LoadForRootReadOnly(projectRoot)
+	// The command is a thin alias for the normal Reasonix programming turn.
+	// It deliberately does not construct a Coordinator or a second parent
+	// session: boot.Build wires the same Controller, role factory, event flow,
+	// memory substrate, and GraphRunner used by Desktop.
+	fallback := standaloneWindowsIsolatedFallback(options.sandbox)
+	headlessApproval := control.ToolApprovalDontAsk
+	if options.yes {
+		headlessApproval = control.ToolApprovalAuto
+	}
+	sink := &aipRunEventSink{streams: streams}
+	controller, err := boot.Build(ctx, nativeRunBootOptions(projectRoot, home, options, sink, headlessApproval, fallback, streams.Err))
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
 		return 1
 	}
-	identity, err := runModelIdentityFromConfig(cfg, options)
-	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
-		return 1
+	defer controller.Close()
+	controller.EnsureSessionPath()
+	runErr := controller.Run(ctx, options.request)
+	status := controller.AIPStatus()
+	if runErr == nil && status.RunID == "" {
+		runErr = errors.New("standard Reasonix programming turn did not enter the native AIP runtime")
 	}
-	coordinator := &native.Coordinator{
-		Factory: legacyAIPFactory{}, ProjectRoot: projectRoot, SessionDir: home, StoreHome: home,
-		Budget: options.budget, MaxModelCalls: 24, MaxSteps: 24,
-		Model: identity.Model, Provider: identity.Provider, Endpoint: identity.Endpoint,
-		WorkerKind: "reasonix", ToolchainsDir: discoverToolchainsDir(), DisableSandbox: !options.sandbox,
-		WindowsIsolatedFallback: standaloneWindowsIsolatedFallback(options.sandbox),
-	}
-	if options.checker == "mechanical" {
-		coordinator.Checker = mechanicalChecker{}
-	}
-	parentSession := filepath.Join(home, "graph-run-"+time.Now().UTC().Format("20060102T150405")+"-"+randomNonce()+".jsonl")
-	runErr := coordinator.Run(ctx, control.AIPRunRequest{
-		RawInput: options.request, WorkspaceRoot: projectRoot, SessionPath: parentSession,
-		Interactive: true, Ask: cliGraphAsk(streams, options.yes),
-	})
-	status := coordinator.Status()
 	after, snapshotErr := aipruntime.SnapshotProject(projectRoot, nil)
 	if snapshotErr != nil && runErr == nil {
 		runErr = snapshotErr
@@ -175,6 +212,43 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		return 0
 	}
 	return 3
+}
+
+func nativeRunBootOptions(projectRoot, home string, options runOptions, sink event.Sink, headlessApproval string, fallback bool, stderr io.Writer) boot.Options {
+	return boot.Options{
+		Model: options.model, RequireKey: true, Sink: sink, Stderr: stderr,
+		WorkspaceRoot: projectRoot, SessionDir: home, StatsSource: "cli",
+		AutoPricingCurrency: "CNY", HeadlessApprovalMode: headlessApproval,
+		ForceNativeAIP: true,
+		NativeAIPRunOptions: &boot.NativeAIPRunOptions{
+			Budget: options.budget, MaxModelCalls: 24, DisableSandbox: !options.sandbox,
+			WindowsIsolatedFallback: &fallback, ToolchainsDir: discoverToolchainsDir(),
+		},
+	}
+}
+
+// aipRunEventSink preserves the normal parent-controller event stream for the
+// standalone alias without inventing a second AIP renderer. The final L1
+// delivery is emitted as both Text and Message for existing frontends; the
+// command prints the Message form once.
+type aipRunEventSink struct {
+	streams IO
+	mu      sync.Mutex
+}
+
+func (s *aipRunEventSink) Emit(e event.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch e.Kind {
+	case event.Message:
+		if e.Source == "aip-l1" && strings.TrimSpace(e.Text) != "" {
+			fmt.Fprintln(s.streams.Out, e.Text)
+		}
+	case event.Notice:
+		if strings.TrimSpace(e.Text) != "" {
+			fmt.Fprintln(s.streams.Err, "aip-reasonix:", e.Text)
+		}
+	}
 }
 
 func standaloneWindowsIsolatedFallback(sandboxRequested bool) bool {
@@ -197,12 +271,13 @@ func runModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanti
 	return configuredModelIdentity(cfg, modelRef, "run")
 }
 
-// legacyAIPFactory keeps the standalone diagnostic command compatible while
-// the normal Reasonix process uses the in-process factory injected by boot.
-// It is intentionally not used by the Controller's user-facing route.
-type legacyAIPFactory struct{}
+// diagnosticAIPFactory is retained only for deterministic fixture and corpus
+// diagnostics that intentionally construct role-specific controllers. The
+// user-facing `aip-reasonix run` command above never uses it: production work
+// always enters Reasonix through boot.Build and the parent Controller.
+type diagnosticAIPFactory struct{}
 
-func (legacyAIPFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
+func (diagnosticAIPFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
 	ctrl, err := boot.Build(ctx, boot.Options{
 		Model: options.Model, MaxSteps: native.RoleMaxSteps(role, options.MaxSteps, 0), RequireKey: true, Sink: sink,
 		WorkspaceRoot: root, SessionDir: options.SessionDir, AIPRole: role, AutoPricingCurrency: "CNY",
@@ -418,12 +493,39 @@ func resolveSession(home string, args []string) (*aipruntime.SessionStore, error
 		return nil, errors.New("expected zero or one session id")
 	}
 	if len(args) == 1 {
-		return openSessionAnyLayout(home, args[0])
+		store, err := openSessionAnyLayout(home, args[0])
+		if err == nil || !hasExplicitDiagnosticArtifactHome() {
+			return store, err
+		}
+		return openSessionAnyLayoutFromExplicitDiagnosticHome(args[0], err)
 	}
 	if store, err := latestSessionAnyLayout(home); err != nil || store != nil {
 		return store, err
 	}
+	if hasExplicitDiagnosticArtifactHome() {
+		if diagnosticHome, err := aipruntime.DefaultHome(); err == nil && filepath.Clean(diagnosticHome) != filepath.Clean(home) {
+			if store, err := latestSessionAnyLayout(diagnosticHome); err != nil || store != nil {
+				return store, err
+			}
+		}
+	}
 	return nil, errors.New("no AIP sessions found")
+}
+
+func hasExplicitDiagnosticArtifactHome() bool {
+	return strings.TrimSpace(os.Getenv("AIP_REASONIX_HOME")) != "" || strings.TrimSpace(os.Getenv("AIP_HOME")) != ""
+}
+
+func openSessionAnyLayoutFromExplicitDiagnosticHome(id string, primary error) (*aipruntime.SessionStore, error) {
+	diagnosticHome, err := aipruntime.DefaultHome()
+	if err != nil {
+		return nil, primary
+	}
+	store, err := openSessionAnyLayout(diagnosticHome, id)
+	if err != nil {
+		return nil, primary
+	}
+	return store, nil
 }
 
 // openSessionAnyLayout supports both the original flat CLI store and the
@@ -439,7 +541,7 @@ func openSessionAnyLayout(home, id string) (*aipruntime.SessionStore, error) {
 	if dir == "" {
 		return nil, err
 	}
-	return aipruntime.OpenSessionStore(filepath.Dir(filepath.Dir(dir)), id)
+	return openSessionAtStatus(filepath.Join(dir, "status.json"), id)
 }
 
 func latestSessionAnyLayout(home string) (*aipruntime.SessionStore, error) {
@@ -465,7 +567,7 @@ func latestSessionAnyLayout(home string) (*aipruntime.SessionStore, error) {
 		if json.Unmarshal(data, &status) != nil || strings.TrimSpace(status.SessionID) == "" || filepath.Base(status.SessionID) != status.SessionID {
 			return nil
 		}
-		store, openErr := aipruntime.OpenSessionStore(filepath.Dir(filepath.Dir(filepath.Dir(path))), status.SessionID)
+		store, openErr := openSessionAtStatus(path, status.SessionID)
 		if openErr != nil {
 			return nil
 		}
@@ -484,6 +586,25 @@ func latestSessionAnyLayout(home string) (*aipruntime.SessionStore, error) {
 		return nil, walkErr
 	}
 	return latest, nil
+}
+
+func openSessionAtStatus(path, id string) (*aipruntime.SessionStore, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var status aipruntime.SessionStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		return nil, err
+	}
+	if status.SessionID != id {
+		return nil, errors.New("AIP session status id does not match requested id")
+	}
+	if strings.TrimSpace(status.ParentSessionID) != "" {
+		return aipruntime.OpenLinkedSessionStore(status.ParentSessionID, id)
+	}
+	// The conventional diagnostic layout is <home>/aip-sessions/<id>.
+	return aipruntime.OpenSessionStore(filepath.Dir(filepath.Dir(filepath.Dir(path))), id)
 }
 
 func cliGraphAsk(streams IO, approveScope bool) func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error) {

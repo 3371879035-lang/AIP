@@ -82,21 +82,6 @@ func TestBuildGraphArtifactsIncludesApprovedCreatePathsInFrozenWriteAuthority(t 
 	}
 }
 
-func TestBootstrapRequestGraphHasAcceptanceForItsSyntheticRequirement(t *testing.T) {
-	request := "Implement a bounded experiment.\n" +
-		"AIP bootstrap create paths (exact): experiments/demo/main.py\n" +
-		"AIP bootstrap read paths (exact): README.md\n" +
-		"AIP bootstrap verification: python -m unittest"
-	_, _, err := buildGraphArtifacts(
-		contract.IntentDraft{ID: "request", Goal: request, Requirements: []contract.IntentRequirement{{ID: "request", Description: request}}},
-		contract.AcceptanceBundle{Criteria: []contract.AcceptanceCriterion{{ID: "request", RequirementIDs: []string{"request"}, Description: request}}},
-		contract.ScopeProposal{}, false,
-	)
-	if err != nil {
-		t.Fatalf("bootstrap request graph = %v", err)
-	}
-}
-
 func TestGraphAcceptanceItemsBindRequirementIDsInsteadOfCriterionDisplayText(t *testing.T) {
 	intent := contract.IntentDraft{Goal: "implement the bounded experiment", Requirements: []contract.IntentRequirement{
 		{ID: "r1", Description: "implement the deterministic core"},

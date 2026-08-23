@@ -145,7 +145,7 @@ func FilterRoleRegistry(base *tool.Registry, role control.AIPRole) *tool.Registr
 		return agent.FilterReadOnlyRegistry(focused)
 	}
 	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write")
-	if role == control.AIPRoleAligner || role == control.AIPRoleSpecChecker || role == control.AIPRoleVerifier || role == control.AIPRoleCritic {
+	if role == control.AIPRoleAligner || role == control.AIPRolePlanner || role == control.AIPRoleSpecChecker || role == control.AIPRoleVerifier || role == control.AIPRoleCritic {
 		focused := agent.FilterRegistry(base, aipReadToolNames, exclude...)
 		return agent.FilterReadOnlyRegistry(focused)
 	}
@@ -186,7 +186,7 @@ func AIPRoleReasoningByteLimit(role control.AIPRole) int {
 
 func isInternalAIPRole(role control.AIPRole) bool {
 	switch role {
-	case control.AIPRoleAligner, control.AIPRoleSpecChecker, control.AIPRoleVerifier,
+	case control.AIPRoleAligner, control.AIPRolePlanner, control.AIPRoleSpecChecker, control.AIPRoleVerifier,
 		control.AIPRoleBuilder, control.AIPRoleChecker, control.AIPRoleCritic, control.AIPRoleReflector:
 		return true
 	default:

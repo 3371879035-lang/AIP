@@ -29,9 +29,10 @@ type Discovery struct {
 }
 
 type ProjectInspection struct {
-	Root     string
-	Snapshot ProjectSnapshot
-	Commands []CommandSpec
+	Root         string
+	Snapshot     ProjectSnapshot
+	Commands     []CommandSpec
+	MetadataOnly bool
 }
 
 var identifierPattern = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]{2,}`)
@@ -61,6 +62,95 @@ func InspectProject(root string) (ProjectInspection, error) {
 		return ProjectInspection{}, err
 	}
 	return ProjectInspection{Root: absRoot, Snapshot: snapshot, Commands: commands}, nil
+}
+
+// InspectProjectMetadata lists only permitted file metadata. It deliberately
+// does not read source contents or copy the repository, so L1 can understand
+// the shape of a task without accidentally importing denied historical
+// experiments, checkpoints, or private artifacts into role context.
+//
+// The returned snapshot is a metadata identity, not an execution baseline.
+// A later exact-path inspection creates the content hash used by ScopeApproval
+// and the isolated workspace.
+func InspectProjectMetadata(root string, deniedRoots []string) (ProjectInspection, error) {
+	absRoot, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil || absRoot == "" {
+		return ProjectInspection{}, fmt.Errorf("invalid project root: %w", err)
+	}
+	paths, err := projectFiles(absRoot)
+	if err != nil {
+		return ProjectInspection{}, err
+	}
+	paths = filterDeniedMetadataPaths(paths, deniedRoots)
+	files := make([]FileSnapshot, 0, len(paths))
+	for _, rel := range paths {
+		full, resolveErr := resolveInside(absRoot, rel)
+		if resolveErr != nil {
+			return ProjectInspection{}, resolveErr
+		}
+		info, statErr := os.Lstat(full)
+		if statErr != nil {
+			return ProjectInspection{}, statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ProjectInspection{}, fmt.Errorf("symbolic links are not allowed in an AIP metadata inspection: %s", rel)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, FileSnapshot{Path: filepath.ToSlash(filepath.Clean(rel)), SHA256: "metadata-only", Mode: uint32(info.Mode().Perm())})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	hash, err := canonicalSnapshotHash(files)
+	if err != nil {
+		return ProjectInspection{}, err
+	}
+	commands := discoverMetadataCommands(files)
+	return ProjectInspection{
+		Root:     absRoot,
+		Snapshot: ProjectSnapshot{Root: filepath.Clean(absRoot), Files: files, SHA256: hash},
+		Commands: commands, MetadataOnly: true,
+	}, nil
+}
+
+func filterDeniedMetadataPaths(paths, deniedRoots []string) []string {
+	denied := contract.NormalizeStrings(deniedRoots)
+	filtered := make([]string, 0, len(paths))
+	for _, path := range contract.NormalizeStrings(paths) {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		blocked := false
+		for _, root := range denied {
+			root = filepath.ToSlash(filepath.Clean(root))
+			if root == "." || root == "" {
+				blocked = true
+				break
+			}
+			if clean == root || strings.HasPrefix(clean, strings.TrimSuffix(root, "/")+"/") {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			filtered = append(filtered, clean)
+		}
+	}
+	return filtered
+}
+
+func discoverMetadataCommands(files []FileSnapshot) []CommandSpec {
+	paths := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		paths[filepath.ToSlash(file.Path)] = struct{}{}
+	}
+	var commands []CommandSpec
+	if hasPythonTests(paths) {
+		commands = append(commands, CommandSpec{ID: "python-pytest", Command: "python -m pytest", Timeout: 2 * time.Minute, EnforceSandbox: true})
+	}
+	if _, ok := paths["go.mod"]; ok {
+		commands = append(commands, CommandSpec{ID: "go-test", Command: "go test ./...", Timeout: 5 * time.Minute, EnforceSandbox: true})
+	}
+	sort.Slice(commands, func(i, j int) bool { return commands[i].ID < commands[j].ID })
+	return commands
 }
 
 // InspectProjectPaths is the least-privilege variant for a user-frozen read

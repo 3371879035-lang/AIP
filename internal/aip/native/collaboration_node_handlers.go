@@ -46,11 +46,17 @@ func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.N
 			recommendation = "replan_l2"
 		}
 	}
+	assessment := graph.FallbackFailureEvidenceAssessment(e.publication, recommendation)
+	// The Host-owned assessment can legitimately redirect a generic retry to a
+	// non-code recovery action (for example a missing dependency). Keep the
+	// record and its assessment atomic so contract validation never turns that
+	// honest diagnosis into an internal graph failure.
+	recommendation = assessment.RecommendedAction
 	e.critic = graph.L2CriticRecord{
 		PublicationHash: graph.HashJSONOrEmpty(e.publication), Targets: []string{"l3_execution", "l2_decomposition"},
 		Findings: append([]string(nil), e.publication.Findings...), Recommendation: recommendation,
 		EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...),
-		Assessment:  graph.FallbackFailureEvidenceAssessment(e.publication, recommendation),
+		Assessment:  assessment,
 	}
 	e.critic = graph.ApplyHostFailureOwnership(e.publication, e.critic)
 	if err := graph.ValidateL2CriticRecord(e.critic, e.publication); err != nil {

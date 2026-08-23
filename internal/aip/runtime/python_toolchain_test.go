@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +56,41 @@ func TestPinManagedPythonCommandsLeavesNonPythonCommandsUntouched(t *testing.T) 
 	}
 	if commands[0].ExecutableOverride != "" || len(receipts) != 0 {
 		t.Fatalf("non-python command was changed: commands=%+v receipts=%+v", commands, receipts)
+	}
+}
+
+func TestWrapVersionedPythonCommandsForWSLUsesHostOwnedDistroAndWorkspace(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("WSL wrapping is a Windows-only contract")
+	}
+	t.Setenv("AIP_WSL_DISTRO", "Ubuntu-20.04")
+	commands, err := WrapVersionedPythonCommandsForWSL([]CommandSpec{{
+		ID: "compile", Command: "python3.8 -m compileall experiments/new_run",
+	}}, `D:\AIP\workspace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 1 {
+		t.Fatalf("commands = %#v", commands)
+	}
+	want := "wsl.exe --distribution Ubuntu-20.04 --cd /mnt/d/AIP/workspace -- python3.8 -m compileall experiments/new_run"
+	if got := commands[0].Command; got != want {
+		t.Fatalf("command = %q, want %q", got, want)
+	}
+	if commands[0].ExecutableOverride != "" {
+		t.Fatalf("WSL command unexpectedly inherited Windows Python override: %#v", commands[0])
+	}
+	if pinned, receipts, err := PinManagedPythonCommands(commands, t.TempDir()); err != nil || len(receipts) != 0 || !strings.HasPrefix(pinned[0].Command, "wsl.exe ") {
+		t.Fatalf("wrapped command was not left to WSL: commands=%#v receipts=%#v err=%v", pinned, receipts, err)
+	}
+}
+
+func TestWrapVersionedPythonCommandsForWSLRejectsUnsafeDistro(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("WSL wrapping is a Windows-only contract")
+	}
+	t.Setenv("AIP_WSL_DISTRO", "Ubuntu; rm -rf /")
+	if _, err := WrapVersionedPythonCommandsForWSL([]CommandSpec{{ID: "compile", Command: "python3.8 -m compileall run"}}, `D:\AIP\workspace`); err == nil {
+		t.Fatal("unsafe WSL distro was accepted")
 	}
 }

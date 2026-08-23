@@ -43,15 +43,18 @@ type CommandSpec struct {
 }
 
 type CommandResult struct {
-	ID                 string                           `json:"id"`
-	Command            string                           `json:"command"`
-	Executable         string                           `json:"executable,omitempty"`
-	ExitCode           int                              `json:"exit_code"`
-	TimedOut           bool                             `json:"timed_out"`
-	Stdout             string                           `json:"stdout"`
-	Stderr             string                           `json:"stderr"`
-	DurationMS         int64                            `json:"duration_ms"`
-	RuntimeEnvironment *graph.RuntimeEnvironmentReceipt `json:"runtime_environment,omitempty"`
+	ID         string `json:"id"`
+	Command    string `json:"command"`
+	Executable string `json:"executable,omitempty"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMS int64  `json:"duration_ms"`
+	// LoopbackProxyBypass records only non-sensitive local endpoint names that
+	// the Host exempted from inherited HTTP proxy settings for this process.
+	LoopbackProxyBypass []string                         `json:"loopback_proxy_bypass,omitempty"`
+	RuntimeEnvironment  *graph.RuntimeEnvironmentReceipt `json:"runtime_environment,omitempty"`
 }
 
 // PublicCommandResult is the command outcome that can leave the Harness
@@ -60,13 +63,14 @@ type CommandResult struct {
 // Commands, executable paths, environment values, host paths, and hidden-test
 // results remain Harness-private.
 type PublicCommandResult struct {
-	ID                 string                                  `json:"id"`
-	ExitCode           int                                     `json:"exit_code"`
-	TimedOut           bool                                    `json:"timed_out"`
-	DurationMS         int64                                   `json:"duration_ms"`
-	Stdout             string                                  `json:"stdout,omitempty"`
-	Stderr             string                                  `json:"stderr,omitempty"`
-	RuntimeEnvironment *graph.PublicRuntimeEnvironmentEvidence `json:"runtime_environment,omitempty"`
+	ID                  string                                  `json:"id"`
+	ExitCode            int                                     `json:"exit_code"`
+	TimedOut            bool                                    `json:"timed_out"`
+	DurationMS          int64                                   `json:"duration_ms"`
+	Stdout              string                                  `json:"stdout,omitempty"`
+	Stderr              string                                  `json:"stderr,omitempty"`
+	LoopbackProxyBypass []string                                `json:"loopback_proxy_bypass,omitempty"`
+	RuntimeEnvironment  *graph.PublicRuntimeEnvironmentEvidence `json:"runtime_environment,omitempty"`
 }
 
 // PublicFailureEvidence is the redacted failure record allowed to leave the
@@ -373,7 +377,8 @@ func publicCommandResults(commands []CommandResult) []PublicCommandResult {
 		public = append(public, PublicCommandResult{
 			ID: command.ID, ExitCode: command.ExitCode, TimedOut: command.TimedOut, DurationMS: command.DurationMS,
 			Stdout: publicCommandOutput(command, command.Stdout), Stderr: publicCommandOutput(command, command.Stderr),
-			RuntimeEnvironment: graph.PublicRuntimeEnvironmentProjection(command.RuntimeEnvironment),
+			LoopbackProxyBypass: append([]string(nil), command.LoopbackProxyBypass...),
+			RuntimeEnvironment:  graph.PublicRuntimeEnvironmentProjection(command.RuntimeEnvironment),
 		})
 	}
 	return public
@@ -961,7 +966,8 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 	}
 	cmd := exec.CommandContext(commandCtx, argv[0], argv[1:]...)
 	cmd.Dir = root
-	cmd.Env = secrets.ProcessEnv()
+	var loopbackProxyBypass []string
+	cmd.Env, loopbackProxyBypass = runtimeCommandEnvironment(secrets.ProcessEnv(), spec)
 	if runtime.GOOS == "windows" {
 		cmd.Env = append(cmd.Env, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "PYTHONDONTWRITEBYTECODE=1")
 	}
@@ -971,7 +977,7 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 	start := time.Now()
 	err := cmd.Run()
 	duration := time.Since(start)
-	result := CommandResult{ID: spec.ID, Command: spec.Command, Executable: resolvedExecutable, Stdout: stdout.String(), Stderr: stderr.String(), DurationMS: duration.Milliseconds()}
+	result := CommandResult{ID: spec.ID, Command: spec.Command, Executable: resolvedExecutable, Stdout: stdout.String(), Stderr: stderr.String(), DurationMS: duration.Milliseconds(), LoopbackProxyBypass: loopbackProxyBypass}
 	if commandCtx.Err() == context.DeadlineExceeded {
 		result.ExitCode = -1
 		result.TimedOut = true
@@ -986,6 +992,119 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 		return result, nil
 	}
 	return CommandResult{}, err
+}
+
+// runtimeCommandEnvironment applies a narrow, per-process proxy exception only
+// when a trusted command explicitly addresses a local platform endpoint. The
+// previous MoE experiment inherited an HTTP proxy into WSL and turned a local
+// 1v1 probe into a 502. This avoids mutating global proxy settings while
+// retaining inherited proxies for every non-loopback request.
+func runtimeCommandEnvironment(base []string, spec CommandSpec) ([]string, []string) {
+	bypass := loopbackEndpointsForCommand(spec)
+	if len(bypass) == 0 {
+		return append([]string(nil), base...), nil
+	}
+	value := mergeNoProxyValue(base, bypass)
+	env := replaceEnvironmentValue(base, "NO_PROXY", value)
+	if runtime.GOOS != "windows" {
+		env = replaceEnvironmentValue(env, "no_proxy", value)
+	}
+	if commandUsesWSL(spec) {
+		env = forwardEnvironmentToWSL(env, "NO_PROXY")
+	}
+	return env, bypass
+}
+
+func loopbackEndpointsForCommand(spec CommandSpec) []string {
+	raw := strings.ToLower(strings.Join(append([]string{spec.Command}, spec.ContainerArgs...), "\n"))
+	endpoints := make([]string, 0, 3)
+	if strings.Contains(raw, "127.0.0.1") {
+		endpoints = append(endpoints, "127.0.0.1")
+	}
+	if containsEndpointToken(raw, "localhost") {
+		endpoints = append(endpoints, "localhost")
+	}
+	if strings.Contains(raw, "[::1]") {
+		endpoints = append(endpoints, "::1")
+	}
+	return contract.NormalizeStrings(endpoints)
+}
+
+func containsEndpointToken(value, token string) bool {
+	start := 0
+	for {
+		index := strings.Index(value[start:], token)
+		if index < 0 {
+			return false
+		}
+		index += start
+		beforeOK := index == 0 || !isEndpointNameCharacter(value[index-1])
+		after := index + len(token)
+		afterOK := after == len(value) || !isEndpointNameCharacter(value[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = after
+	}
+}
+
+func isEndpointNameCharacter(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= '0' && value <= '9' || value == '-' || value == '_'
+}
+
+func mergeNoProxyValue(env []string, endpoints []string) string {
+	values := make([]string, 0, len(endpoints)+2)
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "NO_PROXY") {
+			continue
+		}
+		values = append(values, strings.Split(value, ",")...)
+	}
+	values = append(values, endpoints...)
+	return strings.Join(contract.NormalizeStrings(values), ",")
+}
+
+func replaceEnvironmentValue(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, key+"="+value)
+}
+
+func commandUsesWSL(spec CommandSpec) bool {
+	parsed, err := shellparse.ParseStaticCommand(spec.Command, shellparse.StaticCommandPolicy{})
+	if err != nil || len(parsed.Argv) == 0 {
+		return false
+	}
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(parsed.Argv[0])), ".exe")
+	return base == "wsl"
+}
+
+func forwardEnvironmentToWSL(env []string, key string) []string {
+	entries := make([]string, 0, 4)
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "WSLENV") {
+			continue
+		}
+		entries = append(entries, strings.Split(value, ":")...)
+	}
+	forwarded := strings.ToLower(key)
+	filtered := make([]string, 0, len(entries)+1)
+	for _, entry := range entries {
+		name := strings.ToLower(strings.Split(strings.TrimSpace(entry), "/")[0])
+		if name != forwarded && strings.TrimSpace(entry) != "" {
+			filtered = append(filtered, strings.TrimSpace(entry))
+		}
+	}
+	filtered = append(filtered, key+"/u")
+	return replaceEnvironmentValue(env, "WSLENV", strings.Join(filtered, ":"))
 }
 
 func directCommandArgs(sh sandbox.Shell, command string) []string {

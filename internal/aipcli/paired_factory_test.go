@@ -26,6 +26,7 @@ func TestPairedCorpusFactoryFreezesSupportRolesButKeepsBuilderAndCheckerReal(t *
 	for _, role := range []control.AIPRole{
 		control.AIPRoleReflector,
 		control.AIPRoleAligner,
+		control.AIPRolePlanner,
 		control.AIPRoleSpecChecker,
 		control.AIPRoleVerifier,
 		control.AIPRoleCritic,
@@ -35,7 +36,7 @@ func TestPairedCorpusFactoryFreezesSupportRolesButKeepsBuilderAndCheckerReal(t *
 		_, _ = factory.NewAIPController(context.Background(), "root", adapter.ReasonixOptions{}, role, control.AIPPolicySpec{}, nil)
 	}
 
-	if len(semantic.roles) != 5 {
+	if len(semantic.roles) != 6 {
 		t.Fatalf("semantic roles = %v", semantic.roles)
 	}
 	if len(runtime.roles) != 2 || runtime.roles[0] != control.AIPRoleBuilder || runtime.roles[1] != control.AIPRoleChecker {

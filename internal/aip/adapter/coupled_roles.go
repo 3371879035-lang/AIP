@@ -357,18 +357,27 @@ func parseL1DeliveryReport(raw string, deliveryContext graph.L1DeliveryContext, 
 	return report, nil
 }
 
-func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (string, string, error) {
+// roleReadResult is the complete, auditable result of one isolated read-only
+// role session. Keep the transcript at this boundary rather than teaching
+// individual role implementations how controllers and sinks are constructed.
+type roleReadResult struct {
+	Output     string
+	SessionID  string
+	Transcript string
+}
+
+func (p ReasonixOptions) readOnlyResult(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (roleReadResult, error) {
 	sink := &captureSink{}
 	policy := structuredReadOnlyPolicy(readPaths)
 	ctrl, err := buildController(ctx, workspace, p, role, policy, sink)
 	if err != nil {
-		return "", "", err
+		return roleReadResult{}, err
 	}
 	defer ctrl.Close()
 	ctrl.SetAIPPolicy(policy)
 	if p.Budget != nil {
 		if err := p.Budget.BeginRoleCall(label, ctrl.SessionPath()); err != nil {
-			return "", ctrl.SessionPath(), err
+			return roleReadResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 		}
 		defer func() { p.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	}
@@ -376,14 +385,19 @@ func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role co
 		if p.Budget != nil {
 			_ = p.Budget.AddMoney(sink.Money())
 		}
-		return "", ctrl.SessionPath(), err
+		return roleReadResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	if p.Budget != nil {
 		if err := p.Budget.AddMoney(sink.Money()); err != nil {
-			return "", ctrl.SessionPath(), err
+			return roleReadResult{SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 		}
 	}
-	return sink.LastMessage(), ctrl.SessionPath(), nil
+	return roleReadResult{Output: sink.LastMessage(), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+}
+
+func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (string, string, error) {
+	result, err := p.readOnlyResult(ctx, workspace, role, label, prompt, readPaths...)
+	return result.Output, result.SessionID, err
 }
 
 func structuredReadOnlyPolicy(readPaths []string) control.AIPPolicySpec {

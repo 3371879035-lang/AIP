@@ -1,12 +1,11 @@
 package adapter
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 )
 
@@ -52,6 +51,67 @@ func TestParseMethodGraphCandidateBuildsTaskSpecificWorkPackages(t *testing.T) {
 	bound := bindMethodPlan(result, graph.FrozenTask{Goal: "g", Requirements: []string{"r"}})
 	if bound.Plan.TaskHash != graph.HashTaskSemantics(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}) {
 		t.Fatalf("method plan was not bound to frozen semantics: %+v", bound.Plan)
+	}
+}
+
+func TestParseMethodGraphCandidateAllowsReadOnlyResearchWithoutAcceptanceReference(t *testing.T) {
+	raw := `{
+  "assurance":"A3",
+  "alternatives":[],
+  "nodes":[],
+  "scope":{"read_paths":["README.md"],"create_paths":["experiments/run/train.py"],"verification_commands":["python3.8 -m compileall experiments/run"],"reason":"bounded discovery and implementation"},
+  "work_packages":[
+    {"id":"research-memory-contract","goal":"derive the bounded memory record contract","responsibility":"research","context_refs":["frozen-task"],"expected_artifacts":["memory-contract"],"verification_refs":[]},
+    {"id":"implement","goal":"implement the frozen behavior","dependencies":["research-memory-contract"],"responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["candidate-patch"],"verification_refs":["frozen-acceptance"]}
+  ],
+  "reason":"research must precede the bounded implementation"
+}`
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Plan.WorkPackages) != 2 || result.Plan.WorkPackages[0].ID != "research-memory-contract" {
+		t.Fatalf("read-only research package was not retained: %+v", result.Plan.WorkPackages)
+	}
+}
+
+func TestParseMethodGraphCandidateRetainsL2MethodScopeProposal(t *testing.T) {
+	result, err := parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":[],"scope":{"read_paths":["README.md","src/app.py"],"create_paths":["experiments/run/train.py"],"verification_commands":["python -m unittest discover -s experiments/run"],"reason":"new task needs the documented entry point"},"reason":"new bounded experiment"}`, graph.TaskVector{Scope: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := contract.MethodScopeProposal{
+		ReadPaths: []string{"README.md", "src/app.py"}, CreatePaths: []string{"experiments/run/train.py"},
+		VerificationCommands: []string{"python -m unittest discover -s experiments/run"}, Reason: "new task needs the documented entry point",
+	}
+	if got := result.Scope; strings.Join(got.ReadPaths, "\x00") != strings.Join(want.ReadPaths, "\x00") || strings.Join(got.CreatePaths, "\x00") != strings.Join(want.CreatePaths, "\x00") || strings.Join(got.VerificationCommands, "\x00") != strings.Join(want.VerificationCommands, "\x00") || got.Reason != want.Reason {
+		t.Fatalf("scope = %#v, want %#v", got, want)
+	}
+}
+
+func TestParseMethodGraphCandidateNormalizesOneVerificationArgvVector(t *testing.T) {
+	raw := `{
+  "assurance":"A3",
+  "alternatives":[],
+  "nodes":[],
+  "capability_need":"",
+  "scope":{
+    "read_paths":["README.md"],
+    "write_paths":[],
+    "create_paths":["experiments/run/train.py"],
+    "command_ids":[],
+    "verification_commands":["python3.8","-m","compileall","experiments/run"],
+    "reason":"compile the new experiment"
+  },
+  "work_packages":[],
+  "reason":"bounded plan"
+}`
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(result.Scope.VerificationCommands, "\x00"), "python3.8 -m compileall experiments/run"; got != want {
+		t.Fatalf("verification commands = %#v, want %q", result.Scope.VerificationCommands, want)
 	}
 }
 
@@ -175,50 +235,16 @@ func TestParseMethodGraphCandidateClassifiesOnlyJSONShapeAsFormatFailure(t *test
 	}
 }
 
-func TestMethodGraphFallbackUsesHostFloorWithoutOptionalAuthority(t *testing.T) {
-	formatErr := fmt.Errorf("first output: %w", ErrMethodGraphFormat)
-	result, err := fallbackMethodGraphResult(
-		graph.TaskVector{Novelty: 2},
-		"repair-session.jsonl",
-		"combined transcript",
-		formatErr,
-		fmt.Errorf("repair output: %w", ErrMethodGraphFormat),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Degraded || result.DegradationReason == "" {
-		t.Fatalf("fallback degradation was not explicit: %+v", result)
-	}
-	if result.Proposal.Assurance != graph.AssuranceA3 || result.Proposal.Alternatives != 0 {
-		t.Fatalf("fallback did not use deterministic floor: %+v", result.Proposal)
-	}
-	if len(result.Proposal.Delta.AddNodes) != 0 || len(result.Proposal.Delta.AddEdges) != 0 || result.CapabilityNeed != "" {
-		t.Fatalf("fallback manufactured optional authority: %+v", result)
-	}
-	if result.SessionID != "repair-session.jsonl" || result.Transcript != "combined transcript" {
-		t.Fatalf("fallback dropped model-call evidence: %+v", result)
-	}
-}
-
-func TestMethodGraphFallbackDoesNotMaskOperationalOrSemanticFailure(t *testing.T) {
-	formatErr := fmt.Errorf("first output: %w", ErrMethodGraphFormat)
-	if _, err := fallbackMethodGraphResult(graph.TaskVector{Scope: 2}, "session", "transcript", formatErr, context.DeadlineExceeded); err == nil {
-		t.Fatal("model timeout was converted into a host fallback")
-	}
-	semanticErr := errors.New("method graph requested unsupported node kind builder")
-	if _, err := fallbackMethodGraphResult(graph.TaskVector{Scope: 2}, "session", "transcript", formatErr, semanticErr); err == nil {
-		t.Fatal("semantic authority violation was converted into a host fallback")
-	}
-}
-
 func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
-	prompt, err := methodGraphPrompt(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}, graph.TaskVector{VerificationGap: 3})
+	prompt, err := methodGraphPrompt(graph.FrozenTask{Goal: "g", Requirements: []string{"r"}}, graph.TaskVector{VerificationGap: 3}, contract.AuthorityEnvelope{ProjectRoot: ".", ReadRoots: []string{"."}, WriteRoots: []string{"src"}, CreateRoots: []string{"experiments"}})
 	if err != nil || !strings.Contains(prompt, "minimum assurance is A4") {
 		t.Fatalf("method graph prompt did not state assurance floor: %q err=%v", prompt, err)
 	}
 	if !strings.Contains(prompt, "must run before L3") || !strings.Contains(prompt, "outer Harness") || !strings.Contains(prompt, "L1") {
 		t.Fatalf("method graph prompt omitted the pre/post implementation ownership boundary: %q", prompt)
+	}
+	if !strings.Contains(prompt, "authority_envelope") || !strings.Contains(prompt, "verification_commands") {
+		t.Fatalf("method graph prompt omitted the L2 method scope contract: %q", prompt)
 	}
 }
 

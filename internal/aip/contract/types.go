@@ -219,6 +219,39 @@ type ScopeApproval struct {
 	ApprovalNonce  string `json:"approval_nonce"`
 }
 
+// AuthorityEnvelope records the user-approved boundary before the model knows
+// the exact implementation files. It intentionally authorizes roots rather
+// than individual files: L2 may propose a precise method scope inside these
+// roots, while the Host remains responsible for validating every resulting
+// path, command, and risk boundary.
+//
+// This is distinct from ScopeProposal. AuthorityEnvelope expresses user value
+// and permission; ScopeProposal is the Host-validated technical projection
+// used for one frozen execution revision.
+type AuthorityEnvelope struct {
+	Version     string   `json:"version"`
+	ProjectRoot string   `json:"project_root"`
+	ReadRoots   []string `json:"read_roots"`
+	WriteRoots  []string `json:"write_roots"`
+	CreateRoots []string `json:"create_roots"`
+	DeniedRoots []string `json:"denied_roots"`
+	Permissions []string `json:"permissions"`
+	RiskBounds  []string `json:"risk_bounds,omitempty"`
+}
+
+// MethodScopeProposal is L2's bounded technical suggestion. It has no
+// authority on its own: the Host verifies it against AuthorityEnvelope and
+// turns it into a ScopeProposal only after the files and command requests are
+// mechanically accepted.
+type MethodScopeProposal struct {
+	ReadPaths            []string `json:"read_paths"`
+	WritePaths           []string `json:"write_paths"`
+	CreatePaths          []string `json:"create_paths"`
+	CommandIDs           []string `json:"command_ids"`
+	VerificationCommands []string `json:"verification_commands,omitempty"`
+	Reason               string   `json:"reason"`
+}
+
 type Requirement struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`

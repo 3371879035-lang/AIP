@@ -144,7 +144,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	if options.worker == "mock" {
 		factory, scripted = behaviorfixture.NewScriptedFactory(descriptor)
 	} else {
-		factory = legacyAIPFactory{}
+		factory = diagnosticAIPFactory{}
 	}
 	toolchainsDir := options.toolchainsDir
 	if toolchainsDir == "" {

@@ -38,6 +38,7 @@ type SessionStore struct {
 	Home           string
 	ExperienceHome string
 	Dir            string
+	sessionsRoot   string
 	Status         SessionStatus
 	sequence       int64
 }
@@ -134,6 +135,44 @@ func NewSessionStore(home, request, projectRoot string) (*SessionStore, error) {
 			return nil, err
 		}
 	}
+	return newSessionStore(home, filepath.Join(home, "aip-sessions"), request, projectRoot)
+}
+
+// NewLinkedSessionStore creates an AIP run beneath the owning Reasonix
+// conversation. The parent controller remains the session authority; this
+// store only owns immutable AIP evidence for one programming run. Keeping the
+// artifacts adjacent to the parent transcript avoids a second production
+// session root while preserving the conventional aip-sessions layout for
+// standalone diagnostics and backwards-compatible CLI commands.
+func NewLinkedSessionStore(parentSessionPath, request, projectRoot string) (*SessionStore, error) {
+	parentSessionPath = strings.TrimSpace(parentSessionPath)
+	if parentSessionPath == "" {
+		return nil, errors.New("linked AIP session requires a parent Reasonix session path")
+	}
+	parent, err := filepath.Abs(parentSessionPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve parent Reasonix session: %w", err)
+	}
+	home := filepath.Join(filepath.Dir(parent), "aip-runs")
+	store, err := newSessionStore(home, home, request, projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.LinkParent(parent); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func newSessionStore(home, sessions, request, projectRoot string) (*SessionStore, error) {
+	home, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err = filepath.Abs(sessions)
+	if err != nil {
+		return nil, err
+	}
 	hash, err := contract.SHA256(struct {
 		Request string `json:"request"`
 		Root    string `json:"root"`
@@ -142,7 +181,6 @@ func NewSessionStore(home, request, projectRoot string) (*SessionStore, error) {
 		return nil, err
 	}
 	base := time.Now().UTC().Format("20060102T150405.000Z") + "-" + hash[:8]
-	sessions := filepath.Join(home, "aip-sessions")
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		return nil, err
 	}
@@ -164,7 +202,7 @@ func NewSessionStore(home, request, projectRoot string) (*SessionStore, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	store := &SessionStore{
-		Home: home, Dir: dir,
+		Home: home, Dir: dir, sessionsRoot: sessions,
 		Status: SessionStatus{
 			Version: contract.Version, SessionID: id, Request: strings.TrimSpace(request),
 			ProjectRoot: filepath.Clean(projectRoot), State: contract.StateChat,
@@ -191,7 +229,38 @@ func OpenSessionStore(home, sessionID string) (*SessionStore, error) {
 	if filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\`) {
 		return nil, errors.New("invalid AIP session id")
 	}
-	dir := filepath.Join(home, "aip-sessions", sessionID)
+	return openSessionStore(home, filepath.Join(home, "aip-sessions"), sessionID)
+}
+
+// OpenLinkedSessionStore opens evidence attached to one parent Reasonix
+// session. Callers must supply the same parent path used to create the run;
+// arbitrary sibling traversal is deliberately not accepted.
+func OpenLinkedSessionStore(parentSessionPath, sessionID string) (*SessionStore, error) {
+	parentSessionPath = strings.TrimSpace(parentSessionPath)
+	if parentSessionPath == "" {
+		return nil, errors.New("linked AIP session requires a parent Reasonix session path")
+	}
+	parent, err := filepath.Abs(parentSessionPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve parent Reasonix session: %w", err)
+	}
+	home := filepath.Join(filepath.Dir(parent), "aip-runs")
+	return openSessionStore(home, home, sessionID)
+}
+
+func openSessionStore(home, sessions, sessionID string) (*SessionStore, error) {
+	if filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
+		return nil, errors.New("invalid AIP session id")
+	}
+	home, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err = filepath.Abs(sessions)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(sessions, sessionID)
 	data, err := os.ReadFile(filepath.Join(dir, "status.json"))
 	if err != nil {
 		return nil, err
@@ -200,7 +269,7 @@ func OpenSessionStore(home, sessionID string) (*SessionStore, error) {
 	if err := json.Unmarshal(data, &status); err != nil {
 		return nil, err
 	}
-	store := &SessionStore{Home: home, Dir: dir, Status: status}
+	store := &SessionStore{Home: home, Dir: dir, sessionsRoot: sessions, Status: status}
 	events, err := store.Events()
 	if err != nil {
 		return nil, err

@@ -451,6 +451,30 @@ func TestRunNodeExecutorStopsBeforeBuilderForBrokenAcceptanceAsset(t *testing.T)
 	}
 }
 
+func TestRunNodeExecutorFallbackOutcomeCriticUsesDependencyRecoveryAction(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		Attempt:       1,
+		StopReason:    "public-test-failed",
+		EvidenceIDs:   []string{"harness"},
+		TechnicalPass: false,
+		ScopeValid:    true,
+		Commands: []graph.PublicCommandEvidence{{
+			ID:     "training-smoke",
+			Stdout: "FutureWarning: old API",
+			Stderr: "ModuleNotFoundError: No module named 'hok.common'",
+		}},
+	}
+	adapter := &runNodeExecutor{publication: publication}
+
+	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed {
+		t.Fatalf("fallback Critic did not publish the dependency diagnosis: receipt=%#v err=%v", receipt, err)
+	}
+	if adapter.critic.Recommendation != "ask_user" || adapter.critic.Assessment == nil || adapter.critic.Assessment.FailureClass != graph.FailureDependency || adapter.critic.Assessment.CodeChangeRequired {
+		t.Fatalf("fallback Critic could still spend a Builder attempt on a dependency fault: %#v", adapter.critic)
+	}
+}
+
 func TestRunNodeExecutorPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	phases := &fakeExecutionPhases{verify: aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: 2, NeedsRepair: true,
@@ -1012,7 +1036,7 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 	item := graph.WorkPackage{
 		ID: "inspect-api", Goal: "inspect API", Responsibility: graph.WorkResearch,
-		ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"api-notes"}, VerificationRefs: []string{"frozen-acceptance"},
+		ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"api-notes"},
 	}
 	template := graph.GraphTemplate{Version: "method-work-test/v1", Nodes: []graph.NodeTemplate{{
 		ID: "work-inspect-api", Kind: graph.NodeResearch, Role: graph.RoleAligner, WorkPackageID: item.ID,

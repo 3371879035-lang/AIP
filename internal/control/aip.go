@@ -167,12 +167,25 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		}
 		for _, subject := range subjects {
 			path, ok := aipRelativePath(g.root, subject)
-			if !ok || !g.readAllows(path) {
+			if !ok || !g.readAllowsTool(toolName, path) {
 				return false, "blocked by AIP authority: read path is outside approved evidence", nil
 			}
 		}
 	}
 	return g.base.Check(ctx, toolName, args, readOnly)
+}
+
+func (g *aipPermissionGate) readAllowsTool(toolName, path string) bool {
+	// Listing a parent directory exposes every sibling name, including denied
+	// archives or previous experiments. File reads can use the parent relation,
+	// but discovery tools require an explicitly published directory projection.
+	switch toolName {
+	case "ls", "directory_tree", "glob":
+		_, ok := g.read[path]
+		return ok
+	default:
+		return g.readAllows(path)
+	}
 }
 
 func (g *aipPermissionGate) readAllows(path string) bool {

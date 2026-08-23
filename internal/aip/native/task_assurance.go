@@ -169,6 +169,28 @@ func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal c
 	return assessment
 }
 
+// assessUnscopedTaskAssurance is used before L2 has selected exact files. A
+// from-zero or explicitly experimental request must not be misclassified as a
+// cheap A0 merely because its eventual CreatePaths are not known yet. It raises
+// only the minimum planning floor; it grants no additional authority.
+func assessUnscopedTaskAssurance(rawInput string, draft contract.IntentDraft, commands []aipruntime.CommandSpec) taskAssuranceAssessment {
+	assessment := assessTaskAssurance(rawInput, draft, contract.ScopeProposal{}, commands)
+	lower := strings.ToLower(rawInput + "\n" + draft.RawRequest)
+	for _, marker := range []string{
+		"from zero", "from scratch", "new experiment", "new project", "create a new", "build a new",
+		"从零", "新实验", "创建实验", "新项目", "从头", "训练", "训练平台",
+	} {
+		if !strings.Contains(lower, marker) {
+			continue
+		}
+		assessment.Vector.Scope = maxRisk(assessment.Vector.Scope, 2)
+		assessment.Vector.Novelty = maxRisk(assessment.Vector.Novelty, 2)
+		assessment.Signals = append(assessment.Signals, "unscoped-new-or-experimental-work:"+marker)
+		break
+	}
+	return assessment
+}
+
 // behaviorChangeRisk keeps A0 for mechanical, behavior-preserving work. A
 // frozen task that asks for an observable result is at least A1: it requires
 // independent pre-change failure evidence rather than a worker's assertion

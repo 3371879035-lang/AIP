@@ -67,6 +67,42 @@ func TestBuildL1UnderstandingPublicationKeepsSmallReversibleTaskNonBlocking(t *t
 	}
 }
 
+func TestBuildL1UnderstandingPublicationDoesNotEchoMultipartRequestAsOneRequirement(t *testing.T) {
+	raw := "# 复杂任务\n\n从零创建训练实验。\n\n1. 使用真实平台数据。\n2. 保存并重载 checkpoint。"
+	publication := buildL1UnderstandingPublication(
+		contract.IdeaBrief{
+			ID: "idea-multipart", RawRequest: raw,
+			IntentSummary: "创建一个使用真实平台数据的可运行训练实验",
+			Requirements:  []string{"真实平台数据进入模型", "checkpoint 可以重载"},
+			NonGoals:      []string{"不修改官方平台"},
+		},
+		semantic.MeaningFrame{
+			ID: "idea-multipart", RawRequest: raw, Goal: raw,
+			ObservableOutcomes: []string{raw},
+			Requirements: []semantic.MeaningRequirement{{
+				ID: "req-001", Description: raw,
+				Semantics: contract.RequirementSemantics{ObservableResult: raw},
+			}},
+		},
+		contract.IntentDraft{ID: "idea-multipart", RawRequest: raw, Goal: raw},
+		scope.RouteDecision{Kind: scope.RouteProgramming},
+		userAssurancePreference{},
+	)
+
+	if publication.Goal != publication.Interpretation {
+		t.Fatalf("goal=%q interpretation=%q", publication.Goal, publication.Interpretation)
+	}
+	if len(publication.ObservableOutcomes) != 0 {
+		t.Fatalf("raw-request outcome leaked into presentation: %#v", publication.ObservableOutcomes)
+	}
+	if got := strings.Join(publication.Requirements, "|"); strings.Contains(got, "# 复杂任务") || !strings.Contains(got, "checkpoint 可以重载") {
+		t.Fatalf("requirements = %#v", publication.Requirements)
+	}
+	if got := strings.Join(publication.Boundaries, "|"); !strings.Contains(got, "不修改官方平台") {
+		t.Fatalf("boundaries = %#v", publication.Boundaries)
+	}
+}
+
 func TestFormatL1UnderstandingPublicationExplainsMeaningWithoutTechnicalChoices(t *testing.T) {
 	publication := contract.L1UnderstandingPublication{
 		Interpretation: "创建一个可运行的实验", Goal: "完成实验",

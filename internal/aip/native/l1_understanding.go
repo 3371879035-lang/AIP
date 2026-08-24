@@ -28,15 +28,39 @@ func buildL1UnderstandingPublication(
 	frame = semantic.NormalizeMeaningFrame(frame)
 	draft = contract.NormalizeIntentDraft(draft)
 
+	interpretation := strings.TrimSpace(brief.IntentSummary)
+	if interpretation == "" {
+		interpretation = strings.TrimSpace(frame.Goal)
+	}
+	rawRequest := strings.TrimSpace(frame.RawRequest)
+	hasStructuredBrief := false
+	for _, requirement := range brief.Requirements {
+		if candidate := strings.TrimSpace(requirement); candidate != "" && candidate != rawRequest {
+			hasStructuredBrief = true
+			break
+		}
+	}
 	requirements := make([]string, 0, len(frame.Requirements)+len(brief.Requirements))
 	for _, requirement := range frame.Requirements {
+		if hasStructuredBrief && strings.TrimSpace(requirement.Description) == rawRequest {
+			continue
+		}
 		requirements = append(requirements, requirement.Description)
 	}
 	requirements = contract.NormalizeStrings(append(requirements, brief.Requirements...))
 	boundaries := append([]string(nil), frame.NonGoals...)
 	boundaries = append(boundaries, frame.Invariants...)
 	boundaries = append(boundaries, frame.PrivacyBoundaries...)
+	boundaries = append(boundaries, brief.NonGoals...)
 	boundaries = contract.NormalizeStrings(append(boundaries, draft.NonGoals...))
+	goal := strings.TrimSpace(frame.Goal)
+	if interpretation != "" && goal == rawRequest {
+		goal = interpretation
+	}
+	observableOutcomes := contract.NormalizeStrings(append([]string(nil), frame.ObservableOutcomes...))
+	if interpretation != "" && len(observableOutcomes) == 1 && strings.TrimSpace(observableOutcomes[0]) == rawRequest {
+		observableOutcomes = nil
+	}
 	unresolved := make([]string, 0, len(frame.Unknowns))
 	for _, unknown := range frame.Unknowns {
 		if strings.TrimSpace(unknown.Question) != "" {
@@ -49,14 +73,10 @@ func buildL1UnderstandingPublication(
 	if len(reasons) > 0 {
 		status = "awaiting-user"
 	}
-	interpretation := strings.TrimSpace(brief.IntentSummary)
-	if interpretation == "" {
-		interpretation = strings.TrimSpace(frame.Goal)
-	}
 	return contract.L1UnderstandingPublication{
 		Version: contract.Version, IntentID: draft.ID,
-		Interpretation: interpretation, Goal: frame.Goal,
-		ObservableOutcomes:       contract.NormalizeStrings(append([]string(nil), frame.ObservableOutcomes...)),
+		Interpretation: interpretation, Goal: goal,
+		ObservableOutcomes:       observableOutcomes,
 		Requirements:             requirements,
 		Boundaries:               boundaries,
 		UnresolvedValueQuestions: contract.NormalizeStrings(unresolved),

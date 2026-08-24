@@ -89,6 +89,45 @@ func TestParseMethodGraphCandidateRetainsL2MethodScopeProposal(t *testing.T) {
 	}
 }
 
+func TestNormalizeMethodScopeCommandIDsDropsUnregisteredAliasesWithStaticCommands(t *testing.T) {
+	result, err := normalizeMethodScopeCommandIDs(MethodGraphResult{Scope: contract.MethodScopeProposal{
+		CommandIDs: []string{"py38-compileall", "py38-direct-test"},
+		VerificationCommands: []string{
+			"python3.8 -m compileall experiments/run",
+			"python3.8 experiments/run/tests/test_engine.py",
+		},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Scope.CommandIDs) != 0 {
+		t.Fatalf("unregistered command aliases were retained: %#v", result.Scope.CommandIDs)
+	}
+	if !result.Degraded || !strings.Contains(result.DegradationReason, "py38-compileall") {
+		t.Fatalf("command alias normalization was not recorded: %+v", result)
+	}
+}
+
+func TestNormalizeMethodScopeCommandIDsRejectsUnknownWithoutStaticFallback(t *testing.T) {
+	_, err := normalizeMethodScopeCommandIDs(MethodGraphResult{Scope: contract.MethodScopeProposal{
+		CommandIDs: []string{"py38-compileall"},
+	}}, nil)
+	if !errors.Is(err, ErrMethodGraphFormat) || !strings.Contains(err.Error(), "py38-compileall") {
+		t.Fatalf("unknown command without a static fallback error = %v", err)
+	}
+}
+
+func TestMethodScopeCommandIDInstructionsListHostAuthorizedIDs(t *testing.T) {
+	withIDs := methodScopeCommandIDInstructions([]string{"go-test", "python-test"})
+	if !strings.Contains(withIDs, `["go-test","python-test"]`) {
+		t.Fatalf("authorized command IDs missing from planner instructions: %s", withIDs)
+	}
+	withoutIDs := methodScopeCommandIDInstructions(nil)
+	if !strings.Contains(withoutIDs, "command_ids must be []") {
+		t.Fatalf("empty command contract is ambiguous: %s", withoutIDs)
+	}
+}
+
 func TestParseMethodGraphCandidateNormalizesOneVerificationArgvVector(t *testing.T) {
 	raw := `{
   "assurance":"A3",

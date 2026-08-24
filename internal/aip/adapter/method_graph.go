@@ -19,8 +19,9 @@ import (
 // technical scope inside an AuthorityEnvelope; the Host constructs node
 // identities, edges, permissions, and all authority-bearing graph sections.
 type ReasonixMethodPlanner struct {
-	Options      ReasonixOptions
-	ProjectPaths []string
+	Options           ReasonixOptions
+	ProjectPaths      []string
+	ProjectCommandIDs []string
 }
 
 var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
@@ -61,6 +62,7 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 	if err != nil {
 		return MethodGraphResult{}, err
 	}
+	prompt += methodScopeCommandIDInstructions(p.ProjectCommandIDs)
 	result, err := runStructuredRoleWithReceipt(ctx, structuredRoleCall[MethodGraphResult]{
 		Options: p.Options, Workspace: workspaceRoot, Role: control.AIPRolePlanner,
 		Label: "method-planner", RepairLabel: "method-planner-format-repair", ContractName: "Method graph",
@@ -73,19 +75,66 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 			if scopeErr := validateMethodScopeRepresentation(result.Scope, p.ProjectPaths); scopeErr != nil {
 				return MethodGraphResult{}, scopeErr
 			}
-			return result, nil
+			return normalizeMethodScopeCommandIDs(result, p.ProjectCommandIDs)
 		},
 		ShouldRepair: func(err error) bool {
 			return errors.Is(err, ErrMethodGraphFormat)
 		},
 		RepairPrompt: func(raw string, parseErr error) (string, error) {
-			return methodGraphFormatRepairPromptWithProjectPaths(raw, parseErr, p.ProjectPaths)
+			prompt, err := methodGraphFormatRepairPromptWithProjectPaths(raw, parseErr, p.ProjectPaths)
+			if err != nil {
+				return "", err
+			}
+			return prompt + methodScopeCommandIDInstructions(p.ProjectCommandIDs), nil
 		},
 	})
 	if err != nil {
 		return MethodGraphResult{SessionID: result.SessionID, Transcript: result.Transcript}, err
 	}
 	return completeMethodGraphResult(bindMethodPlan(result.Value, task), result.SessionID, result.Transcript), nil
+}
+
+func methodScopeCommandIDInstructions(commandIDs []string) string {
+	encoded, _ := json.Marshal(contract.NormalizeStrings(commandIDs))
+	return fmt.Sprintf(`
+
+Host-authorized existing command IDs: %s
+command_ids may contain only exact values from that list. When the list is
+empty, command_ids must be []. A new task-specific command is not a command ID;
+put its complete static command only in verification_commands. Do not create an
+alias for a verification_commands entry.`, encoded)
+}
+
+func normalizeMethodScopeCommandIDs(result MethodGraphResult, knownIDs []string) (MethodGraphResult, error) {
+	known := make(map[string]struct{}, len(knownIDs))
+	for _, id := range contract.NormalizeStrings(knownIDs) {
+		known[id] = struct{}{}
+	}
+	kept := make([]string, 0, len(result.Scope.CommandIDs))
+	unknown := make([]string, 0, len(result.Scope.CommandIDs))
+	for _, id := range contract.NormalizeStrings(result.Scope.CommandIDs) {
+		if _, ok := known[id]; ok {
+			kept = append(kept, id)
+			continue
+		}
+		unknown = append(unknown, id)
+	}
+	if len(unknown) == 0 {
+		result.Scope.CommandIDs = kept
+		return result, nil
+	}
+	if len(result.Scope.VerificationCommands) == 0 {
+		return MethodGraphResult{}, fmt.Errorf("%w: command_ids contains unregistered values %q without a static verification_commands fallback", ErrMethodGraphFormat, strings.Join(unknown, ", "))
+	}
+	result.Scope.CommandIDs = kept
+	message := "Host ignored unregistered command_ids accompanied by explicit static verification_commands: " + strings.Join(unknown, ", ")
+	if strings.TrimSpace(result.DegradationReason) != "" {
+		result.DegradationReason = strings.TrimSpace(result.DegradationReason) + "; " + message
+	} else {
+		result.DegradationReason = message
+	}
+	result.Degraded = true
+	return result, nil
 }
 
 // completeMethodGraphResult retains every constrained planner field when the

@@ -350,7 +350,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
 			Budget: budget, Factory: c.Factory, ModelCallTimeout: methodPlannerModelCallTimeout,
-		}, ProjectPaths: authorityMetadata}
+		}, ProjectPaths: authorityMetadata, ProjectCommandIDs: commandIDs(inspection.Commands)}
 		result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), preScopeVector, root, evidencePaths, authorityEnvelope)
 		if result.Transcript != "" {
 			if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {

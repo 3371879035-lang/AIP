@@ -243,7 +243,7 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	if !strings.Contains(prompt, "must run before L3") || !strings.Contains(prompt, "outer Harness") || !strings.Contains(prompt, "L1") {
 		t.Fatalf("method graph prompt omitted the pre/post implementation ownership boundary: %q", prompt)
 	}
-	if !strings.Contains(prompt, "authority_envelope") || !strings.Contains(prompt, "verification_commands") {
+	if !strings.Contains(prompt, "authority_envelope") || !strings.Contains(prompt, "verification_commands") || !strings.Contains(prompt, "before L3 creates production files") {
 		t.Fatalf("method graph prompt omitted the L2 method scope contract: %q", prompt)
 	}
 }

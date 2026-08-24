@@ -157,7 +157,11 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 	frozen := original
 	switch plan.Mode {
 	case contract.VerificationGeneratedFailure:
-		if commandFailed(original, plan.CommandID) && !greenfield {
+		originalCommand, found := commandResultByID(original, plan.CommandID)
+		if !found {
+			return AcceptancePreparationResult{}, errors.New("verifier-command-not-found")
+		}
+		if commandResultFailed(originalCommand) && !greenfield {
 			return AcceptancePreparationResult{}, errors.New("generated_failure baseline already fails")
 		}
 		if greenfield && len(paths) == 0 {
@@ -186,8 +190,15 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 			if err != nil {
 				return AcceptancePreparationResult{}, err
 			}
-			if !commandFailed(frozen, plan.CommandID) {
+			frozenCommand, found := commandResultByID(frozen, plan.CommandID)
+			if !found {
+				return AcceptancePreparationResult{}, errors.New("verifier-command-not-found")
+			}
+			if !commandResultFailed(frozenCommand) {
 				return AcceptancePreparationResult{}, errors.New("verifier-test-did-not-fail")
+			}
+			if greenfield && commandResultFailed(originalCommand) && sameCommandFailureEvidence(originalCommand, frozenCommand) {
+				return AcceptancePreparationResult{}, errors.New("verifier-test-not-collected")
 			}
 		}
 	case contract.VerificationExistingFailure:
@@ -450,12 +461,30 @@ func failedObservationAssertion(receipt observation.Receipt) (string, string) {
 }
 
 func commandFailed(results []CommandResult, commandID string) bool {
+	result, ok := commandResultByID(results, commandID)
+	return !ok || commandResultFailed(result)
+}
+
+func commandResultByID(results []CommandResult, commandID string) (CommandResult, bool) {
 	for _, result := range results {
 		if result.ID == commandID {
-			return result.TimedOut || result.ExitCode != 0
+			return result, true
 		}
 	}
-	return true
+	return CommandResult{}, false
+}
+
+func commandResultFailed(result CommandResult) bool {
+	return result.TimedOut || result.ExitCode != 0
+}
+
+func sameCommandFailureEvidence(before, after CommandResult) bool {
+	return before.ID == after.ID &&
+		before.Command == after.Command &&
+		before.ExitCode == after.ExitCode &&
+		before.TimedOut == after.TimedOut &&
+		before.Stdout == after.Stdout &&
+		before.Stderr == after.Stderr
 }
 
 func samePathSet(left, right []string) bool {

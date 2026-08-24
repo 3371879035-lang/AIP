@@ -624,6 +624,35 @@ func TestVerifierCandidateAcceptsCompletePublicTestSource(t *testing.T) {
 	}
 }
 
+func TestVerifierCandidateSelectsOneApprovedCommandWhenSeveralExist(t *testing.T) {
+	candidate := verifierCandidate{
+		Mode:      contract.VerificationRegressionOnly,
+		CommandID: "verify-tests",
+		Cases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "an input", When: "processed", Then: "the requested result is returned"},
+			{ID: "regression", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorRegression, Given: "the baseline", When: "verified", Then: "existing behavior remains green"},
+		},
+	}
+	input := aipruntime.VerifierInput{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "return the requested result"}}},
+		Commands: []aipruntime.CommandSpec{
+			{ID: "compile", Command: "python -m compileall src"},
+			{ID: "verify-tests", Command: "python tests/test_feature.py"},
+		},
+	}
+	if err := validateVerifierCandidate(input, candidate); err != nil {
+		t.Fatalf("explicit approved command was rejected: %v", err)
+	}
+	candidate.CommandID = ""
+	if err := validateVerifierCandidate(input, normalizeVerifierCandidate(input, candidate)); err == nil || !strings.Contains(err.Error(), "select one verification command") {
+		t.Fatalf("ambiguous command selection was accepted: %v", err)
+	}
+	candidate.CommandID = "not-approved"
+	if err := validateVerifierCandidate(input, candidate); err == nil || !strings.Contains(err.Error(), "unknown verification command") {
+		t.Fatalf("unknown command selection was accepted: %v", err)
+	}
+}
+
 func TestGreenfieldVerifierModeCanBeMechanicallyInferred(t *testing.T) {
 	candidate, err := parseVerifierCandidate(`{"cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"missing module","when":"tested","then":"feature works"}],"interaction_cases":[],"observation_plans":[],"public_test_path":"test_app.py","public_test_source":"def test_feature(): pass\n","public_test_patch":""}`)
 	if err != nil {
@@ -714,7 +743,7 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(prompt, "Canonical Program:") || !strings.Contains(prompt, "parse suffixes") || !strings.Contains(prompt, "test_parser.py") || !strings.Contains(prompt, `"start_command_id":"serve"`) {
+	if strings.Contains(prompt, "Canonical Program:") || !strings.Contains(prompt, "parse suffixes") || !strings.Contains(prompt, "test_parser.py") || !strings.Contains(prompt, `"start_command_id":"serve"`) || !strings.Contains(prompt, `"command_id":"verification-command-id"`) {
 		t.Fatalf("pre-compile verifier prompt used the wrong authority:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "127.0.0.1") || strings.Contains(prompt, "executable") {
@@ -767,6 +796,24 @@ func TestVerifierPromptIncludesExactHarnessTestRunnerWithoutExecutablePath(t *te
 	}
 	if strings.Contains(prompt, `D:\managed\python.exe`) || strings.Contains(prompt, "executable_override") {
 		t.Fatalf("verifier prompt leaked the managed executable path:\n%s", prompt)
+	}
+}
+
+func TestVerifierRepairPromptKeepsCommandProjectionHostSafe(t *testing.T) {
+	prompt, err := verifierRepairPrompt(aipruntime.VerifierInput{
+		Commands: []aipruntime.CommandSpec{{
+			ID: "verify-tests", Command: "python tests/test_feature.py",
+			ExecutableOverride: `C:\private-toolchain\python.exe`,
+		}},
+	}, `{}`, "missing command_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, `"id":"verify-tests"`) || !strings.Contains(prompt, `"command":"python tests/test_feature.py"`) {
+		t.Fatalf("repair prompt omitted the approved command projection:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "private-toolchain") || strings.Contains(prompt, "executable_override") {
+		t.Fatalf("repair prompt leaked Host-owned executable details:\n%s", prompt)
 	}
 }
 

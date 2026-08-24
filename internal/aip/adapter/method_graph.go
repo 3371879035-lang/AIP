@@ -191,6 +191,12 @@ example: ["python3.8 -m compileall experiments/new_run"]. Do not emit cd, &&,
 pipes, redirects, or multiple shell commands. Select existing read paths from
 authorized_existing_files and never use directory roots or glob patterns. The Host validates them; a
 path outside the envelope is a hard stop, not a request for broader authority.
+For a greenfield source-test task, include at least one command that can run
+before L3 creates production files once the Verifier adds one approved test
+file. Do not make every acceptance command depend on a test runner that L3
+must create. Prefer directly executing a named approved test file or using an
+already-existing test discoverer; compile-only commands remain useful
+regression evidence but are not a generated-failure oracle.
 Every L3 work package must name at least one verification_refs entry. A
 read-only L2, research, or critic package may return an empty verification_refs
 array only when it includes at least one context_refs or tool_requests evidence

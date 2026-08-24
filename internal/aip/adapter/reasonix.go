@@ -586,9 +586,9 @@ func (v *ReasonixVerifier) Prepare(ctx context.Context, input aipruntime.Verifie
 		candidate = repaired
 		sessionID = repairSession
 	}
-	commandID := ""
-	if len(input.Baseline) > 0 {
-		commandID = input.Baseline[0].ID
+	commandID, err := verifierCandidateCommandID(input, candidate)
+	if err != nil {
+		return aipruntime.VerifierResult{SessionID: sessionID, Transcript: transcript}, err
 	}
 	return aipruntime.VerifierResult{Plan: contract.AcceptancePlan{
 		IntentID: input.Intent.ID, Mode: candidate.Mode, CommandID: commandID,
@@ -1204,15 +1204,21 @@ func specCheckAuthorities(frame semantic.MeaningFrame) ([]string, []string) {
 	return contract.NormalizeStrings(claims), contract.NormalizeStrings(sources)
 }
 
-func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
-	type verifierCommand struct {
-		ID      string `json:"id"`
-		Command string `json:"command"`
-	}
+type verifierCommand struct {
+	ID      string `json:"id"`
+	Command string `json:"command"`
+}
+
+func verifierCommands(input aipruntime.VerifierInput) []verifierCommand {
 	commands := make([]verifierCommand, 0, len(input.Commands))
 	for _, command := range input.Commands {
 		commands = append(commands, verifierCommand{ID: command.ID, Command: command.Command})
 	}
+	return commands
+}
+
+func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
+	commands := verifierCommands(input)
 	specification, err := contract.CanonicalJSON(struct {
 		Intent                  contract.IntentDraft               `json:"intent"`
 		Scope                   contract.ScopeProposal             `json:"scope"`
@@ -1244,7 +1250,7 @@ Choose exactly one verification mode:
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
 When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
 In generated_failure mode, add only the smallest practical public test assertion whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the test yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
-The public test must be collected and executed by the exact selected Harness command in verification_commands. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
+The public test must be collected and executed by the exact selected Harness command in verification_commands; set command_id to that command's ID. The selected command must prove the generated test itself: it is invalid when it still fails for the same missing runner, missing dependency, or setup reason before and after the public test is added. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
 The public test must be deterministic from the frozen inputs. Unless the confirmed intent explicitly requires the real current date or wall-clock time, do not call ambient clock APIs such as date.today, datetime.now, time.time, Date.now, Instant.now, System.currentTimeMillis, or Get-Date. Use literal boundary dates, the production API's existing injectable reference date or clock, or another frozen input instead.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
 Prefer public_test_path plus public_test_source whenever the test source can be returned completely. For an existing file, return the complete resulting file based on allowed_test_sources; for an approved greenfield test path, return the complete new file. The Host will mechanically generate the diff, so leave public_test_patch empty. Use public_test_patch only when an existing selected source is marked truncated. Never set both forms. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged content.
@@ -1262,7 +1268,7 @@ Baseline:
 %s`, observationGuidance, verifierOutputSchema, string(specification), formatVerifierBaseline(input.Baseline)), nil
 }
 
-const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_path":"","public_test_source":"","public_test_patch":""}`
+const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","command_id":"verification-command-id","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_path":"","public_test_source":"","public_test_patch":""}`
 
 func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseError string, allowPublicPatchReplacement ...bool) (string, error) {
 	mayReplacePublicPatch := len(allowPublicPatchReplacement) > 0 && allowPublicPatchReplacement[0]
@@ -1274,7 +1280,8 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
-	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities})
+		VerificationCommands    []verifierCommand                  `json:"verification_commands"`
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, VerificationCommands: verifierCommands(input)})
 	if err != nil {
 		return "", err
 	}
@@ -1727,6 +1734,7 @@ func criticSourceLineUnits(content string) []string {
 
 type verifierCandidate struct {
 	Mode               contract.VerificationMode  `json:"mode"`
+	CommandID          string                     `json:"command_id"`
 	Cases              []contract.BehaviorCase    `json:"cases"`
 	BehaviorCasesAlias []contract.BehaviorCase    `json:"behavior_cases,omitempty"`
 	InteractionCases   []contract.InteractionCase `json:"interaction_cases"`
@@ -1836,9 +1844,9 @@ func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifie
 			return errors.New("greenfield verifier requires an independent public test patch")
 		}
 	}
-	commandID := ""
-	if len(input.Baseline) > 0 {
-		commandID = input.Baseline[0].ID
+	commandID, err := verifierCandidateCommandID(input, candidate)
+	if err != nil {
+		return err
 	}
 	requirements := make([]contract.Requirement, 0, len(input.Intent.Requirements))
 	for _, requirement := range input.Intent.Requirements {
@@ -1869,6 +1877,13 @@ func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifie
 }
 
 func normalizeVerifierCandidate(input aipruntime.VerifierInput, candidate verifierCandidate) verifierCandidate {
+	candidate.CommandID = strings.TrimSpace(candidate.CommandID)
+	if candidate.CommandID == "" {
+		ids := verifierCommandIDs(input)
+		if len(ids) == 1 {
+			candidate.CommandID = ids[0]
+		}
+	}
 	if input.Greenfield && candidate.Mode == "" {
 		candidate.Mode = contract.VerificationGeneratedFailure
 	}
@@ -1893,6 +1908,36 @@ func normalizeVerifierCandidate(input aipruntime.VerifierInput, candidate verifi
 		candidate.PublicTestSource = ""
 	}
 	return candidate
+}
+
+func verifierCandidateCommandID(input aipruntime.VerifierInput, candidate verifierCandidate) (string, error) {
+	commandID := strings.TrimSpace(candidate.CommandID)
+	if commandID == "" {
+		ids := verifierCommandIDs(input)
+		if len(ids) == 1 {
+			return ids[0], nil
+		}
+		return "", errors.New("verifier candidate must select one verification command")
+	}
+	for _, allowed := range verifierCommandIDs(input) {
+		if commandID == allowed {
+			return commandID, nil
+		}
+	}
+	return "", fmt.Errorf("verifier candidate selected unknown verification command %q", commandID)
+}
+
+func verifierCommandIDs(input aipruntime.VerifierInput) []string {
+	ids := make([]string, 0, len(input.Commands)+len(input.Baseline))
+	for _, command := range input.Commands {
+		ids = append(ids, command.ID)
+	}
+	if len(ids) == 0 {
+		for _, result := range input.Baseline {
+			ids = append(ids, result.ID)
+		}
+	}
+	return contract.NormalizeStrings(ids)
 }
 
 const maxVerifierGeneratedTestSourceBytes = 256 * 1024
@@ -2026,6 +2071,9 @@ func validateVerifierRepairPreservesAuthority(original, repaired verifierCandida
 	mayReplacePublicPatch := len(allowPublicPatchReplacement) > 0 && allowPublicPatchReplacement[0]
 	if repaired.Mode != original.Mode {
 		return errors.New("verification mode changed")
+	}
+	if strings.TrimSpace(original.CommandID) != "" && repaired.CommandID != original.CommandID {
+		return errors.New("verification command changed")
 	}
 	if !mayReplacePublicPatch && repaired.PublicTestPatch != original.PublicTestPatch {
 		return errors.New("public test patch changed")

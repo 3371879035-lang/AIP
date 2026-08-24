@@ -292,6 +292,35 @@ func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *
 	}
 }
 
+func TestPrepareAcceptanceRejectsGreenfieldPatchThatDoesNotReachSelectedRunner(t *testing.T) {
+	source := makeSourceRepo(t)
+	runnerPath := filepath.Join(source, "runner.sh")
+	command := "sh runner.sh"
+	if goruntime.GOOS == "windows" {
+		runnerPath = filepath.Join(source, "runner.ps1")
+		command = "powershell -NoProfile -File runner.ps1"
+	}
+	if err := os.WriteFile(runnerPath, []byte("exit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPath := "tests/test_feature.txt"
+	patch := []byte("diff --git a/tests/test_feature.txt b/tests/test_feature.txt\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_feature.txt\n@@ -0,0 +1 @@\n+generated acceptance\n")
+	_, err = PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent:    contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "create the requested feature"}}},
+		Scope:     contract.ScopeProposal{ID: "scope-1", ProjectRoot: workspace.Root, CreatePaths: []string{"feature.txt", testPath}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow},
+		Workspace: workspace,
+		Commands:  []CommandSpec{{ID: "acceptance", Command: command}},
+		Verifier:  greenfieldVerifier{patch: patch, sawBoundary: new(bool)}, AllowedTestPaths: []string{testPath},
+	})
+	if err == nil || !strings.Contains(err.Error(), "verifier-test-not-collected") {
+		t.Fatalf("unchanged runner failure was accepted as generated red evidence: %v", err)
+	}
+}
+
 func TestPrepareAcceptanceFreezesPublicObservationOnlyAfterBaselineFailure(t *testing.T) {
 	source := makeSourceRepo(t)
 	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))

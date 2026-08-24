@@ -207,7 +207,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 				}{Error: repairErr.Error(), SessionID: repaired.SessionID}); writeErr != nil {
 					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 				}
-				return fail(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input", true, repairErr)
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", "semantic-repair-failed", false, repairErr)
 			}
 			brief = contract.NormalizeBrief(repaired.Brief)
 			brief.ID, brief.RawRequest = "idea-"+shortID(input.Request.RawInput), input.Request.RawInput
@@ -218,7 +218,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			var repairedTechnical []semantic.MeaningRequirement
 			meaningFrame, repairedTechnical = separateVerificationProcessRequirements(meaningFrame)
 			if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
-				return fail(node, contract.StateNeedsInput, "semantic-checking", "semantic-repair-invalid", true, validateErr)
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", "semantic-repair-invalid", false, validateErr)
 			}
 			if len(repairedTechnical) > 0 {
 				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", repairedTechnical); writeErr != nil {
@@ -249,7 +249,9 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 				}
 			}
 			if specCheck.Verdict == semantic.SpecCheckNeedsInput {
-				return fail(node, contract.StateNeedsInput, "semantic-checking", "spec-check-needs-input-after-repair", true, nil)
+				// A repeated transfer defect is an internal semantic-validation
+				// failure, not evidence that the user owes AIP a new value choice.
+				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", "semantic-transfer-unresolved-after-repair", false, nil)
 			}
 		}
 		if specCheck.Verdict != semantic.SpecCheckPass {

@@ -345,6 +345,42 @@ func TestExplicitProgrammingMeaningFrameDoesNotFreezeModelDecomposition(t *testi
 	}
 }
 
+func TestExplicitProgrammingMeaningFramePreservesGroundedEllipticalNonGoals(t *testing.T) {
+	raw := "目标是建立最小训练原型，不要求训练出有效游戏策略、收敛或证明 MoE 优于 Dense。"
+	brief := contract.IdeaBrief{
+		ID: "memory-training", RawRequest: raw,
+		NonGoals: []string{
+			"不要求训练出有效游戏策略",
+			"不要求收敛",
+			"不要求证明 MoE 优于 Dense",
+			"不要求修改官方源码",
+		},
+	}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	want := []string{"不要求训练出有效游戏策略", "不要求收敛", "不要求证明 MoE 优于 Dense"}
+	if !slices.Equal(frame.NonGoals, contract.NormalizeStrings(want)) {
+		t.Fatalf("source-grounded elliptical non-goals were not preserved: got=%#v want=%#v", frame.NonGoals, want)
+	}
+}
+
+func TestExplicitProgrammingMeaningFrameRejectsPositiveClauseAsNonGoal(t *testing.T) {
+	raw := "不要求证明 MoE 优于 Dense，但训练必须收敛。"
+	brief := contract.IdeaBrief{ID: "training", RawRequest: raw, NonGoals: []string{"不要求收敛"}}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if len(frame.NonGoals) != 0 {
+		t.Fatalf("positive user requirement was inverted into a non-goal: %#v", frame.NonGoals)
+	}
+}
+
+func TestExplicitProgrammingMeaningFrameUsesNearestNegativeScope(t *testing.T) {
+	raw := "但是本任务不要求有效策略、收敛。"
+	brief := contract.IdeaBrief{ID: "training", RawRequest: raw, NonGoals: []string{"不要求收敛"}}
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
+	if !slices.Equal(frame.NonGoals, []string{"不要求收敛"}) {
+		t.Fatalf("a reversal before the governing negative marker rejected a grounded non-goal: %#v", frame.NonGoals)
+	}
+}
+
 func TestGuidedMeaningDoesNotFreezeModelDecompositionBeforeUserDecision(t *testing.T) {
 	selectedOutcome := "Return deterministic keep, archive, or review advice."
 	boundary := "Only a provided in-memory JSON record; no real files, recursive scan, UI, watcher, deletion, or movement."

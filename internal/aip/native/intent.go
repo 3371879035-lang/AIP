@@ -132,15 +132,87 @@ func canonicalBehaviorSemantics(observableResult string) contract.RequirementSem
 }
 
 func explicitlyConfirmedStatements(rawRequest string, candidates []string) []string {
-	normalizedRequest := strings.ToLower(strings.TrimSpace(rawRequest))
+	normalizedRequest := normalizeGroundingText(rawRequest)
 	confirmed := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)
-		if candidate != "" && strings.Contains(normalizedRequest, strings.ToLower(candidate)) {
+		normalizedCandidate := normalizeGroundingText(candidate)
+		if candidate != "" && (strings.Contains(normalizedRequest, normalizedCandidate) || groundedEllipticalNonGoal(normalizedRequest, normalizedCandidate)) {
 			confirmed = append(confirmed, candidate)
 		}
 	}
 	return contract.NormalizeStrings(confirmed)
+}
+
+func normalizeGroundingText(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
+}
+
+var negativeStatementPrefixes = []string{
+	"不要求", "不需要", "无需", "不必", "不要", "不得", "禁止", "不能",
+	"does not require", "do not require", "not required", "do not", "must not", "should not", "without",
+}
+
+func groundedEllipticalNonGoal(normalizedRequest, normalizedCandidate string) bool {
+	core := ""
+	for _, prefix := range negativeStatementPrefixes {
+		if strings.HasPrefix(normalizedCandidate, prefix) {
+			core = strings.TrimSpace(strings.TrimLeft(normalizedCandidate[len(prefix):], ":：,，;；"))
+			break
+		}
+	}
+	if len(core) < 2 {
+		return false
+	}
+	for offset := 0; offset < len(normalizedRequest); {
+		relative := strings.Index(normalizedRequest[offset:], core)
+		if relative < 0 {
+			return false
+		}
+		coreStart := offset + relative
+		segmentStart := strings.LastIndexAny(normalizedRequest[:coreStart], "\n\r。！？!?；;") + 1
+		beforeCore := normalizedRequest[segmentStart:coreStart]
+		negativeTail, grounded := tailAfterLastNegativeMarker(beforeCore)
+		if grounded && !scopeReversedBeforeCore(negativeTail) && !positiveRequirementAfterCore(normalizedRequest[coreStart+len(core):]) {
+			return true
+		}
+		offset = coreStart + len(core)
+	}
+	return false
+}
+
+func tailAfterLastNegativeMarker(value string) (string, bool) {
+	lastIndex, markerLength := -1, 0
+	for _, marker := range negativeStatementPrefixes {
+		if index := strings.LastIndex(value, marker); index > lastIndex {
+			lastIndex, markerLength = index, len(marker)
+		}
+	}
+	if lastIndex < 0 {
+		return "", false
+	}
+	return value[lastIndex+markerLength:], true
+}
+
+func scopeReversedBeforeCore(value string) bool {
+	for _, marker := range []string{"但是", "但", "然而", "不过", "必须", "需要", "应当", " but ", " however ", " must ", " required ", " should "} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func positiveRequirementAfterCore(value string) bool {
+	if boundary := strings.IndexAny(value, "\n\r。！？!?；;，,"); boundary >= 0 {
+		value = value[:boundary]
+	}
+	for _, marker := range []string{"必须", "需要", "应当", "务必", " must ", " required ", " should "} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func meaningUnknowns(request string, alignmentFailed bool) []contract.IntentUnknown {

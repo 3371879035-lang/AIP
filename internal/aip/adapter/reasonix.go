@@ -865,20 +865,42 @@ func normalizeIdeaBriefEvidence(brief contract.IdeaBrief, allowed []string) (con
 	}
 	normalized := make([]string, 0, len(brief.EvidenceRefs))
 	for _, ref := range contract.NormalizeStrings(brief.EvidenceRefs) {
-		canonical := ref
-		if !isApprovedEvidenceReference(canonical, approved) && strings.HasPrefix(canonical, "source:") {
-			candidate := strings.TrimSpace(strings.TrimPrefix(canonical, "source:"))
-			if isApprovedEvidenceReference(candidate, approved) {
-				canonical = candidate
-			}
-		}
-		if !isApprovedEvidenceReference(canonical, approved) {
+		canonical, ok := canonicalIdeaBriefEvidenceReference(ref, approved)
+		if !ok {
 			return contract.IdeaBrief{}, fmt.Errorf("idea brief references evidence outside supplied context %q", ref)
 		}
 		normalized = append(normalized, canonical)
 	}
 	brief.EvidenceRefs = contract.NormalizeStrings(normalized)
 	return brief, nil
+}
+
+func canonicalIdeaBriefEvidenceReference(ref string, approved map[string]bool) (string, bool) {
+	candidates := []string{ref}
+	if strings.HasPrefix(ref, "source:") {
+		candidates = append(candidates, strings.TrimSpace(strings.TrimPrefix(ref, "source:")))
+	}
+	for _, candidate := range candidates {
+		if approved[candidate] {
+			return candidate, true
+		}
+		if base, ok := approvedFullWidthAnnotationBase(candidate, approved); ok {
+			return base, true
+		}
+		if isApprovedEvidenceReference(candidate, approved) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func approvedFullWidthAnnotationBase(ref string, approved map[string]bool) (string, bool) {
+	annotation := strings.Index(ref, "（")
+	if annotation <= 0 || !strings.HasSuffix(ref, "）") {
+		return "", false
+	}
+	base := strings.TrimSpace(ref[:annotation])
+	return base, approved[base]
 }
 
 func isApprovedEvidenceReference(ref string, approved map[string]bool) bool {

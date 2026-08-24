@@ -80,6 +80,28 @@ func TestIdeaBriefEvidenceCanonicalizesSourcePrefixedApprovedPaths(t *testing.T)
 	}
 }
 
+func TestIdeaBriefEvidenceCanonicalizesFullWidthDescriptionsWithoutExpandingAuthority(t *testing.T) {
+	brief, err := normalizeIdeaBriefEvidence(contract.IdeaBrief{EvidenceRefs: []string{
+		"source:user-request（任务目标与保护边界）",
+		"README.md（官方 1v1 接口说明）",
+		"source:hok_env/pyproject.toml（Python 与依赖约束）",
+	}}, []string{"README.md", "hok_env/pyproject.toml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"README.md", "hok_env/pyproject.toml", "source:user-request"}
+	if !slices.Equal(brief.EvidenceRefs, want) {
+		t.Fatalf("canonical evidence refs = %#v, want %#v", brief.EvidenceRefs, want)
+	}
+
+	_, err = normalizeIdeaBriefEvidence(contract.IdeaBrief{EvidenceRefs: []string{
+		"README.md.secret（not an approved path）",
+	}}, []string{"README.md"})
+	if err == nil {
+		t.Fatal("full-width annotation expanded evidence authority")
+	}
+}
+
 func TestParseSpecCheckBindsRuntimeIdentityAndRejectsInventedRefs(t *testing.T) {
 	frame := semantic.NormalizeMeaningFrame(semantic.MeaningFrame{
 		ID: "meaning-1", RawRequest: "fix parser", Goal: "fix parser",

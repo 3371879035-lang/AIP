@@ -97,13 +97,13 @@ func TestAlignerRepairsGroupedIdeaBriefOnceWithoutChangingUserSemantics(t *testi
 	}
 }
 
-func TestAlignerCanonicalizesSourcePrefixedApprovedEvidenceWithoutRepair(t *testing.T) {
+func TestAlignerCanonicalizesEquivalentApprovedEvidenceWithoutRepair(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("official platform notes\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	backend := &specRepairProvider{outputs: []string{
-		`{"intent_summary":"build a bounded experiment","requirements":["create only experiments/new/"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request","source:README.md"]}`,
+		`{"intent_summary":"build a bounded experiment","requirements":["create only experiments/new/"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request（authoritative task and boundaries）","README.md（official platform notes）"]}`,
 	}}
 	budget := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.30, Currency: "CNY"}, 4)
 	candidate, err := adapter.AlignIdeaBrief(context.Background(), "authoritative request", root, []string{"README.md"}, adapter.ReasonixOptions{

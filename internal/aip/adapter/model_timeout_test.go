@@ -59,6 +59,15 @@ func TestDefaultBuilderTimeoutAllowsBoundedImplementationWork(t *testing.T) {
 	}
 }
 
+func TestDefaultMethodWorkTimeoutAllowsBoundedRepositoryResearch(t *testing.T) {
+	if defaultAIPMethodWorkCallTimeout != 5*time.Minute {
+		t.Fatalf("method work timeout = %s, want 5m", defaultAIPMethodWorkCallTimeout)
+	}
+	if defaultAIPMethodWorkCallTimeout <= defaultAIPReadOnlyCallTimeout || defaultAIPMethodWorkCallTimeout >= defaultAIPBuilderCallTimeout {
+		t.Fatalf("method work timeout %s must sit between read-only %s and Builder %s", defaultAIPMethodWorkCallTimeout, defaultAIPReadOnlyCallTimeout, defaultAIPBuilderCallTimeout)
+	}
+}
+
 func TestModelCallPreservesParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

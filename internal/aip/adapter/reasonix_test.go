@@ -284,6 +284,27 @@ func TestBudgetMeterUsesNativeCurrencyAndSharedCallLimit(t *testing.T) {
 	}
 }
 
+func TestBudgetMeterAssignsParallelCallCostsBySession(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 1, Currency: "CNY"}, 2)
+	if err := meter.BeginRoleCall("research-a", "session-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.BeginRoleCall("research-b", "session-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddCallMoney("session-a", contract.Money{Amount: 0.03, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddCallMoney("session-b", contract.Money{Amount: 0.07, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := meter.CallManifest().Calls
+	if len(calls) != 2 || calls[0].Cost.Amount != 0.03 || calls[1].Cost.Amount != 0.07 {
+		t.Fatalf("parallel call costs were not bound to their sessions: %#v", calls)
+	}
+}
+
 func TestL1ArbitrationPromptSeparatesCriticFromEvidenceIDs(t *testing.T) {
 	prompt, err := l1ArbitrationPrompt(graph.L3OutcomePublication{EvidenceIDs: []string{"harness", "checker"}}, graph.L2CriticRecord{EvidenceIDs: []string{"harness"}}, "context")
 	if err != nil {

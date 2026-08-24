@@ -51,11 +51,11 @@ func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string
 	if err != nil {
 		return MethodWorkResult{}, err
 	}
-	if err := r.Options.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
-		_ = r.Options.Budget.AddMoney(sink.Money())
+	if err := r.Options.runAIPMethodWorkTurn(ctx, ctrl, prompt); err != nil {
+		_ = r.Options.Budget.AddCallMoney(ctrl.SessionPath(), sink.Money())
 		return MethodWorkResult{PackageID: item.ID, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
-	if err := r.Options.Budget.AddMoney(sink.Money()); err != nil {
+	if err := r.Options.Budget.AddCallMoney(ctrl.SessionPath(), sink.Money()); err != nil {
 		return MethodWorkResult{PackageID: item.ID, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
 	}
 	result, err := parseMethodWorkResult(sink.LastMessage(), item)

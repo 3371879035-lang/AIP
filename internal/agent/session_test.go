@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"reasonix/internal/provider"
@@ -382,6 +383,32 @@ func TestNewSessionPath(t *testing.T) {
 	}
 	if !strings.HasPrefix(path, dir) {
 		t.Errorf("should be under dir: %s", path)
+	}
+}
+
+func TestNewSessionPathConcurrentCallsAreUnique(t *testing.T) {
+	const workers = 128
+	start := make(chan struct{})
+	paths := make(chan string, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			paths <- NewSessionPath("sessions", "deepseek-v4-flash")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(paths)
+
+	seen := make(map[string]struct{}, workers)
+	for path := range paths {
+		if _, duplicate := seen[path]; duplicate {
+			t.Fatalf("concurrent session path collision: %s", path)
+		}
+		seen[path] = struct{}{}
 	}
 }
 

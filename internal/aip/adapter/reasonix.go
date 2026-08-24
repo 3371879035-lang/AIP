@@ -39,6 +39,10 @@ type ReasonixOptions struct {
 
 const (
 	defaultAIPReadOnlyCallTimeout = 2 * time.Minute
+	// Method work can inspect several approved repository boundaries and return
+	// a structured artifact. It remains bounded, but needs more time than a
+	// lightweight verifier or alignment call.
+	defaultAIPMethodWorkCallTimeout = 5 * time.Minute
 	// Builder work may include a complete implementation plus the first local
 	// verification pass. Keep it bounded, but do not confuse a complex, scoped
 	// A3 implementation with a short read-only lookup.
@@ -47,6 +51,16 @@ const (
 
 func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
 	err := o.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, func(callCtx context.Context) error {
+		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
+	})
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		ctrl.Cancel()
+	}
+	return err
+}
+
+func (o ReasonixOptions) runAIPMethodWorkTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
+	err := o.runModelCall(ctx, defaultAIPMethodWorkCallTimeout, func(callCtx context.Context) error {
 		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
 	})
 	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
@@ -261,24 +275,48 @@ func (b *BudgetMeter) BeginRoleCall(role, sessionID string) error {
 }
 
 func (b *BudgetMeter) AddMoney(cost contract.Money) error {
+	return b.addCallMoney("", cost)
+}
+
+// AddCallMoney assigns provider cost to the role call that owns sessionID.
+// Parallel read-only work packages can finish out of order, so assigning cost
+// to the most recently started call would corrupt per-role audit receipts.
+func (b *BudgetMeter) AddCallMoney(sessionID string, cost contract.Money) error {
+	return b.addCallMoney(strings.TrimSpace(sessionID), cost)
+}
+
+func (b *BudgetMeter) addCallMoney(sessionID string, cost contract.Money) error {
 	if b == nil {
 		return nil
 	}
 	cost.Currency = normalizeCurrency(cost.Currency)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	recordIndex := len(b.callRecords) - 1
+	if sessionID != "" {
+		recordIndex = -1
+		for index := len(b.callRecords) - 1; index >= 0; index-- {
+			if b.callRecords[index].SessionID == sessionID {
+				recordIndex = index
+				break
+			}
+		}
+		if recordIndex < 0 {
+			return fmt.Errorf("AIP model call session %q is not registered", sessionID)
+		}
+	}
 	if cost.Currency == "" {
 		b.costKnown = false
-		if len(b.callRecords) > 0 {
-			b.callRecords[len(b.callRecords)-1].Cost = contract.Money{}
+		if recordIndex >= 0 {
+			b.callRecords[recordIndex].Cost = contract.Money{}
 		}
 		return nil
 	}
-	if len(b.callRecords) > 0 {
+	if recordIndex >= 0 {
 		// Preserve the provider's reported amount even when it cannot be added
 		// to the host budget. A zero CNY record would falsely suggest a free
 		// call and makes the accounting failure impossible to audit.
-		b.callRecords[len(b.callRecords)-1].Cost = cost
+		b.callRecords[recordIndex].Cost = cost
 	}
 	if cost.Currency != b.limit.Currency {
 		b.costKnown = false

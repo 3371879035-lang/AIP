@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -43,7 +44,8 @@ const (
 )
 
 var (
-	sessionSaveLocks sync.Map
+	sessionSaveLocks    sync.Map
+	sessionPathSequence atomic.Uint64
 	// sessionFileLockWait bounds cross-process save-lock acquisition. Session
 	// leases normally prevent competing writers, but CLI/legacy writers and a
 	// stalled process can still hold the compatibility .lock file. Navigation
@@ -2086,5 +2088,7 @@ func NewSessionPath(dir, model string) string {
 	if safe == "" {
 		safe = "session"
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%s.jsonl", time.Now().UTC().Format("20060102-150405.000000000"), safe))
+	writerHash := sha256.Sum256([]byte(sessionWriterID))
+	sequence := sessionPathSequence.Add(1)
+	return filepath.Join(dir, fmt.Sprintf("%s-%x-%06x-%s.jsonl", time.Now().UTC().Format("20060102-150405.000000000"), writerHash[:4], sequence, safe))
 }

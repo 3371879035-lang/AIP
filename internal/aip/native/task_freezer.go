@@ -42,6 +42,13 @@ type TaskFreezer struct {
 	Coordinator *Coordinator
 }
 
+func alignmentStopReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "alignment-model-call-timeout"
+	}
+	return "alignment-output-invalid"
+}
+
 func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFreezeResult, error) {
 	c := s.Coordinator
 	if c == nil {
@@ -68,7 +75,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		candidate, alignErr := adapter.AlignIdeaBrief(ctx, input.Request.RawInput, input.Root, evidencePaths, adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
-			Budget: input.Budget, Factory: c.Factory,
+			Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: alignerModelCallTimeout,
 		})
 		if candidate.Transcript != "" {
 			if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
@@ -82,7 +89,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			}{Error: alignErr.Error(), SessionID: candidate.SessionID}); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
 			}
-			return fail(node, contract.StateNeedsHumanReview, "aligning", "alignment-output-invalid", false, alignErr)
+			return fail(node, contract.StateNeedsHumanReview, "aligning", alignmentStopReason(alignErr), false, alignErr)
 		}
 		brief = candidate.Brief
 		brief.ID = "idea-" + shortID(input.Request.RawInput)

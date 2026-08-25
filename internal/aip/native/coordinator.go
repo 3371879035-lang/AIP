@@ -88,6 +88,10 @@ type Coordinator struct {
 }
 
 const (
+	// L1 may need bounded read-only evidence inspection to explain a complex
+	// request accurately. Keep the call finite, but do not force it through the
+	// terse two-minute window used by lightweight roles.
+	alignerModelCallTimeout           = 5 * time.Minute
 	complexReflectionModelCallTimeout = 10 * time.Minute
 	// Method planning can synthesize a bounded work graph, exact scope proposal,
 	// and verification approach for an A2/A3 task. It is not a terse lookup, so

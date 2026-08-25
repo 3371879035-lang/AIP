@@ -1,7 +1,9 @@
 package native
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +18,24 @@ import (
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
 )
+
+func TestL1AlignmentHasBoundedComplexUnderstandingWindow(t *testing.T) {
+	if alignerModelCallTimeout != 5*time.Minute {
+		t.Fatalf("L1 alignment timeout = %s, want 5m", alignerModelCallTimeout)
+	}
+	if alignerModelCallTimeout <= 2*time.Minute {
+		t.Fatalf("L1 alignment timeout = %s must exceed the terse read-only window", alignerModelCallTimeout)
+	}
+}
+
+func TestAlignmentStopReasonPreservesModelTimeout(t *testing.T) {
+	if got := alignmentStopReason(fmt.Errorf("model-call-timeout after 2m0s: %w", context.DeadlineExceeded)); got != "alignment-model-call-timeout" {
+		t.Fatalf("timeout stop reason = %q", got)
+	}
+	if got := alignmentStopReason(errors.New("Idea Brief invalid")); got != "alignment-output-invalid" {
+		t.Fatalf("invalid-output stop reason = %q", got)
+	}
+}
 
 func TestComplexReflectionTimeoutIsBoundedButNotShortReadOnlyWindow(t *testing.T) {
 	if complexReflectionModelCallTimeout != 10*time.Minute {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"reasonix/internal/agent"
@@ -28,6 +29,12 @@ type Factory struct {
 	ToolNames     []string
 	MaxSteps      int
 	ProxySpec     netclient.ProxySpec
+	// DisableSandbox and WindowsIsolatedFallback are Host-owned execution
+	// modes. They never come from model output. On Windows the latter keeps
+	// commands inside the disposable AIP workspace when the AppContainer Bash
+	// backend is not the selected confinement mechanism.
+	DisableSandbox          bool
+	WindowsIsolatedFallback bool
 }
 
 var _ adapter.ControllerFactory = (*Factory)(nil)
@@ -130,7 +137,7 @@ func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, r
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
-		Bash:       sandbox.Spec{Mode: "enforce", WriteRoots: writeRoots, Network: false},
+		Bash:       f.aipBashSandbox(writeRoots),
 		ProxySpec:  f.ProxySpec,
 	}
 	all := ws.Tools(f.ToolNames...)
@@ -166,7 +173,7 @@ func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
-		Bash:       sandbox.Spec{Mode: "enforce", WriteRoots: writeRoots, Network: false},
+		Bash:       f.aipBashSandbox(writeRoots),
 		ProxySpec:  f.ProxySpec,
 	}
 	all := ws.Tools(f.ToolNames...)
@@ -174,8 +181,19 @@ func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy
 	for _, item := range all {
 		base.Add(item)
 	}
+	if bashTool, ok := base.Get("bash"); ok {
+		base.Add(wslPythonBashTool{base: bashTool, workspaceRoot: root})
+	}
 	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write", "ask", "remember", "forget")
 	return agent.FilterRegistry(base, aipParentExecutionToolNames, exclude...), nil
+}
+
+func (f *Factory) aipBashSandbox(writeRoots []string) sandbox.Spec {
+	mode := "enforce"
+	if f != nil && (f.DisableSandbox || runtime.GOOS == "windows" && f.WindowsIsolatedFallback) {
+		mode = "off"
+	}
+	return sandbox.Spec{Mode: mode, WriteRoots: writeRoots, Network: false}
 }
 
 // NewAIPParentRegistry provides an isolated, role-filtered tool surface to a

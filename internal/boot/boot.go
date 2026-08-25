@@ -1858,6 +1858,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
 			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
+			DisableSandbox: disableSandbox, WindowsIsolatedFallback: windowsFallback,
 		}
 		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,

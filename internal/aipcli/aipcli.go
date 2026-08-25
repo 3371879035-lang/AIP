@@ -45,6 +45,7 @@ type runOptions struct {
 	worker     string
 	checker    string
 	yes        bool
+	yolo       bool
 	budgetUSD  float64
 	budget     contract.Money
 	sandbox    bool
@@ -177,11 +178,8 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	// session: boot.Build wires the same Controller, role factory, event flow,
 	// memory substrate, and GraphRunner used by Desktop.
 	fallback := standaloneWindowsIsolatedFallback(options.sandbox)
-	headlessApproval := control.ToolApprovalDontAsk
-	if options.yes {
-		headlessApproval = control.ToolApprovalAuto
-	}
-	sink := &aipRunEventSink{ctx: ctx, streams: streams, ask: cliGraphAsk(streams, options.yes)}
+	headlessApproval := headlessApprovalFor(options)
+	sink := &aipRunEventSink{ctx: ctx, streams: streams, ask: cliGraphAsk(streams, options.yes || options.yolo)}
 	controller, err := boot.Build(ctx, nativeRunBootOptions(projectRoot, home, options, sink, headlessApproval, fallback, streams.Err))
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip run:", err)
@@ -213,6 +211,16 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 		return 0
 	}
 	return 3
+}
+
+func headlessApprovalFor(options runOptions) string {
+	if options.yolo {
+		return control.ToolApprovalYolo
+	}
+	if options.yes {
+		return control.ToolApprovalAuto
+	}
+	return control.ToolApprovalDontAsk
 }
 
 type interactiveProgrammingTurnController interface {
@@ -351,6 +359,7 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	worker := fs.String("worker", "reasonix", "reasonix or mock")
 	checkerName := fs.String("checker", "reasonix", "reasonix or mechanical")
 	yes := fs.Bool("yes", false, "approve low/medium scope non-interactively")
+	yolo := fs.Bool("yolo", false, "auto-approve ordinary Reasonix tools; AIP authority remains enforced")
 	budgetCNY := fs.Float64("budget-cny", 0.10, "whole-session budget in CNY")
 	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
 	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
@@ -372,7 +381,7 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 		return runOptions{}, 2
 	}
 	limit, legacyUSD := diagnosticBudget(*budgetCNY, *budgetUSD)
-	return runOptions{request: request, projectDir: *dir, model: *model, worker: *worker, checker: *checkerName, yes: *yes, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed}, 0
+	return runOptions{request: request, projectDir: *dir, model: *model, worker: *worker, checker: *checkerName, yes: *yes, yolo: *yolo, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed}, 0
 }
 
 const maxRunRequestFileBytes = 1 << 20
@@ -733,7 +742,7 @@ func usage(out io.Writer) {
 
 Usage:
   aip
-  aip run [flags] "<request>"
+  aip run [--yes|--yolo] [flags] "<request>"
   aip smoke <004|005|006> [flags]
   aip semantic-smoke file-advisor --profile expert|guided|foundational
   aip corpus-smoke <case-id> --worker mock|reasonix|aider

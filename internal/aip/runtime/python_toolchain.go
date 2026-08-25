@@ -80,8 +80,13 @@ func WrapVersionedPythonCommandsForWSL(commands []CommandSpec, workspaceRoot str
 		if parseErr != nil || len(static.Argv) == 0 || !isVersionedPythonExecutable(static.Argv[0]) {
 			continue
 		}
-		argv := make([]string, 0, len(static.Argv)+6)
-		argv = append(argv, "wsl.exe", "--distribution", distro, "--cd", wslRoot, "--")
+		env, envErr := wslPythonCommandEnvironment()
+		if envErr != nil {
+			return nil, envErr
+		}
+		argv := make([]string, 0, len(static.Argv)+len(env)+7)
+		argv = append(argv, "wsl.exe", "--distribution", distro, "--cd", wslRoot, "--", "env")
+		argv = append(argv, env...)
 		argv = append(argv, static.Argv...)
 		result[index].Command = joinStaticCommand(argv)
 		// The WSL command owns its interpreter; do not later replace it with
@@ -89,6 +94,54 @@ func WrapVersionedPythonCommandsForWSL(commands []CommandSpec, workspaceRoot str
 		result[index].ExecutableOverride = ""
 	}
 	return result, nil
+}
+
+// WrapVersionedPythonCommandForWSL is the single-command counterpart used by
+// the continuous parent Agent loop. The model supplies only the ordinary
+// versioned Python command; the Host decides whether and how it crosses into
+// the configured WSL runtime.
+func WrapVersionedPythonCommandForWSL(command, workspaceRoot string) (string, bool, error) {
+	commands, err := WrapVersionedPythonCommandsForWSL([]CommandSpec{{Command: command}}, workspaceRoot)
+	if err != nil {
+		return "", false, err
+	}
+	if len(commands) != 1 {
+		return "", false, errors.New("python-preflight: expected one WSL command")
+	}
+	return commands[0].Command, commands[0].Command != command, nil
+}
+
+// wslPythonCommandEnvironment is deliberately host-owned. It keeps a local
+// Windows gamecore endpoint out of inherited proxies without changing the
+// user's process-wide proxy configuration. A caller may additionally supply a
+// pre-approved read-only platform import root through AIP_WSL_PYTHONPATH.
+func wslPythonCommandEnvironment() ([]string, error) {
+	env := []string{
+		"NO_PROXY=127.0.0.1,localhost,::1",
+		"no_proxy=127.0.0.1,localhost,::1",
+	}
+	if pythonPath := strings.TrimSpace(os.Getenv("AIP_WSL_PYTHONPATH")); pythonPath != "" {
+		if !validWSLPythonPathList(pythonPath) {
+			return nil, errors.New("python-preflight: AIP_WSL_PYTHONPATH must contain absolute WSL paths without traversal")
+		}
+		env = append(env, "PYTHONPATH="+pythonPath)
+	}
+	return env, nil
+}
+
+func validWSLPythonPathList(value string) bool {
+	for _, entry := range strings.Split(value, ":") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || !strings.HasPrefix(entry, "/") || strings.ContainsAny(entry, "\\\r\n") {
+			return false
+		}
+		for _, segment := range strings.Split(entry, "/") {
+			if segment == ".." {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isVersionedPythonExecutable(command string) bool {
@@ -128,7 +181,11 @@ func windowsWorkspaceToWSL(path string) (string, error) {
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return "", errors.New("python-preflight: WSL workspace path is invalid")
 	}
-	return "/mnt/" + strings.ToLower(volume[:1]) + "/" + strings.TrimPrefix(filepath.ToSlash(relative), "/"), nil
+	// The double leading slash remains the same directory to WSL/Linux, while
+	// preventing Git Bash/MSYS from converting the --cd argument before it
+	// reaches wsl.exe. It also works unchanged when Reasonix is configured to
+	// use PowerShell.
+	return "//mnt/" + strings.ToLower(volume[:1]) + "/" + strings.TrimPrefix(filepath.ToSlash(relative), "/"), nil
 }
 
 func joinStaticCommand(argv []string) string {

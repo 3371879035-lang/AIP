@@ -75,6 +75,23 @@ func TestNativeRunBootOptionsForceTheStandardReasonixAIPRoute(t *testing.T) {
 	}
 }
 
+func TestParseRunOptionsSupportsOuterYoloWithoutChangingAIPAuthority(t *testing.T) {
+	var stderr bytes.Buffer
+	options, code := parseRunOptions([]string{"--yolo", "--dir", t.TempDir(), "create an isolated project task"}, &stderr)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	if !options.yolo || headlessApprovalFor(options) != control.ToolApprovalYolo {
+		t.Fatalf("outer YOLO option = %+v approval=%q", options, headlessApprovalFor(options))
+	}
+	if got := headlessApprovalFor(runOptions{yes: true}); got != control.ToolApprovalAuto {
+		t.Fatalf("--yes approval = %q, want auto", got)
+	}
+	if got := headlessApprovalFor(runOptions{}); got != control.ToolApprovalDontAsk {
+		t.Fatalf("default approval = %q, want dont-ask", got)
+	}
+}
+
 func TestAIPCommandHomeUsesReasonixSessionsForProductionAndArtifactsForSmoke(t *testing.T) {
 	reasonixHome := t.TempDir()
 	diagnosticHome := t.TempDir()

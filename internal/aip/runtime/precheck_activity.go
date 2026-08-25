@@ -129,6 +129,9 @@ func PrecheckActivity(ctx context.Context, request ExecutionRequest) (state Prec
 	if stop := commandInfrastructureStop(baseline); stop != "" {
 		setNode(&result, "inspect", "blocked", 0)
 		result.State, result.StopReason = contract.StateNeedsHumanReview, stop
+		if IsHumanPrerequisiteStop(stop) {
+			result.State = contract.StateNeedsInput
+		}
 		return state, nil
 	}
 	if request.Verifier != nil {

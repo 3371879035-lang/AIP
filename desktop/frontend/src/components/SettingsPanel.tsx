@@ -1,8 +1,8 @@
 import { lazy, memo, Suspense, startTransition, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode } from "react";
-import { Bot as BotIcon, Check, CheckCircle2, ChevronDown, ChevronUp, Clipboard, ExternalLink, GripVertical, KeyRound, Loader2, MessageCircle, Play, QrCode, RefreshCw, Send } from "lucide-react";
+import { Bot as BotIcon, Check, CheckCircle2, ChevronDown, ChevronUp, Clipboard, GripVertical, KeyRound, Loader2, MessageCircle, Play, QrCode, RefreshCw, Send } from "lucide-react";
 import { asArray } from "../lib/array";
 import { useDeferredClose } from "../lib/useMountTransition";
-import { app, openExternal } from "../lib/bridge";
+import { app } from "../lib/bridge";
 import { normalizeLangPref, useI18n, useT, type DictKey, type LangPref } from "../lib/i18n";
 import { apiKeyEnvFromProviderName, inferredVisionModels, mergedFetchedProviderModels, mergeProviderModelContextWindows, providerApiKeyEnvForSave, providerDefaultModel, providerIsConfigured, providerModelCandidates, providerModelContextWindowDrafts, providerModelContextWindowIsSmall, providerRequiresKey } from "../lib/providerModels";
 import { cachedFetchProviderModels, invalidateProviderCacheByAPIKeyEnv, shouldSkipAutoRefresh } from "../lib/providerModelCache";
@@ -7019,7 +7019,7 @@ function UpdatesSection({
   applySettings: (fn: () => Promise<void>) => Promise<boolean>;
 }) {
   const t = useT();
-  const { status, check, apply: applyUpdate, openDownload } = useUpdater();
+  const { status, check, apply: applyUpdate } = useUpdater();
   const [version, setVersion] = useState("");
   useEffect(() => {
     app.Version().then(setVersion).catch(() => {});
@@ -7071,7 +7071,6 @@ function UpdatesSection({
         ? t("updater.manualFallbackHint")
         : ""
     : "";
-  const downloadIsPrimary = status.kind === "error" && status.disposition !== "retryable";
 
   return (
     <SettingsSection>
@@ -7112,25 +7111,7 @@ function UpdatesSection({
         className="updates-control__hint"
         style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 8px" }}
       >
-        <span>{t("updater.officialReleaseHint")}</span>
-        <button
-          className="btn btn--small"
-          type="button"
-          onClick={openDownload}
-          style={{
-            height: "auto",
-            minHeight: 0,
-            padding: 0,
-            borderColor: "transparent",
-            background: "transparent",
-            color: "var(--fg-dim)",
-            textDecoration: "underline",
-            textUnderlineOffset: 2,
-          }}
-        >
-          {t("updater.officialDownload")}
-          <ExternalLink size={13} aria-hidden="true" />
-        </button>
+        <span>AIP competition builds use local AIP release packages and do not contact the upstream update service.</span>
       </div>
       {status.kind === "available" && (
         <div className="updates-control__action">
@@ -7162,14 +7143,8 @@ function UpdatesSection({
             )}
           </div>
           <span className="banner__spacer" />
-          {downloadIsPrimary && (
-            <button className="btn btn--primary btn--small" type="button" onClick={openDownload}>
-              {t("updater.officialDownload")}
-              <ExternalLink size={14} aria-hidden="true" />
-            </button>
-          )}
           <button
-            className={`btn btn--small${downloadIsPrimary ? "" : " btn--primary"}`}
+            className="btn btn--primary btn--small"
             type="button"
             disabled={settingsBusy || updaterBusy}
             onClick={() => status.info ? applyUpdate(status.info) : void check()}
@@ -7180,35 +7155,17 @@ function UpdatesSection({
       )}
       <SettingsField
         className="settings-field--wide-copy"
-        label={t("changelog.title")}
-        hint={t("changelog.subtitle")}
+        label="AIP release record"
+        hint="This local Alpha records its acceptance evidence and release manifest in the packaged documentation."
       >
-        <button className="btn btn--small" onClick={() => void openExternal("https://reasonix.io/changelog/")}>
-          {t("changelog.openWeb")}
-          <ExternalLink size={14} aria-hidden="true" />
-        </button>
+        <span aria-hidden="true" />
       </SettingsField>
       <SettingsField
         className="settings-field--wide-copy"
-        label={t("feedback.title")}
-        hint={t("feedback.subtitle")}
+        label="AIP feedback"
+        hint="Record competition feedback with the task evidence. This Alpha does not submit it to an upstream issue tracker."
       >
-        <div className="settings-inline-controls">
-          <button
-            className="btn btn--small"
-            onClick={() => void openExternal("https://github.com/esengine/DeepSeek-Reasonix/issues/new/choose")}
-          >
-            {t("feedback.submitIssue")}
-            <ExternalLink size={14} aria-hidden="true" />
-          </button>
-          <button
-            className="btn btn--small"
-            onClick={() => void openExternal("https://github.com/esengine/DeepSeek-Reasonix/issues")}
-          >
-            {t("feedback.viewIssues")}
-            <ExternalLink size={14} aria-hidden="true" />
-          </button>
-        </div>
+        <span aria-hidden="true" />
       </SettingsField>
       <details
         className="provider-editor-advanced"

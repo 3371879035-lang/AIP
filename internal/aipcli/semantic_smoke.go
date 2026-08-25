@@ -94,7 +94,7 @@ func parseSemanticSmokeOptions(args []string, stderr io.Writer) (semanticSmokeOp
 		caseArg = strings.ToLower(strings.TrimSpace(args[0]))
 		args = args[1:]
 	}
-	fs := flag.NewFlagSet("aip-reasonix semantic-smoke", flag.ContinueOnError)
+	fs := flag.NewFlagSet("aip semantic-smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(fileadvisorfixture.Guided), "expert, guided, or foundational")
 	worker := fs.String("worker", "mock", "mock, reasonix, or aider")
@@ -102,7 +102,7 @@ func parseSemanticSmokeOptions(args []string, stderr io.Writer) (semanticSmokeOp
 	budgetCNY := fs.Float64("budget-cny", 1.0, "whole-session budget in CNY")
 	aiderBin := fs.String("aider-bin", "", "pinned Aider v0.86.0 executable")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "usage: aip-reasonix semantic-smoke file-advisor --profile expert|guided|foundational")
+		fmt.Fprintln(stderr, "usage: aip semantic-smoke file-advisor --profile expert|guided|foundational")
 		return semanticSmokeOptions{}, 2
 	}
 	if caseArg == "" && fs.NArg() == 1 {
@@ -127,12 +127,12 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	sourceRoot := filepath.Join(experimentRoot, "src")
 	descriptor, err := fileadvisorfixture.Write(sourceRoot, options.profile)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip semantic-smoke:", err)
 		return 1
 	}
 	before, err := aipruntime.SnapshotProject(sourceRoot, nil)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip semantic-smoke:", err)
 		return 1
 	}
 
@@ -145,12 +145,12 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 		factory = diagnosticAIPFactory{}
 		cfg, configErr := config.LoadForRootReadOnly(sourceRoot)
 		if configErr != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", configErr)
+			fmt.Fprintln(streams.Err, "aip semantic-smoke:", configErr)
 			return 1
 		}
 		modelIdentity, err = semanticModelIdentityFromConfig(cfg, options.model)
 		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", err)
+			fmt.Fprintln(streams.Err, "aip semantic-smoke:", err)
 			return 1
 		}
 	}
@@ -207,7 +207,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	}
 	summaryPath := filepath.Join(experimentRoot, "experiment-summary.json")
 	if err := writeJSONFile(summaryPath, summary); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix semantic-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip semantic-smoke:", err)
 		return 1
 	}
 

@@ -13,6 +13,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
+	"reasonix/internal/tool"
 )
 
 type aipTestRunner struct {
@@ -65,6 +66,9 @@ func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	if !coord.request.Interactive || coord.request.WorkspaceRoot == "" || coord.request.Ask == nil {
 		t.Fatalf("incomplete AIP request: %+v", coord.request)
 	}
+	if coord.request.ParentTaskAgent == nil {
+		t.Fatal("AIP request omitted the parent task agent port")
+	}
 	if got := c.AIPStatus(); got.RunID != "run-1" || got.State != contract.StateAligning {
 		t.Fatalf("AIPStatus() = %+v", got)
 	}
@@ -109,6 +113,44 @@ func TestControllerAIPTurnKeepsUserUnderstandingAndDeliveryInParentSession(t *te
 	}
 	if history[len(history)-1].Role != provider.RoleAssistant || history[len(history)-1].Content != "已完成 L1 证据化交付" {
 		t.Fatalf("parent delivery = %#v", history[len(history)-1])
+	}
+}
+
+func TestParentTaskAgentKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t *testing.T) {
+	provider := &scriptedTurns{turns: [][]provider.Chunk{textTurn("private execution completion")}}
+	executor := agent.New(provider, tool.NewRegistry(), agent.NewSession("system"), agent.Options{}, event.Discard)
+	var published []event.Event
+	dir := t.TempDir()
+	c := New(Options{
+		Runner:        executor,
+		Executor:      executor,
+		Sink:          event.FuncSink(func(value event.Event) { published = append(published, value) }),
+		WorkspaceRoot: dir,
+		SessionDir:    dir,
+		SessionPath:   filepath.Join(dir, "parent.jsonl"),
+	})
+
+	result, err := (parentTaskAgentPort{controller: c}).Execute(context.Background(), ParentTaskAgentRequest{
+		Prompt:        "Continue the approved implementation.",
+		RawUserInput:  "fix the parser",
+		WorkspaceRoot: dir,
+		Registry:      tool.NewRegistry(),
+		Policy:        AIPPolicySpec{ReadOnly: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SessionID != c.SessionPath() || result.Response != "private execution completion" {
+		t.Fatalf("parent execution result = %+v", result)
+	}
+	history := c.History()
+	if len(history) == 0 || !strings.Contains(history[len(history)-1].Content, "private execution completion") {
+		t.Fatalf("parent session did not retain execution continuity: %#v", history)
+	}
+	for _, value := range published {
+		if value.Kind == event.Text || value.Kind == event.Message || value.Kind == event.Reasoning {
+			t.Fatalf("private execution event leaked to user sink: %+v", value)
+		}
 	}
 }
 

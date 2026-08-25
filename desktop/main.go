@@ -118,7 +118,7 @@ func main() {
 
 	app := NewApp()
 	app.previousRun = previousRun
-	title := "Reasonix"
+	title := aipProductName
 	singleInstance := singleInstanceLock(app)
 	appMenu := app.createAppMenu()
 	dragAndDrop := &options.DragAndDrop{EnableFileDrop: true}

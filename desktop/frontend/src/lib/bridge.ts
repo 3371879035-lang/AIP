@@ -4524,9 +4524,8 @@ function makeMockApp(): AppBindings {
       emitUpdater({ requestId, version: expectedVersion, channel: selectedChannel, phase: "relaunching", received: 0, total: 0 });
     },
     async OpenDownloadPage() {
-      if (typeof window !== "undefined") {
-        window.open("https://reasonix.io/?download=desktop#start", "_blank", "noopener");
-      }
+      // Browser preview mirrors the AIP competition build: it has no upstream
+      // Reasonix updater or download page.
     },
     async OpenUserConfigPath() {},
     async ReloadUserConfig() {

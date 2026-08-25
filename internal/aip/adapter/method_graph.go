@@ -22,6 +22,7 @@ type ReasonixMethodPlanner struct {
 	Options           ReasonixOptions
 	ProjectPaths      []string
 	ProjectCommandIDs []string
+	AllowResearch     bool
 }
 
 var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
@@ -66,7 +67,7 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 	result, err := runStructuredRoleWithReceipt(ctx, structuredRoleCall[MethodGraphResult]{
 		Options: p.Options, Workspace: workspaceRoot, Role: control.AIPRolePlanner,
 		Label: "method-planner", RepairLabel: "method-planner-format-repair", ContractName: "Method graph",
-		Prompt: prompt, ReadPaths: evidencePaths,
+		Prompt: prompt, ReadPaths: evidencePaths, AllowResearch: p.AllowResearch,
 		Parse: func(raw string) (MethodGraphResult, error) {
 			result, parseErr := parseMethodGraphCandidate(raw, vector)
 			if parseErr != nil {
@@ -225,8 +226,11 @@ Critic packages after an L3 package: the outer Harness, outcome Critic, and L1
 delivery lane own those post-execution responsibilities. The
 dependency depth must not exceed six. You may only raise the assurance level.
 You may request at most five alternatives and these optional legacy reflection
-node kinds only: "generate-alternative" and "meta-check". If factual
-research is needed to evaluate a possible Skill, MCP, or agent helper, state
+node kinds only: "generate-alternative" and "meta-check". Use web research
+only when the supplied repository evidence cannot answer a current external
+API, documented platform, or maintained capability question. Treat sources as
+advisory rather than authority. If factual research is needed to evaluate a
+possible Skill, MCP, or agent helper, state
 one short capability_need. This requests read-only research only, never a
 download, installation, credential, external write, or enablement.
 

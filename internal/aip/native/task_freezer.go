@@ -75,7 +75,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		candidate, alignErr := adapter.AlignIdeaBrief(ctx, input.Request.RawInput, input.Root, evidencePaths, adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
-			Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: alignerModelCallTimeout,
+			Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: alignerModelCallTimeout,
 		})
 		if candidate.Transcript != "" {
 			if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
@@ -200,7 +200,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		if specCheckRequiresSemanticRepair(specCheck) {
 			repaired, repairErr := adapter.RepairIdeaBriefFromSpecCheck(ctx, input.Request.RawInput, input.Root, evidencePaths, meaningFrame, specCheck, adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner-semantic-repair"),
-				Budget: input.Budget, Factory: c.Factory, ModelCallTimeout: specCheckerModelCallTimeout,
+				Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: specCheckerModelCallTimeout,
 			})
 			if repaired.Transcript != "" {
 				if _, writeErr := input.Store.Write("semantic-repair-transcript.jsonl", []byte(repaired.Transcript)); writeErr != nil {

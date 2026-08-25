@@ -97,10 +97,17 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 			return err
 		}
 		stage := result.CurrentNode
+		stopState := contract.StateNeedsHumanReview
+		needsInput := false
+		if result.State == contract.StateNeedsInput || aipruntime.IsHumanPrerequisiteStop(result.StopReason) {
+			stopState = contract.StateNeedsInput
+			needsInput = true
+			stage = "human-prerequisite"
+		}
 		if result.StopReason == "manual-observation-required" {
 			stage = "manual-review"
 		}
-		stopErr := c.stop(input.Store, input.Budget, contract.StateNeedsHumanReview, stage, result.StopReason, false)
+		stopErr := c.stop(input.Store, input.Budget, stopState, stage, result.StopReason, needsInput)
 		if err := c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep); err != nil {
 			return err
 		}

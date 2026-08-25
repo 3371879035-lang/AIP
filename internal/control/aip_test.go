@@ -109,3 +109,36 @@ func TestAIPNoToolsGateBlocksEvenReadOnlyTools(t *testing.T) {
 		t.Fatalf("unexpected no-tools reason %q", reason)
 	}
 }
+
+func TestAIPDynamicCommandGateStaysInsideTaskWorkspace(t *testing.T) {
+	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{
+		ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"}, AllowDynamicCommands: true,
+	})
+	for _, test := range []struct {
+		command string
+		want    bool
+	}{
+		{command: "go test ./...", want: true},
+		{command: "python3.8 -m unittest discover", want: true},
+		{command: "git diff -- app.go", want: true},
+		{command: "rg TODO .", want: true},
+		{command: "go test ../archive", want: false},
+		{command: "python C:\\Users\\huani\\secret.py", want: false},
+		{command: "git push origin main", want: false},
+		{command: "pip install numpy", want: false},
+		{command: "go test ./... && git status", want: false},
+		{command: "wsl -d Ubuntu -- python3 test.py", want: false},
+	} {
+		encoded, err := json.Marshal(map[string]string{"command": test.command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		allow, _, err := gate.Check(context.Background(), "bash", encoded, false)
+		if err != nil {
+			t.Fatalf("%q: %v", test.command, err)
+		}
+		if allow != test.want {
+			t.Fatalf("dynamic command %q allow=%t, want %t", test.command, allow, test.want)
+		}
+	}
+}

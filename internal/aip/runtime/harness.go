@@ -1243,8 +1243,20 @@ func validateFrozenAcceptanceBaseline(plan contract.AcceptancePlan, frozen, live
 	return "", nil
 }
 
+const humanPrerequisitePrefix = "human-prerequisite:"
+
+// IsHumanPrerequisiteStop identifies a host-local condition that the user must
+// satisfy outside the project sandbox before a frozen task can continue. It is
+// deliberately narrower than an ordinary dependency or verification failure.
+func IsHumanPrerequisiteStop(reason string) bool {
+	return strings.HasPrefix(strings.TrimSpace(reason), humanPrerequisitePrefix)
+}
+
 func commandInfrastructureStop(results []CommandResult) string {
 	for _, result := range results {
+		if prerequisite := commandHumanPrerequisite(result); prerequisite != "" {
+			return prerequisite
+		}
 		if strings.Contains(strings.ToLower(result.Stderr), "runtime-environment-unavailable:") {
 			return "environment-unavailable"
 		}
@@ -1257,6 +1269,21 @@ func commandInfrastructureStop(results []CommandResult) string {
 		if runtime.GOOS == "windows" && isWindowsInfrastructureExitCode(result.ExitCode) {
 			return "sandbox-unavailable"
 		}
+	}
+	return ""
+}
+
+func commandHumanPrerequisite(result CommandResult) string {
+	output := strings.ToLower(strings.Join([]string{result.ID, result.Command, result.Stdout, result.Stderr}, "\n"))
+	if strings.Contains(output, "docker daemon") && (strings.Contains(output, "not running") || strings.Contains(output, "cannot connect") || strings.Contains(output, "error during connect")) {
+		return humanPrerequisitePrefix + "docker-not-running"
+	}
+	if strings.Contains(output, "docker_engine") && (strings.Contains(output, "cannot find") || strings.Contains(output, "not found")) {
+		return humanPrerequisitePrefix + "docker-not-running"
+	}
+	if (strings.Contains(output, "gamecore") || strings.Contains(output, "hok") || strings.Contains(output, "aiarena")) &&
+		(strings.Contains(output, "connection refused") || strings.Contains(output, "failed to connect") || strings.Contains(output, "connection reset")) {
+		return humanPrerequisitePrefix + "gamecore-server-not-ready"
 	}
 	return ""
 }

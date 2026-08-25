@@ -1,4 +1,4 @@
-// Command aip-reasonix is the AIP-native Reasonix distribution.
+// Command aip-reasonix is a compatibility alias for the AIP command surface.
 package main
 
 import (

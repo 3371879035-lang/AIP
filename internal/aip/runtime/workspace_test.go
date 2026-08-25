@@ -652,6 +652,47 @@ func TestInfrastructureStopRecognizesLocalizedCommandNotFound(t *testing.T) {
 	}
 }
 
+func TestInfrastructureStopRecognizesHumanPrerequisitesWithoutTreatingDependenciesAsCodeFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		result CommandResult
+		want   string
+	}{
+		{
+			name: "docker daemon is user prerequisite",
+			result: CommandResult{ID: "container-smoke", Command: "docker run image", ExitCode: 1,
+				Stderr: "runtime-environment-unavailable: Cannot connect to the Docker daemon at npipe:////./pipe/docker_engine. Is the docker daemon running?"},
+			want: "human-prerequisite:docker-not-running",
+		},
+		{
+			name: "gamecore service is user prerequisite",
+			result: CommandResult{ID: "hok-platform-probe", Command: "python platform_probe.py", ExitCode: 1,
+				Stderr: "dial tcp 127.0.0.1:23432: connection refused"},
+			want: "human-prerequisite:gamecore-server-not-ready",
+		},
+		{
+			name: "missing project dependency remains ordinary environment failure",
+			result: CommandResult{ID: "training-smoke", Command: "python train.py", ExitCode: 1,
+				Stderr: "ModuleNotFoundError: No module named 'hok.common'"},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := commandInfrastructureStop([]CommandResult{tc.result})
+			if got != tc.want {
+				t.Fatalf("infrastructure stop = %q, want %q", got, tc.want)
+			}
+			if tc.want != "" && !IsHumanPrerequisiteStop(got) {
+				t.Fatalf("human prerequisite %q was not recognized", got)
+			}
+		})
+	}
+	if !CanTransition(contract.StatePrecheck, contract.StateNeedsInput) {
+		t.Fatal("precheck must be able to pause for a human prerequisite without entering Builder")
+	}
+}
+
 func TestValidateExecutionCommandsRejectsContractDrift(t *testing.T) {
 	program := contract.Program{
 		Capabilities: []contract.Capability{{ID: "cap", CommandIDs: []string{"python-pytest"}}},

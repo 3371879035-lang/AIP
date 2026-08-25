@@ -47,6 +47,26 @@ func TestFinalizeGraphFailureProjectsTerminalStateAndReceipt(t *testing.T) {
 	}
 }
 
+func TestFinalizeGraphFailurePreservesHumanPrerequisiteAsResumableInput(t *testing.T) {
+	request := aipruntime.ExecutionRequest{TaskView: aipruntime.WorkerTaskView{ProgramID: "program-1", SemanticSHA256: "semantic", GraphSHA256: "graph"}}
+	instance := graph.GraphInstance{
+		Template: graph.GraphTemplate{Nodes: []graph.NodeTemplate{{ID: "precheck"}}},
+		State:    map[string]graph.GraphState{"precheck": {Status: graph.Failed, Reason: "human-prerequisite:gamecore-server-not-ready"}},
+	}
+	receipt := graph.NodeReceipt{NodeID: "precheck", Status: graph.Failed, StopReason: "human-prerequisite:gamecore-server-not-ready"}
+	got := finalizeGraphFailure(request, aipruntime.ExecutionResult{State: contract.StatePrecheck}, instance, receipt, errors.New("platform service is not ready"))
+	if got.State != contract.StateNeedsInput || got.StopReason != "human-prerequisite:gamecore-server-not-ready" {
+		t.Fatalf("human prerequisite was not retained as resumable input: %+v", got)
+	}
+	if got.Receipt.State != contract.StateNeedsInput || got.Receipt.HarnessVerified {
+		t.Fatalf("human prerequisite receipt overclaimed execution: %+v", got.Receipt)
+	}
+	report := buildPreExecutionTerminalL1DeliveryReport(got.State, "human-prerequisite", got.StopReason, "terminal-stop-evidence", true)
+	if len(report.Decisions) != 1 || report.Claims[0].Status != graph.ClaimUnknown || !strings.Contains(report.Decisions[0].Choice, "运行前提") {
+		t.Fatalf("human prerequisite delivery was not actionable and honest: %#v", report)
+	}
+}
+
 func TestPersistExecutionArtifactsWritesFinalizedFailure(t *testing.T) {
 	home := t.TempDir()
 	store, err := aipruntime.NewSessionStore(home, "fix parser", t.TempDir())

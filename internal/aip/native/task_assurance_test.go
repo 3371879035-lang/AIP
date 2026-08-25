@@ -203,3 +203,15 @@ func TestResolveUserAssurancePreferenceCanRaiseExecutionDepth(t *testing.T) {
 		t.Fatalf("manual mode did not activate A4: level=%s disposition=%s", level, disposition)
 	}
 }
+
+func TestL2ResearchActivationRemainsOptional(t *testing.T) {
+	if l2ResearchActivated("fix the local parser", graph.AssuranceA2) {
+		t.Fatal("ordinary A2 task unexpectedly enabled L2 web research")
+	}
+	if !l2ResearchActivated("请联网查官方 SDK 后设计方案", graph.AssuranceA2) {
+		t.Fatal("explicit research request did not enable L2 web research")
+	}
+	if !l2ResearchActivated("complex integration", graph.AssuranceA3) {
+		t.Fatal("A3 task did not enable L2 web research")
+	}
+}

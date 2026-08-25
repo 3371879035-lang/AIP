@@ -24,6 +24,7 @@ import (
 
 var errUpdateManualRequired = errors.New("update: manual update required")
 var errUpdateInProgress = errors.New("update: another download or install is already in progress")
+var errAIPOfficialUpdatesDisabled = errors.New("AIP build: the upstream Reasonix update service is disabled")
 
 var updaterRequestIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
@@ -82,6 +83,16 @@ func (a *App) Version() string { return version }
 // surfaces in UpdateInfo.Err rather than failing, so the UI can stay quiet.
 func (a *App) CheckUpdate(selectedChannel string) (*UpdateInfo, error) {
 	selectedChannel = targetUpdateChannel(selectedChannel)
+	if aipCompetitionBuildEnabled() {
+		return &UpdateInfo{
+			Current:      version,
+			Latest:       version,
+			Channel:      selectedChannel,
+			ManualOnly:   true,
+			ManualReason: "This AIP build is updated only with an AIP release package.",
+			InstallMode:  "aip-portable",
+		}, nil
+	}
 	profile := detectInstallProfile()
 	c, err := httpClient()
 	if err != nil {
@@ -123,6 +134,9 @@ func (a *App) CheckUpdate(selectedChannel string) (*UpdateInfo, error) {
 // OpenDownloadPage opens the install page in the browser — the macOS manual-update
 // path and a fallback link elsewhere.
 func (a *App) OpenDownloadPage() {
+	if aipCompetitionBuildEnabled() {
+		return
+	}
 	a.openDownloadPage(targetUpdateChannel(""))
 }
 
@@ -388,6 +402,9 @@ func (a *App) installPortableUpdate(requestID string, meta *cachedUpdate, data [
 // path ("更新并重启"); there is no durable cross-restart pending state when the
 // operation fails — the user simply retries.
 func (a *App) ApplyUpdateRequest(selectedChannel, expectedVersion, requestID string) error {
+	if aipCompetitionBuildEnabled() {
+		return errAIPOfficialUpdatesDisabled
+	}
 	requestID, selectedChannel, expectedVersion, err := validateUpdaterRequest(requestID, selectedChannel, expectedVersion)
 	if err != nil {
 		return err

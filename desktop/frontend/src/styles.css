@@ -3805,6 +3805,36 @@ a[href] {
   object-fit: contain;
 }
 
+.aip-brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--fg);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.aip-brand__name {
+  font-size: 24px;
+  font-weight: 750;
+  letter-spacing: 0;
+}
+
+.aip-brand__subtitle {
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: 0;
+}
+
+.welcome__brand-aip .aip-brand__name {
+  font-size: 38px;
+}
+
+.welcome__brand-aip .aip-brand__subtitle {
+  font-size: 13px;
+}
+
 :root[data-theme="dark"] .sidebar__brand-logo,
 :root[data-theme="dark"] .welcome__brand-logo {
   filter: brightness(0) invert(1);
@@ -25595,6 +25625,24 @@ body > .mermaid-diagram--fullscreen {
   margin-left: -21px;
   object-fit: contain;
   object-position: left center;
+}
+
+.sidebar__brand-aip {
+  min-width: 0;
+  margin-left: 2px;
+}
+
+.sidebar__brand-aip .aip-brand__name {
+  font-size: 22px;
+}
+
+.sidebar__brand-aip .aip-brand__subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar--collapsed .sidebar__brand-aip .aip-brand__subtitle {
+  display: none;
 }
 
 .sidebar__new {

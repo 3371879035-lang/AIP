@@ -186,7 +186,7 @@ func (p *ReasonixL2Replanner) Replan(ctx context.Context, workspace string, publ
 		return graph.L2ReplanRecord{}, "", err
 	}
 	return runStructuredRole(ctx, structuredRoleCall[graph.L2ReplanRecord]{
-		Options: p.Options, Workspace: workspace, Role: control.AIPRoleAligner,
+		Options: p.Options, Workspace: workspace, Role: control.AIPRolePlanner,
 		Label: "l2-replan", RepairLabel: "l2-replan-contract-repair", ContractName: "L2 replan",
 		Prompt: prompt, ReadPaths: publication.ProjectPaths,
 		Parse: func(raw string) (graph.L2ReplanRecord, error) {
@@ -367,8 +367,19 @@ type roleReadResult struct {
 }
 
 func (p ReasonixOptions) readOnlyResult(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (roleReadResult, error) {
+	return p.readOnlyResultWithResearch(ctx, workspace, role, label, prompt, false, readPaths...)
+}
+
+func (p ReasonixOptions) readOnlyResultWithResearch(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, allowResearch bool, readPaths ...string) (roleReadResult, error) {
+	if p.ParentTaskAgent != nil && role == control.AIPRoleAligner {
+		return p.parentL1Result(ctx, workspace, label, prompt, readPaths...)
+	}
 	sink := &captureSink{}
 	policy := structuredReadOnlyPolicy(readPaths)
+	policy.AllowResearch = allowResearch
+	if allowResearch {
+		policy.NoTools = false
+	}
 	ctrl, err := buildController(ctx, workspace, p, role, policy, sink)
 	if err != nil {
 		return roleReadResult{}, err
@@ -393,6 +404,50 @@ func (p ReasonixOptions) readOnlyResult(ctx context.Context, workspace string, r
 		}
 	}
 	return roleReadResult{Output: sink.LastMessage(), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
+}
+
+// parentL1Result preserves the user-facing Reasonix session for L1
+// understanding, arbitration, and delivery while retaining the same typed
+// output and isolated read-only tool boundary used by child-role calls.
+func (p ReasonixOptions) parentL1Result(ctx context.Context, workspace, label, prompt string, readPaths ...string) (roleReadResult, error) {
+	factory, ok := p.Factory.(ParentExecutionRegistryFactory)
+	if !ok {
+		return roleReadResult{}, fmt.Errorf("AIP parent L1 requires a native isolated registry factory")
+	}
+	policy := structuredReadOnlyPolicy(readPaths)
+	registry, err := factory.NewAIPParentRegistry(ctx, workspace, control.AIPRoleAligner, policy)
+	if err != nil {
+		return roleReadResult{}, err
+	}
+	parent := p.ParentTaskAgent
+	sessionID := parent.SessionID()
+	if p.Budget != nil {
+		if err := p.Budget.BeginRoleCall(label, sessionID); err != nil {
+			return roleReadResult{SessionID: sessionID}, err
+		}
+	}
+	var result control.ParentTaskAgentResult
+	run := func(callCtx context.Context) error {
+		request := control.ParentTaskAgentRequest{Prompt: prompt, WorkspaceRoot: workspace, Registry: registry, Policy: policy}
+		var runErr error
+		if strings.Contains(label, "delivery") {
+			result, runErr = parent.Deliver(callCtx, request)
+		} else {
+			result, runErr = parent.Understand(callCtx, request)
+		}
+		return runErr
+	}
+	runErr := p.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, run)
+	if p.Budget != nil {
+		p.Budget.CompleteCall(sessionID, result.Transcript)
+		if err := p.Budget.AddMoney(result.Cost); err != nil && runErr == nil {
+			runErr = err
+		}
+	}
+	if result.SessionID == "" {
+		result.SessionID = sessionID
+	}
+	return roleReadResult{Output: result.Response, SessionID: result.SessionID, Transcript: result.Transcript}, runErr
 }
 
 func (p ReasonixOptions) readOnly(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, readPaths ...string) (string, string, error) {

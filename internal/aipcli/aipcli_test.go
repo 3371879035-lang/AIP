@@ -31,6 +31,23 @@ func TestRunRejectsMechanicalCheckerOutsideSmoke(t *testing.T) {
 	}
 }
 
+func TestAIPVersionAndHelpUseIndependentBrand(t *testing.T) {
+	var out bytes.Buffer
+	if code := Run([]string{"version"}, "v1.0.0-alpha", IO{Out: &out}); code != 0 {
+		t.Fatalf("version exit code = %d", code)
+	}
+	if got := out.String(); !strings.Contains(got, "aip v1.0.0-alpha") || strings.Contains(got, "aip-reasonix") {
+		t.Fatalf("version output = %q", got)
+	}
+	out.Reset()
+	if code := Run([]string{"help"}, "v1.0.0-alpha", IO{Out: &out}); code != 0 {
+		t.Fatalf("help exit code = %d", code)
+	}
+	if got := out.String(); !strings.Contains(got, "AIP 人-AI协作编程工具") || !strings.Contains(got, "aip run") || strings.Contains(got, "aip-reasonix run") {
+		t.Fatalf("help output = %q", got)
+	}
+}
+
 func TestNativeRunBootOptionsForceTheStandardReasonixAIPRoute(t *testing.T) {
 	fallback := false
 	budget := contract.Money{Amount: 2, Currency: "CNY"}

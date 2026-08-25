@@ -36,17 +36,17 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 	started := time.Now().UTC()
 	sourceRoot, request, err := prepareSmokeSource(home, options.smokeCase)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
+		fmt.Fprintln(streams.Err, "aip smoke:", err)
 		return 1
 	}
 	descriptor, err := smokefixture.Definition(options.smokeCase)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
+		fmt.Fprintln(streams.Err, "aip smoke:", err)
 		return 1
 	}
 	before, err := aipruntime.SnapshotProject(sourceRoot, nil)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
+		fmt.Fprintln(streams.Err, "aip smoke:", err)
 		return 1
 	}
 
@@ -54,13 +54,13 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 	if options.worker != "mock" {
 		cfg, err = config.LoadForRootReadOnly(sourceRoot)
 		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
+			fmt.Fprintln(streams.Err, "aip smoke:", err)
 			return 1
 		}
 	}
 	modelIdentity, err := smokeModelIdentityFromConfig(cfg, options)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix smoke:", err)
+		fmt.Fprintln(streams.Err, "aip smoke:", err)
 		return 1
 	}
 

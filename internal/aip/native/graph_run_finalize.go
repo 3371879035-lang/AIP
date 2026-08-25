@@ -20,6 +20,9 @@ func finalizeGraphFailure(request aipruntime.ExecutionRequest, result aipruntime
 	}
 	node, reason := graphFailureDetails(instance, receipt, runErr)
 	result.State = contract.StateNeedsHumanReview
+	if aipruntime.IsHumanPrerequisiteStop(reason) {
+		result.State = contract.StateNeedsInput
+	}
 	result.CurrentNode = node
 	result.StopReason = reason
 	result.NodeStopReason = reason
@@ -256,7 +259,14 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 	why := "Host 根据当前图状态和用户/环境事实停止；模型不能通过说明文字把未执行或未验证的工作声明为完成。"
 	alternatives := []string{"修复或重试内部规划/运行时问题后，按相同冻结任务重新运行", "停止当前需求并保留证据"}
 	mitigations := []string{"保持冻结边界", "由 Host/AIP 修复内部故障后再重新启动受控运行；不要求用户补充技术文件或命令"}
-	if needsInput || state == contract.StateNeedsInput {
+	if aipruntime.IsHumanPrerequisiteStop(reason) {
+		claimStatus = graph.ClaimUnknown
+		claimStatement = "本次任务等待用户完成本地运行前提；尚未启动可验证的代码执行。"
+		choice = "完成本地运行前提后继续"
+		why = "Host 已确认缺少的是用户控制的本地服务或运行环境，不是代码实现失败，也不需要用户替模型选择技术方案。"
+		alternatives = []string{"启动所需本地服务后按相同冻结任务继续", "停止当前任务并保留已记录的环境证据"}
+		mitigations = []string{"保持冻结目标、范围和验收不变", "不消耗 Builder Attempt，不修改候选代码"}
+	} else if needsInput || state == contract.StateNeedsInput {
 		claimStatus = graph.ClaimUnknown
 		claimStatement = "本次任务等待用户决定或补充信息；尚未启动可验证的代码执行。"
 		choice = "等待用户的明确决定"

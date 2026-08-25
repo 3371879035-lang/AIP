@@ -43,7 +43,14 @@ func userConfigDir() string {
 	return reasonixHomeDir()
 }
 
+func aipHomeDir() string { return cleanEnvDir("AIP_HOME") }
+
+func aipStateHomeDir() string { return cleanEnvDir("AIP_STATE_HOME") }
+
 func reasonixHomeDir() string {
+	if dir := aipHomeDir(); dir != "" {
+		return dir
+	}
 	if dir := cleanEnvDir("REASONIX_HOME"); dir != "" {
 		return dir
 	}
@@ -143,6 +150,12 @@ func legacyXDGConfigPaths() []string {
 }
 
 func userSupportDir() string {
+	if dir := aipStateHomeDir(); dir != "" {
+		return dir
+	}
+	if dir := aipHomeDir(); dir != "" {
+		return dir
+	}
 	if dir := cleanEnvDir("REASONIX_STATE_HOME"); dir != "" {
 		return dir
 	}
@@ -165,6 +178,9 @@ func legacyOSSupportDir() string {
 }
 
 func userCacheDir() string {
+	if dir := aipHomeDir(); dir != "" {
+		return filepath.Join(dir, "cache")
+	}
 	if dir := cleanEnvDir("REASONIX_CACHE_HOME"); dir != "" {
 		return dir
 	}
@@ -216,11 +232,13 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// IsolatedHomeDir returns the REASONIX_HOME directory when it has been
-// explicitly set via the environment variable. A non-empty return signals a
-// self-contained runtime that must not fall back to legacy OS-default data
-// paths or import data from the system-wide production install.
+// IsolatedHomeDir returns the explicitly selected AIP or legacy Reasonix home.
+// A non-empty return signals a self-contained runtime that must not fall back
+// to legacy OS-default data paths or import data from another installation.
 func IsolatedHomeDir() string {
+	if dir := aipHomeDir(); dir != "" {
+		return dir
+	}
 	return cleanEnvDir("REASONIX_HOME")
 }
 
@@ -306,11 +324,19 @@ func appendUniquePath(paths []string, path string) []string {
 	return append(paths, clean)
 }
 
-// ReasonixHomeDir is the current Reasonix home directory. It honors
-// REASONIX_HOME, then uses ~/.reasonix on macOS/Linux or %APPDATA%/reasonix on
-// Windows, with a %USERPROFILE%/AppData/Roaming fallback when %APPDATA% is
-// unavailable.
+// ReasonixHomeDir is the current application home directory. AIP_HOME has
+// priority for AIP distributions; REASONIX_HOME remains a compatibility
+// fallback, followed by the historical Reasonix OS-default paths.
 func ReasonixHomeDir() string { return reasonixHomeDir() }
+
+// AIPHomeDir returns an explicitly configured AIP data home. It is empty when
+// the caller relies on the legacy REASONIX_HOME or OS-default compatibility
+// paths instead.
+func AIPHomeDir() string { return aipHomeDir() }
+
+// AIPStateHomeDir returns an explicitly configured AIP state home. It is empty
+// when state follows AIP_HOME, REASONIX_STATE_HOME, or the compatibility path.
+func AIPStateHomeDir() string { return aipStateHomeDir() }
 
 // RemoteStateDir is local state for the remote-SSH module (the managed
 // known_hosts file, cached host metadata): <Reasonix home>/remote. Routed
@@ -376,6 +402,12 @@ func RepairMutationLockDir() string {
 // LocalAppData by default so large Git worktrees do not roam with the user's
 // profile; other platforms keep using Reasonix state storage.
 func DeliveryWorktreeDir() string {
+	if dir := aipStateHomeDir(); dir != "" {
+		return filepath.Join(dir, "worktrees")
+	}
+	if dir := aipHomeDir(); dir != "" {
+		return filepath.Join(dir, "worktrees")
+	}
 	if dir := cleanEnvDir("REASONIX_STATE_HOME"); dir != "" {
 		return filepath.Join(dir, "worktrees")
 	}

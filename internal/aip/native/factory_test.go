@@ -90,7 +90,7 @@ func TestSpecCheckerIsAnInternalReadOnlyRole(t *testing.T) {
 	}
 }
 
-func TestReflectorIsTheOnlyResearchEnabledInternalRole(t *testing.T) {
+func TestPlannerAndReflectorAreTheOnlyResearchEnabledInternalRoles(t *testing.T) {
 	if !isInternalAIPRole(control.AIPRoleReflector) {
 		t.Fatal("reflector was omitted from the native internal-role boundary")
 	}
@@ -108,6 +108,18 @@ func TestReflectorIsTheOnlyResearchEnabledInternalRole(t *testing.T) {
 	}
 	if _, ok := registry.Get("write_file"); ok {
 		t.Fatal("reflector received a write tool")
+	}
+	if err := validateFactoryPolicy(root, control.AIPRolePlanner, policy); err != nil {
+		t.Fatalf("L2 planner lost read-only research authority: %v", err)
+	}
+	planner := factory.workspaceRegistry(root, policy, control.AIPRolePlanner)
+	for _, name := range []string{"read_file", "web_fetch"} {
+		if _, ok := planner.Get(name); !ok {
+			t.Fatalf("planner lost %q", name)
+		}
+	}
+	if _, ok := planner.Get("write_file"); ok {
+		t.Fatal("planner received a write tool")
 	}
 	if err := validateFactoryPolicy(root, control.AIPRoleVerifier, policy); err == nil {
 		t.Fatal("verifier received research authority")
@@ -135,6 +147,30 @@ func TestAIPBuilderRegistryContainsOnlyFocusedWorkspaceTools(t *testing.T) {
 	for _, name := range []string{"todo_write", "complete_step", "bash", "delete_range"} {
 		if _, ok := registry.Get(name); ok {
 			t.Fatalf("builder received interactive or broad tool %q", name)
+		}
+	}
+}
+
+func TestParentExecutionRegistryRetainsSandboxedExecutionWithoutMetaTools(t *testing.T) {
+	root := t.TempDir()
+	factory := &Factory{ToolNames: []string{
+		"read_file", "grep", "glob", "ls", "code_index", "edit_file", "multi_edit", "write_file", "bash",
+		"task", "web_search", "install_source", "remember", "ask",
+	}}
+	registry, err := factory.NewAIPExecutionRegistry(context.Background(), root, control.AIPPolicySpec{
+		ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"}, AllowDynamicCommands: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"read_file", "edit_file", "multi_edit", "write_file", "bash"} {
+		if _, ok := registry.Get(name); !ok {
+			t.Fatalf("parent execution registry lost %q", name)
+		}
+	}
+	for _, name := range []string{"task", "web_search", "install_source", "remember", "ask"} {
+		if _, ok := registry.Get(name); ok {
+			t.Fatalf("parent execution registry exposed meta capability %q", name)
 		}
 	}
 }

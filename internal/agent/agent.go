@@ -611,6 +611,20 @@ func (a *Agent) SetTools(tools *tool.Registry) {
 	a.tools = tools
 }
 
+// SwapTools temporarily replaces the active tool surface and returns the
+// previous registry. Callers must serialize it with Agent.Run and restore the
+// returned registry before another turn begins. AIP uses this to give the
+// parent task session an isolated workspace without constructing a second
+// execution persona.
+func (a *Agent) SwapTools(tools *tool.Registry) *tool.Registry {
+	if a == nil {
+		return nil
+	}
+	previous := a.tools
+	a.tools = tools
+	return previous
+}
+
 // SetReasoningLanguage updates the visible reasoning language preference for
 // subsequent user-role messages emitted by this agent.
 func (a *Agent) SetReasoningLanguage(lang string) {
@@ -637,6 +651,48 @@ func (a *Agent) SetGate(g Gate) {
 		g = nil
 	}
 	a.gate = g
+}
+
+// SwapGate temporarily installs a per-call authority gate and returns the
+// previous gate. It is intentionally separate from persistent approval
+// settings: callers use it only for a serialized, host-owned execution span.
+func (a *Agent) SwapGate(g Gate) Gate {
+	if a == nil {
+		return nil
+	}
+	if nilutil.IsNil(g) {
+		g = nil
+	}
+	previous := a.gate
+	a.gate = g
+	return previous
+}
+
+// SwapSink temporarily replaces the event sink. It lets a host expose
+// execution progress while retaining the model's private intermediate text in
+// the task transcript rather than rendering it as a second user-facing turn.
+func (a *Agent) SwapSink(sink event.Sink) event.Sink {
+	if a == nil {
+		return nil
+	}
+	if sink == nil {
+		sink = event.Discard
+	}
+	previous := a.sink
+	a.sink = sink
+	return previous
+}
+
+// SwapDeliveryProfile disables or restores the ordinary Agent delivery gates
+// for one serialized run. AIP's Harness and Checker remain the sole technical
+// delivery authority during an AIP execution loop.
+func (a *Agent) SwapDeliveryProfile(enabled bool) bool {
+	if a == nil {
+		return false
+	}
+	previous := a.deliveryProfile
+	a.deliveryProfile = enabled
+	return previous
 }
 
 // SetRecoveryGate installs Auto Guard. Safe to call before the run loop starts;

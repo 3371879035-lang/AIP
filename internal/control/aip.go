@@ -14,13 +14,14 @@ import (
 // AIPPolicySpec is the runtime-owned authority for one AIP worker or checker.
 // It is deliberately independent of model output and never persists to config.
 type AIPPolicySpec struct {
-	ReadPaths     []string
-	WritePaths    []string
-	CreatePaths   []string
-	Commands      []string
-	ReadOnly      bool
-	AllowResearch bool
-	NoTools       bool
+	ReadPaths            []string
+	WritePaths           []string
+	CreatePaths          []string
+	Commands             []string
+	ReadOnly             bool
+	AllowResearch        bool
+	AllowDynamicCommands bool
+	NoTools              bool
 }
 
 type aipPermissionGate struct {
@@ -31,6 +32,7 @@ type aipPermissionGate struct {
 	commands      map[string]struct{}
 	readOnly      bool
 	allowResearch bool
+	allowDynamic  bool
 	noTools       bool
 	base          *permission.Gate
 }
@@ -38,7 +40,7 @@ type aipPermissionGate struct {
 var aipDeniedTools = map[string]struct{}{
 	"install_source": {}, "task": {}, "run_skill": {},
 	"move_file": {}, "delete_file": {}, "delete_range": {}, "delete_symbol": {},
-	"notebook_edit": {}, "config_write": {},
+	"notebook_edit": {}, "config_write": {}, "ask": {}, "remember": {}, "forget": {},
 }
 
 var aipScopedReadTools = map[string]struct{}{
@@ -106,6 +108,7 @@ func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
 		write: aipPathSet(root, spec.WritePaths), create: aipPathSet(root, spec.CreatePaths),
 		commands: aipStringSet(spec.Commands), readOnly: spec.ReadOnly,
 		allowResearch: spec.AllowResearch,
+		allowDynamic:  spec.AllowDynamicCommands,
 		noTools:       spec.NoTools,
 		base:          permission.NewGate(permission.New("deny", allow, nil, nil), nil),
 	}
@@ -137,7 +140,13 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 			return false, "blocked by AIP checker policy: shell execution is not available", nil
 		}
 		if _, ok := g.commands[command]; !ok {
-			return false, "blocked by AIP authority: shell command is not in the trusted command set", nil
+			if !g.allowDynamic || !aipDynamicCommandAllowed(command) {
+				return false, "blocked by AIP authority: shell command is outside the isolated execution policy", nil
+			}
+			// The static permission.Gate only knows exact commands. A dynamic
+			// command has passed the narrower AIP command grammar and is still
+			// confined by the task-local Workspace sandbox used for this run.
+			return true, "", nil
 		}
 	}
 	if permission.IsFileMutationTool(toolName) {
@@ -173,6 +182,48 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		}
 	}
 	return g.base.Check(ctx, toolName, args, readOnly)
+}
+
+// aipDynamicCommandAllowed is deliberately a small, shell-free grammar for
+// the parent Agent execution loop. It gives the model room to choose normal
+// project inspection, build, and test commands without permitting pipes,
+// redirection, global installation, configuration changes, or a second shell
+// that could escape the task-local command boundary.
+func aipDynamicCommandAllowed(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "\r\n;&|`$><") || strings.Contains(command, "$(") {
+		return false
+	}
+	// A task-local shell must never use path traversal or an absolute path to
+	// turn the candidate workspace into a read bypass for archived projects,
+	// hidden evidence, or user files. Host-authored exact commands remain the
+	// only route for an explicitly contracted external runtime.
+	if strings.Contains(command, "../") || strings.Contains(command, "..\\") || strings.Contains(command, `:\`) || strings.HasPrefix(command, "/") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return false
+	}
+	first := strings.TrimSuffix(strings.ToLower(filepath.Base(fields[0])), ".exe")
+	switch first {
+	case "go", "python", "python3", "python3.8", "pytest", "node", "npm", "pnpm", "git", "rg", "find", "ls", "dir":
+	default:
+		return false
+	}
+	lower := " " + strings.ToLower(command) + " "
+	for _, forbidden := range []string{
+		" --global ", " -g ", " pip install ", " npm install ", " pnpm add ",
+		" python -m pip ", " go get ", " go install ", " go env -w ", " go clean -modcache ",
+		" git config ", " git clone ", " git fetch ", " git pull ", " git push ", " git remote ", " git submodule ",
+		" npm publish ", " pnpm publish ", " curl ", " wget ", " invoke-webrequest ",
+		" start-process ", " remove-item ", " rm -rf ", " del /", " format ",
+	} {
+		if strings.Contains(lower, forbidden) {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *aipPermissionGate) readAllowsTool(toolName, path string) bool {

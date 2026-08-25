@@ -68,6 +68,22 @@ var aipBuilderToolNames = []string{
 	"write_file",
 }
 
+// aipParentExecutionToolNames is the task-local surface temporarily swapped
+// into the parent L1 session. It intentionally excludes subagents, Skills,
+// memory mutation, installers, configuration writers, and network tools. The
+// AIP permission gate and workspace sandbox still validate every call.
+var aipParentExecutionToolNames = []string{
+	"read_file",
+	"grep",
+	"glob",
+	"ls",
+	"code_index",
+	"edit_file",
+	"multi_edit",
+	"write_file",
+	"bash",
+}
+
 var aipResearchToolNames = []string{
 	"read_file",
 	"grep",
@@ -122,12 +138,61 @@ func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, r
 	for _, item := range all {
 		base.Add(item)
 	}
+	if policy.AllowResearch && (role == control.AIPRoleReflector || role == control.AIPRolePlanner) {
+		focused := agent.FilterRegistry(base, aipResearchToolNames, append(agent.SubagentMetaTools(), "install_source", "connect_tool_source", "config_write")...)
+		return agent.FilterReadOnlyRegistry(focused)
+	}
 	if role == control.AIPRoleReflector && !policy.AllowResearch {
 		exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write")
 		focused := agent.FilterRegistry(base, aipReadToolNames, exclude...)
 		return agent.FilterReadOnlyRegistry(focused)
 	}
 	return FilterRoleRegistry(base, role)
+}
+
+// NewAIPExecutionRegistry implements adapter.ParentExecutionRegistryFactory.
+// It creates the only write-capable surface used by the parent task session:
+// model continuity comes from the parent Agent, while filesystem and shell
+// confinement remain task-local rather than inheriting the user's whole
+// Reasonix workspace.
+func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy control.AIPPolicySpec) (*tool.Registry, error) {
+	if f == nil {
+		return nil, errors.New("native AIP execution registry factory is nil")
+	}
+	if err := validateFactoryPolicy(root, control.AIPRoleBuilder, policy); err != nil {
+		return nil, err
+	}
+	writeRoots := rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...))
+	ws := builtin.Workspace{
+		Dir:        root,
+		WriteRoots: writeRoots,
+		Bash:       sandbox.Spec{Mode: "enforce", WriteRoots: writeRoots, Network: false},
+		ProxySpec:  f.ProxySpec,
+	}
+	all := ws.Tools(f.ToolNames...)
+	base := tool.NewRegistry()
+	for _, item := range all {
+		base.Add(item)
+	}
+	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write", "ask", "remember", "forget")
+	return agent.FilterRegistry(base, aipParentExecutionToolNames, exclude...), nil
+}
+
+// NewAIPParentRegistry provides an isolated, role-filtered tool surface to a
+// bounded parent-session L1 span. It is intentionally separate from the
+// parent controller's normal registry so a continuous conversation never
+// inherits the user's unrestricted workspace or ordinary capabilities.
+func (f *Factory) NewAIPParentRegistry(_ context.Context, root string, role control.AIPRole, policy control.AIPPolicySpec) (*tool.Registry, error) {
+	if f == nil {
+		return nil, errors.New("native AIP parent registry factory is nil")
+	}
+	if role != control.AIPRoleAligner {
+		return nil, errors.New("native AIP parent registry is reserved for L1")
+	}
+	if err := validateFactoryPolicy(root, role, policy); err != nil {
+		return nil, err
+	}
+	return f.workspaceRegistry(root, policy, role), nil
 }
 
 // FilterRoleRegistry reduces a normal Reasonix registry to the tools required
@@ -195,8 +260,8 @@ func isInternalAIPRole(role control.AIPRole) bool {
 }
 
 func validateFactoryPolicy(root string, role control.AIPRole, policy control.AIPPolicySpec) error {
-	if policy.AllowResearch && role != control.AIPRoleReflector {
-		return errors.New("native AIP research authority is reserved for the reflector")
+	if policy.AllowResearch && role != control.AIPRoleReflector && role != control.AIPRolePlanner {
+		return errors.New("native AIP research authority is reserved for L2 planning or reflection")
 	}
 	if role == control.AIPRoleReflector && !policy.ReadOnly {
 		return errors.New("native AIP reflector requires a read-only policy")

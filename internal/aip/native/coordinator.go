@@ -298,7 +298,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			}
 		}
 		inspectStage = "worker-preflight"
-		selectedWorker, inspectErr = c.worker(store, budget)
+		selectedWorker, inspectErr = c.worker(store, budget, req.ParentTaskAgent)
 		if inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
@@ -354,7 +354,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		planner := &adapter.ReasonixMethodPlanner{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "method-planner"),
 			Budget: budget, Factory: c.Factory, ModelCallTimeout: methodPlannerModelCallTimeout,
-		}, ProjectPaths: authorityMetadata, ProjectCommandIDs: commandIDs(inspection.Commands)}
+		}, ProjectPaths: authorityMetadata, ProjectCommandIDs: commandIDs(inspection.Commands),
+			AllowResearch: l2ResearchActivated(req.RawInput, preScopeAssurance)}
 		result, planErr := planner.Propose(ctx, frozenTaskSemantics(draft), preScopeVector, root, evidencePaths, authorityEnvelope)
 		if result.Transcript != "" {
 			if _, writeErr := store.Write("method-graph-transcript.jsonl", []byte(result.Transcript)); writeErr != nil {
@@ -1331,12 +1332,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	// produced a real role judgment. Real Reasonix runs use fresh sessions of
 	// the same configured model for L2 Critic, L1 arbitration, and L1 delivery.
 	if strings.TrimSpace(c.SyntheticProvider) == "" {
-		options := adapter.ReasonixOptions{Model: c.Model, MaxSteps: c.MaxSteps, Budget: budget, Factory: c.Factory}
+		options := adapter.ReasonixOptions{Model: c.Model, MaxSteps: c.MaxSteps, Budget: budget, Factory: c.Factory, ParentTaskAgent: req.ParentTaskAgent}
 		coupledRoles.OutcomeCritic = &adapter.ReasonixOutcomeCritic{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-outcome-critic"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.L2Replanner = &adapter.ReasonixL2Replanner{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l2-replan"), ModelCallTimeout: complexReflectionModelCallTimeout}}
 		coupledRoles.OutcomeResearch = &adapter.ReasonixOutcomeResearcher{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "outcome-research")}}
-		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter"), ModelCallTimeout: l1ArbitrationModelCallTimeout}}
-		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery"), ModelCallTimeout: l1DeliveryModelCallTimeout}, Context: deliveryContext}
+		coupledRoles.L1Arbiter = &adapter.ReasonixL1Arbiter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, ParentTaskAgent: options.ParentTaskAgent, SessionDir: adapter.SessionDir(store.Dir, "l1-arbiter"), ModelCallTimeout: l1ArbitrationModelCallTimeout}}
+		coupledRoles.L1Delivery = &adapter.ReasonixL1DeliveryReporter{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, ParentTaskAgent: options.ParentTaskAgent, SessionDir: adapter.SessionDir(store.Dir, "l1-delivery"), ModelCallTimeout: l1DeliveryModelCallTimeout}, Context: deliveryContext}
 		coupledRoles.MethodWork = &adapter.ReasonixMethodWorkRunner{Options: adapter.ReasonixOptions{Model: options.Model, MaxSteps: options.MaxSteps, Budget: options.Budget, Factory: options.Factory, SessionDir: adapter.SessionDir(store.Dir, "method-work")}}
 	} else {
 		coupledRoles.MethodWork = syntheticMethodWorkRunner{}
@@ -1554,7 +1555,7 @@ func (c *Coordinator) profileForIntent(draft contract.IntentDraft) graph.UserPro
 	}
 }
 
-func (c *Coordinator) worker(store *aipruntime.SessionStore, budget *adapter.BudgetMeter) (aipruntime.Worker, error) {
+func (c *Coordinator) worker(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, parentTaskAgent control.ParentTaskAgentPort) (aipruntime.Worker, error) {
 	kind := strings.ToLower(strings.TrimSpace(c.WorkerKind))
 	if kind == "" {
 		kind = strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WORKER")))
@@ -1563,7 +1564,7 @@ func (c *Coordinator) worker(store *aipruntime.SessionStore, budget *adapter.Bud
 	case "", "reasonix":
 		return &adapter.ReasonixWorker{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "builder"),
-			Budget: budget, Factory: c.Factory,
+			Budget: budget, Factory: c.Factory, ParentTaskAgent: parentTaskAgent,
 		}}, nil
 	case "aider":
 		bin := strings.TrimSpace(c.AiderBin)

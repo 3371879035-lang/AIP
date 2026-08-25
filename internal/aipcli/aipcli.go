@@ -1,4 +1,4 @@
-// Package aipcli is the native AIP-Reasonix command surface.
+// Package aipcli is the native AIP command surface.
 package aipcli
 
 import (
@@ -62,7 +62,7 @@ func Run(args []string, version string, streams IO) int {
 	}
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Fprintln(streams.Out, "aip-reasonix", version)
+		fmt.Fprintln(streams.Out, "aip", version)
 		return 0
 	case "help", "--help", "-h":
 		usage(streams.Out)
@@ -73,7 +73,7 @@ func Run(args []string, version string, streams IO) int {
 	}
 	home, err := aipCommandHome(args[0])
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix:", err)
+		fmt.Fprintln(streams.Err, "aip:", err)
 		return 1
 	}
 	switch args[0] {
@@ -159,17 +159,17 @@ func aipCommandHome(command string) (string, error) {
 
 func runAIP(ctx context.Context, home string, options runOptions, streams IO) int {
 	if options.checker != "reasonix" {
-		fmt.Fprintln(streams.Err, "aip-reasonix run: --checker mechanical is available only to deterministic smoke fixtures; production turns use the isolated Reasonix Checker")
+		fmt.Fprintln(streams.Err, "aip run: --checker mechanical is available only to deterministic smoke fixtures; production turns use the isolated AIP Checker")
 		return 2
 	}
 	projectRoot, err := filepath.Abs(options.projectDir)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
+		fmt.Fprintln(streams.Err, "aip run:", err)
 		return 1
 	}
 	before, err := aipruntime.SnapshotProject(projectRoot, nil)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
+		fmt.Fprintln(streams.Err, "aip run:", err)
 		return 1
 	}
 	// The command is a thin alias for the normal Reasonix programming turn.
@@ -184,7 +184,7 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	sink := &aipRunEventSink{ctx: ctx, streams: streams, ask: cliGraphAsk(streams, options.yes)}
 	controller, err := boot.Build(ctx, nativeRunBootOptions(projectRoot, home, options, sink, headlessApproval, fallback, streams.Err))
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix run:", err)
+		fmt.Fprintln(streams.Err, "aip run:", err)
 		return 1
 	}
 	defer controller.Close()
@@ -205,7 +205,7 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	sessionDir := findSessionDir(home, status.RunID)
 	fmt.Fprintf(streams.Out, "\nAIP session: %s\nState: %s\nStage: %s\nStop reason: %s\nSource project modified: %t\nArtifacts: %s\n", status.RunID, status.State, status.Stage, status.StopReason, before.SHA256 != after.SHA256, sessionDir)
 	if runErr != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix run:", runErr)
+		fmt.Fprintln(streams.Err, "aip run:", runErr)
 		return 1
 	}
 	if status.State == contract.StateReady {
@@ -262,7 +262,7 @@ func (s *aipRunEventSink) Emit(e event.Event) {
 		}
 	case event.Notice:
 		if strings.TrimSpace(e.Text) != "" {
-			fmt.Fprintln(s.streams.Err, "aip-reasonix:", e.Text)
+			fmt.Fprintln(s.streams.Err, "aip:", e.Text)
 		}
 	}
 }
@@ -281,7 +281,7 @@ func (s *aipRunEventSink) dispatchAsk(askEvent event.Ask) {
 	s.mu.Unlock()
 	if ask == nil || answer == nil {
 		s.mu.Lock()
-		fmt.Fprintln(s.streams.Err, "aip-reasonix: interactive Ask bridge is unavailable")
+		fmt.Fprintln(s.streams.Err, "aip: interactive Ask bridge is unavailable")
 		s.mu.Unlock()
 		return
 	}
@@ -294,7 +294,7 @@ func (s *aipRunEventSink) dispatchAsk(askEvent event.Ask) {
 		s.mu.Lock()
 		answers, err := ask(ctx, askEvent.Questions)
 		if err != nil {
-			fmt.Fprintln(s.streams.Err, "aip-reasonix:", err)
+			fmt.Fprintln(s.streams.Err, "aip:", err)
 			s.mu.Unlock()
 			answer(askEvent.ID, nil)
 			return
@@ -326,7 +326,7 @@ func runModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanti
 
 // diagnosticAIPFactory is retained only for deterministic fixture and corpus
 // diagnostics that intentionally construct role-specific controllers. The
-// user-facing `aip-reasonix run` command above never uses it: production work
+// user-facing `aip run` command above never uses it: production work
 // always enters Reasonix through boot.Build and the parent Controller.
 type diagnosticAIPFactory struct{}
 
@@ -344,7 +344,7 @@ func (diagnosticAIPFactory) NewAIPController(ctx context.Context, root string, o
 }
 
 func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
-	fs := flag.NewFlagSet("aip-reasonix run", flag.ContinueOnError)
+	fs := flag.NewFlagSet("aip run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "project directory")
 	model := fs.String("model", "", "configured Reasonix model")
@@ -360,7 +360,7 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	}
 	request, err := resolveRunRequest(fs.Args(), *promptFile)
 	if err != nil {
-		fmt.Fprintln(stderr, "aip-reasonix run:", err)
+		fmt.Fprintln(stderr, "aip run:", err)
 		return runOptions{}, 2
 	}
 	if *worker == "mock" {
@@ -384,7 +384,7 @@ func resolveRunRequest(args []string, promptFile string) (string, error) {
 	}
 	if promptFile == "" {
 		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-			return "", fmt.Errorf("usage: aip-reasonix run [flags] \"<request>\"")
+			return "", fmt.Errorf("usage: aip run [flags] \"<request>\"")
 		}
 		return strings.TrimSpace(args[0]), nil
 	}
@@ -416,7 +416,7 @@ func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {
 		caseArg = args[0]
 		args = args[1:]
 	}
-	fs := flag.NewFlagSet("aip-reasonix smoke", flag.ContinueOnError)
+	fs := flag.NewFlagSet("aip smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	model := fs.String("model", "", "configured Reasonix model")
 	worker := fs.String("worker", "reasonix", "reasonix or mock")
@@ -426,14 +426,14 @@ func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {
 	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
 	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "usage: aip-reasonix smoke <004|005|006> [flags]")
+		fmt.Fprintln(stderr, "usage: aip smoke <004|005|006> [flags]")
 		return runOptions{}, 2
 	}
 	if caseArg == "" && fs.NArg() == 1 {
 		caseArg = fs.Arg(0)
 	}
 	if caseArg == "" || fs.NArg() > 0 && fs.Arg(0) != caseArg {
-		fmt.Fprintln(stderr, "usage: aip-reasonix smoke <004|005|006> [flags]")
+		fmt.Fprintln(stderr, "usage: aip smoke <004|005|006> [flags]")
 		return runOptions{}, 2
 	}
 	caseID := strings.TrimPrefix(caseArg, "00")
@@ -460,7 +460,7 @@ func diagnosticBudget(cny, usd float64) (contract.Money, float64) {
 func statusCommand(home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix status:", err)
+		fmt.Fprintln(streams.Err, "aip status:", err)
 		return 1
 	}
 	data, _ := json.MarshalIndent(store.Status, "", "  ")
@@ -471,12 +471,12 @@ func statusCommand(home string, args []string, streams IO) int {
 func traceCommand(home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix trace:", err)
+		fmt.Fprintln(streams.Err, "aip trace:", err)
 		return 1
 	}
 	events, err := store.Events()
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix trace:", err)
+		fmt.Fprintln(streams.Err, "aip trace:", err)
 		return 1
 	}
 	for _, item := range events {
@@ -489,7 +489,7 @@ func traceCommand(home string, args []string, streams IO) int {
 func reviewCommand(home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix review:", err)
+		fmt.Fprintln(streams.Err, "aip review:", err)
 		return 1
 	}
 	fmt.Fprintf(streams.Out, "AIP Review\nSession: %s\nState: %s\nIntent: %s\nCurrent node: %s\nStop reason: %s\nProgram: %s\nPatch: %s\nSpent: %.6f\nArtifacts: %s\n",
@@ -501,12 +501,12 @@ func reviewCommand(home string, args []string, streams IO) int {
 func acceptCommand(ctx context.Context, home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix accept:", err)
+		fmt.Fprintln(streams.Err, "aip accept:", err)
 		return 1
 	}
 	receipt, err := aipruntime.AcceptSession(ctx, store)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix accept:", err)
+		fmt.Fprintln(streams.Err, "aip accept:", err)
 		return 1
 	}
 	fmt.Fprintf(streams.Out, "AIP session %s accepted. Trusted verification passed after write-back (%s).\n", store.Status.SessionID, receipt.AfterSnapshotSHA256)
@@ -516,11 +516,11 @@ func acceptCommand(ctx context.Context, home string, args []string, streams IO) 
 func rejectCommand(home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix reject:", err)
+		fmt.Fprintln(streams.Err, "aip reject:", err)
 		return 1
 	}
 	if err := aipruntime.RejectSession(store); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix reject:", err)
+		fmt.Fprintln(streams.Err, "aip reject:", err)
 		return 1
 	}
 	fmt.Fprintf(streams.Out, "AIP session %s rejected. Source project was not modified.\n", store.Status.SessionID)
@@ -530,11 +530,11 @@ func rejectCommand(home string, args []string, streams IO) int {
 func rollbackCommand(home string, args []string, streams IO) int {
 	store, err := resolveSession(home, args)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix rollback:", err)
+		fmt.Fprintln(streams.Err, "aip rollback:", err)
 		return 1
 	}
 	if err := aipruntime.RollbackSession(store); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix rollback:", err)
+		fmt.Fprintln(streams.Err, "aip rollback:", err)
 		return 1
 	}
 	fmt.Fprintf(streams.Out, "AIP session %s rolled back to its frozen source snapshot.\n", store.Status.SessionID)
@@ -729,22 +729,24 @@ func normalizeIO(streams IO) IO {
 }
 
 func usage(out io.Writer) {
-	fmt.Fprintln(out, `AIP-Reasonix Native
+	fmt.Fprintln(out, `AIP 人-AI协作编程工具
 
 Usage:
-  aip-reasonix
-  aip-reasonix run [flags] "<request>"
-  aip-reasonix smoke <004|005|006> [flags]
-  aip-reasonix semantic-smoke file-advisor --profile expert|guided|foundational
-  aip-reasonix corpus-smoke <case-id> --worker mock|reasonix|aider
-  aip-reasonix status [session]
-  aip-reasonix trace <session>
-  aip-reasonix review <session>
-  aip-reasonix accept [session]
-  aip-reasonix reject [session]
-  aip-reasonix rollback [session]
+  aip
+  aip run [flags] "<request>"
+  aip smoke <004|005|006> [flags]
+  aip semantic-smoke file-advisor --profile expert|guided|foundational
+  aip corpus-smoke <case-id> --worker mock|reasonix|aider
+  aip status [session]
+  aip trace <session>
+  aip review <session>
+  aip accept [session]
+  aip reject [session]
+  aip rollback [session]
 
-Other Reasonix commands (setup, code, chat, acp) run with isolated AIP config.`)
+Programming turns use the AIP runtime. Compatibility commands retain the
+MIT-derived Reasonix kernel without presenting this build as an official
+Reasonix release.`)
 }
 
 type mechanicalChecker struct{}

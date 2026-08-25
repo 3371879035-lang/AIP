@@ -10,6 +10,7 @@ import (
 	"reasonix/internal/event"
 	"reasonix/internal/jobs"
 	"reasonix/internal/provider"
+	"reasonix/internal/tool"
 )
 
 // AIPRole identifies an internal AIP agent invocation. Internal roles bypass
@@ -45,6 +46,40 @@ type AIPRunRequest struct {
 	// conversation. Child transcripts and hidden verification assets never
 	// cross this boundary.
 	PublishL1Message func(context.Context, string)
+	// ParentTaskAgent is the one continuous execution loop for a programming
+	// task. It shares the parent Reasonix session with L1, while the Host swaps
+	// in an isolated AIP workspace, tool registry, and authority gate for each
+	// bounded Builder attempt.
+	ParentTaskAgent ParentTaskAgentPort
+}
+
+// ParentTaskAgentRequest is the host-assembled view for one bounded L1 or
+// execution span. The model receives the same task session throughout, but
+// only this isolated registry and policy apply while it acts.
+type ParentTaskAgentRequest struct {
+	Prompt        string
+	RawUserInput  string
+	WorkspaceRoot string
+	Registry      *tool.Registry
+	Policy        AIPPolicySpec
+}
+
+// ParentTaskAgentResult contains only the execution result that may enter the
+// AIP runtime. Private reasoning is never projected to Checker or the user.
+type ParentTaskAgentResult struct {
+	SessionID  string
+	Response   string
+	Transcript string
+	Cost       contract.Money
+}
+
+// ParentTaskAgentPort keeps the parent Reasonix task session in control of
+// execution without exposing the Controller itself to AIP packages.
+type ParentTaskAgentPort interface {
+	SessionID() string
+	Understand(context.Context, ParentTaskAgentRequest) (ParentTaskAgentResult, error)
+	Execute(context.Context, ParentTaskAgentRequest) (ParentTaskAgentResult, error)
+	Deliver(context.Context, ParentTaskAgentRequest) (ParentTaskAgentResult, error)
 }
 
 // AIPCoordinator is the Controller-facing port for the native programming
@@ -112,6 +147,7 @@ func (c *Controller) runNativeAIPTurn(ctx context.Context, input, raw, display s
 	req := AIPRunRequest{
 		Input: input, RawInput: raw, Display: display, WorkspaceRoot: c.workspaceRoot,
 		SessionPath: c.SessionPath(), Interactive: interactive, Ask: c.Ask,
+		ParentTaskAgent: parentTaskAgentPort{controller: c},
 		PublishL1Message: func(_ context.Context, message string) {
 			message = strings.TrimSpace(message)
 			if message == "" {

@@ -71,14 +71,14 @@ func parseBehaviorSmokeOptions(args []string, stderr io.Writer) (behaviorSmokeOp
 		caseArg = strings.ToLower(strings.TrimSpace(args[0]))
 		args = args[1:]
 	}
-	fs := flag.NewFlagSet("aip-reasonix behavior-smoke", flag.ContinueOnError)
+	fs := flag.NewFlagSet("aip behavior-smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	worker := fs.String("worker", "mock", "mock or reasonix")
 	model := fs.String("model", "deepseek-v4-flash", "configured Reasonix model")
 	budgetCNY := fs.Float64("budget-cny", 1.0, "whole-session budget in CNY")
 	toolchainsDir := fs.String("toolchains-dir", "", "pinned observer toolchains directory")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "usage: aip-reasonix behavior-smoke <web|windows> [--worker mock|reasonix]")
+		fmt.Fprintln(stderr, "usage: aip behavior-smoke <web|windows> [--worker mock|reasonix]")
 		return behaviorSmokeOptions{}, 2
 	}
 	if caseArg == "" && fs.NArg() == 1 {
@@ -103,7 +103,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	experimentRoot := behaviorExperimentRoot(home, started, options.kind, options.worker, randomNonce())
 	sourceRoot := filepath.Join(experimentRoot, "source")
 	if err := os.MkdirAll(sourceRoot, 0o700); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 		return 1
 	}
 	port := 0
@@ -111,31 +111,31 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 		var err error
 		port, err = freeLoopbackPort()
 		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+			fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 			return 1
 		}
 	}
 	descriptor, err := behaviorfixture.Write(sourceRoot, options.kind, port)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 		return 1
 	}
 	before, err := aipruntime.SnapshotProject(sourceRoot, nil)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 		return 1
 	}
 	var cfg *config.Config
 	if options.worker != "mock" {
 		cfg, err = config.LoadForRootReadOnly(sourceRoot)
 		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+			fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 			return 1
 		}
 	}
 	modelIdentity, err := behaviorModelIdentityFromConfig(cfg, options)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 		return 1
 	}
 
@@ -194,7 +194,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	}
 	summaryPath := filepath.Join(experimentRoot, "experiment-summary.json")
 	if err := writeJSONFile(summaryPath, summary); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix behavior-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip behavior-smoke:", err)
 		return 1
 	}
 

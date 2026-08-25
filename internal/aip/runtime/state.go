@@ -13,7 +13,7 @@ var transitions = map[contract.State]map[contract.State]bool{
 	contract.StateNeedsInput:       {contract.StateAligning: true, contract.StateRejected: true},
 	contract.StateAwaitingScope:    {contract.StateCompiled: true, contract.StateNeedsInput: true, contract.StateRejected: true, contract.StateNeedsHumanReview: true},
 	contract.StateCompiled:         {contract.StatePrecheck: true},
-	contract.StatePrecheck:         {contract.StateExecuting: true, contract.StateNeedsHumanReview: true},
+	contract.StatePrecheck:         {contract.StateExecuting: true, contract.StateNeedsInput: true, contract.StateNeedsHumanReview: true},
 	contract.StateExecuting:        {contract.StateVerifying: true, contract.StateRepair: true, contract.StateNeedsHumanReview: true},
 	contract.StateVerifying:        {contract.StatePostcheck: true, contract.StateRepair: true, contract.StateNeedsHumanReview: true},
 	contract.StatePostcheck:        {contract.StateReady: true, contract.StateRepair: true, contract.StateNeedsHumanReview: true},

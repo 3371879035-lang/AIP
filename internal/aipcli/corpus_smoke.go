@@ -102,7 +102,7 @@ func parseCorpusSmokeOptions(args []string, stderr io.Writer) (corpusSmokeOption
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		caseArg, args = strings.TrimSpace(args[0]), args[1:]
 	}
-	fs := flag.NewFlagSet("aip-reasonix corpus-smoke", flag.ContinueOnError)
+	fs := flag.NewFlagSet("aip corpus-smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	worker := fs.String("worker", "mock", "mock, reasonix, or aider")
 	model := fs.String("model", "deepseek-v4-flash", "configured Reasonix model")
@@ -110,7 +110,7 @@ func parseCorpusSmokeOptions(args []string, stderr io.Writer) (corpusSmokeOption
 	aiderBin := fs.String("aider-bin", "", "pinned Aider v0.86.0 executable")
 	frozenSupport := fs.Bool("frozen-support", false, "freeze semantic and acceptance support roles for paired worker comparison")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "usage: aip-reasonix corpus-smoke <case-id> --worker mock|reasonix|aider")
+		fmt.Fprintln(stderr, "usage: aip corpus-smoke <case-id> --worker mock|reasonix|aider")
 		return corpusSmokeOptions{}, 2
 	}
 	validPositionals := true
@@ -142,25 +142,25 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	sourceRoot := filepath.Join(experimentRoot, "src")
 	descriptor, err := materializeCorpusCase(sourceRoot, options.caseID)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip corpus-smoke:", err)
 		return 1
 	}
 	before, err := aipruntime.SnapshotProject(sourceRoot, nil)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip corpus-smoke:", err)
 		return 1
 	}
 	var cfg *config.Config
 	if options.worker != "mock" {
 		cfg, err = config.LoadForRootReadOnly(sourceRoot)
 		if err != nil {
-			fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+			fmt.Fprintln(streams.Err, "aip corpus-smoke:", err)
 			return 1
 		}
 	}
 	modelIdentity, err := corpusModelIdentityFromConfig(cfg, options)
 	if err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip corpus-smoke:", err)
 		return 1
 	}
 
@@ -229,7 +229,7 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	}
 	summaryPath := filepath.Join(experimentRoot, "experiment-summary.json")
 	if err := writeJSONFile(summaryPath, summary); err != nil {
-		fmt.Fprintln(streams.Err, "aip-reasonix corpus-smoke:", err)
+		fmt.Fprintln(streams.Err, "aip corpus-smoke:", err)
 		return 1
 	}
 

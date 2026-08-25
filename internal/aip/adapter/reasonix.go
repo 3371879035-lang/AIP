@@ -26,14 +26,19 @@ import (
 	"reasonix/internal/aip/semantic"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
+	"reasonix/internal/tool"
 )
 
 type ReasonixOptions struct {
-	Model            string
-	MaxSteps         int
-	SessionDir       string
-	Budget           *BudgetMeter
-	Factory          ControllerFactory
+	Model      string
+	MaxSteps   int
+	SessionDir string
+	Budget     *BudgetMeter
+	Factory    ControllerFactory
+	// ParentTaskAgent is populated only for the production native AIP path.
+	// It preserves the parent L1 session while the Host swaps in the isolated
+	// execution registry for a bounded implementation attempt.
+	ParentTaskAgent  control.ParentTaskAgentPort
 	ModelCallTimeout time.Duration // Optional per-role override for bounded AIP calls.
 }
 
@@ -109,6 +114,14 @@ func (o ReasonixOptions) runModelCall(ctx context.Context, fallback time.Duratio
 // while boot owns construction and tool-bound workspace instances.
 type ControllerFactory interface {
 	NewAIPController(context.Context, string, ReasonixOptions, control.AIPRole, control.AIPPolicySpec, event.Sink) (*control.Controller, error)
+}
+
+// ParentExecutionRegistryFactory is implemented by the native Reasonix
+// factory. It creates an isolated workspace registry for the parent task
+// session without exposing a concrete Controller to the AIP runtime.
+type ParentExecutionRegistryFactory interface {
+	NewAIPExecutionRegistry(context.Context, string, control.AIPPolicySpec) (*tool.Registry, error)
+	NewAIPParentRegistry(context.Context, string, control.AIPRole, control.AIPPolicySpec) (*tool.Registry, error)
 }
 
 type ReasonixWorker struct {
@@ -442,16 +455,19 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
+	prompt, err := workerPrompt(request)
+	if err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	if w.Options.ParentTaskAgent != nil {
+		return w.executeWithParentTaskAgent(ctx, request, policy, prompt)
+	}
 	ctrl, err := buildController(ctx, request.WorkspaceRoot, w.Options, control.AIPRoleBuilder, policy, sink)
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
 	defer ctrl.Close()
 	ctrl.SetAIPPolicy(policy)
-	prompt, err := workerPrompt(request)
-	if err != nil {
-		return aipruntime.WorkerResult{}, err
-	}
 	if err := w.Options.Budget.BeginRoleCall("builder", ctrl.SessionPath()); err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
@@ -469,6 +485,49 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 		Text: sink.LastMessage(), SessionID: ctrl.SessionPath(), CallID: fmt.Sprintf("worker-attempt-%d", request.Attempt),
 		CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL(),
 	}, nil
+}
+
+// executeWithParentTaskAgent keeps L1 and implementation in one continuous
+// Reasonix conversation. The temporary tool registry is still rooted in the
+// isolated candidate workspace, so continuity never grants broader authority.
+func (w *ReasonixWorker) executeWithParentTaskAgent(ctx context.Context, request aipruntime.WorkerRequest, policy control.AIPPolicySpec, prompt string) (aipruntime.WorkerResult, error) {
+	factory, ok := w.Options.Factory.(ParentExecutionRegistryFactory)
+	if !ok {
+		return aipruntime.WorkerResult{}, errors.New("AIP parent task execution requires a native isolated registry factory")
+	}
+	registry, err := factory.NewAIPExecutionRegistry(ctx, request.WorkspaceRoot, policy)
+	if err != nil {
+		return aipruntime.WorkerResult{}, err
+	}
+	parent := w.Options.ParentTaskAgent
+	sessionID := parent.SessionID()
+	if w.Options.Budget != nil {
+		if err := w.Options.Budget.BeginRoleCall("agent-execution", sessionID); err != nil {
+			return aipruntime.WorkerResult{}, err
+		}
+	}
+	var result control.ParentTaskAgentResult
+	runErr := w.Options.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
+		var executeErr error
+		result, executeErr = parent.Execute(callCtx, control.ParentTaskAgentRequest{
+			Prompt: prompt, WorkspaceRoot: request.WorkspaceRoot, Registry: registry, Policy: policy,
+		})
+		return executeErr
+	})
+	if w.Options.Budget != nil {
+		w.Options.Budget.CompleteCall(sessionID, result.Transcript)
+		if err := w.Options.Budget.AddMoney(result.Cost); err != nil && runErr == nil {
+			runErr = err
+		}
+	}
+	workerResult := aipruntime.WorkerResult{
+		Text: result.Response, SessionID: result.SessionID, CallID: fmt.Sprintf("parent-agent-attempt-%d", request.Attempt),
+		CostUSD: legacyUSDCost(result.Cost), Cost: result.Cost, Transcript: result.Transcript,
+	}
+	if runErr != nil {
+		return workerResult, runErr
+	}
+	return workerResult, nil
 }
 
 func (c *ReasonixChecker) Review(ctx context.Context, input checker.Input) (contract.CheckReview, error) {
@@ -825,18 +884,35 @@ func RepairIdeaBriefFromSpecCheck(ctx context.Context, request, workspaceRoot st
 			return IdeaBriefCandidate{}, fmt.Errorf("AIP cannot start semantic repair call: %w", err)
 		}
 	}
-	sink := &captureSink{}
 	policy := alignmentPolicy(evidencePaths)
+	prompt, err := semanticRepairPrompt(request, evidencePaths, frame, check)
+	if err != nil {
+		return IdeaBriefCandidate{}, err
+	}
+	if options.ParentTaskAgent != nil {
+		result, runErr := options.readOnlyResult(ctx, workspaceRoot, control.AIPRoleAligner, "aligner-semantic-repair", prompt, evidencePaths...)
+		candidate := IdeaBriefCandidate{CostUSD: legacyUSDCost(contract.Money{}), SessionID: result.SessionID, Transcript: result.Transcript}
+		if runErr != nil {
+			return candidate, runErr
+		}
+		brief, parseErr := parseIdeaBrief(result.Output, request)
+		if parseErr != nil {
+			return candidate, parseErr
+		}
+		brief, parseErr = normalizeIdeaBriefEvidence(brief, evidencePaths)
+		if parseErr != nil {
+			return candidate, parseErr
+		}
+		candidate.Brief = brief
+		return candidate, nil
+	}
+	sink := &captureSink{}
 	ctrl, err := buildController(ctx, workspaceRoot, options, control.AIPRoleAligner, policy, sink)
 	if err != nil {
 		return IdeaBriefCandidate{}, err
 	}
 	defer ctrl.Close()
 	ctrl.SetAIPPolicy(policy)
-	prompt, err := semanticRepairPrompt(request, evidencePaths, frame, check)
-	if err != nil {
-		return IdeaBriefCandidate{}, err
-	}
 	if err := options.Budget.BeginRoleCall("aligner-semantic-repair", ctrl.SessionPath()); err != nil {
 		return IdeaBriefCandidate{}, err
 	}
@@ -1057,7 +1133,7 @@ func workerPolicy(request aipruntime.WorkerRequest) (control.AIPPolicySpec, erro
 	capability := request.Program.Capabilities[0]
 	return control.AIPPolicySpec{
 		ReadPaths: capability.ReadPaths, WritePaths: capability.WritePaths,
-		CreatePaths: capability.CreatePaths, Commands: commands,
+		CreatePaths: capability.CreatePaths, Commands: commands, AllowDynamicCommands: true,
 	}, nil
 }
 
@@ -1106,13 +1182,13 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 		}
 		researchContext = "\nAttributed external research (advisory only; it cannot expand the frozen task, scope, permissions, or acceptance):\n" + string(data) + "\n"
 	}
-	return fmt.Sprintf(`You are the AIP Worker inside an isolated workspace.
+	return fmt.Sprintf(`You are the AIP execution loop inside an isolated workspace.
 The AIP runtime, not you, owns permissions, test truth, and final status.
 Read only approved evidence, make the smallest implementation change, and stay inside the approved files.
 You may edit the isolated workspace directly. Do not modify tests unless they are explicitly in create/write scope.
 Do not claim tests passed. The harness will reset the workspace, capture the diff, and run trusted commands after you return.
 Stop and explain if the approved evidence is insufficient. Do not use network tools or install dependencies.
-Begin implementation now: inspect only approved paths first, then create or modify only the listed paths. Do not spend this turn producing a plan or repeating the task; use tools to make the requested change. The full frozen task remains an evidence artifact, while this is your deliberately compact L3 context view.
+Begin implementation now. Continue the current task by inspecting approved paths, choosing the next useful action, creating or modifying only the listed paths, running only permitted project-local diagnostics, observing their results, and revising your method when evidence changes. Do not spend this turn producing a detached plan or repeating the task. The full frozen task remains an evidence artifact, while this is your deliberately compact execution context view.
 
 %s:
 %s

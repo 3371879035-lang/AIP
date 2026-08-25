@@ -69,9 +69,12 @@ Windows 计划发布的文件名为：
 
 ```text
 AIP.exe
-aip.exe
+cli\aip.exe
 AIP-v1-windows-amd64-portable.zip
 ```
+
+Windows 不区分 `AIP.exe` 与 `aip.exe` 的文件名大小写，因此桌面端保留在
+发布包根目录，CLI 明确放在 `cli\\aip.exe`。
 
 比赛构建不会访问上游 Reasonix 的官方更新服务，应通过 AIP 发布包更新。
 

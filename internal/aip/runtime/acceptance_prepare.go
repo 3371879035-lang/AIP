@@ -261,13 +261,16 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 	return result, nil
 }
 
-// greenfieldAcceptanceScope recognizes a pure creation task from Host-owned
-// filesystem facts. A missing target command is expected in this state and
+// greenfieldAcceptanceScope recognizes a new deliverable from Host-owned
+// filesystem facts. A documentation update may accompany that deliverable,
+// but editing an existing implementation file keeps the task on the normal
+// existing-code path. A missing target command is expected in this state and
 // must never be mistaken for an existing behavioral oracle.
 func greenfieldAcceptanceScope(sourceRoot string, scope contract.ScopeProposal) (bool, error) {
-	if strings.TrimSpace(sourceRoot) == "" || len(scope.CreatePaths) == 0 || len(scope.WritePaths) != 0 {
+	if strings.TrimSpace(sourceRoot) == "" || len(scope.CreatePaths) == 0 {
 		return false, nil
 	}
+	hasCreatedDeliverable := false
 	for _, path := range contract.NormalizeStrings(scope.CreatePaths) {
 		if filepath.IsAbs(path) {
 			return false, fmt.Errorf("greenfield create path must be relative: %s", path)
@@ -282,8 +285,40 @@ func greenfieldAcceptanceScope(sourceRoot string, scope contract.ScopeProposal) 
 		} else if !os.IsNotExist(err) {
 			return false, err
 		}
+		if !greenfieldSupplementalPath(path) {
+			hasCreatedDeliverable = true
+		}
+	}
+	if !hasCreatedDeliverable {
+		return false, nil
+	}
+	for _, path := range contract.NormalizeStrings(scope.WritePaths) {
+		if filepath.IsAbs(path) {
+			return false, fmt.Errorf("greenfield write path must be relative: %s", path)
+		}
+		full := filepath.Join(sourceRoot, filepath.FromSlash(path))
+		rel, err := filepath.Rel(sourceRoot, full)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return false, fmt.Errorf("greenfield write path escapes project: %s", path)
+		}
+		if !greenfieldSupplementalPath(path) {
+			return false, nil
+		}
 	}
 	return true, nil
+}
+
+// greenfieldSupplementalPath names documentation that may be updated while
+// creating a new deliverable. It is deliberately narrow: changing existing
+// implementation, configuration, or dependency files must not inherit the
+// greenfield verification exception.
+func greenfieldSupplementalPath(path string) bool {
+	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(path))))
+	base := filepath.Base(clean)
+	if base == "readme" || strings.HasPrefix(base, "readme.") || base == "changelog" || strings.HasPrefix(base, "changelog.") {
+		return true
+	}
+	return strings.HasPrefix(clean, "docs/")
 }
 
 func preflightAcceptanceObservers(ctx context.Context, request AcceptancePreparationRequest) error {

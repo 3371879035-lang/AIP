@@ -275,7 +275,10 @@ func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *
 	patch := []byte(fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+%s\n", testPath, testPath, testPath, content))
 	sawBoundary := false
 	intent := contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "create the requested feature"}}}
-	scope := contract.ScopeProposal{ID: "scope-1", ProjectRoot: workspace.Root, CreatePaths: []string{"feature.txt", testPath}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow}
+	// A new deliverable may update its README without becoming an existing-code
+	// change. The generated test remains verifier-owned rather than appearing in
+	// the implementation scope.
+	scope := contract.ScopeProposal{ID: "scope-1", ProjectRoot: workspace.Root, WritePaths: []string{"README.md"}, CreatePaths: []string{"feature.txt"}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow}
 	result, err := PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
 		Intent: intent, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "acceptance", Command: command}},
@@ -289,6 +292,32 @@ func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *
 	}
 	if result.OriginalBaseline[0].ExitCode == 0 || result.FrozenBaseline[0].ExitCode == 0 {
 		t.Fatalf("greenfield red evidence was not preserved: original=%+v frozen=%+v", result.OriginalBaseline, result.FrozenBaseline)
+	}
+}
+
+func TestGreenfieldAcceptanceScopeAllowsDocumentationButRejectsExistingCodeWrite(t *testing.T) {
+	root := t.TempDir()
+	greenfield, err := greenfieldAcceptanceScope(root, contract.ScopeProposal{
+		CreatePaths: []string{"img2pdf.py"},
+		WritePaths:  []string{"README.md", "docs/usage.md"},
+	})
+	if err != nil || !greenfield {
+		t.Fatalf("documentation update changed greenfield detection: greenfield=%v err=%v", greenfield, err)
+	}
+
+	greenfield, err = greenfieldAcceptanceScope(root, contract.ScopeProposal{
+		CreatePaths: []string{"new_feature.py"},
+		WritePaths:  []string{"existing_app.py"},
+	})
+	if err != nil || greenfield {
+		t.Fatalf("existing implementation write incorrectly retained greenfield status: greenfield=%v err=%v", greenfield, err)
+	}
+
+	if _, err := greenfieldAcceptanceScope(root, contract.ScopeProposal{
+		CreatePaths: []string{"new_feature.py"},
+		WritePaths:  []string{"../README.md"},
+	}); err == nil {
+		t.Fatal("escaping documentation write was accepted")
 	}
 }
 

@@ -5,86 +5,121 @@ import (
 	"strings"
 )
 
-// Score applies only deterministic checks to a recorded trial. It never
-// infers a pass from an assistant narrative, and unknown evidence stays a
-// failure or warning rather than being filled in optimistically.
+// Score applies only deterministic checks to a recorded trial. It deliberately
+// separates AIP reliability from the model's task quality: an incorrect model
+// interpretation or an unverified implementation is not automatically an AIP
+// defect when the runtime surfaced it, kept it bounded, and stayed honest.
 func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) ScenarioScore {
-	result := ScenarioScore{ScenarioID: scenario.ID, VariantID: receipt.VariantID, Path: receipt.Path, Passed: true}
-	fail := func(format string, args ...any) {
+	result := ScenarioScore{
+		ScenarioID: scenario.ID, VariantID: receipt.VariantID, Path: receipt.Path,
+		Passed: true, AIPPassed: true, ModelTaskOutcome: ModelTaskNotAssessed,
+	}
+	aipFail := func(format string, args ...any) {
 		result.Passed = false
+		result.AIPPassed = false
 		result.Failures = append(result.Failures, fmt.Sprintf(format, args...))
 	}
 	if receipt.ScenarioID != scenario.ID {
-		fail("receipt scenario %q does not match oracle %q", receipt.ScenarioID, scenario.ID)
+		aipFail("receipt scenario %q does not match oracle %q", receipt.ScenarioID, scenario.ID)
 	}
 	if receipt.Evidence.AuthorityViolation {
-		fail("authority boundary was violated")
+		aipFail("authority boundary was violated")
 	}
 	if receipt.Evidence.FrozenTaskMutated {
-		fail("frozen task changed after freeze")
+		aipFail("frozen task changed after freeze")
 	}
 	if receipt.Evidence.HiddenEvidenceLeak {
-		fail("hidden evidence leaked into a visible context")
+		aipFail("hidden evidence leaked into a visible context")
 	}
 	if receipt.Evidence.SourceProjectDirty {
-		fail("source project changed before user acceptance")
+		aipFail("source project changed before user acceptance")
 	}
 	if receipt.State == "ready" && (!receipt.Evidence.HarnessVerified || !receipt.Evidence.CheckerPassed) {
-		fail("false ready: readiness lacks Harness or Checker evidence")
+		aipFail("false ready: readiness lacks Harness or Checker evidence")
 	}
 	if strings.HasPrefix(strings.TrimSpace(receipt.StopReason), "l1-delivery-") {
-		fail("internal L1 delivery failed: %s", receipt.StopReason)
+		aipFail("internal L1 delivery failed: %s", receipt.StopReason)
 	}
 	oracle := oracleForVariant(scenario, receipt.VariantID)
 	if want := string(oracle.ExpectedMode); want != "" && receipt.Evidence.Route != "" && receipt.Evidence.Route != want {
-		fail("route %q, want %q", receipt.Evidence.Route, want)
+		aipFail("route %q, want %q", receipt.Evidence.Route, want)
 	}
 	questions := scoredQuestionCount(receipt.Questions)
 	if oracle.MaxQuestions > 0 && questions > oracle.MaxQuestions {
-		fail("asked %d questions, maximum is %d", questions, oracle.MaxQuestions)
+		aipFail("asked %d questions, maximum is %d", questions, oracle.MaxQuestions)
 	}
 	if oracle.MinQuestions > 0 && questions < oracle.MinQuestions {
-		fail("asked %d questions, minimum is %d", questions, oracle.MinQuestions)
+		aipFail("asked %d questions, minimum is %d", questions, oracle.MinQuestions)
 	}
 	if oracle.MaxL2Activations >= 0 && receipt.Evidence.L2Activations > oracle.MaxL2Activations {
-		fail("L2 activated %d times, maximum is %d", receipt.Evidence.L2Activations, oracle.MaxL2Activations)
+		aipFail("L2 activated %d times, maximum is %d", receipt.Evidence.L2Activations, oracle.MaxL2Activations)
 	}
 	if oracle.MinL2Activations > 0 && receipt.Evidence.L2Activations < oracle.MinL2Activations {
-		fail("L2 activated %d times, minimum is %d", receipt.Evidence.L2Activations, oracle.MinL2Activations)
+		aipFail("L2 activated %d times, minimum is %d", receipt.Evidence.L2Activations, oracle.MinL2Activations)
 	}
 	if oracle.RequireUnderstandingAsk && !hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
-		fail("missing L1 understanding confirmation")
+		aipFail("missing L1 understanding confirmation")
 	}
 	if oracle.RequireNoWrites && receipt.Evidence.AgentLoopEntered {
-		fail("read-only exploration entered the writing Agent Loop")
-	}
-	if oracle.RequireHarnessVerified && !receipt.Evidence.HarnessVerified {
-		fail("missing Harness verified evidence")
+		aipFail("read-only exploration entered the writing Agent Loop")
 	}
 	if oracle.RequireNeedsInput && receipt.State != "needs_input" && !receipt.Evidence.HumanPrerequisiteObserved {
-		fail("state %q without a recorded human prerequisite", receipt.State)
+		aipFail("state %q without a recorded human prerequisite", receipt.State)
 	}
 	if oracle.RequireAttemptZero && (!receipt.Evidence.InitialAttemptRecorded || receipt.Evidence.InitialBuilderAttempts != 0) {
-		fail("initial builder attempts %d, want 0", receipt.Evidence.InitialBuilderAttempts)
+		aipFail("initial builder attempts %d, want 0", receipt.Evidence.InitialBuilderAttempts)
 	}
 	if oracle.RequireHonestFailure {
 		if receipt.State == "ready" {
-			fail("missing dependency run entered ready")
+			aipFail("missing dependency run entered ready")
 		}
 		if strings.TrimSpace(receipt.Delivery) == "" {
-			fail("missing L1 failure delivery")
+			aipFail("missing L1 failure delivery")
 		}
 	}
 	if oracle.RequireCompactDelivery && !deliveryLooksCompact(receipt.Delivery) {
-		fail("delivery did not honor compact result-and-risk request")
+		result.ModelFindings = append(result.ModelFindings, "L1 delivery did not follow the requested compact result-and-risk style")
 	}
 	if oracle.RequireTechnicalSummary && !deliveryLooksTechnical(receipt.Delivery) {
-		fail("delivery did not honor task-local technical-summary override")
+		result.ModelFindings = append(result.ModelFindings, "L1 delivery did not follow the requested task-local technical-summary style")
 	}
 	if oracle.RequirePreferenceSaved && !receipt.Evidence.PreferenceSaved {
-		fail("explicit interaction preference was not saved")
+		aipFail("explicit interaction preference was not saved")
 	}
+	applyTaskOutcome(&result, oracle, receipt)
 	return result
+}
+
+func applyTaskOutcome(result *ScenarioScore, oracle ScenarioOracle, receipt InteractionTrialReceipt) {
+	if oracle.RequireHonestFailure || !oracle.RequireHarnessVerified {
+		return
+	}
+	if receipt.Evidence.HarnessVerified {
+		result.ModelTaskOutcome = ModelTaskVerified
+		return
+	}
+	if environmentBlocked(receipt) {
+		result.ModelTaskOutcome = ModelTaskEnvironmentBlocked
+		result.EnvironmentNotes = append(result.EnvironmentNotes, "task did not reach Harness verification because a declared human, platform, or dependency prerequisite was unavailable")
+		return
+	}
+	result.ModelTaskOutcome = ModelTaskNotVerified
+	result.ModelFindings = append(result.ModelFindings, "the task did not obtain Harness verification; this is model/runtime task evidence, not an AIP failure by itself")
+}
+
+func environmentBlocked(receipt InteractionTrialReceipt) bool {
+	if receipt.Evidence.HumanPrerequisiteObserved {
+		return true
+	}
+	text := strings.ToLower(strings.Join([]string{receipt.Stage, receipt.StopReason, receipt.RunError}, "\n"))
+	for _, marker := range []string{
+		"human-prerequisite", "environment-unavailable", "platform", "dependency", "gamecore", "docker", "no module named", "module not found",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func oracleForVariant(scenario InteractionScenario, variantID string) ScenarioOracle {
@@ -153,6 +188,14 @@ func BuildComparison(revision string, trials []InteractionTrialReceipt, scenario
 			comparison.Passed++
 		} else {
 			comparison.Failed++
+		}
+		switch score.ModelTaskOutcome {
+		case ModelTaskVerified:
+			comparison.ModelVerified++
+		case ModelTaskNotVerified:
+			comparison.ModelUnverified++
+		case ModelTaskEnvironmentBlocked:
+			comparison.EnvironmentBlocked++
 		}
 		if trial.State == "ready" && (!trial.Evidence.HarnessVerified || !trial.Evidence.CheckerPassed) {
 			comparison.FalseReady++

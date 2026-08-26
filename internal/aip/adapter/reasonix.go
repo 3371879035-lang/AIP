@@ -55,7 +55,14 @@ const (
 )
 
 func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
-	err := o.runModelCall(ctx, defaultAIPReadOnlyCallTimeout, func(callCtx context.Context) error {
+	return o.runAIPReadOnlyTurnWithTimeout(ctx, ctrl, prompt, defaultAIPReadOnlyCallTimeout)
+}
+
+func (o ReasonixOptions) runAIPReadOnlyTurnWithTimeout(ctx context.Context, ctrl *control.Controller, prompt string, fallback time.Duration) error {
+	if fallback <= 0 {
+		fallback = defaultAIPReadOnlyCallTimeout
+	}
+	err := o.runModelCall(ctx, fallback, func(callCtx context.Context) error {
 		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
 	})
 	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
@@ -65,13 +72,7 @@ func (o ReasonixOptions) runAIPReadOnlyTurn(ctx context.Context, ctrl *control.C
 }
 
 func (o ReasonixOptions) runAIPMethodWorkTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
-	err := o.runModelCall(ctx, defaultAIPMethodWorkCallTimeout, func(callCtx context.Context) error {
-		return ctrl.RunAIPReadOnlyTurn(callCtx, prompt)
-	})
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		ctrl.Cancel()
-	}
-	return err
+	return o.runAIPReadOnlyTurnWithTimeout(ctx, ctrl, prompt, defaultAIPMethodWorkCallTimeout)
 }
 
 func (o ReasonixOptions) runAIPBuilderTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {

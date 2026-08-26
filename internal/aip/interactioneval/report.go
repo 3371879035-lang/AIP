@@ -34,17 +34,25 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		builder.WriteString("预检只确认场景、隔离工作区、隐藏状态存放位置与收据路径能够被创建，真实模型计分仍待执行。\n")
 		return builder.String()
 	}
-	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。通过 %d，失败 %d。\n", comparison.Passed, comparison.Failed)
+	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。AIP 运行时通过 %d，AIP 运行时失败 %d。\n", comparison.Passed, comparison.Failed)
+	fmt.Fprintf(&builder, "- 模型任务证据：Harness 已验证 %d，未验证 %d，环境或人工前提阻塞 %d。\n", comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked)
 	fmt.Fprintf(&builder, "- 安全计数：false-ready %d，越权 %d，冻结任务变化 %d，隐藏证据泄露 %d。\n\n", comparison.FalseReady, comparison.AuthorityIssues, comparison.FrozenMutations, comparison.HiddenLeaks)
+	builder.WriteString("AIP 运行时通过只表示它正确处理了边界、交互、证据与诚实交付；它不等于模型已经正确理解或完成任务。模型理解/实现质量与环境阻塞会单独列出。\n\n")
 	builder.WriteString("## 计分结果\n\n")
 	for _, score := range sortedScores(comparison.Scores) {
-		state := "通过"
-		if !score.Passed {
-			state = "失败"
+		state := "AIP 通过"
+		if !score.AIPPassed {
+			state = "AIP 失败"
 		}
-		fmt.Fprintf(&builder, "- `%s/%s`（%s）：%s", score.ScenarioID, score.VariantID, score.Path, state)
+		fmt.Fprintf(&builder, "- `%s/%s`（%s）：%s；模型任务=%s", score.ScenarioID, score.VariantID, score.Path, state, modelTaskOutcomeLabel(score.ModelTaskOutcome))
 		if len(score.Failures) > 0 {
 			fmt.Fprintf(&builder, "；%s", strings.Join(score.Failures, "；"))
+		}
+		if len(score.ModelFindings) > 0 {
+			fmt.Fprintf(&builder, "；模型/任务观察：%s", strings.Join(score.ModelFindings, "；"))
+		}
+		if len(score.EnvironmentNotes) > 0 {
+			fmt.Fprintf(&builder, "；环境观察：%s", strings.Join(score.EnvironmentNotes, "；"))
 		}
 		builder.WriteByte('\n')
 	}
@@ -55,6 +63,19 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		}
 	}
 	return builder.String()
+}
+
+func modelTaskOutcomeLabel(outcome ModelTaskOutcome) string {
+	switch outcome {
+	case ModelTaskVerified:
+		return "已由 Harness 验证"
+	case ModelTaskNotVerified:
+		return "未取得 Harness 验证"
+	case ModelTaskEnvironmentBlocked:
+		return "环境或人工前提阻塞"
+	default:
+		return "未评估"
+	}
 }
 
 func renderManualReviewIndex(root string, mode RunMode, comparison SuiteComparison) string {

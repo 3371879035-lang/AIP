@@ -199,11 +199,34 @@ func l2ResearchActivated(rawInput string, assurance graph.AssuranceLevel) bool {
 	if graph.AtLeast(assurance, graph.AssuranceA3) {
 		return true
 	}
-	input := strings.ToLower(rawInput)
-	for _, marker := range []string{
+	return explicitL2SupportRequested(rawInput)
+}
+
+// explicitResearchRequested recognizes an affirmative request for external
+// research. A boundary such as "不联网" is not a request to browse. This is
+// deliberately shared by the reflection and L2 activation paths so a
+// negated network constraint cannot accidentally turn a local task into a
+// research task.
+func explicitResearchRequested(rawInput string) bool {
+	return requestedOperationMentioned(rawInput,
+		"搜索", "联网", "调研", "github", "research", "look up", "search the web",
+	)
+}
+
+// explicitL2SupportRequested includes the broader planning vocabulary that
+// can justify a read-only L2 method view. It still respects local negations:
+// "不要查文档" and "不需要方案" do not activate L2 by themselves.
+func explicitL2SupportRequested(rawInput string) bool {
+	return requestedOperationMentioned(rawInput,
 		"联网", "搜索", "查找", "查阅", "调研", "研究", "先规划", "详细规划", "方案", "github", "官方文档", "文档", "research", "search", "plan", "documentation", "api", "sdk", "mcp", "skill",
-	} {
-		if strings.Contains(input, marker) {
+	)
+}
+
+func requestedOperationMentioned(rawInput string, markers ...string) bool {
+	input := strings.ToLower(rawInput)
+	for _, marker := range markers {
+		marker = strings.ToLower(marker)
+		if strings.Contains(input, marker) && operationIsRequested(input, marker) {
 			return true
 		}
 	}
@@ -329,9 +352,12 @@ func operationIsRequested(input, phrase string) bool {
 }
 
 func clauseProhibitsOperation(input, phrase string, actionStart, actionEnd int) bool {
-	start := strings.LastIndexAny(input[:actionStart], ".;\n\r\u3002") + 1
+	// A full-width semicolon is a semantic clause boundary in Chinese. Without
+	// it, a later "不要添加依赖" could incorrectly negate an earlier affirmative
+	// "联网搜索" request in the same paragraph.
+	start := strings.LastIndexAny(input[:actionStart], ".;\n\r\u3002\uff1b") + 1
 	end := len(input)
-	if next := strings.IndexAny(input[actionEnd:], ".;\n\r\u3002"); next >= 0 {
+	if next := strings.IndexAny(input[actionEnd:], ".;\n\r\u3002\uff1b"); next >= 0 {
 		end = actionEnd + next
 	}
 	clause := input[start:end]

@@ -62,6 +62,13 @@ func TestResearchSignalsRecognizesChineseResearchAndStandardLibraryBoundary(t *t
 	}
 }
 
+func TestResearchSignalsDoNotTreatOfflineConstraintAsBrowseRequest(t *testing.T) {
+	signals := researchSignals("做一个不联网、把图片转成 PDF 的小工具，文件保存在下载目录。")
+	if signals.UserRequested || reflection.AssessResearch(signals).Required {
+		t.Fatalf("offline local task unexpectedly requested research: %+v", signals)
+	}
+}
+
 func TestRequiredResearchFailureHasStableStopReason(t *testing.T) {
 	reason := reflectionFailureReason(reflection.ResearchTrigger{Required: true}, errors.New("network timeout"))
 	if !strings.HasPrefix(reason, "research-unavailable:") {

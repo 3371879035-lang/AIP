@@ -23,6 +23,15 @@ type MethodWorkResult struct {
 	Transcript  string   `json:"-"`
 }
 
+var (
+	// ErrMethodWorkFormat is safe for one constrained repair: the Host keeps
+	// the same role, scope, evidence allow-list, and time bound.
+	ErrMethodWorkFormat = errors.New("method work output format is invalid")
+	// ErrMethodWorkEvidence is also repairable only by removing or replacing a
+	// citation with one already visible in the package's public ContextView.
+	ErrMethodWorkEvidence = errors.New("method work cited unavailable evidence")
+)
+
 type ReasonixMethodWorkRunner struct{ Options ReasonixOptions }
 
 func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string, task graph.FrozenTask, item graph.WorkPackage, contextView string) (MethodWorkResult, error) {
@@ -34,34 +43,38 @@ func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string
 			return MethodWorkResult{}, err
 		}
 	}
-	role := methodWorkRole(item.Responsibility)
-	sink := &captureSink{}
-	policy := control.AIPPolicySpec{ReadPaths: contract.NormalizeStrings(task.ReadPaths), ReadOnly: true, AllowResearch: item.Responsibility == graph.WorkResearch}
-	ctrl, err := buildController(ctx, workspaceRoot, r.Options, role, policy, sink)
-	if err != nil {
-		return MethodWorkResult{}, err
-	}
-	defer ctrl.Close()
-	ctrl.SetAIPPolicy(policy)
-	if err := r.Options.Budget.BeginRoleCall("method-work-"+item.ID, ctrl.SessionPath()); err != nil {
-		return MethodWorkResult{}, err
-	}
-	defer func() { r.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	prompt, err := methodWorkPrompt(task, item, contextView)
 	if err != nil {
 		return MethodWorkResult{}, err
 	}
-	if err := r.Options.runAIPMethodWorkTurn(ctx, ctrl, prompt); err != nil {
-		_ = r.Options.Budget.AddCallMoney(ctrl.SessionPath(), sink.Money())
-		return MethodWorkResult{PackageID: item.ID, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
+	result, runErr := runStructuredRoleWithReceipt(ctx, structuredRoleCall[MethodWorkResult]{
+		Options:       r.Options,
+		Workspace:     workspaceRoot,
+		Role:          methodWorkRole(item.Responsibility),
+		Label:         "method-work-" + item.ID,
+		RepairLabel:   "method-work-" + item.ID + "-format-repair",
+		ContractName:  "method work package",
+		Prompt:        prompt,
+		ReadPaths:     contract.NormalizeStrings(task.ReadPaths),
+		AllowResearch: item.Responsibility == graph.WorkResearch,
+		Timeout:       defaultAIPMethodWorkCallTimeout,
+		Parse: func(raw string) (MethodWorkResult, error) {
+			return parseMethodWorkResult(raw, item)
+		},
+		ShouldRepair: func(err error) bool {
+			return errors.Is(err, ErrMethodWorkFormat) || errors.Is(err, ErrMethodWorkEvidence)
+		},
+		RepairPrompt: func(raw string, parseErr error) (string, error) {
+			return methodWorkFormatRepairPrompt(item, raw, parseErr)
+		},
+	})
+	if runErr != nil {
+		return MethodWorkResult{PackageID: item.ID, SessionID: result.SessionID, Transcript: result.Transcript}, runErr
 	}
-	if err := r.Options.Budget.AddCallMoney(ctrl.SessionPath(), sink.Money()); err != nil {
-		return MethodWorkResult{PackageID: item.ID, SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, err
-	}
-	result, err := parseMethodWorkResult(sink.LastMessage(), item)
-	result.SessionID = ctrl.SessionPath()
-	result.Transcript = sink.JSONL()
-	return result, err
+	value := result.Value
+	value.SessionID = result.SessionID
+	value.Transcript = result.Transcript
+	return value, nil
 }
 
 func methodWorkRole(responsibility graph.WorkResponsibility) control.AIPRole {
@@ -95,10 +108,36 @@ Package input:
 %s`, item.ID, string(payload)), nil
 }
 
+func methodWorkFormatRepairPrompt(item graph.WorkPackage, raw string, parseErr error) (string, error) {
+	allowedEvidence := contract.NormalizeStrings(append(append([]string{}, item.ContextRefs...), item.VerificationRefs...))
+	payload, err := contract.CanonicalJSON(struct {
+		PackageID       string   `json:"package_id"`
+		AllowedEvidence []string `json:"allowed_evidence_ids"`
+		ParseError      string   `json:"parse_error"`
+		InvalidOutput   string   `json:"invalid_output"`
+	}{
+		PackageID: item.ID, AllowedEvidence: allowedEvidence,
+		ParseError: parseErr.Error(), InvalidOutput: raw,
+	})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`Reformat the prior response for the same read-only AIP method work package.
+Do not call tools, add facts, change the package, or invent evidence. Return
+exactly one JSON object and no prose. Keep only evidence_ids from the supplied
+allowed list; remove a citation if no allowed evidence supports it.
+
+Required JSON shape:
+{"package_id":"%s","summary":"bounded result","findings":["finding"],"artifacts":["descriptive artifact name"],"evidence_ids":["allowed evidence id"],"stop_reason":"package-complete|evidence-insufficient|permission-required"}
+
+Repair input:
+%s`, item.ID, string(payload)), nil
+}
+
 func parseMethodWorkResult(raw string, item graph.WorkPackage) (MethodWorkResult, error) {
 	var result MethodWorkResult
 	if err := json.Unmarshal([]byte(normalizeJSONObject(raw)), &result); err != nil {
-		return MethodWorkResult{}, fmt.Errorf("invalid method work JSON: %w", err)
+		return MethodWorkResult{}, fmt.Errorf("%w: invalid JSON: %v", ErrMethodWorkFormat, err)
 	}
 	result.PackageID = strings.TrimSpace(result.PackageID)
 	result.Summary = strings.TrimSpace(result.Summary)
@@ -112,7 +151,7 @@ func parseMethodWorkResult(raw string, item graph.WorkPackage) (MethodWorkResult
 	switch result.StopReason {
 	case "package-complete", "evidence-insufficient", "permission-required":
 	default:
-		return MethodWorkResult{}, errors.New("method work result has invalid stop reason")
+		return MethodWorkResult{}, fmt.Errorf("%w: invalid stop reason", ErrMethodWorkFormat)
 	}
 	allowedEvidence := map[string]bool{}
 	for _, value := range append(append([]string(nil), item.ContextRefs...), item.VerificationRefs...) {
@@ -120,7 +159,7 @@ func parseMethodWorkResult(raw string, item graph.WorkPackage) (MethodWorkResult
 	}
 	for _, value := range result.EvidenceIDs {
 		if !allowedEvidence[value] {
-			return MethodWorkResult{}, fmt.Errorf("method work result cited unavailable evidence %q", value)
+			return MethodWorkResult{}, fmt.Errorf("%w %q", ErrMethodWorkEvidence, value)
 		}
 	}
 	return result, nil

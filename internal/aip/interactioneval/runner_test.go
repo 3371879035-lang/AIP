@@ -244,3 +244,16 @@ func TestHumanReviewReportDoesNotEchoPrivateReceiptContent(t *testing.T) {
 		t.Fatalf("human review artifacts leaked private receipt content\nreport=%s\nindex=%s", report, index)
 	}
 }
+
+func TestHumanReviewReportLabelsAIPAndModelOutcomesSeparately(t *testing.T) {
+	comparison := SuiteComparison{SourceRevision: "revision", Scores: []ScenarioScore{{
+		ScenarioID: ScenarioOfflineImagePDF, VariantID: "02a", Path: "default", AIPPassed: true, Passed: true,
+		ModelTaskOutcome: ModelTaskNotVerified, ModelFindings: []string{"implementation did not reach Harness"},
+	}}}
+	report := renderChineseReport(RunModeLive, comparison)
+	for _, want := range []string{"AIP 运行时通过", "模型任务证据", "模型/任务观察", "未取得 Harness 验证"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("report omitted %q: %s", want, report)
+		}
+	}
+}

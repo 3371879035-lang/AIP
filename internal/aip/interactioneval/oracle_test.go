@@ -58,3 +58,36 @@ func TestScoreRequiresComplexUnderstandingConfirmation(t *testing.T) {
 		t.Fatalf("complex run without understanding confirmation passed: %+v", score)
 	}
 }
+
+func TestScoreSeparatesUnverifiedModelTaskFromAIPFailure(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioOfflineImagePDF)
+	if !ok {
+		t.Fatal("missing offline PDF scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "02a", Path: "default", State: "needs_human_review",
+		Evidence: TrialEvidence{Route: "execute", AgentLoopEntered: true},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || !score.Passed {
+		t.Fatalf("unverified model task was misclassified as an AIP failure: %+v", score)
+	}
+	if score.ModelTaskOutcome != ModelTaskNotVerified || len(score.ModelFindings) == 0 {
+		t.Fatalf("missing model-quality finding: %+v", score)
+	}
+}
+
+func TestScoreSeparatesHumanPrerequisiteFromAIPFailure(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioOfflineImagePDF)
+	if !ok {
+		t.Fatal("missing offline PDF scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "02a", Path: "default", State: "needs_input", StopReason: "human-prerequisite: service not running",
+		Evidence: TrialEvidence{Route: "execute", HumanPrerequisiteObserved: true},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || score.ModelTaskOutcome != ModelTaskEnvironmentBlocked || len(score.EnvironmentNotes) == 0 {
+		t.Fatalf("human prerequisite attribution = %+v", score)
+	}
+}

@@ -242,4 +242,12 @@ func TestL2ResearchActivationRemainsOptional(t *testing.T) {
 	if !l2ResearchActivated("complex integration", graph.AssuranceA3) {
 		t.Fatal("A3 task did not enable L2 web research")
 	}
+	for _, request := range []string{
+		"做一个不联网、把图片转成 PDF 的小工具。",
+		"不要查文档，也不需要方案，直接修复本地拼写。",
+	} {
+		if l2ResearchActivated(request, graph.AssuranceA2) {
+			t.Fatalf("negated local request unexpectedly activated L2 research: %q", request)
+		}
+	}
 }

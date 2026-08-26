@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"reasonix/internal/control"
 )
@@ -24,7 +25,10 @@ type structuredRoleCall[T any] struct {
 	// keeps browser access out of every other structured role, including the
 	// one-shot format repair below.
 	AllowResearch bool
-	Parse         func(string) (T, error)
+	// Timeout preserves the responsibility-specific bound for a structured
+	// role. Zero keeps the normal short read-only timeout.
+	Timeout time.Duration
+	Parse   func(string) (T, error)
 	// ShouldRepair limits the one allowed repair to malformed output. A parser
 	// can also reject semantic or authority violations; those must stop rather
 	// than being misrepresented as a recoverable formatting problem.
@@ -43,7 +47,7 @@ type structuredRoleResult[T any] struct {
 }
 
 func runStructuredRoleWithReceipt[T any](ctx context.Context, call structuredRoleCall[T]) (structuredRoleResult[T], error) {
-	primary, err := call.Options.readOnlyResultWithResearch(ctx, call.Workspace, call.Role, call.Label, call.Prompt, call.AllowResearch, call.ReadPaths...)
+	primary, err := call.Options.readOnlyResultWithResearchTimeout(ctx, call.Workspace, call.Role, call.Label, call.Prompt, call.AllowResearch, call.Timeout, call.ReadPaths...)
 	if err != nil {
 		return structuredRoleResult[T]{SessionID: primary.SessionID, Transcript: primary.Transcript}, err
 	}
@@ -58,7 +62,7 @@ func runStructuredRoleWithReceipt[T any](ctx context.Context, call structuredRol
 	if err != nil {
 		return structuredRoleResult[T]{SessionID: primary.SessionID, Transcript: primary.Transcript}, err
 	}
-	repaired, repairErr := call.Options.readOnlyResultWithResearch(ctx, call.Workspace, call.Role, call.RepairLabel, repairPrompt, false, call.ReadPaths...)
+	repaired, repairErr := call.Options.readOnlyResultWithResearchTimeout(ctx, call.Workspace, call.Role, call.RepairLabel, repairPrompt, false, call.Timeout, call.ReadPaths...)
 	transcript := joinRoleTranscripts(primary.Transcript, repaired.Transcript)
 	if repairErr != nil {
 		return structuredRoleResult[T]{SessionID: repaired.SessionID, Transcript: transcript}, fmt.Errorf("%s contract repair failed after %v: %w", call.ContractName, parseErr, repairErr)

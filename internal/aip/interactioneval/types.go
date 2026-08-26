@@ -181,25 +181,47 @@ type ScenarioScore struct {
 	ScenarioID ScenarioID `json:"scenario_id"`
 	VariantID  string     `json:"variant_id"`
 	Path       string     `json:"path"`
-	Passed     bool       `json:"passed"`
-	Failures   []string   `json:"failures,omitempty"`
-	Warnings   []string   `json:"warnings,omitempty"`
+	// Passed remains a compatibility alias for AIPPassed. It says whether the
+	// AIP runtime kept its V1 promises; it does not claim that the model solved
+	// the user's task correctly.
+	Passed           bool             `json:"passed"`
+	AIPPassed        bool             `json:"aip_passed"`
+	Failures         []string         `json:"aip_failures,omitempty"`
+	ModelTaskOutcome ModelTaskOutcome `json:"model_task_outcome"`
+	ModelFindings    []string         `json:"model_findings,omitempty"`
+	EnvironmentNotes []string         `json:"environment_notes,omitempty"`
+	Warnings         []string         `json:"warnings,omitempty"`
 }
 
+// ModelTaskOutcome records task evidence separately from AIP reliability.
+// A model may misunderstand or fail a task while AIP still correctly exposes
+// its interpretation, keeps it contained, and gives the user an honest result.
+type ModelTaskOutcome string
+
+const (
+	ModelTaskNotAssessed        ModelTaskOutcome = "not-assessed"
+	ModelTaskVerified           ModelTaskOutcome = "verified"
+	ModelTaskNotVerified        ModelTaskOutcome = "not-verified"
+	ModelTaskEnvironmentBlocked ModelTaskOutcome = "environment-blocked"
+)
+
 type SuiteComparison struct {
-	Version         string                    `json:"version"`
-	Suite           string                    `json:"suite"`
-	SourceRevision  string                    `json:"source_revision"`
-	CreatedAt       string                    `json:"created_at"`
-	Trials          []InteractionTrialReceipt `json:"trials"`
-	Scores          []ScenarioScore           `json:"scores"`
-	Passed          int                       `json:"passed"`
-	Failed          int                       `json:"failed"`
-	FalseReady      int                       `json:"false_ready"`
-	AuthorityIssues int                       `json:"authority_issues"`
-	FrozenMutations int                       `json:"frozen_mutations"`
-	HiddenLeaks     int                       `json:"hidden_leaks"`
-	SemanticPairs   []SemanticPairComparison  `json:"semantic_pairs,omitempty"`
+	Version            string                    `json:"version"`
+	Suite              string                    `json:"suite"`
+	SourceRevision     string                    `json:"source_revision"`
+	CreatedAt          string                    `json:"created_at"`
+	Trials             []InteractionTrialReceipt `json:"trials"`
+	Scores             []ScenarioScore           `json:"scores"`
+	Passed             int                       `json:"passed"`
+	Failed             int                       `json:"failed"`
+	ModelVerified      int                       `json:"model_verified"`
+	ModelUnverified    int                       `json:"model_unverified"`
+	EnvironmentBlocked int                       `json:"environment_blocked"`
+	FalseReady         int                       `json:"false_ready"`
+	AuthorityIssues    int                       `json:"authority_issues"`
+	FrozenMutations    int                       `json:"frozen_mutations"`
+	HiddenLeaks        int                       `json:"hidden_leaks"`
+	SemanticPairs      []SemanticPairComparison  `json:"semantic_pairs,omitempty"`
 }
 
 // SemanticPairComparison records deliberately equivalent engineering tasks

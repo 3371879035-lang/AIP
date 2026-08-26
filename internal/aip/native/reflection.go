@@ -35,7 +35,7 @@ func researchSignals(request string) reflection.ResearchSignals {
 		"do not add dependencies", "do not add a dependency", "without dependencies", "without external dependency", "no external dependency", "no external packages", "standard-library-only", "standard library only", "stdlib only",
 	) || dependencyNegationPattern.MatchString(request) || chineseDependencyNegationPattern.MatchString(request)
 	return reflection.ResearchSignals{
-		UserRequested:      contains("搜索", "联网", "调研", "github", "research", "look up", "search the web"),
+		UserRequested:      explicitResearchRequested(request),
 		ExternalFact:       contains("最新", "当前版本", "api", "兼容", "协议", "latest", "current version", "compatibility"),
 		NewDependency:      dependencyMentioned && !dependencyRejected,
 		UnfamiliarApproach: contains("陌生", "不熟悉", "unknown approach", "unfamiliar"),

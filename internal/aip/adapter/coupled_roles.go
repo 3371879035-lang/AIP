@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
@@ -386,6 +387,10 @@ func (p ReasonixOptions) readOnlyResult(ctx context.Context, workspace string, r
 }
 
 func (p ReasonixOptions) readOnlyResultWithResearch(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, allowResearch bool, readPaths ...string) (roleReadResult, error) {
+	return p.readOnlyResultWithResearchTimeout(ctx, workspace, role, label, prompt, allowResearch, 0, readPaths...)
+}
+
+func (p ReasonixOptions) readOnlyResultWithResearchTimeout(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, allowResearch bool, timeout time.Duration, readPaths ...string) (roleReadResult, error) {
 	if p.ParentTaskAgent != nil && role == control.AIPRoleAligner {
 		return p.parentL1Result(ctx, workspace, label, prompt, readPaths...)
 	}
@@ -407,7 +412,7 @@ func (p ReasonixOptions) readOnlyResultWithResearch(ctx context.Context, workspa
 		}
 		defer func() { p.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
 	}
-	if err := p.runAIPReadOnlyTurn(ctx, ctrl, prompt); err != nil {
+	if err := p.runAIPReadOnlyTurnWithTimeout(ctx, ctrl, prompt, timeout); err != nil {
 		if p.Budget != nil {
 			_ = p.Budget.AddMoney(sink.Money())
 		}

@@ -492,7 +492,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		// permissions are stable, and the source remains untouched.
 		scopeStopStage = "isolation"
 		workspacePaths := contract.NormalizeStrings(append(append([]string{}, discovery.Candidate.ReadPaths...), discovery.Candidate.WritePaths...))
-		workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, filepath.Join(store.Dir, "workspace"), workspacePaths)
+		workspaceRoot := filepath.Join(store.Dir, "workspace")
+		if len(workspacePaths) == 0 {
+			workspace, scopeErr = aipruntime.PrepareEmptyRestrictedIsolatedWorkspace(root, workspaceRoot)
+		} else {
+			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, workspaceRoot, workspacePaths)
+		}
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr

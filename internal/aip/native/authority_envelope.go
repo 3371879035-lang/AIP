@@ -360,7 +360,10 @@ func discoveryFromMethodScope(root string, envelope contract.AuthorityEnvelope, 
 			return aipruntime.Discovery{}, err
 		}
 	}
-	inspection, err := aipruntime.InspectProjectPaths(root, existing)
+	// A create-only scope intentionally has no existing file to inspect. An
+	// empty, explicitly supplied path list produces a content-free baseline
+	// hash; it does not enumerate the project like a nil list would.
+	snapshot, err := aipruntime.SnapshotProject(root, existing)
 	if err != nil {
 		return aipruntime.Discovery{}, err
 	}
@@ -375,20 +378,20 @@ func discoveryFromMethodScope(root string, envelope contract.AuthorityEnvelope, 
 		commandIDs = append(commandIDs, command.ID)
 	}
 	trusted := scope.TrustedContract{
-		ProjectRoot: root, SnapshotSHA256: inspection.Snapshot.SHA256,
+		ProjectRoot: root, SnapshotSHA256: snapshot.SHA256,
 		ReadPaths: proposed.ReadPaths, WritePaths: proposed.WritePaths, CreatePaths: proposed.CreatePaths,
 		Commands: trustedCommands, ProtectedPaths: envelope.DeniedRoots,
 	}
 	candidate := scope.Candidate{
 		ID: "scope-l2-method", ReadPaths: proposed.ReadPaths, WritePaths: proposed.WritePaths,
 		CreatePaths: proposed.CreatePaths, CommandIDs: commandIDs,
-		EvidenceRefs: contract.NormalizeStrings(append([]string{"authority-envelope", "method-graph-proposal", "snapshot:" + inspection.Snapshot.SHA256}, existing...)),
+		EvidenceRefs: contract.NormalizeStrings(append([]string{"authority-envelope", "method-graph-proposal", "snapshot:" + snapshot.SHA256}, existing...)),
 	}
 	proposal, err := scope.Propose(trusted, candidate)
 	if err != nil {
 		return aipruntime.Discovery{}, err
 	}
-	return aipruntime.Discovery{Snapshot: inspection.Snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: proposal.ReadPaths}, nil
+	return aipruntime.Discovery{Snapshot: snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: proposal.ReadPaths}, nil
 }
 
 func methodScopeCommands(proposed contract.MethodScopeProposal, known []aipruntime.CommandSpec) ([]aipruntime.CommandSpec, error) {

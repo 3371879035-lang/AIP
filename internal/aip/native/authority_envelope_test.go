@@ -103,6 +103,39 @@ func TestMethodScopeRejectsDeniedAndOutOfRootPaths(t *testing.T) {
 	}
 }
 
+func TestMethodScopeAllowsCreateOnlyProjectWithoutReadingSourceFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "private.txt"), []byte("must not be inspected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envelope := contract.AuthorityEnvelope{
+		ReadRoots:   []string{"."},
+		CreateRoots: []string{"."},
+		DeniedRoots: []string{"private.txt"},
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, envelope.DeniedRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := discoveryFromMethodScope(root, envelope, contract.MethodScopeProposal{
+		CreatePaths:          []string{"README.md", "temperature_tools.py", "test_temperature_tools.py"},
+		VerificationCommands: []string{"python -m pytest -q"},
+		Reason:               "all requested artifacts are new files inside the authorized root",
+	}, metadata)
+	if err != nil {
+		t.Fatalf("create-only method scope was rejected: %v", err)
+	}
+	if len(discovery.Snapshot.Files) != 0 {
+		t.Fatalf("create-only scope read source files: %#v", discovery.Snapshot.Files)
+	}
+	if len(discovery.Candidate.CreatePaths) != 3 {
+		t.Fatalf("create paths = %#v", discovery.Candidate.CreatePaths)
+	}
+	if len(discovery.Commands) != 1 || discovery.Commands[0].Command != "python -m pytest -q" {
+		t.Fatalf("commands = %#v", discovery.Commands)
+	}
+}
+
 func TestMethodScopeAllowsPinnedPythonMinorVersion(t *testing.T) {
 	commands, err := methodScopeCommands(contract.MethodScopeProposal{
 		VerificationCommands: []string{"python3.8 -m compileall experiments/new_run"},

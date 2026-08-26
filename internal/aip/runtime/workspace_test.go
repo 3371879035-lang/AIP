@@ -137,6 +137,28 @@ func TestPrepareRestrictedWorkspaceCopiesOnlyDeclaredReferences(t *testing.T) {
 	}
 }
 
+func TestPrepareEmptyRestrictedWorkspaceCopiesNoSourceFiles(t *testing.T) {
+	source := makeSourceRepo(t)
+	if err := os.WriteFile(filepath.Join(source, "private.txt"), []byte("must not be copied\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := PrepareEmptyRestrictedIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspace.SourceSnapshot.SHA256 == "" || workspace.BaselineCommit == "" || len(workspace.SourceSnapshot.Files) != 0 {
+		t.Fatalf("create-only workspace baseline = %#v", workspace)
+	}
+	for _, forbidden := range []string{"app.txt", "test.ps1", "private.txt"} {
+		if _, err := os.Stat(filepath.Join(workspace.Root, forbidden)); !os.IsNotExist(err) {
+			t.Fatalf("source file %q was copied into a create-only workspace, err=%v", forbidden, err)
+		}
+	}
+	if status, err := gitOutput(workspace.Root, "status", "--porcelain=v1"); err != nil || strings.TrimSpace(status) != "" {
+		t.Fatalf("create-only workspace is not clean: status=%q err=%v", status, err)
+	}
+}
+
 func TestPrepareReusableRestrictedWorkspaceReopensOnlyDeclaredSnapshot(t *testing.T) {
 	source := makeSourceRepo(t)
 	if err := os.WriteFile(filepath.Join(source, "unrelated.txt"), []byte("outside the contract\n"), 0o600); err != nil {

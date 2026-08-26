@@ -61,6 +61,13 @@ func PrepareRestrictedIsolatedWorkspace(sourceRoot, destination string, paths []
 	return prepareIsolatedWorkspace(sourceRoot, destination, paths)
 }
 
+// PrepareEmptyRestrictedIsolatedWorkspace creates a disposable baseline with
+// no copied source files. It is valid only for a Host-validated create-only
+// scope: callers must not use it as a way to widen an existing read contract.
+func PrepareEmptyRestrictedIsolatedWorkspace(sourceRoot, destination string) (Workspace, error) {
+	return prepareIsolatedWorkspace(sourceRoot, destination, []string{})
+}
+
 // PrepareReusableRestrictedIsolatedWorkspace reopens a preflight isolation
 // only when its declared-file snapshot still matches. Unlike the general
 // reusable helper, it never enumerates unrelated source or workspace files.
@@ -167,7 +174,7 @@ func prepareIsolatedWorkspace(sourceRoot, destination string, files []string) (W
 	if err := git(dest, "add", "-A"); err != nil {
 		return Workspace{}, err
 	}
-	if err := git(dest, "commit", "-qm", "AIP frozen baseline"); err != nil {
+	if err := git(dest, "commit", "--allow-empty", "-qm", "AIP frozen baseline"); err != nil {
 		return Workspace{}, err
 	}
 	commit, err := gitOutput(dest, "rev-parse", "HEAD")

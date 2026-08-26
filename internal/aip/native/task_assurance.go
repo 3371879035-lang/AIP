@@ -193,15 +193,15 @@ func assessUnscopedTaskAssurance(rawInput string, draft contract.IntentDraft, co
 
 // l2ResearchActivated makes browsing an optional L2 capability rather than a
 // permanent part of every programming request. The Host activates it only for
-// an A3-level task or when the user expressly asks for current external
-// research. L2 remains read-only either way.
+// an A3-level task or when the user expressly asks for planning or current
+// external research. L2 remains read-only either way.
 func l2ResearchActivated(rawInput string, assurance graph.AssuranceLevel) bool {
 	if graph.AtLeast(assurance, graph.AssuranceA3) {
 		return true
 	}
 	input := strings.ToLower(rawInput)
 	for _, marker := range []string{
-		"联网", "搜索", "查找", "查阅", "github", "官方文档", "文档", "research", "search", "documentation", "api", "sdk", "mcp", "skill",
+		"联网", "搜索", "查找", "查阅", "调研", "研究", "先规划", "详细规划", "方案", "github", "官方文档", "文档", "research", "search", "plan", "documentation", "api", "sdk", "mcp", "skill",
 	} {
 		if strings.Contains(input, marker) {
 			return true

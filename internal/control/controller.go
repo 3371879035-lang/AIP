@@ -1123,6 +1123,10 @@ func (c *Controller) submit(input, display, editedOriginal string) {
 		c.rememberProjectNote(note)
 		return
 	}
+	if preference, ok := InteractionFeedbackNote(trimmed); ok {
+		c.rememberInteractionPreference(preference)
+		return
+	}
 	if c.applyGoalCommand(trimmed, display) {
 		return
 	}
@@ -1141,6 +1145,10 @@ func (c *Controller) submitHTTP(input, display string) {
 	}
 	if note, ok := RememberCommandNote(trimmed); ok {
 		c.rememberProjectNote(note)
+		return
+	}
+	if preference, ok := InteractionFeedbackNote(trimmed); ok {
+		c.rememberInteractionPreference(preference)
 		return
 	}
 	if c.applyGoalCommand(trimmed, display) {
@@ -1316,6 +1324,30 @@ func (c *Controller) rememberProjectNote(note string) {
 		c.notice("memory: " + err.Error())
 	} else {
 		c.notice("remembered → " + path)
+	}
+}
+
+// rememberInteractionPreference persists only a user-authored presentation
+// preference. AIP consumes this TypeFeedback record solely in its L1 rendering
+// path; it cannot affect execution, authority, verification, or readiness.
+func (c *Controller) rememberInteractionPreference(note string) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return
+	}
+	if _, err := c.SaveMemory(memory.Memory{
+		Name:        "aip-interaction-preference",
+		Title:       "AIP interaction preference",
+		Description: "User-confirmed preference for AIP questions and delivery wording.",
+		Type:        memory.TypeFeedback,
+		Scope:       memory.FactScopeProject,
+		ManagedBy:   "aip",
+		Locked:      true,
+		Body:        note,
+	}); err != nil {
+		c.notice("interaction preference: " + err.Error())
+	} else {
+		c.notice("saved AIP interaction preference")
 	}
 }
 

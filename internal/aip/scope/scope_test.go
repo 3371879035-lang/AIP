@@ -103,6 +103,18 @@ func TestClassifyRouteSeparatesProgrammingAmbiguityAndChat(t *testing.T) {
 	}
 }
 
+func TestClassifyRouteUsesUserFacingTaskModes(t *testing.T) {
+	if got := ClassifyRoute("修复 src/retry.go 中的退避计算"); got.Kind != RouteExecute {
+		t.Fatalf("execute route = %+v", got)
+	}
+	if got := ClassifyRoute("我想做一个记忆调用 MoE 实验，先看看是否可行"); got.Kind != RouteExplore {
+		t.Fatalf("explore route = %+v", got)
+	}
+	if got := ClassifyRoute("解释这段重试代码"); got.Kind != RouteChat {
+		t.Fatalf("chat route = %+v", got)
+	}
+}
+
 func TestIsCodeActionKeepsCompatibilityWithBothProgrammingRoutes(t *testing.T) {
 	if !IsCodeAction("修复这个项目里的代码问题") || !IsCodeAction("帮我做一个文件管理助手") {
 		t.Fatal("programming route was not classified")

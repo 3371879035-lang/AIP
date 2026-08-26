@@ -607,6 +607,38 @@ func TestRunNodeExecutorCheckerAndDeliveryNeedEvidence(t *testing.T) {
 	}
 }
 
+func TestRunNodeExecutorMechanicalCheckerSkipCanReachDeliveryGate(t *testing.T) {
+	result := aipruntime.ExecutionResult{
+		State:   contract.StateReady,
+		Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{
+			Checker:       contract.CheckResult{Verdict: string(aipruntime.CheckerModeMechanicalSkip)},
+			TechnicalPass: true,
+			ScopeValid:    true,
+		}},
+	}
+	phases := &fakeExecutionPhases{
+		postcheck: aipruntime.PhaseOutcome{
+			Phase:   aipruntime.PhasePostcheck,
+			Attempt: 1,
+			Passed:  true,
+			Evidence: &aipruntime.AttemptEvidencePublication{
+				CheckerVerdict: string(aipruntime.CheckerModeMechanicalSkip),
+			},
+		},
+		result: result,
+	}
+	adapter := &runNodeExecutor{session: phases}
+	checkerReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "checker", Kind: graph.NodeChecker, Role: graph.RoleChecker}, graph.GraphInstance{})
+	if err != nil || checkerReceipt.Signals["checker_mode"] != string(aipruntime.CheckerModeMechanicalSkip) {
+		t.Fatalf("mechanical checker receipt = %#v, %v", checkerReceipt, err)
+	}
+	deliveryReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
+	if err != nil || deliveryReceipt.Signals["ready"] != "true" {
+		t.Fatalf("mechanical checker skip did not preserve the delivery gate: %#v, %v", deliveryReceipt, err)
+	}
+}
+
 func TestFailedCheckerDoesNotPublishHarnessEvidenceAsCheckerArtifact(t *testing.T) {
 	adapter := &runNodeExecutor{publication: graph.L3OutcomePublication{
 		TechnicalPass: true,

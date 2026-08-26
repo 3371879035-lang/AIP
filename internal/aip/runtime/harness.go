@@ -86,6 +86,10 @@ type PublicFailureEvidence struct {
 type WorkerRequest struct {
 	Program  contract.Program
 	TaskView WorkerTaskView
+	// AuthorityEnvelope is the user-approved directory boundary. It supplements
+	// the exact compatibility projection so the continuous parent Agent can
+	// choose files inside an isolated, Host-filtered workspace.
+	AuthorityEnvelope contract.AuthorityEnvelope
 	// WorkPackage is present only when L2 compiled this call into a concrete
 	// L3 node. Each package gets a fresh Worker session while the Host keeps the
 	// cumulative candidate and Builder attempt outside model context.
@@ -442,6 +446,16 @@ type NodeResult struct {
 	Artifacts []string `json:"artifacts"`
 }
 
+// CheckerMode records which Host-owned verification gate applies after the
+// Harness has established mechanical evidence. A mechanical skip is a real,
+// persisted decision; it must never be represented as a fresh model review.
+type CheckerMode string
+
+const (
+	CheckerModeFreshContext   CheckerMode = "fresh-context"
+	CheckerModeMechanicalSkip CheckerMode = "mechanical-skip"
+)
+
 type ExecutionRequest struct {
 	Brief             contract.IdeaBrief
 	Intent            contract.IntentDraft
@@ -462,10 +476,12 @@ type ExecutionRequest struct {
 	Scope                   contract.ScopeProposal      // Delivery scope, including runtime-owned public tests.
 	AcceptanceScope         contract.ScopeProposal      // User-approved scope before Verifier-owned tests become read-only to L3.
 	AuthorityScope          contract.ScopeProposal      // Canonical worker authority before verifier-owned tests.
+	AuthorityEnvelope       contract.AuthorityEnvelope  // User-approved root boundary for the parent Agent loop.
 	Workspace               Workspace
 	Commands                []CommandSpec
 	Worker                  Worker
 	Checker                 CheckPort
+	CheckerMode             CheckerMode
 	Verifier                VerifierPort
 	VerifierTestPaths       []string
 	Critic                  CriticPort
@@ -769,6 +785,14 @@ func commandEvidence(results []CommandResult) []intent.CommandEvidence {
 }
 
 func ValidateChanges(changes []WorkspaceChange, approved contract.ScopeProposal) ([]string, []string) {
+	return ValidateChangesWithAuthority(changes, approved, contract.AuthorityEnvelope{})
+}
+
+// ValidateChangesWithAuthority keeps the exact ScopeProposal as the
+// compatibility/audit projection while accepting a path only when it is also
+// within the user-approved AuthorityEnvelope. The runtime owns this check;
+// model output never widens either boundary.
+func ValidateChangesWithAuthority(changes []WorkspaceChange, approved contract.ScopeProposal, envelope contract.AuthorityEnvelope) ([]string, []string) {
 	writes := make(map[string]struct{}, len(approved.WritePaths))
 	creates := make(map[string]struct{}, len(approved.CreatePaths))
 	for _, path := range approved.WritePaths {
@@ -789,16 +813,46 @@ func ValidateChanges(changes []WorkspaceChange, approved contract.ScopeProposal)
 		}
 		if status == "??" || strings.Contains(status, "A") {
 			if _, ok := creates[path]; !ok {
-				findings = append(findings, "unauthorized_create:"+path)
+				if !runtimeAuthorityAllows(path, envelope.CreateRoots, envelope.DeniedRoots) {
+					findings = append(findings, "unauthorized_create:"+path)
+				}
 			}
 			continue
 		}
 		if _, ok := writes[path]; !ok {
-			findings = append(findings, "unauthorized_write:"+path)
+			if !runtimeAuthorityAllows(path, envelope.WriteRoots, envelope.DeniedRoots) {
+				findings = append(findings, "unauthorized_write:"+path)
+			}
 		}
 	}
 	sort.Strings(paths)
 	return paths, contract.NormalizeStrings(findings)
+}
+
+func runtimeAuthorityAllows(path string, roots, denied []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	path = filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+	if path == "" || path == "." || path == ".." || strings.HasPrefix(path, "../") {
+		return false
+	}
+	for _, root := range denied {
+		if runtimePathInside(path, root) {
+			return false
+		}
+	}
+	for _, root := range roots {
+		if runtimePathInside(path, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func runtimePathInside(path, root string) bool {
+	root = filepath.ToSlash(filepath.Clean(strings.TrimSpace(root)))
+	return root == "." || path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
 func RunCommands(ctx context.Context, workspaceRoot string, commands []CommandSpec) ([]CommandResult, error) {
@@ -1360,10 +1414,14 @@ func attemptFailureEvidence(attempt AttemptResult, overlay FrozenHiddenOverlay) 
 	if attempt.CheckerReview.Result.Verdict != "" {
 		checkerResult = attempt.CheckerReview.Result
 	}
-	if checkerResult.Verdict != "" && checkerResult.Verdict != "pass" {
+	if checkerResult.Verdict != "" && !checkerVerdictPassesGate(checkerResult.Verdict) {
 		return failureEvidence("checker-"+checkerResult.Verdict, attempt.Commands, findingsFromChecker(checkerResult))
 	}
 	return failureEvidence("verification-failed", attempt.Commands, findingsFromChecker(attempt.Checker))
+}
+
+func checkerVerdictPassesGate(verdict string) bool {
+	return verdict == "pass" || verdict == string(CheckerModeMechanicalSkip)
 }
 
 func hiddenFailureEvidence(reason string, commands []CommandResult, observations []observation.Receipt, findings []string) *FailureEvidence {

@@ -151,10 +151,17 @@ func (e *runNodeExecutor) executeChecker(ctx context.Context, node graph.NodeTem
 	if !outcome.Passed {
 		return stoppedReceipt(node, "checker-evidence-insufficient"), errors.New("checker evidence is insufficient")
 	}
-	e.publication.CheckerVerdict = "pass"
+	checkerVerdict := ""
+	if outcome.Evidence != nil {
+		checkerVerdict = outcome.Evidence.CheckerVerdict
+	}
+	if strings.TrimSpace(checkerVerdict) == "" {
+		checkerVerdict = "pass"
+	}
+	e.publication.CheckerVerdict = checkerVerdict
 	e.publication.EvidenceIDs = appendUniqueEvidence(e.publication.EvidenceIDs, "checker")
 	return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-		Signals: map[string]string{"checker_passed": "true"}, Artifacts: []string{fmt.Sprintf("attempt-%d-checker.json", outcome.Attempt)}}, nil
+		Signals: map[string]string{"checker_passed": "true", "checker_mode": checkerVerdict}, Artifacts: []string{fmt.Sprintf("attempt-%d-checker.json", outcome.Attempt)}}, nil
 }
 
 func (e *runNodeExecutor) executeDeliver(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {

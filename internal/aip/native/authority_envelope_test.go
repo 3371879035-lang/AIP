@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/aip/scope"
 )
 
 func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *testing.T) {
@@ -194,5 +195,50 @@ func TestDirectoryAuthorityRiskDoesNotRelaxExistingWritesOrOtherBlockers(t *test
 		if got.Risk != contract.ScopeHigh || len(got.BlockedReasons) == 0 {
 			t.Fatalf("case %d proposal = %+v, high-risk boundary was relaxed", i, got)
 		}
+	}
+}
+
+func TestAuthorityEnvelopeCanDriveClearExistingSourceTaskWithoutL2FileGuess(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"go.mod":            "module example.com/demo\n\ngo 1.26\n",
+		"src/retry.go":      "package src\n",
+		"src/parser.go":     "package src\n",
+		"src/retry_test.go": "package src\n",
+		"archive/old.go":    "package archive\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envelope, err := authorityEnvelopeFromRequest(root, "修复重试计算，不要读取 archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := discoveryFromAuthorityEnvelope(root, envelope, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(discovery.Candidate.WritePaths, ","), "src/retry.go") || !strings.Contains(strings.Join(discovery.Candidate.WritePaths, ","), "src/parser.go") {
+		t.Fatalf("directory authority did not expose source candidates: %#v", discovery.Candidate.WritePaths)
+	}
+	if strings.Contains(strings.Join(discovery.Candidate.ReadPaths, ","), "archive/") {
+		t.Fatalf("denied archive leaked into workspace projection: %#v", discovery.Candidate.ReadPaths)
+	}
+	proposal, err := scope.Propose(discovery.Trusted, discovery.Candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal = applyDirectoryAuthorityRisk(proposal, envelope)
+	if proposal.Risk == contract.ScopeHigh {
+		t.Fatalf("directory-authorized existing source scope stayed blocked: %#v", proposal)
 	}
 }

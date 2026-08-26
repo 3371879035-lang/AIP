@@ -156,6 +156,26 @@ func routeForRequest(input string) (scope.RouteDecision, error) {
 	return scope.ClassifyRoute(taskInput), nil
 }
 
+// methodSupportRequired is a narrow activation gate for L2. The default
+// execution loop already knows how to inspect, edit and test; L2 is reserved
+// for explicit planning/research, a Host-observed higher-assurance task, or a
+// later capability gap. It must not become a compulsory file-name oracle.
+func methodSupportRequired(rawInput string, route scope.RouteDecision, assurance graph.AssuranceLevel) bool {
+	if route.Kind == scope.RouteExplore || graph.AtLeast(assurance, graph.AssuranceA2) {
+		return true
+	}
+	return l2ResearchActivated(rawInput, assurance)
+}
+
+// methodPlanCompilationRequired keeps an explicitly activated L2 useful. A
+// user can request planning or research for an otherwise A0/A1 task; once L2
+// has produced a bounded MethodPlan, the Host must compile that plan instead
+// of silently reducing it to an implementation-path hint. Clear low-risk work
+// still reaches this point with no plan and therefore skips L2 entirely.
+func methodPlanCompilationRequired(assurance graph.AssuranceLevel, methodPlanAvailable bool) bool {
+	return methodPlanAvailable || graph.AtLeast(assurance, graph.AssuranceA2)
+}
+
 func (c *Coordinator) Status() contract.AIPRunStatus {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -195,7 +215,18 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return err
 	}
 	req, userAssurance, route, root := intake.Request, intake.Assurance, intake.Route, intake.Root
+	preferences := loadInteractionPreferences(c.MemoryStore)
+	interactionPolicy := interactionPolicyFor(req.RawInput, route, preferences...)
 	budget, store, requestGraph, runJournal := intake.Budget, intake.Store, intake.Graph, intake.Journal
+	// A cancellation can happen before GraphRunner owns an ExecutionResult
+	// (for example while L1 is aligning a complex request). Convert that raw
+	// context error into the same durable, user-facing terminal state used by
+	// later graph failures so Desktop never ends on a bare "context canceled".
+	defer func() {
+		if errors.Is(runErr, context.Canceled) {
+			runErr = c.stop(store, budget, contract.StateNeedsHumanReview, "interrupted", "user-cancelled", false)
+		}
+	}()
 	defer func() {
 		if _, err := store.WriteJSON("model-calls.json", budget.CallManifest()); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist model call manifest: %w", err)
@@ -276,6 +307,13 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if _, inspectErr = store.WriteJSON("repository-index.json", repositoryIndex); inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
 		}
+		if route.Kind == scope.RouteExplore {
+			return graph.NodeReceipt{
+				NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+				StopReason: "read-only-exploration-inspection-complete",
+				Artifacts:  []string{"authority-envelope.json", "project-inspection.json", "repository-index.json"},
+			}, nil
+		}
 		inspectStage = "observer-preflight"
 		observationStarts, observers, inspectErr = c.runtimeObservationBackends(root, req.RawInput)
 		if inspectErr != nil {
@@ -330,7 +368,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 
 	freezeResult, err := (TaskFreezer{Coordinator: c}).Freeze(ctx, taskFreezeInput{
-		Request: req, Assurance: userAssurance, Root: root, Route: route, Inspection: inspection,
+		Request: req, Assurance: userAssurance, Interaction: interactionPolicy, Root: root, Route: route, Inspection: inspection,
 		Budget: budget, Store: store, Graph: requestGraph, Journal: runJournal,
 		RecordReceipt: recordPreparationReceipt, PersistState: persistPreparationState,
 	})
@@ -339,6 +377,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 	requestGraph = freezeResult.Graph
 	evidencePaths, brief, draft := freezeResult.EvidencePaths, freezeResult.Brief, freezeResult.Draft
+	if route.Kind == scope.RouteExplore {
+		return c.completeExplore(store, budget, brief, draft, interactionPolicy)
+	}
 	var preReflection *adapter.ReflectionResult
 	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
 	preScopeVector := preScopeAssessment.Vector
@@ -388,16 +429,27 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "scope", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var scopeErr error
 		var proposedMethodScope contract.MethodScopeProposal
-		if direct, ok := directMethodScopeProposal(inspection, draft); ok && !graph.AtLeast(preScopeAssurance, graph.AssuranceA2) {
+		methodSupport := methodSupportRequired(req.RawInput, route, preScopeAssurance)
+		if direct, ok := directMethodScopeProposal(inspection, draft); ok && !methodSupport {
 			proposedMethodScope = direct
-		} else {
+			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
+		} else if !methodSupport {
+			discovery, scopeErr = discoveryFromAuthorityEnvelope(root, authorityEnvelope, inspection)
+			// A clear request can normally use its directory authority directly.
+			// A missing source/verification surface is a genuine capability gap,
+			// not a reason to ask the user to invent technical filenames.
+			if scopeErr != nil {
+				methodSupport = true
+			}
+		}
+		if methodSupport {
 			if scopeErr = proposeMethodScope(ctx); scopeErr != nil {
 				scopeStopReason = "method-scope-planning-failed"
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 			}
 			proposedMethodScope = methodGraphResult.Scope
+			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
 		}
-		discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
 		if scopeErr != nil {
 			scopeStopState = contract.StateNeedsHumanReview
 			scopeStopReason = "method-scope-invalid: " + scopeErr.Error()
@@ -521,10 +573,17 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: writeErr.Error()}, writeErr
 			}
 		}
+		scopeMode := "authority-envelope"
+		if methodSupport {
+			scopeMode = "l2-method-scope"
+		} else if proposedMethodScope.Reason != "" {
+			scopeMode = "exact-direct-scope"
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "scope-approved-and-isolated",
 			Artifacts:  []string{"scope-proposal.json", "scope-approval.json", "source-snapshot.json", "verification-commands.json"},
+			Signals:    map[string]string{"scope_mode": scopeMode},
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
@@ -578,7 +637,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	// of Reasonix. For ambiguous work it already proposed the technical scope
 	// before Host scope validation; this node records and compiles that bounded
 	// method decision after the exact scope is frozen.
-	if graph.AtLeast(assurance, graph.AssuranceA2) {
+	if methodPlanCompilationRequired(assurance, methodGraphResult != nil) {
 		requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "method-graph", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 			if methodGraphResult == nil {
 				if planErr := proposeMethodScope(ctx); planErr != nil {
@@ -655,10 +714,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if _, writeErr := store.WriteJSON("method-graph-skipped.json", struct {
 			Assurance graph.AssuranceLevel `json:"assurance"`
 			Reason    string               `json:"reason"`
-		}{Assurance: assurance, Reason: "assurance-below-a2"}); writeErr != nil {
+		}{Assurance: assurance, Reason: "l2-not-activated"}); writeErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", writeErr.Error(), false)
 		}
-		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "assurance-below-a2", recordPreparationReceipt, persistPreparationState, runJournal, "method-graph-skipped.json")
+		requestGraph, graphErr = advancePreparedGraphNodePersisted(ctx, requestGraph, "method-graph", graph.Skipped, "l2-not-activated", recordPreparationReceipt, persistPreparationState, runJournal, "method-graph-skipped.json")
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}
@@ -1028,8 +1087,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return err
 	}
 
-	var checkerAgent aipruntime.CheckPort = c.Checker
-	if checkerAgent == nil {
+	checkerMode := checkerModeFor(assurance, preparedAcceptance.Plan)
+	var checkerAgent aipruntime.CheckPort
+	if checkerMode == aipruntime.CheckerModeFreshContext {
+		checkerAgent = c.Checker
+	}
+	if checkerMode == aipruntime.CheckerModeFreshContext && checkerAgent == nil {
 		checkerAgent = &adapter.ReasonixChecker{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "checker"),
 			Budget: budget, Factory: c.Factory, ModelCallTimeout: checkerModelCallTimeout(assurance),
@@ -1089,7 +1152,6 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if _, responsibilityErr := store.WriteJSON("responsibility-contexts.json", responsibilities); responsibilityErr != nil {
 		return responsibilityErr
 	}
-	preferences := loadInteractionPreferences(c.MemoryStore)
 	arbitration, arbitrationErr := arbitrateResponsibilities(frozenTask, taskVector, assurance, methodGraphResult, taskCapabilityResolution, preferences...)
 	if arbitrationErr != nil {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "context-arbitration", arbitrationErr.Error(), false)
@@ -1305,8 +1367,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 	executionRequest := aipruntime.ExecutionRequest{
 		Brief: brief, Intent: draft, Acceptance: acceptance, AcceptancePlan: &preparedAcceptance.Plan,
-		Program: program, TaskView: taskView, Scope: executionScope, AcceptanceScope: proposal, AuthorityScope: workerScope,
-		Workspace: workspace, Commands: discovery.Commands, Worker: selectedWorker, Checker: checkerAgent,
+		Program: program, TaskView: taskView, Scope: executionScope, AcceptanceScope: proposal, AuthorityScope: workerScope, AuthorityEnvelope: authorityEnvelope,
+		Workspace: workspace, Commands: discovery.Commands, Worker: selectedWorker, Checker: checkerAgent, CheckerMode: checkerMode,
 		DecisionContext:  string(l3DecisionContext),
 		CheckerSessionID: "checker-" + shortID(store.Status.SessionID), Budget: budget, Complexity: complexity.Level,
 		FrozenPublicPatch: preparedAcceptance.PublicPatch, FrozenBaseline: preparedAcceptance.FrozenBaseline,
@@ -1323,7 +1385,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if preReflection != nil {
 		deliveryForecast = &preReflection.Report.Forecast
 	}
-	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast)
+	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast, interactionPolicy)
 	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), DeliveryContext: deliveryContext, Interactive: req.Interactive, Ask: req.Ask, MethodTask: frozenTask, MethodContext: string(l2DecisionContext)}
 	if methodGraphResult != nil {
 		coupledRoles.MethodPlan = methodGraphResult.Plan
@@ -1367,7 +1429,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			if _, err := store.WriteJSON("graph-receipt-"+receipt.NodeID+".json", receipt); err != nil {
 				return err
 			}
-			checkerFailure := graphExecutor.publication.CheckerVerdict != "" && graphExecutor.publication.CheckerVerdict != "pass"
+			checkerFailure := graphExecutor.publication.CheckerVerdict != "" && !checkerVerdictPassesGate(graphExecutor.publication.CheckerVerdict)
 			if err := recordBurstReceipt(receipt.NodeID, receipt, graphExecutor.BurstSessionID(receipt.NodeID), graphExecutor.publication.Attempt, checkerFailure); err != nil {
 				return err
 			}
@@ -1672,6 +1734,7 @@ func (c *Coordinator) projectGraphState(store *aipruntime.SessionStore, budget *
 }
 
 func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, state contract.State, stage, reason string, needsInput bool) error {
+	reason = normalizeTerminalStopReason(reason)
 	errs := []error{errors.New("AIP stopped: " + reason)}
 	if store.Status.State != state && aipruntime.CanTransition(store.Status.State, state) {
 		if err := store.Transition(state, stage+".stopped", "", reason); err != nil {
@@ -1718,6 +1781,14 @@ func (c *Coordinator) stop(store *aipruntime.SessionStore, budget *adapter.Budge
 	}
 	c.setStatus(state, stage, reason, needsInput, budget)
 	return errors.Join(errs...)
+}
+
+func normalizeTerminalStopReason(reason string) string {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	if normalized == "context canceled" || normalized == "context cancelled" {
+		return "user-cancelled"
+	}
+	return strings.TrimSpace(reason)
 }
 
 func (c *Coordinator) advanceToReady(store *aipruntime.SessionStore, budget *adapter.BudgetMeter, artifact string) error {

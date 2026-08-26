@@ -321,19 +321,31 @@ func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext gr
 	if invalidOutput != "" || contractError != "" {
 		mode = "Repair invalid_output using contract_error, preserving only facts supported by publication"
 	}
+	presentation := "Use standard engineering prose that remains easy for a non-specialist to inspect."
+	switch deliveryContext.DeliveryStyle {
+	case "compact":
+		presentation = "Use compact prose and avoid repetition, while retaining every required evidence-backed field."
+	case "detailed":
+		presentation = "Explain each created file, module, or changed behavior separately so the user can inspect the result without reading a diff."
+	}
+	if deliveryContext.ExplanationStyle == "foundational" {
+		presentation += " Define necessary technical terms in plain language."
+	}
 	return fmt.Sprintf(`You are AIP L1 delivery reporter. %s a user-facing engineering explanation from the supplied published facts and frozen delivery context. Do not ask the user to inspect or compare a diff.
 
 For greenfield work, explain the code modules that were created, each module's function, and the purpose of every changed file. For existing-code modifications, name concrete symbols, functions, classes, sections, or other code locations and explain the code-level and user-visible behavior change. For mixed work, do both.
 
-Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Every decision array field must contain at least one non-empty item. When no material alternative, drawback, or risk is supported by the published facts, state that limitation explicitly instead of omitting the field or inventing one. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, Builder transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite both harness and checker.
+Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Every decision array field must contain at least one non-empty item. When no material alternative, drawback, or risk is supported by the published facts, state that limitation explicitly instead of omitting the field or inventing one. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, execution transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite harness plus the configured checker gate; publication.checker_verdict tells whether that gate was a fresh review or a host-recorded mechanical skip.
 
 delivery_context.pre_run_forecast is a host-recorded prediction made before execution. Copy it exactly. It is not historical success, does not override Harness, and cannot be revised after seeing the result.
 
-Only describe L3 implementation work in modules and file_changes. Describe Verifier-owned frozen test or acceptance files only in verification_assets; never present them as Builder implementation work.
+Only describe implementation work in modules and file_changes. Describe Verifier-owned frozen test or acceptance files only in verification_assets; never present them as implementation work.
+
+%s
 
 Return one JSON object only with this exact shape:
-{"work_kind":"greenfield|modification|mixed","summary":"plain-language result","modules":[{"name":"module","purpose":"what it does","files":["Worker changed path only"],"functions":["behavior or responsibility"],"evidence_ids":["optional exact evidence id"]}],"file_changes":[{"path":"Worker changed path only","change_kind":"created|modified","purpose":"why this L3 implementation file exists or changed","locations":["symbol or section; required for modified files"],"details":["concrete code behavior"],"user_impact":["observable effect"],"evidence_ids":["optional exact evidence id"]}],"verification_assets":[{"path":"Verifier acceptance path only","change_kind":"created|modified","purpose":"what this frozen verification asset checks","locations":["test symbol or section; required for modified files"],"details":["verification behavior"],"user_impact":["how it proves or limits the result"],"evidence_ids":["optional exact evidence id"]}],"decisions":[{"choice":"decision","why":"reason","basis":["fact or requirement"],"benefits":["benefit"],"drawbacks":["drawback"],"alternatives":["alternative"],"risks":["risk"],"mitigations":["mitigation"],"reversibility":"how to undo","evidence_ids":["optional exact evidence id"]}],"pre_run_forecast":{"capability_key":"","model":"","low":0,"high":0,"basis":[],"assumptions":[],"failure_factors":[],"recorded_before_run":false,"historical_samples":0},"claims":[{"statement":"fact","status":"verified|partial|unknown|failed","evidence_ids":["harness","checker"]}],"risks":["remaining risk"],"rollback":"rollback method","evidence_ids":["harness","checker"]}
-%s`, mode, string(payload)), nil
+{"work_kind":"greenfield|modification|mixed","summary":"plain-language result","modules":[{"name":"module","purpose":"what it does","files":["implementation changed path only"],"functions":["behavior or responsibility"],"evidence_ids":["optional exact evidence id"]}],"file_changes":[{"path":"implementation changed path only","change_kind":"created|modified","purpose":"why this implementation file exists or changed","locations":["symbol or section; required for modified files"],"details":["concrete code behavior"],"user_impact":["observable effect"],"evidence_ids":["optional exact evidence id"]}],"verification_assets":[{"path":"Verifier acceptance path only","change_kind":"created|modified","purpose":"what this frozen verification asset checks","locations":["test symbol or section; required for modified files"],"details":["verification behavior"],"user_impact":["how it proves or limits the result"],"evidence_ids":["optional exact evidence id"]}],"decisions":[{"choice":"decision","why":"reason","basis":["fact or requirement"],"benefits":["benefit"],"drawbacks":["drawback"],"alternatives":["alternative"],"risks":["risk"],"mitigations":["mitigation"],"reversibility":"how to undo","evidence_ids":["optional exact evidence id"]}],"pre_run_forecast":{"capability_key":"","model":"","low":0,"high":0,"basis":[],"assumptions":[],"failure_factors":[],"recorded_before_run":false,"historical_samples":0},"claims":[{"statement":"fact","status":"verified|partial|unknown|failed","evidence_ids":["harness","checker"]}],"risks":["remaining risk"],"rollback":"rollback method","evidence_ids":["harness","checker"]}
+%s`, mode, presentation, string(payload)), nil
 }
 
 func parseL1DeliveryReport(raw string, deliveryContext graph.L1DeliveryContext, publication graph.L3OutcomePublication) (graph.L1DeliveryReport, error) {

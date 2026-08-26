@@ -186,13 +186,15 @@ type DeliveryForecast struct {
 }
 
 type L1DeliveryContext struct {
-	WorkKind     DeliveryWorkKind `json:"work_kind"`
-	Goal         string           `json:"goal"`
-	Requirements []string         `json:"requirements,omitempty"`
-	NonGoals     []string         `json:"non_goals,omitempty"`
-	WritePaths   []string         `json:"write_paths,omitempty"`
-	CreatePaths  []string         `json:"create_paths,omitempty"`
-	Forecast     DeliveryForecast `json:"pre_run_forecast"`
+	WorkKind         DeliveryWorkKind `json:"work_kind"`
+	Goal             string           `json:"goal"`
+	Requirements     []string         `json:"requirements,omitempty"`
+	NonGoals         []string         `json:"non_goals,omitempty"`
+	WritePaths       []string         `json:"write_paths,omitempty"`
+	CreatePaths      []string         `json:"create_paths,omitempty"`
+	ExplanationStyle string           `json:"explanation_style,omitempty"`
+	DeliveryStyle    string           `json:"delivery_style,omitempty"`
+	Forecast         DeliveryForecast `json:"pre_run_forecast"`
 }
 
 type DeliveryModule struct {

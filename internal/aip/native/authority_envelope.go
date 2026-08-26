@@ -222,33 +222,26 @@ func pathInsideAuthorityRoot(path, root string) bool {
 	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
-// applyDirectoryAuthorityRisk keeps a complex from-zero implementation from
-// being blocked solely because L2 split it into more than eight new files. The
-// relaxation is deliberately narrow: every path must be a creation beneath one
-// explicit user-authorized root, and no other high-risk reason may be present.
+// applyDirectoryAuthorityRisk keeps a task from being blocked solely because
+// an explicit directory-level user authorization covers more than eight
+// source files. It does not waive any other high-risk reason and each changed
+// path must still fit its matching read/write/create root.
 func applyDirectoryAuthorityRisk(proposal contract.ScopeProposal, envelope contract.AuthorityEnvelope) contract.ScopeProposal {
-	if proposal.Risk != contract.ScopeHigh || len(proposal.BlockedReasons) != 1 ||
-		proposal.BlockedReasons[0] != "more_than_8_write_paths" || len(proposal.WritePaths) != 0 ||
-		len(proposal.CreatePaths) <= 8 {
+	if proposal.Risk != contract.ScopeHigh || len(proposal.BlockedReasons) != 1 || proposal.BlockedReasons[0] != "more_than_8_write_paths" {
 		return proposal
 	}
-	for _, root := range contract.NormalizeStrings(envelope.CreateRoots) {
-		if root == "." {
-			continue
-		}
-		allInside := true
-		for _, path := range proposal.CreatePaths {
-			if !pathInsideAuthorityRoot(path, root) || !authorityAllowsPath(envelope, path, envelope.CreateRoots) {
-				allInside = false
-				break
-			}
-		}
-		if allInside {
-			proposal.Risk = contract.ScopeMedium
-			proposal.BlockedReasons = nil
+	for _, path := range proposal.WritePaths {
+		if !authorityAllowsPath(envelope, path, envelope.WriteRoots) {
 			return proposal
 		}
 	}
+	for _, path := range proposal.CreatePaths {
+		if !authorityAllowsPath(envelope, path, envelope.CreateRoots) {
+			return proposal
+		}
+	}
+	proposal.Risk = contract.ScopeMedium
+	proposal.BlockedReasons = nil
 	return proposal
 }
 
@@ -271,6 +264,55 @@ func authorityMetadataPaths(inspection aipruntime.ProjectInspection, envelope co
 		}
 	}
 	return contract.NormalizeStrings(paths)
+}
+
+// discoveryFromAuthorityEnvelope creates the low-ceremony execution view for
+// a clear A0/A1 task. The user authorized a directory boundary, so the parent
+// Agent may inspect and choose existing source files inside that boundary. It
+// is still materialized into an isolated workspace and translated to an exact
+// compatibility ScopeProposal for verification and receipts.
+func discoveryFromAuthorityEnvelope(root string, envelope contract.AuthorityEnvelope, metadata aipruntime.ProjectInspection) (aipruntime.Discovery, error) {
+	reads := authorityMetadataPaths(metadata, envelope)
+	if len(reads) == 0 {
+		return aipruntime.Discovery{}, errors.New("authority envelope contains no readable project files")
+	}
+	writes := make([]string, 0, len(reads))
+	for _, path := range reads {
+		if isLikelyScopeCodePath(path) && authorityAllowsPath(envelope, path, envelope.WriteRoots) {
+			writes = append(writes, path)
+		}
+	}
+	writes = contract.NormalizeStrings(writes)
+	if len(writes) == 0 {
+		return aipruntime.Discovery{}, errors.New("authority envelope has no existing writable source path")
+	}
+	inspection, err := aipruntime.InspectProjectPaths(root, reads)
+	if err != nil {
+		return aipruntime.Discovery{}, err
+	}
+	commands := append([]aipruntime.CommandSpec(nil), metadata.Commands...)
+	if len(commands) == 0 {
+		return aipruntime.Discovery{}, errors.New("verification-unavailable")
+	}
+	trustedCommands := make([]scope.TrustedCommand, 0, len(commands))
+	commandIDs := make([]string, 0, len(commands))
+	for _, command := range commands {
+		trustedCommands = append(trustedCommands, scope.TrustedCommand{ID: command.ID, Command: command.Command})
+		commandIDs = append(commandIDs, command.ID)
+	}
+	trusted := scope.TrustedContract{
+		ProjectRoot: root, SnapshotSHA256: inspection.Snapshot.SHA256,
+		ReadPaths: reads, WritePaths: writes, Commands: trustedCommands, ProtectedPaths: envelope.DeniedRoots,
+	}
+	candidate := scope.Candidate{
+		ID: "scope-authority-envelope", ReadPaths: reads, WritePaths: writes, CommandIDs: commandIDs,
+		EvidenceRefs: contract.NormalizeStrings(append([]string{"authority-envelope", "snapshot:" + inspection.Snapshot.SHA256}, reads...)),
+	}
+	proposal, err := scope.Propose(trusted, candidate)
+	if err != nil {
+		return aipruntime.Discovery{}, err
+	}
+	return aipruntime.Discovery{Snapshot: inspection.Snapshot, Trusted: trusted, Candidate: candidate, Commands: commands, EvidencePaths: proposal.ReadPaths}, nil
 }
 
 // discoveryFromMethodScope converts L2's proposed exact scope into a normal

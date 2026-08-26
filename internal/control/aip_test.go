@@ -142,3 +142,28 @@ func TestAIPDynamicCommandGateStaysInsideTaskWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestAIPPermissionGateAllowsOnlyAuthorizedRoots(t *testing.T) {
+	root := t.TempDir()
+	gate := newAIPPermissionGate(root, AIPPolicySpec{
+		ReadRoots: []string{"src"}, WriteRoots: []string{"src"}, CreateRoots: []string{"src"}, DeniedRoots: []string{"src/private"},
+		AllowDynamicCommands: true,
+	})
+	for _, test := range []struct {
+		name, tool, args string
+		want             bool
+	}{
+		{"read allowed root", "read_file", `{"path":"src/app.go"}`, true},
+		{"list allowed root", "ls", `{"path":"src"}`, true},
+		{"write allowed root", "write_file", `{"path":"src/new.go","content":"package src"}`, true},
+		{"read denied child", "read_file", `{"path":"src/private/key.txt"}`, false},
+		{"write outside root", "write_file", `{"path":"other.go","content":"x"}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allow, _, err := gate.Check(context.Background(), test.tool, json.RawMessage(test.args), false)
+			if err != nil || allow != test.want {
+				t.Fatalf("allow=%t want=%t err=%v", allow, test.want, err)
+			}
+		})
+	}
+}

@@ -67,6 +67,17 @@ func TestFactoryPolicyRejectsBroadOrMismatchedAuthority(t *testing.T) {
 	}
 }
 
+func TestFactoryPolicyAcceptsAuthorityRootsOnlyInRootFields(t *testing.T) {
+	root := t.TempDir()
+	policy := control.AIPPolicySpec{ReadRoots: []string{"."}, WriteRoots: []string{"src"}, CreateRoots: []string{"src"}}
+	if err := validateFactoryPolicy(root, control.AIPRoleBuilder, policy); err != nil {
+		t.Fatalf("directory authority root should be valid: %v", err)
+	}
+	if got := rootedPolicyRoots(root, []string{"."}); len(got) != 1 || got[0] != filepath.Clean(root) {
+		t.Fatalf("rooted root = %#v, want workspace root", got)
+	}
+}
+
 func TestSpecCheckerIsAnInternalReadOnlyRole(t *testing.T) {
 	if !isInternalAIPRole(control.AIPRoleSpecChecker) {
 		t.Fatal("spec checker was omitted from the native internal-role boundary")

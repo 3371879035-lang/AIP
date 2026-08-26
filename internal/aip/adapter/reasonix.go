@@ -1134,6 +1134,8 @@ func workerPolicy(request aipruntime.WorkerRequest) (control.AIPPolicySpec, erro
 	return control.AIPPolicySpec{
 		ReadPaths: capability.ReadPaths, WritePaths: capability.WritePaths,
 		CreatePaths: capability.CreatePaths, Commands: commands, AllowDynamicCommands: true,
+		ReadRoots: request.AuthorityEnvelope.ReadRoots, WriteRoots: request.AuthorityEnvelope.WriteRoots,
+		CreateRoots: request.AuthorityEnvelope.CreateRoots, DeniedRoots: request.AuthorityEnvelope.DeniedRoots,
 	}, nil
 }
 

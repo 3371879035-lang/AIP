@@ -1047,6 +1047,25 @@ func TestRememberCommandNote(t *testing.T) {
 	}
 }
 
+func TestInteractionFeedbackNoteRequiresStandaloneFutureFacingPreference(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{in: "以后按模块详细说明，方便我检查", want: true},
+		{in: "Next time be concise and explain only the result", want: true},
+		{in: "下次修复 parser.go", want: false},
+		{in: "请详细解释这个错误", want: false},
+		{in: "以后帮我修复 parser.go\n并跑测试", want: false},
+	}
+	for _, test := range tests {
+		_, ok := InteractionFeedbackNote(test.in)
+		if ok != test.want {
+			t.Fatalf("InteractionFeedbackNote(%q) ok=%v want %v", test.in, ok, test.want)
+		}
+	}
+}
+
 func TestSubmitHashNumberStartsTurn(t *testing.T) {
 	runner := &fakeTurnRunner{}
 	events := make(chan event.Event, 4)
@@ -1211,6 +1230,27 @@ func TestSubmitRememberCommandQuickAddsMemory(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "- use tabs") {
 		t.Fatalf("memory file missing note:\n%s", body)
+	}
+}
+
+func TestSubmitExplicitInteractionPreferenceSavesFeedbackWithoutModelTurn(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "project")
+	userDir := filepath.Join(root, "user")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeTurnRunner{}
+	c := New(Options{Runner: runner, Memory: memory.Load(memory.Options{CWD: dir, UserDir: userDir})})
+
+	c.Submit("以后按模块详细说明，方便我检查")
+
+	if len(runner.inputs) != 0 {
+		t.Fatalf("interaction preference should not start a model turn, inputs=%q", runner.inputs)
+	}
+	memories := c.Memory().Store.ListAll()
+	if len(memories) != 1 || memories[0].Type != memory.TypeFeedback || memories[0].Name != "aip-interaction-preference" || !memories[0].Locked {
+		t.Fatalf("saved interaction preference = %#v", memories)
 	}
 }
 

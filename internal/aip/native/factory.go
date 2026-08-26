@@ -133,7 +133,10 @@ func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, r
 	if policy.NoTools {
 		return tool.NewRegistry()
 	}
-	writeRoots := rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...))
+	writeRoots := append(
+		rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...)),
+		rootedPolicyRoots(root, append(append([]string{}, policy.WriteRoots...), policy.CreateRoots...))...,
+	)
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
@@ -169,7 +172,10 @@ func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy
 	if err := validateFactoryPolicy(root, control.AIPRoleBuilder, policy); err != nil {
 		return nil, err
 	}
-	writeRoots := rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...))
+	writeRoots := append(
+		rootedPolicyPaths(root, append(append([]string{}, policy.WritePaths...), policy.CreatePaths...)),
+		rootedPolicyRoots(root, append(append([]string{}, policy.WriteRoots...), policy.CreateRoots...))...,
+	)
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
@@ -288,8 +294,8 @@ func validateFactoryPolicy(root string, role control.AIPRole, policy control.AIP
 		if policy.ReadOnly {
 			return errors.New("native AIP builder cannot use a read-only policy")
 		}
-		if len(policy.WritePaths)+len(policy.CreatePaths) == 0 {
-			return errors.New("native AIP builder requires an exact write or create scope")
+		if len(policy.WritePaths)+len(policy.CreatePaths)+len(policy.WriteRoots)+len(policy.CreateRoots) == 0 {
+			return errors.New("native AIP builder requires a write or create scope")
 		}
 	} else if !policy.ReadOnly {
 		return errors.New("native AIP aligner/checker requires a read-only policy")
@@ -297,6 +303,11 @@ func validateFactoryPolicy(root string, role control.AIPRole, policy control.AIP
 	paths := append(append(append([]string{}, policy.ReadPaths...), policy.WritePaths...), policy.CreatePaths...)
 	if len(rootedPolicyPaths(root, paths)) != len(paths) {
 		return errors.New("native AIP policy contains an invalid or out-of-workspace path")
+	}
+	roots := append(append(append([]string{}, policy.ReadRoots...), policy.WriteRoots...), policy.CreateRoots...)
+	roots = append(roots, policy.DeniedRoots...)
+	if len(rootedPolicyRoots(root, roots)) != len(roots) {
+		return errors.New("native AIP policy contains an invalid or out-of-workspace root")
 	}
 	return nil
 }
@@ -315,6 +326,30 @@ func rootedPolicyPaths(root string, paths []string) []string {
 		candidate := filepath.Join(root, path)
 		rel, err := filepath.Rel(root, candidate)
 		if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		out = append(out, filepath.Clean(candidate))
+	}
+	return out
+}
+
+// rootedPolicyRoots validates directory authority. Unlike exact path lists,
+// a root may be "." because the AIP workspace is already a materialized,
+// denied-path-filtered task copy rather than the user's full checkout.
+func rootedPolicyRoots(root string, paths []string) []string {
+	root = filepath.Clean(root)
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if filepath.IsAbs(strings.TrimSpace(path)) {
+			continue
+		}
+		path = filepath.Clean(path)
+		if path == "" || path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) {
+			continue
+		}
+		candidate := filepath.Join(root, path)
+		rel, err := filepath.Rel(root, candidate)
+		if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		out = append(out, filepath.Clean(candidate))

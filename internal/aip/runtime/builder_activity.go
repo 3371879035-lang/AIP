@@ -78,7 +78,7 @@ func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state Bui
 	workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
 		Program: request.Program, TaskView: request.TaskView, DecisionContext: decisionContext,
 		Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt,
-		Feedback: workerFeedback, Commands: request.Commands,
+		Feedback: workerFeedback, Commands: request.Commands, AuthorityEnvelope: request.AuthorityEnvelope,
 	})
 	return completeBuilderCandidate(builderCandidateInput{
 		Request: request, Result: result, FrozenTestHashes: input.FrozenTestHashes,
@@ -156,7 +156,7 @@ func completeBuilderCandidate(input builderCandidateInput) (state BuilderActivit
 	if err != nil {
 		return state, err
 	}
-	paths, findings := ValidateChanges(changes, request.Scope)
+	paths, findings := ValidateChangesWithAuthority(changes, request.Scope, request.AuthorityEnvelope)
 	attemptResult.ChangedPaths, attemptResult.AcceptancePaths = partitionWorkerAndAcceptancePaths(paths, request.FrozenTestPaths)
 	attemptResult.DeliveryPaths = paths
 	attemptResult.ScopeFindings = findings

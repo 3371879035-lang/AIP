@@ -234,11 +234,18 @@ func terminalCommandErrorSummary(command graph.PublicCommandEvidence) string {
 }
 
 func terminalDeliverySummary(node, reason string, verificationFacts []string) string {
-	summary := "任务在 " + node + " 停止：" + reason + "。以下内容是可审计的终止说明，不是成功声明。"
+	summary := "任务在 " + node + " 停止：" + humanTerminalStopReason(reason) + "。以下内容是可审计的终止说明，不是成功声明。"
 	if len(verificationFacts) == 0 {
 		return summary
 	}
 	return summary + " 实际验证：" + strings.Join(verificationFacts, " ")
+}
+
+func humanTerminalStopReason(reason string) string {
+	if strings.TrimSpace(reason) == "user-cancelled" {
+		return "用户已取消本轮任务"
+	}
+	return strings.TrimSpace(reason)
 }
 
 // buildPreExecutionTerminalL1DeliveryReport covers terminal states that occur
@@ -275,7 +282,7 @@ func buildPreExecutionTerminalL1DeliveryReport(state contract.State, stage, reas
 		mitigations = []string{"保持冻结边界", "由用户提供下一步决定后再启动新的受控运行"}
 	}
 	return graph.L1DeliveryReport{
-		Summary: "任务在 " + firstNonEmpty(stage, "准备阶段") + " 停止：" + firstNonEmpty(reason, "未提供停止原因") + "。以下是状态说明，不是成功声明。",
+		Summary: "任务在 " + firstNonEmpty(stage, "准备阶段") + " 停止：" + humanTerminalStopReason(firstNonEmpty(reason, "未提供停止原因")) + "。以下是状态说明，不是成功声明。",
 		Decisions: []graph.DeliveryDecision{{
 			Choice: choice, Why: why,
 			Basis:         []string{"停止阶段：" + firstNonEmpty(stage, "准备阶段"), "停止原因：" + firstNonEmpty(reason, "未提供停止原因")},

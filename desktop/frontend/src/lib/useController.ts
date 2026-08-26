@@ -1195,7 +1195,7 @@ function applyEvent(s: State, e: WireEvent): State {
           text: t("notice.recoveryPausedBody"),
         }];
       } else if (e.err) {
-        items = [...finalized, { kind: "notice", id: `e${s.seq}`, level: "warn", text: e.err }];
+        items = [...finalized, { kind: "notice", id: `e${s.seq}`, level: "warn", text: localizedTurnErrorText(e.err) }];
       }
       // Plan approval can arrive before turn_done on some Wails event paths.
       // Keep that gate visible instead of clearing the only UI that can answer it.
@@ -1645,6 +1645,20 @@ export function localizedBackendNoticeText(text: string): string {
   }
   if (/^session changed on disk; adopted the newer transcript$/i.test(msg)) {
     return t("recovery.noticeAdopted");
+  }
+  return msg;
+}
+
+// Turn failures occasionally arrive from an already-cancelled parent context
+// before the AIP finalizer can publish its structured terminal report. Do not
+// expose that Go implementation detail as the user's final result.
+export function localizedTurnErrorText(text: string): string {
+  const msg = text.trim();
+  if (
+    /^(?:aip stopped:\s*)?context cancell?ed$/i.test(msg) ||
+    /^aip stopped:\s*user-cancelled$/i.test(msg)
+  ) {
+    return t("notice.cancelledTurnDisplay");
   }
   return msg;
 }

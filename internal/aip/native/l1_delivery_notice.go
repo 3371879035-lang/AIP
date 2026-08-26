@@ -11,14 +11,20 @@ import (
 	"reasonix/internal/event"
 )
 
-func buildL1DeliveryContext(task graph.FrozenTask, scope contract.ScopeProposal, forecast *reflection.ModelForecast) graph.L1DeliveryContext {
+func buildL1DeliveryContext(task graph.FrozenTask, scope contract.ScopeProposal, forecast *reflection.ModelForecast, policies ...InteractionPolicy) graph.L1DeliveryContext {
+	policy := InteractionPolicy{Explanation: ExplanationStandard, Delivery: DeliveryNormal}
+	if len(policies) > 0 {
+		policy = policies[0]
+	}
 	context := graph.L1DeliveryContext{
-		WorkKind:     classifyDeliveryWork(scope),
-		Goal:         task.Goal,
-		Requirements: append([]string(nil), task.Requirements...),
-		NonGoals:     append([]string(nil), task.NonGoals...),
-		WritePaths:   append([]string(nil), scope.WritePaths...),
-		CreatePaths:  append([]string(nil), scope.CreatePaths...),
+		WorkKind:         classifyDeliveryWork(scope),
+		Goal:             task.Goal,
+		Requirements:     append([]string(nil), task.Requirements...),
+		NonGoals:         append([]string(nil), task.NonGoals...),
+		WritePaths:       append([]string(nil), scope.WritePaths...),
+		CreatePaths:      append([]string(nil), scope.CreatePaths...),
+		ExplanationStyle: string(policy.Explanation),
+		DeliveryStyle:    string(policy.Delivery),
 	}
 	if forecast != nil {
 		context.Forecast = graph.DeliveryForecast{

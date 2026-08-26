@@ -14,9 +14,17 @@ import (
 // AIPPolicySpec is the runtime-owned authority for one AIP worker or checker.
 // It is deliberately independent of model output and never persists to config.
 type AIPPolicySpec struct {
-	ReadPaths            []string
-	WritePaths           []string
-	CreatePaths          []string
+	ReadPaths   []string
+	WritePaths  []string
+	CreatePaths []string
+	// Roots are an AuthorityEnvelope projection for the parent execution loop.
+	// They are deliberately separate from the exact paths used by legacy
+	// receipts and verifier contracts: a task may authorize a project subtree
+	// before the model knows which source file it needs.
+	ReadRoots            []string
+	WriteRoots           []string
+	CreateRoots          []string
+	DeniedRoots          []string
 	Commands             []string
 	ReadOnly             bool
 	AllowResearch        bool
@@ -29,6 +37,10 @@ type aipPermissionGate struct {
 	read          map[string]struct{}
 	write         map[string]struct{}
 	create        map[string]struct{}
+	readRoots     []string
+	writeRoots    []string
+	createRoots   []string
+	deniedRoots   []string
 	commands      map[string]struct{}
 	readOnly      bool
 	allowResearch bool
@@ -106,6 +118,8 @@ func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
 	return &aipPermissionGate{
 		root: root, read: aipPathSet(root, append(append([]string{}, spec.ReadPaths...), append(spec.WritePaths, spec.CreatePaths...)...)),
 		write: aipPathSet(root, spec.WritePaths), create: aipPathSet(root, spec.CreatePaths),
+		readRoots: aipRootPaths(root, spec.ReadRoots), writeRoots: aipRootPaths(root, spec.WriteRoots),
+		createRoots: aipRootPaths(root, spec.CreateRoots), deniedRoots: aipRootPaths(root, spec.DeniedRoots),
 		commands: aipStringSet(spec.Commands), readOnly: spec.ReadOnly,
 		allowResearch: spec.AllowResearch,
 		allowDynamic:  spec.AllowDynamicCommands,
@@ -159,14 +173,22 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		}
 		for _, subject := range subjects {
 			path, ok := aipRelativePath(g.root, subject)
-			if !ok {
+			if !ok || g.denies(path) {
 				return false, "blocked by AIP authority: writer path escapes the workspace", nil
 			}
 			if _, writeOK := g.write[path]; !writeOK {
 				if _, createOK := g.create[path]; !createOK {
-					return false, "blocked by AIP authority: path is outside approved write/create scope", nil
+					if !aipPathWithinRoots(path, g.writeRoots) && !aipPathWithinRoots(path, g.createRoots) {
+						return false, "blocked by AIP authority: path is outside approved write/create scope", nil
+					}
 				}
 			}
+		}
+		// A root-authorized task cannot be represented by permission.Gate's
+		// exact Edit(...) list. It has already passed the narrower AIP root and
+		// deny checks above and remains inside the disposable workspace.
+		if len(g.writeRoots) > 0 || len(g.createRoots) > 0 {
+			return true, "", nil
 		}
 	}
 	if _, scoped := aipScopedReadTools[toolName]; scoped {
@@ -176,9 +198,12 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		}
 		for _, subject := range subjects {
 			path, ok := aipRelativePath(g.root, subject)
-			if !ok || !g.readAllowsTool(toolName, path) {
+			if !ok || g.denies(path) || !g.readAllowsTool(toolName, path) {
 				return false, "blocked by AIP authority: read path is outside approved evidence", nil
 			}
+		}
+		if len(g.readRoots) > 0 {
+			return true, "", nil
 		}
 	}
 	return g.base.Check(ctx, toolName, args, readOnly)
@@ -232,14 +257,19 @@ func (g *aipPermissionGate) readAllowsTool(toolName, path string) bool {
 	// but discovery tools require an explicitly published directory projection.
 	switch toolName {
 	case "ls", "directory_tree", "glob":
-		_, ok := g.read[path]
-		return ok
+		if _, ok := g.read[path]; ok {
+			return true
+		}
+		return aipPathWithinRoots(path, g.readRoots)
 	default:
 		return g.readAllows(path)
 	}
 }
 
 func (g *aipPermissionGate) readAllows(path string) bool {
+	if aipPathWithinRoots(path, g.readRoots) {
+		return true
+	}
 	if _, ok := g.read[path]; ok {
 		return true
 	}
@@ -252,6 +282,10 @@ func (g *aipPermissionGate) readAllows(path string) bool {
 	return false
 }
 
+func (g *aipPermissionGate) denies(path string) bool {
+	return aipPathWithinRoots(path, g.deniedRoots)
+}
+
 func aipPathSet(root string, paths []string) map[string]struct{} {
 	out := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
@@ -260,6 +294,44 @@ func aipPathSet(root string, paths []string) map[string]struct{} {
 		}
 	}
 	return out
+}
+
+func aipRootPaths(root string, paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if clean, ok := aipRelativePath(root, path); ok {
+			out = append(out, clean)
+		}
+	}
+	return normalizeAIPPaths(out)
+}
+
+func normalizeAIPPaths(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+		if path == "" {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	return out
+}
+
+func aipPathWithinRoots(path string, roots []string) bool {
+	path = filepath.ToSlash(filepath.Clean(path))
+	for _, root := range roots {
+		root = filepath.ToSlash(filepath.Clean(root))
+		if root == "." || path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func aipStringSet(values []string) map[string]struct{} {

@@ -108,9 +108,15 @@ func ValidateApproval(proposal contract.ScopeProposal, approval contract.ScopeAp
 type RouteKind string
 
 const (
-	RouteChat                 RouteKind = "chat"
-	RouteProgramming          RouteKind = "programming"
-	RouteAmbiguousProgramming RouteKind = "ambiguous_programming"
+	RouteChat    RouteKind = "chat"
+	RouteExplore RouteKind = "explore"
+	RouteExecute RouteKind = "execute"
+
+	// RouteProgramming and RouteAmbiguousProgramming are retained as source
+	// compatibility aliases for historical receipts and older callers. New
+	// runtime code speaks in the user-facing chat / explore / execute model.
+	RouteProgramming          RouteKind = RouteExecute
+	RouteAmbiguousProgramming RouteKind = RouteExplore
 )
 
 type RouteDecision struct {
@@ -152,17 +158,22 @@ func ClassifyRoute(request string) RouteDecision {
 	}
 	implicitChineseMutation := strings.Contains(lower, "改成") || strings.Contains(lower, "变成") || (strings.Contains(lower, "把") && strings.Contains(lower, "改"))
 	if (containsAny(lower, mutation) || strings.Contains(lower, "update") || implicitChineseMutation) && (containsAny(lower, technical) || strings.Contains(lower, "_")) {
-		return RouteDecision{Kind: RouteProgramming, Reason: "explicit-code-action"}
+		return RouteDecision{Kind: RouteExecute, Reason: "explicit-code-action"}
 	}
 	broadAction := []string{"build me", "create an", "create a", "make me", "develop a", "i want to build", "做一个", "帮我做", "开发一个", "搭建一个", "我想做", "给我做"}
 	product := []string{"app", "assistant", "system", "software", "website", "organizer", "platform", "service", "tool", "助手", "系统", "软件", "应用", "网站", "客服", "管理", "平台", "工具", "东西"}
+	exploration := []string{"可行性", "方案", "项目想法", "实验设计", "做实验", "先看看", "先讨论", "feasibility", "explore", "research plan", "experiment design", "architecture"}
+	explorationTarget := append(append([]string{}, product...), "experiment", "moe", "model", "training", "实验", "模型", "训练", "项目")
 	concreteFile := []string{".go", ".py", ".js", ".ts", ".tsx", ".java", ".cs", ".rs", "src/", "src\\"}
 	behaviorAuthority := []string{" must ", " must.", "must never", "do not", "only ", "不得", "必须", "只能", "不要"}
 	if containsAny(lower, broadAction) && containsAny(lower, concreteFile) && containsAny(" "+lower, behaviorAuthority) {
-		return RouteDecision{Kind: RouteProgramming, Reason: "concrete-file-and-behavior-contract"}
+		return RouteDecision{Kind: RouteExecute, Reason: "concrete-file-and-behavior-contract"}
 	}
 	if containsAny(lower, broadAction) && (containsAny(lower, product) || strings.Contains(lower, "helper")) {
-		return RouteDecision{Kind: RouteAmbiguousProgramming, Reason: "broad-software-request"}
+		return RouteDecision{Kind: RouteExplore, Reason: "broad-software-request"}
+	}
+	if containsAny(lower, exploration) && containsAny(lower, explorationTarget) {
+		return RouteDecision{Kind: RouteExplore, Reason: "software-or-research-exploration"}
 	}
 	return RouteDecision{Kind: RouteChat, Reason: "no-programming-action"}
 }

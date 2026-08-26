@@ -24,6 +24,18 @@ func TestBuildL1DeliveryContextClassifiesWorkAndPreservesPreRunForecast(t *testi
 	}
 }
 
+func TestBuildL1DeliveryContextUsesInteractionOnlyForL1Presentation(t *testing.T) {
+	context := buildL1DeliveryContext(
+		graph.FrozenTask{Goal: "create helper"},
+		contract.ScopeProposal{CreatePaths: []string{"helper.go"}},
+		nil,
+		InteractionPolicy{Explanation: ExplanationFoundational, Delivery: DeliveryDetailed},
+	)
+	if context.ExplanationStyle != string(ExplanationFoundational) || context.DeliveryStyle != string(DeliveryDetailed) {
+		t.Fatalf("delivery context did not preserve L1-only interaction policy: %#v", context)
+	}
+}
+
 func TestFormatL1DeliveryReportExplainsCodeWithoutRequiringDiffReview(t *testing.T) {
 	report := graph.L1DeliveryReport{
 		Summary:            "完成了统一记忆实验骨架。",

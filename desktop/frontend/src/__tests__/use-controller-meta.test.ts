@@ -1,6 +1,6 @@
 // Run: tsx src/__tests__/use-controller-meta.test.ts
 
-import { currentTurnWaitMs, effortSwitchNoticeText, foregroundRunningFromRuntimeMeta, historyMessagesToItems, initialState, localizedBackendNoticeText, localizedNoticeText, metaFromTab, modelSwitchNoticeText, reducer, sameMeta, shouldReconcileStaleTurn, tokenModeSwitchNoticeText } from "../lib/useController";
+import { currentTurnWaitMs, effortSwitchNoticeText, foregroundRunningFromRuntimeMeta, historyMessagesToItems, initialState, localizedBackendNoticeText, localizedNoticeText, localizedTurnErrorText, metaFromTab, modelSwitchNoticeText, reducer, sameMeta, shouldReconcileStaleTurn, tokenModeSwitchNoticeText } from "../lib/useController";
 import type { HistoryMessage, Meta, TabMeta, WireUsage } from "../lib/types";
 
 type LooseTabMeta = Omit<TabMeta, "toolApprovalMode"> & { toolApprovalMode?: TabMeta["toolApprovalMode"] | "" };
@@ -137,6 +137,20 @@ console.log("\nuse controller meta");
     modelSwitchNoticeText('model "other/other-model" is not available because provider "other" is not added'),
     'Model "other/other-model" is unavailable because provider "other" is not added.',
     "model provider access error is localized",
+  );
+}
+
+{
+  const interrupted = localizedTurnErrorText("context canceled");
+  ok(interrupted.includes("interrupted") || interrupted.includes("中断"), "raw context cancellation is presented as a user interruption");
+  eq(localizedTurnErrorText("provider connection reset"), "provider connection reset", "ordinary turn errors remain visible");
+
+  let s = reducer(initialState, { type: "event", e: { kind: "turn_started" } });
+  s = reducer(s, { type: "event", e: { kind: "turn_done", err: "context canceled" } });
+  const notice = s.items.find((item) => item.kind === "notice");
+  ok(
+    notice?.kind === "notice" && !notice.text.includes("context canceled"),
+    "turn_done does not render a bare context cancellation",
   );
 }
 

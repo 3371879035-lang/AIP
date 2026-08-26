@@ -30,6 +30,18 @@ type CheckerActivityState struct {
 	HardStop bool
 }
 
+// MechanicalCheckerSkipReceipt proves that a Host policy deliberately skipped
+// a fresh-context model review because the frozen acceptance was fully
+// mechanical. It contains no model transcript and cannot be confused with an
+// independent Checker verdict.
+type MechanicalCheckerSkipReceipt struct {
+	Mode     CheckerMode          `json:"mode"`
+	Reason   string               `json:"reason"`
+	Result   contract.CheckResult `json:"result"`
+	Evidence []string             `json:"evidence"`
+	Attempt  int                  `json:"attempt"`
+}
+
 // CheckerActivity independently reviews a mechanically verified candidate.
 // It never reads the Builder transcript, retries work, or changes graph state.
 func CheckerActivity(ctx context.Context, input CheckerActivityInput) (state CheckerActivityState, err error) {
@@ -44,6 +56,38 @@ func CheckerActivity(ctx context.Context, input CheckerActivityInput) (state Che
 		state.Result = result
 		state.Attempt = attemptResult
 	}()
+
+	if request.CheckerMode == CheckerModeMechanicalSkip {
+		checkResult := contract.CheckResult{
+			Version:      contract.Version,
+			SessionID:    "host-mechanical-checker",
+			CallID:       fmt.Sprintf("postcheck-%d", attempt),
+			Phase:        "postcheck",
+			Verdict:      string(CheckerModeMechanicalSkip),
+			EvidenceRefs: []string{"harness"},
+			StopReason:   "fresh-context-checker-not-required",
+		}
+		attemptResult.Checker = checkResult
+		attemptResult.TechnicalPass = true
+		if request.ArtifactsDir != "" {
+			name := fmt.Sprintf("attempt-%d-checker.json", attempt)
+			receipt := MechanicalCheckerSkipReceipt{
+				Mode: CheckerModeMechanicalSkip, Reason: checkResult.StopReason,
+				Result: checkResult, Evidence: append([]string(nil), checkResult.EvidenceRefs...), Attempt: attempt,
+			}
+			if writeErr := writeJSONArtifact(filepath.Join(request.ArtifactsDir, name), receipt); writeErr != nil {
+				return state, fmt.Errorf("persist mechanical checker skip for attempt %d: %w", attempt, writeErr)
+			}
+			attemptResult.CheckerArtifact = name
+			setNodeArtifact(&result, "review", name)
+		}
+		setNode(&result, "review", "skipped", attempt)
+		state.Outcome = PhaseOutcome{
+			Phase: PhasePostcheck, Attempt: attempt, Passed: true,
+			Evidence: publishAttemptEvidence(attemptResult, nil, input.Diff),
+		}
+		return state, nil
+	}
 
 	if request.Checker == nil {
 		state.Outcome = PhaseOutcome{Phase: PhasePostcheck, Attempt: attempt, Passed: true, Evidence: publishAttemptEvidence(attemptResult, nil, input.Diff)}

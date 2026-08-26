@@ -355,8 +355,12 @@ func (e *runNodeExecutor) consumeBuilderAttempt(_ string) (graph.BuilderAttemptR
 func (e *runNodeExecutor) deliveryClaimEvidence() []graph.ClaimEvidence {
 	return []graph.ClaimEvidence{
 		{ID: "harness", Kind: "harness", SupportsVerified: e.publication.TechnicalPass},
-		{ID: "checker", Kind: "checker", SupportsVerified: e.publication.CheckerVerdict == "pass"},
+		{ID: "checker", Kind: "checker", SupportsVerified: checkerVerdictPassesGate(e.publication.CheckerVerdict)},
 	}
+}
+
+func checkerVerdictPassesGate(verdict string) bool {
+	return verdict == "pass" || verdict == string(aipruntime.CheckerModeMechanicalSkip)
 }
 
 func appendUniqueEvidence(values []string, value string) []string {
@@ -459,7 +463,7 @@ func (e *runNodeExecutor) runSnapshot(instance graph.GraphInstance) (graph.RunSn
 }
 
 func (e *runNodeExecutor) guardNoProgressDecision(decision string) string {
-	if decision == "continue_checker" && e.publication.CheckerVerdict != "" && e.publication.CheckerVerdict != "pass" {
+	if decision == "continue_checker" && e.publication.CheckerVerdict != "" && !checkerVerdictPassesGate(e.publication.CheckerVerdict) {
 		decision = "retry_l3"
 	}
 	if e.repeatedFailures >= 2 && decision != "ask_user" && decision != "stop" {
@@ -976,7 +980,7 @@ func checkerPassed(result aipruntime.ExecutionResult) bool {
 		return false
 	}
 	last := result.Attempts[len(result.Attempts)-1]
-	return last.Checker.Verdict == "pass" || last.CheckerReview.Result.Verdict == "pass"
+	return checkerVerdictPassesGate(last.Checker.Verdict) || checkerVerdictPassesGate(last.CheckerReview.Result.Verdict)
 }
 
 func firstReason(values ...string) string {

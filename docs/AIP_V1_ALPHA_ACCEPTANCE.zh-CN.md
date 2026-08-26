@@ -1,134 +1,133 @@
-# AIP 第一版 Alpha 验收记录
+# AIP v1.0.0-alpha.1 第一轮验收记录
 
-本记录说明 `aip-v1-native-integration` 在 2026-08-22 的实际完成边界。模型文字不是成功证据；冻结任务、GraphRunner、Harness、Checker、ClaimSet、运行收据和测试退出码共同构成机器权威。
+日期：2026-08-26
+源码分支：`aip-v1-native-integration`
+源码 revision：`41b512f5a8cd2b12ab71ffd3173758dc6b797ad0`
 
-## 当前判定
+本记录只陈述已经由源码、收据、命令退出码或构建产物支持的事实。模型的自述不是技术成功证据。
 
-当前源码已完成“单一运行时权威与动态方法图”重构，并完成免费回归、一次受限的真实 MoE 失败恢复复验、Windows 便携包、日常安装替换和回滚包验证。第一版 Alpha 按本记录的完成边界登记为：**`v1.19.5-aip-v1.20260821-final2` 已完成**。
+## 当前结论
 
-Final2 源码 revision 为 `a9ef080984bb5bc14a4cf5771c418c4944931a71`。它包含事件 Burst、显式关闭的跨任务历史查询、候选连续性和失败恢复证据门。旧的 `v1.19.5-aip-v1.20260813-final1` 仅作为历史版本保留，不能代表 Final2。
+`AIP v1.0.0-alpha.1` 已完成第一轮软件收束，可作为个人日常使用和比赛展示的 Alpha 构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
 
-## 产品与权力边界
+本轮的完成含义是：薄 L1、按需 L2、连续原生 Agent Loop、环境事实验证、按风险的隔离验收、诚实交付、Windows 构建与回滚材料均已落地和验证。统一记忆调用 MoE、强化学习、小模型兼容、自动 Skill、跨任务学习和反馈自优化不属于此 Alpha 的完成条件；它们只能在此固定版本上作为后续实验进行。
 
-AIP 是直接构建在 Reasonix Go 本体中的人-AI 协作编程运行时，不是新模型、新语言或独立 Agent 产品。
+## 用户可见的工作方式
 
-- 用户负责目标、价值取舍、权限和最终接受。
-- L1 负责需求理解、任务冻结、全局仲裁和面向用户的证据化交付。
-- L2 按任务复杂度生成受限 MethodGraph，并在失败后比较竞争解释和提出实质不同的恢复方法。
-- L3 执行获批的写入型工作包。
-- L1、L2、L3 使用同一模型配置，但拥有独立 Session、PromptContract、ContextView 和 transcript；它们共享已发布证据，不共享上下文或私有推理。
-- Harness 独占环境事实、验证结果和 `verified` 信号；Checker 独立复核；模型不能自行声明成功。
+```text
+用户
+  -> L1 人-AI 语义接口
+  -> 父会话中的连续 Agent Loop
+  <-> 按需 L2 方法支持
+  -> Harness 真实证据
+  -> 按风险启用 Fresh-Context Checker
+  -> L1 证据化交付
+```
 
-## 当前实现
+### 路由与薄 L1
 
-### 单一运行时权威
+- `chat`：普通知识问答，保持普通 Reasonix 对话流程。
+- `explore`：软件想法、可行性、模糊项目需求，只读探索，不直接写入工程。
+- `execute`：创建或修改软件工程，进入 AIP 原生运行时。
+- L1 是始终存在的对人责任，不等于每次额外发起一个模型调用。清晰、低风险的任务可以直接形成任务契约并开始工作。
+- 从零工程、复杂/高风险任务、真实语义歧义、权限扩大或不可逆行为会先用普通语言复述目标、边界、结果和不做什么；只有价值、范围、权限、验收或人工前提缺失时才提问，每轮最多一个问题。
+- `InteractionPolicy` 提供 `explore|execute`、`minimal|guided`、`expert|standard|foundational` 与 `compact|normal|detailed`。它只改变 L1 的提问和说明方式，不进入 `FrozenTaskHash`、实现上下文、L2、Harness、Checker、权限或成功状态。
 
-- GraphRunner 是流程、节点状态、循环、Builder Attempt 和终态的唯一权威。
-- `RunSnapshot`、不可变 `NodeWrite`、原子 `RunCommit` 和 hash 链负责持久化与恢复。
-- `AIPRunStatus`、Markdown、ExecutionResult 和 `graph-state.json` 是投影，不再反向控制运行。
-- 生产代码中的旧 `ExecutionSession`、`LoopState`、`executionPhaseGate`、`graphExecutionAdapter` 和旧 `runtime.Execute` 循环已删除。
-- 权威写入错误不得忽略；当前生产代码扫描未发现 `_ = WriteJSON`、`_ = Record` 或吞掉 Graph 提交错误的路径。
+### 模型自主与 L2
 
-### 动态方法图
+- `FrozenTask` 只固定用户的目标、可观察结果、非目标、授权根和验收；不固定模型选择的文件、命令、算法或实现方案。
+- 父 Reasonix 会话承担连续 `AgentExecutionLoop`：模型在批准的项目根内自行读写、运行命令、观察结果和修正。旧 L3/Builder 字段仅为了读取历史收据保留，不再代表生产中的独立执行人格。
+- L2 不是默认流水线。它仅在用户明确要求规划/调研、Agent 请求方法支持、高复杂度/高风险、明确能力缺口或重复且有意义的失败后启用。
+- L2 使用相同模型配置但独立 Session、transcript 和 `ContextView`，只能调研、比较方案和发布只读 `MethodPlan` 或恢复建议；它不能写代码、扩大权限或宣布完成。
+- `AuthorityEnvelope` 授予目录根级权限；Host 继续拒绝禁止目录、全局安装、危险命令、未经批准的外部写入和隐藏验收读取。YOLO 只取消普通 Reasonix 确认，不能绕过这些 AIP 边界。
+- 候选代码最多保留并连续修正三份；候选、方法和证据均未发生实质变化时，重复尝试会被拒绝。Docker、gamecore、网络或人工操作尚未准备好时记录为 `human-prerequisite`，不消耗实现 Attempt。
 
-- 固定图只保留冻结、验收、Harness、Checker、交付和权限等治理外壳。
-- A0 可由 Host 生成直接 L3 工作包；A2/A3 由 L2 生成受限 `MethodPlan`、`WorkPackage` 和依赖图。
-- 工作包采用稳定拓扑排序；只读工作可以并行，写入型工作包必须串行。
-- L2 不能创建或连接冻结、Harness、Checker、DeliverGate 或 `ready`。
-- 终端的只读验证、报告和 Critic 工作包委托给外层 Harness/OutcomeCritic/L1 链；真实的 `write -> check -> write` 交错仍被拒绝。
+### 验证与交付
 
-### 失败恢复
+- Harness 是唯一可以产生环境事实和 `verified` 的主体。
+- A0 且验收完全机械化时产生机械跳过收据；A1 在机械证据不足时才启用 Checker；A2/A3/A4 使用隔离的 Fresh-Context Checker，A4 还需要用户接受。
+- Checker 只读取冻结目标、实际 diff、产物和 Harness 证据，不能读取执行 transcript 或隐藏验收。
+- 每个终态都会有 L1 交付，包括成功、失败、取消、预算停止和人工前提缺失。
+- 从零创建时交付按“文件、模块、功能”说明；修改既有工程时按“模块和可观察行为变化”说明。正常交付不要求用户逐行核对代码；详细模式才额外提供可审计的位置和验证细节。
+- 交付同时区分已验证、部分完成、失败、未知和人工项，并说明理由、好处、缺点、替代方案、风险、回滚和真实证据。没有有效历史样本时，会明确说明不能给出可靠成功概率。
 
-- Builder CandidateCheckpoint 在后续修正中连续继承；重规划不能重置尝试账本。
-- 相同 MethodFingerprint、Candidate hash 和证据集合的重试会被拒绝。
-- Harness 同时发布脱敏 stdout、stderr、运行环境投影、文件生命周期和 Checkpoint 证据。
-- OutcomeCritic 先区分 implementation、runtime-path、dependency、platform、acceptance、user-value 和 unknown，再由 L1 选择 inspect、research、ask、replan、retry 或 stop。
-- 固有的冻结验收缺陷会停止在 acceptance/infrastructure 边界，不再错误归因给 Builder。
-- 所有成功、失败、超时、预算停止和人工阻塞都必须生成 L1DeliveryReport。
+### 记忆和偏好边界
 
-### 记忆、能力与反馈边界
+- 当前任务的冻结事实、环境事实和公开结果可按职责投影；私有推理、执行 transcript 和隐藏验收不会跨角色共享。
+- 第一版不自动注入跨任务经历，不自动生成 Skill/Plugin/Graph，也不自动把失败升级成长期能力。
+- AIP 不自动询问反馈。用户明确提出例如“以后结果更详细”或“一次只问一个问题”时，才通过 Reasonix `TypeFeedback` 保存为 L1 的交互偏好；它不会修改代码选择、权限、测试、验收或 Checker 判断。
 
-- 当前任务事实和用户确认的项目决定可按角色投影；历史 Episode 仅追加归档，用于审计，不进入 L1/L2/L3 上下文。
-- 第一版已删除跨任务历史查询、重构和建议回灌路径；无论用户措辞如何，旧经历都不能改变当前任务的方法、权限或成功状态。
-- 历史归档不产生当前 `ready`，也不构成第一版的自动学习能力。
-- 取消经历自动晋升为 Skill、Loop、Graph、插件或全局能力。
-- 第三方能力只允许以任务级 CapabilityLease 隔离使用，不能接管主图、Harness 或成功状态。
-- 默认反馈捕获、自动分类和反馈 revision 队列已移出热路径。明确的输出详细度、组织方式和术语深度偏好只投影给 L1。
+## 本轮源码检查点
 
-## 本轮代码检查点
-
-当前代码基线为 `a9ef0809`，其前连续修复包括：
-
-| Revision | 内容 |
+| Revision | 已完成内容 |
 | --- | --- |
-| `785cc4a9` | 固有验收测试缺陷停止，不归因给 Builder |
-| `6188fbfb` | Worker 后 Critic 委托给外层失败处理链 |
-| `28ee7bbe` | MethodPlan 改为稳定拓扑排序 |
-| `de3e722b` | Worker 后只读 Host 活动委托给 Harness 链 |
-| `65934bb4` | 删除旧的人类询问兼容路径 |
-| `a9ef0809` | 删除跨任务历史查询、重构和建议回灌路径；保留当前任务证据记忆与归档审计 |
+| `272c555e` | 薄 L1、按需 L2、父会话 Agent Loop 与交互策略的主体实现 |
+| `ae6c4f5b` | 支持仅创建新路径的隔离执行 |
+| `1e70d19f` | 清晰、范围受限的从零工程走直接路径，不被误判为高风险 |
+| `41b512f5` | 交付展示遵从 `compact|normal|detailed`；普通模式不再把代码位置和逐项代码细节强塞给用户 |
 
-`Coordinator.Run` 已缩为应用服务门面。`RunSupervisor.Run` 仍然较大，是非发布阻塞的维护债务；它不再拥有第二套流程状态。后续若重构，只能按 Intake、Freeze、Compile、Supervise 和 Finalize 边界拆分，不能重新引入第二套状态机。
+## 免费回归
 
-## 免费验证
+以下命令均在当前 `41b512f5` 源码后成功结束：
 
-当前源码已经取得以下明确结果：
+| 验证 | 结果 |
+| --- | --- |
+| `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 12m` | 通过 |
+| `go test ./... -p 1 -count=1 -timeout 20m` | 通过；包括 `internal/agent`、AIP runtime、CLI 和 Windows sandbox |
+| `go vet ./...` | 通过 |
+| `cd desktop && go test ./... -p 1 -count=1 -timeout 20m` | 通过 |
+| `cd desktop/frontend && pnpm test:all` | 通过 |
+| `cd desktop/frontend && pnpm build` | 通过；bundle budget 通过 |
+| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过；106 项 Node、5 份 PowerShell 合约、8 项 pytest 与 UTF-8 扫描通过 |
+| `git diff --check` | 通过 |
 
-- `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 20m`：通过。
-- `go test ./... -p 1 -count=1 -timeout 20m`：通过，包括 `internal/agent`、AIP runtime、CLI 和 Windows sandbox。
-- `cd desktop && go test ./... -p 1 -count=1 -timeout 30m`：通过。
-- `cd desktop/frontend && pnpm test:all && pnpm build`：通过；bundle budget 全部通过。
-- `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs`：通过，包括 106 项 Node 测试、全部 PowerShell 合约、8 项 pytest 和 UTF-8 扫描。
-- `go vet ./...`：通过。
-- `git diff --check`：通过。
-- 目标 graph、adapter 和 native 回归：通过。
+构建后的隔离 CLI mock smoke 也通过：
 
-## 真实 MoE 复验
+- 命令：`aip smoke 004 --worker mock --checker mechanical --yes`
+- Run ID：`20260826T112000.984Z-c725ec3b`
+- 结果：`ready`，源 fixture 未修改，零 provider 调用。
+- 收据：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.1-verify-r2b-20260826\artifacts\aip-sessions\20260826T112000.984Z-c725ec3b`
 
-全部复验均使用干净的 HOK worktree/profile。Codex 没有替 Reasonix 编写或修改 MoE 实验代码，源项目保持未修改，也没有任何一次进入 `ready`。
+## 真实普通工程 smoke
 
-| Run ID | 调用/成本 | 结果与暴露问题 |
-| --- | --- | --- |
-| `20260821T183444.204Z-03c50fbc` | 16 calls / CNY 0.57406584 | 三个 Checkpoint 后因重复失败停止；同时暴露 Verifier 自身 NameError 和 `ModuleNotFoundError: hok` |
-| `20260821T192129.890Z-4bd6327d` | 4 calls / CNY 0.07764396 | MethodGraph 因 post-write Critic 依赖停止 |
-| `20260821T195226.747Z-cf0f9945` | 4 calls / CNY 0.06731660 | MethodGraph 因按 ID 排序破坏合法 L3 依赖停止 |
-| `20260821T201821.320Z-e1144cf8` | 4 calls / CNY 0.08361188 | MethodGraph 因 L3 后只读验证包没有写入范围而停止 |
-| `20260822T031338.072Z-f6abd2e1` | 15 calls / CNY 0.46997724 | Final2 真实依赖边界复验通过：Builder 创建受限 probe 候选后，Harness 同时发布公开 stdout/stderr；`ModuleNotFoundError: hok` 被最终 OutcomeCritic 判为 `dependency`，`code_change_required=false`；一次 Host `outcome-inspect` 不消耗 Builder Attempt，L1 进入 `ask_user`，无第二 Checkpoint、无 post-failure research、无 `ready` |
+本轮在薄 L1/按需 L2 核心运行时上完成了一次新建 Python 工程的真实模型 smoke；Codex 没有为该工程编写或修改代码。
 
-前四次探索性复验合计 CNY 0.80263828；Final2 受限复验另用 CNY 0.46997724，累计 CNY 1.27261552。Final2 运行的隔离证据目录为 `D:\AI编程项目\AIP-experiments\final2-historyless-replay-20260822\profile\aip-reasonix\aip-sessions\20260822T031338.072Z-f6abd2e1`。模型在第一次 OutcomeCritic 的结构化输出中触发了一次受控格式修复；Host 没有把它当成成功，最终仍以发布证据、第二次 Critic 和 L1 仲裁形成停止结论。
+- Run ID：`20260826T103424.580Z-5a27c6e4`
+- 成本：CNY `0.05978812`，4 次模型调用，1 次 Builder Attempt。
+- 隔离工程：创建 `temperature_tools.py`、`test_temperature_tools.py` 和 `README.md`；Harness 真实执行 `python -m pytest -q` 并通过。
+- 清晰的从零任务中，`method-graph` 因 `l2-not-activated` 被机械跳过，说明 L2 没有被默认强行调用；反思节点也按低 Assurance 跳过。
+- Harness verified，A1 机械 Checker-skip 收据有效，最终状态 `ready`；源项目未被接受前保持未修改。
+- 收据：`D:\AI编程项目\AIP-experiments\aip-v1-alpha.1-ordinary-smoke-20260826-r7\profile\state\sessions\aip-runs\20260826T103424.580Z-5a27c6e4`
 
-## Final2 发布门
+这次真实运行发生在交付展示格式修复 `41b512f5` 之前。该后续提交只改变 L1 文本呈现，不改变任务、工具、图、权限、验证或成功判定；其行为由 `internal/aip/native` 和 `internal/aipcli` 当前回归测试覆盖。不能把这点误写成一次完整的第二次付费真实复验。
 
-Final2 真实复验已经满足以下条件：
+## Windows Alpha 产物
 
-1. MethodGraph 合法进入 Builder，源工程仍由 Reasonix 独立修改。
-2. Harness 将真实 dependency/platform 故障发布为完整公开证据。
-3. `code_change_required=false`，L1 选择询问用户、修订环境合同或诚实停止。
-4. BuilderAttemptLedger 保持为 1，不创建 CandidateCheckpoint 2，不重复相同方法。
-5. 生成完整 L1DeliveryReport，不进入 `ready`，不修改冻结内容或隐藏证据。
+本次构建不替换正在使用的日常 AIP 安装。新构建、验收收据与回滚快照位于：
 
-已构建、部署并验证以下本地 Alpha 产物：
+`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.1-20260826-r2`
 
-| 产物 | 路径 | SHA-256 |
-| --- | --- | --- |
-| AIP CLI | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\aip-reasonix.exe` | `8EDEC82F4E123AF18E9FE962A6FF4786F6C3E5A12256B0D0F17ED0B1B356A0C4` |
-| Reasonix CLI | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\reasonix-cli.exe` | `E991C0AFFFF1C82CA3E07DFD2043516132E55BE463EA3685251DDAA6FAB0C490` |
-| Desktop | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\reasonix-desktop.exe` | `846F143FC671088E08C1BAC7AE1CD77FE47D418AE09013BE3F503B338D385826` |
-| 便携包 | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\Reasonix-AIP-v1-windows-amd64-portable.zip` | `9AF68A0E28056EA51A7D74EFBE138A5490C420BB9FF51CE5FA5BD74725C918B0` |
-| 回滚包 | `D:\AI编程项目\AIP-builds\aip-v1-20260821-final2\release-a9ef0809\Reasonix-before-final2-rollback.zip` | `C0BDA94DFBDDE5E8798DD87B5C1D69116FC7D72F5A3D10B399D4EFB632E011B8` |
+| 产物 | SHA-256 |
+| --- | --- |
+| `AIP.exe` | `94925a3bafe2b5344d97fb19d9121de2d108f411ce26626ebb29650772d81b14` |
+| `cli\aip.exe` | `f91d9576ec113ca74d582fd1ecdde6b863087f0c35d898a4f09d29a0f05e1117` |
+| `AIP-v1.0.0-alpha.1-windows-amd64-portable.zip` | `8017945be92fce63c13e886049fd78b928eb1956891a68e50513a0886c72e5de` |
+| `AIP-before-alpha.1-r2-active-install-rollback.zip` | `d2c69838db9edd12bfccb662782a5b38d434d7f65f76704b8f5105216a92046f` |
 
-`build-manifest.json`、`portable-verification.json`、`rollback-verification.json`、`installation-verification.json`、CLI smoke 和 Desktop smoke 均在同一 release 目录。三个 executable 是本地未签名 Alpha 构建，不应被误称为官方签名 Release。日常 `D:\AI编程项目\Reasonix-AIP-v1` 已在无运行中 Reasonix/AIP 进程时替换三个活动二进制文件，并再次通过隔离 CLI/桌面启动检查。
+构建工具链：Go `1.26.5`、Wails `2.12.0`、Windows `amd64`。便携包载荷 hash 与 ZIP hash 保存在 `portable-verification.json`；当前日常安装的三个活动二进制和旧 build manifest 的回滚 hash 保存在 `rollback-manifest.json`。
+
+新 `AIP.exe` 还在独立的 `AIP_HOME/AIP_STATE_HOME` profile 下启动 12 秒并保持存活，随后由 smoke 自己关闭：
+
+- `desktop-smoke.json`：`alive_after_12_seconds=true`，`result=passed`
+- 不影响已有桌面 AIP 进程。
 
 ## 已知边界
 
-- 第一版仍是个人日常 Alpha，不承诺公众无监督可靠性。
-- 跨任务历史查询已从第一版删除；历史记录只保留为可审计归档，未来若重新引入必须作为独立设计和验证项。
-- `RunSupervisor.Run` 仍较长，是后续维护债务；不影响本版的单一状态权威，但后续纯结构拆分不得重新引入第二套状态机。
-- 王者荣耀实验只用于验证复杂工程构建和故障恢复；完整训练受官方 SDK、平台和许可约束。
-- 小参数本地模型兼容性、强化学习实验、用户反馈学习、自动能力生成、Agent 自迭代、ANN 和脑机制模拟不属于第一版完成门槛。它们应以当前 Final2 为固定运行时基线，单独进行可区分的兼容性研究。
+- 这是个人使用/比赛展示 Alpha，不承诺公众无监督可靠性。
+- 当前普通工程 smoke 证明了运行时能够直接执行、验证和诚实交付；它不证明统一记忆调用 MoE 的研究假设、完整王者荣耀训练或强化学习结果。
+- Docker、gamecore、网络连接和用户必须亲自启动的服务属于外部前提。它们未满足时应得到 `human-prerequisite` 交付，不应被归因成模型写代码失败。
+- 小参数模型调度、强化学习实验、自动 Skill、跨任务经验注入、反馈自优化及新的认知模块明确不在第一版范围内。
 
 ## 结论
 
-当前代码已经完成这轮去屎山重构主体，并通过核心、全仓、Desktop、前端和实验室免费回归。真实 MoE 复验证明：当冻结运行时缺少依赖时，AIP 会先发布证据、区分依赖问题与代码问题、保留候选而不浪费第二次 Builder Attempt，并形成诚实的 L1 用户协商交付，而不是 false-ready。
-
-因此第一版 Alpha 状态为：**Final2 已完成并已部署为本地 AIP-Reasonix 工作环境。** 这一结论只覆盖本记录所列的运行时、恢复和交付边界；它不声称小模型、强化学习或完整王者荣耀训练已经有效。
+第一版第一轮已经完成：AIP 能在用户边界内让模型决定实现方式，同时把任务理解、权限、真实验证和面向人的交付保留为稳定的外层责任。后续真实 MoE 等复杂实验只用于发现可复现缺陷并形成小版本修正，不能反过来把未验证的研究效果宣传为 AIP 已有能力。

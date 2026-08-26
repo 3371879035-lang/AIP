@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
@@ -502,6 +503,93 @@ func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft co
 		ReadPaths: reads, WritePaths: writes, CommandIDs: commandIDs,
 		Reason: "one exact existing implementation target is named or mechanically unique",
 	}), true
+}
+
+// directGreenfieldMethodScopeProposal handles the narrow low-ceremony case in
+// which the user has already named every new artifact and a static verification
+// command. It is a compatibility projection, not part of FrozenTask: the
+// parent Agent still receives directory-root authority and decides how to
+// implement the task. Vague or broader new-project requests remain eligible
+// for optional L2 method support.
+func directGreenfieldMethodScopeProposal(draft contract.IntentDraft) (contract.MethodScopeProposal, []aipruntime.CommandSpec, bool) {
+	input := explicitIntentText(draft)
+	paths := explicitProjectFilePaths(input)
+	if len(paths) == 0 || len(paths) > 4 {
+		return contract.MethodScopeProposal{}, nil, false
+	}
+	hasCode, hasTest := false, false
+	for _, path := range paths {
+		hasCode = hasCode || isLikelyScopeCodePath(path)
+		hasTest = hasTest || isLikelyScopeTestPath(path)
+	}
+	if !hasCode || !hasTest {
+		return contract.MethodScopeProposal{}, nil, false
+	}
+	for _, candidate := range inlineCodeSegments(input) {
+		proposal := contract.MethodScopeProposal{
+			CreatePaths:          paths,
+			VerificationCommands: []string{candidate},
+			Reason:               "user named the complete create-only artifact set and a static verification command",
+		}
+		commands, err := methodScopeCommands(proposal, nil)
+		if err == nil && len(commands) == 1 {
+			return contract.NormalizeMethodScopeProposal(proposal), commands, true
+		}
+	}
+	return contract.MethodScopeProposal{}, nil, false
+}
+
+func explicitIntentText(draft contract.IntentDraft) string {
+	parts := []string{draft.RawRequest, draft.Goal}
+	for _, requirement := range draft.Requirements {
+		parts = append(parts, requirement.Description)
+	}
+	parts = append(parts, draft.ObservableOutcomes...)
+	return strings.Join(parts, "\n")
+}
+
+func explicitProjectFilePaths(input string) []string {
+	paths := make([]string, 0, 4)
+	for _, value := range strings.FieldsFunc(input, explicitIntentTokenBoundary) {
+		value = strings.TrimSpace(value)
+		if !looksLikeExplicitProjectFile(value) {
+			continue
+		}
+		path, err := normalizeAuthorityRelativePath(value, false)
+		if err != nil {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return contract.NormalizeStrings(paths)
+}
+
+func explicitIntentTokenBoundary(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("`'\"\u201c\u201d\u2018\u2019,;:!?\uff0c\u3002\uff1b\uff1a\uff01\uff1f()[]{}<>()\uff08\uff09\u3010\u3011\u300a\u300b", r)
+}
+
+func looksLikeExplicitProjectFile(value string) bool {
+	value = strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
+	if value == "" || strings.Contains(value, ":") || strings.HasPrefix(value, "/") || strings.Contains(value, "../") || value == ".." {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(value)) {
+	case ".go", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".java", ".cs", ".cpp", ".c", ".h", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".html", ".css", ".sh", ".ps1":
+		return true
+	default:
+		return false
+	}
+}
+
+func inlineCodeSegments(input string) []string {
+	parts := strings.Split(input, "`")
+	segments := make([]string, 0, len(parts)/2)
+	for i := 1; i < len(parts); i += 2 {
+		if value := strings.TrimSpace(parts[i]); value != "" {
+			segments = append(segments, value)
+		}
+	}
+	return contract.NormalizeStrings(segments)
 }
 
 func isLikelyScopeTestPath(path string) bool {

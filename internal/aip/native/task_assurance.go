@@ -243,7 +243,7 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 		return 0, 0, nil
 	}
 	for _, phrase := range []string{
-		"删除", "移除", "清空", "覆盖", "迁移数据库", "生产环境", "发布到生产", "drop database",
+		"删除", "移除", "清空", "迁移数据库", "生产环境", "发布到生产", "drop database",
 		"truncate", "overwrite", "production deploy", "deploy to production",
 		"密钥", "凭据", "私人数据", "个人数据", "secret", "credential", "private data",
 	} {
@@ -252,6 +252,13 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 			signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
 			break
 		}
+	}
+	// "覆盖" is ambiguous in Chinese: test coverage is a normal acceptance
+	// requirement, while overwriting existing data or configuration is an
+	// irreversible action. Require a destructive target before escalating.
+	if irreversibility == 0 && strings.Contains(input, "覆盖") && operationIsRequested(input, "覆盖") && destructiveTargetRequested(input, "覆盖") {
+		irreversibility = 2
+		signals = append(signals, "requested-irreversible-or-sensitive-operation:覆盖")
 	}
 	if irreversibility == 0 {
 		for _, phrase := range []string{"delete", "remove"} {
@@ -293,7 +300,8 @@ func destructiveTargetRequested(input, phrase string) bool {
 		clause := input[start:end]
 		for _, target := range []string{
 			" data", "database", "record", "account", "file", "folder", "directory", "disk", "drive", "workspace",
-			"数据", "数据库", "文件", "目录", "磁盘", "账户",
+			" config", "configuration", "checkpoint", "existing", "original", "content", "output",
+			"数据", "数据库", "文件", "目录", "磁盘", "账户", "配置", "内容", "已有", "原有",
 		} {
 			if strings.Contains(clause, target) {
 				return true

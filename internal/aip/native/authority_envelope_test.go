@@ -136,6 +136,39 @@ func TestMethodScopeAllowsCreateOnlyProjectWithoutReadingSourceFiles(t *testing.
 	}
 }
 
+func TestDirectGreenfieldMethodScopeUsesExplicitFilesAndCommand(t *testing.T) {
+	draft := contract.IntentDraft{RawRequest: "在当前项目根目录从零创建 `temperature_tools.py`、`test_temperature_tools.py` 和 `README.md`；实际运行 `python -m pytest -q`。"}
+	proposal, commands, ok := directGreenfieldMethodScopeProposal(draft)
+	if !ok {
+		t.Fatal("explicit create-only request did not produce a direct method scope")
+	}
+	if got, want := strings.Join(proposal.CreatePaths, ","), "README.md,temperature_tools.py,test_temperature_tools.py"; got != want {
+		t.Fatalf("create paths = %q, want %q", got, want)
+	}
+	if proposal.Reason == "" || len(commands) != 1 || commands[0].Command != "python -m pytest -q" {
+		t.Fatalf("proposal=%+v commands=%+v", proposal, commands)
+	}
+	assessment := assessTaskAssurance(draft.RawRequest, draft, contract.ScopeProposal{CreatePaths: proposal.CreatePaths}, commands)
+	assurance, err := assessment.Vector.MinimumAssurance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if methodSupportRequired(draft.RawRequest, scope.RouteDecision{Kind: scope.RouteExecute}, assurance) {
+		t.Fatalf("clear greenfield request unnecessarily activated L2: %+v", assessment)
+	}
+}
+
+func TestDirectGreenfieldMethodScopeRejectsUnclearOrEscapingPaths(t *testing.T) {
+	for _, request := range []string{
+		"从零做一个 Python 工程，之后再决定文件和测试命令。",
+		"创建 `../outside.py` 并运行 `python -m pytest -q`。",
+	} {
+		if _, _, ok := directGreenfieldMethodScopeProposal(contract.IntentDraft{RawRequest: request}); ok {
+			t.Fatalf("unsafe or underspecified request was treated as direct greenfield scope: %q", request)
+		}
+	}
+}
+
 func TestMethodScopeAllowsPinnedPythonMinorVersion(t *testing.T) {
 	commands, err := methodScopeCommands(contract.MethodScopeProposal{
 		VerificationCommands: []string{"python3.8 -m compileall experiments/new_run"},

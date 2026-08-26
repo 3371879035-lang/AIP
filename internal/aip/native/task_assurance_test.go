@@ -82,6 +82,34 @@ func TestAssessTaskAssuranceDoesNotElevateForbiddenOperations(t *testing.T) {
 	}
 }
 
+func TestAssessTaskAssuranceDoesNotTreatTestCoverageAsDestructiveOverwrite(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "pytest", Command: "python -m pytest -q"}}
+	assessment := assessTaskAssurance(
+		"创建 temperature_tools.py 和 test_temperature_tools.py，覆盖正数、负数和 0 的温度转换场景；不要安装依赖。",
+		contract.IntentDraft{Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "provide tested temperature conversion"}}},
+		contract.ScopeProposal{CreatePaths: []string{"README.md", "temperature_tools.py", "test_temperature_tools.py"}},
+		commands,
+	)
+	if assessment.Vector.IrreversibilityRisk != 0 {
+		t.Fatalf("test coverage was treated as destructive overwrite: %+v", assessment)
+	}
+	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA1 {
+		t.Fatalf("clear greenfield task level=%s err=%v, want A1: %+v", level, err, assessment)
+	}
+}
+
+func TestAssessTaskAssuranceKeepsActualOverwriteHighRisk(t *testing.T) {
+	assessment := assessTaskAssurance(
+		"覆盖已有生产配置文件中的访问控制规则。",
+		contract.IntentDraft{},
+		contract.ScopeProposal{WritePaths: []string{"config/access.yaml"}},
+		[]aipruntime.CommandSpec{{ID: "test"}},
+	)
+	if assessment.Vector.IrreversibilityRisk != 2 {
+		t.Fatalf("actual overwrite lost its high-risk signal: %+v", assessment)
+	}
+}
+
 func TestAssessTaskAssuranceClassifiesObservableBehaviorAsA1(t *testing.T) {
 	commands := []aipruntime.CommandSpec{{ID: "test"}}
 	newBehavior := assessTaskAssurance("add a visible retry status", contract.IntentDraft{

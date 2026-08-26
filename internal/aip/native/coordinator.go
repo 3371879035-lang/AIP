@@ -381,7 +381,19 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return c.completeExplore(store, budget, brief, draft, interactionPolicy)
 	}
 	var preReflection *adapter.ReflectionResult
+	directGreenfieldScope, directGreenfieldCommands, directGreenfield := directGreenfieldMethodScopeProposal(draft)
+	if directGreenfield && len(authorityMetadataPaths(inspection, authorityEnvelope)) != 0 {
+		// A direct greenfield projection is deliberately restricted to an empty
+		// visible project. Existing-project work needs either the ordinary direct
+		// authority view or optional L2 inspection before it selects files.
+		directGreenfield = false
+	}
 	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
+	if directGreenfield {
+		provisionalCommands := append([]aipruntime.CommandSpec{}, inspection.Commands...)
+		provisionalCommands = append(provisionalCommands, directGreenfieldCommands...)
+		preScopeAssessment = assessTaskAssurance(req.RawInput, draft, contract.ScopeProposal{CreatePaths: directGreenfieldScope.CreatePaths}, provisionalCommands)
+	}
 	preScopeVector := preScopeAssessment.Vector
 	preScopeAssurance, _, preScopeAssuranceErr := resolveUserAssurancePreference(preScopeVector, userAssurance)
 	if preScopeAssuranceErr != nil {
@@ -430,7 +442,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		var scopeErr error
 		var proposedMethodScope contract.MethodScopeProposal
 		methodSupport := methodSupportRequired(req.RawInput, route, preScopeAssurance)
-		if direct, ok := directMethodScopeProposal(inspection, draft); ok && !methodSupport {
+		if directGreenfield && !methodSupport {
+			proposedMethodScope = directGreenfieldScope
+			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
+		} else if direct, ok := directMethodScopeProposal(inspection, draft); ok && !methodSupport {
 			proposedMethodScope = direct
 			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
 		} else if !methodSupport {

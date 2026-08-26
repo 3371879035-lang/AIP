@@ -935,9 +935,12 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "reflection", graphErr.Error(), false)
 	}
 	// New experiments may create their first tests. Exact test create paths are
-	// trusted verifier targets just like existing test files, while non-test
-	// creation paths remain unavailable to the verifier.
+	// trusted verifier targets just like existing test files. A test file named
+	// directly by an already-approved static verification command is also a
+	// verifier-only candidate when it is new and inside the creation envelope.
+	// Non-test creation paths remain unavailable to the verifier.
 	verifierTestPaths := append(trustedVerifierTestPaths(discovery.Trusted.ReadPaths), trustedVerifierTestPaths(discovery.Trusted.CreatePaths)...)
+	verifierTestPaths = append(verifierTestPaths, verifierTestPathsFromStaticCommands(root, authorityEnvelope, discovery.Commands)...)
 	for _, path := range append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...) {
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
 	}

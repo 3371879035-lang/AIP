@@ -274,13 +274,14 @@ type Agent struct {
 	maxOutputTokens    int
 	// executorHandoffGuard is enabled by Coordinator for the executor agent. The
 	// per-turn marker check in Run keeps ordinary single-model turns unaffected.
-	executorHandoffGuard bool
-	temperature          float64
-	pricing              *provider.Pricing
-	usageSource          string
-	modelRef             string
-	responseLanguage     atomic.Value // string: auto|zh|en
-	reasoningLanguage    atomic.Value // string: auto|zh|en
+	executorHandoffGuard    bool
+	temperature             float64
+	pricing                 *provider.Pricing
+	usageSource             string
+	modelRef                string
+	responseLanguage        atomic.Value // string: auto|zh|en
+	reasoningLanguage       atomic.Value // string: auto|zh|en
+	suppressTurnPreferences bool
 
 	// sink receives the turn's typed event stream (reasoning/text deltas, tool
 	// dispatch/results, usage, notices). The agent no longer formats output
@@ -753,7 +754,7 @@ func (a *Agent) SetConfigWriteApprover(g tool.ConfigWriteApprover) {
 }
 
 func (a *Agent) withTurnPreferences(input string) string {
-	if a == nil {
+	if a == nil || a.suppressTurnPreferences {
 		return input
 	}
 	responseLang := "auto"
@@ -1129,6 +1130,11 @@ type Options struct {
 	// user-turn context. Empty/auto keeps the stable same-as-user policy.
 	ResponseLanguage string
 
+	// SuppressTurnPreferences keeps a bounded internal contract call free of
+	// user-facing language and delivery framing. It is for isolated host roles;
+	// ordinary parent sessions must keep the normal interaction preferences.
+	SuppressTurnPreferences bool
+
 	// PlanModeReadOnlyCommands is retained for old config/controller data. Main
 	// Plan execution classifies bash through Permissions instead.
 	PlanModeReadOnlyCommands []string
@@ -1224,6 +1230,7 @@ func New(prov provider.Provider, tools *tool.Registry, session *Session, opts Op
 		pricing:                   opts.Pricing,
 		usageSource:               usageSourceOrDefault(opts.UsageSource, event.UsageSourceExecutor),
 		modelRef:                  strings.TrimSpace(opts.ModelRef),
+		suppressTurnPreferences:   opts.SuppressTurnPreferences,
 		sink:                      sink,
 		gate:                      gate,
 		recoveryGate:              opts.RecoveryGate,

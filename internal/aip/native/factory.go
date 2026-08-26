@@ -118,8 +118,9 @@ func (f *Factory) NewAIPController(_ context.Context, root string, options adapt
 	maxSteps := RoleMaxSteps(role, options.MaxSteps, f.MaxSteps)
 	ag := agent.New(f.Provider, reg, agent.NewSession(internalAIPSystemPrompt), agent.Options{
 		MaxSteps: maxSteps, Pricing: f.Pricing, ContextWindow: f.ContextWindow,
-		ReasoningByteLimit: AIPRoleReasoningByteLimit(role),
-		Gate:               control.NewAIPPermissionGate(root, policy),
+		ReasoningByteLimit:      AIPRoleReasoningByteLimit(role),
+		SuppressTurnPreferences: true,
+		Gate:                    control.NewAIPPermissionGate(root, policy),
 	}, sink)
 	ctrl := control.New(control.Options{
 		Runner: ag, Executor: ag, Sink: sink, WorkspaceRoot: root,

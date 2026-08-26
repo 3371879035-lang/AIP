@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/agent/testutil"
+	"reasonix/internal/aip/adapter"
 	"reasonix/internal/control"
+	"reasonix/internal/event"
+	"reasonix/internal/provider"
 )
 
 func TestWorkspaceRegistryUsesExactRootedWriteScope(t *testing.T) {
@@ -233,6 +237,36 @@ func TestInternalAIPSystemPromptIsFocusedAndStable(t *testing.T) {
 		if !strings.Contains(strings.ToLower(internalAIPSystemPrompt), required) {
 			t.Fatalf("internal AIP prompt is missing %q", required)
 		}
+	}
+}
+
+func TestFactoryInternalRoleDoesNotInjectParentTurnPreferences(t *testing.T) {
+	root := t.TempDir()
+	prov := testutil.NewMock("test", testutil.Turn{Text: `{"ok":true}`})
+	factory := &Factory{Provider: prov}
+	ctrl, err := factory.NewAIPController(context.Background(), root, adapter.ReasonixOptions{}, control.AIPRoleVerifier, control.AIPPolicySpec{ReadOnly: true}, event.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+
+	const prompt = `Return one JSON object only. 请不要显示推理过程。`
+	if err := ctrl.RunAIPReadOnlyTurn(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	request := prov.LastRequest()
+	if request == nil {
+		t.Fatal("internal role did not call provider")
+	}
+	got := ""
+	for i := len(request.Messages) - 1; i >= 0; i-- {
+		if request.Messages[i].Role == provider.RoleUser {
+			got = request.Messages[i].Content
+			break
+		}
+	}
+	if got != prompt {
+		t.Fatalf("internal role prompt = %q, want exact contract %q", got, prompt)
 	}
 }
 

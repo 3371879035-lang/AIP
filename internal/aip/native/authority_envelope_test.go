@@ -3,6 +3,7 @@ package native
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,26 @@ func TestMethodScopeAllowsCreateOnlyProjectWithoutReadingSourceFiles(t *testing.
 	}
 	if len(discovery.Commands) != 1 || discovery.Commands[0].Command != "python -m pytest -q" {
 		t.Fatalf("commands = %#v", discovery.Commands)
+	}
+}
+
+func TestStaticVerificationCommandCanAuthorizeOnlyANewExactTestPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "existing_test.py"), []byte("# existing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envelope := contract.AuthorityEnvelope{
+		CreateRoots: []string{"."},
+		DeniedRoots: []string{"private"},
+	}
+	commands := []aipruntime.CommandSpec{
+		{ID: "new-test", Command: "python test_image2pdf.py"},
+		{ID: "existing-test", Command: "python existing_test.py"},
+		{ID: "unsafe", Command: "python ../test_outside.py"},
+		{ID: "not-test", Command: "python image2pdf.py"},
+	}
+	if got, want := verifierTestPathsFromStaticCommands(root, envelope, commands), []string{"test_image2pdf.py"}; !slices.Equal(got, want) {
+		t.Fatalf("static verifier test paths = %#v, want %#v", got, want)
 	}
 }
 

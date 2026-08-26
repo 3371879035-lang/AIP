@@ -429,6 +429,41 @@ func methodScopeCommands(proposed contract.MethodScopeProposal, known []aiprunti
 	return commands, nil
 }
 
+// verifierTestPathsFromStaticCommands admits only a new, exact test path that
+// L2 already named in a Host-approved static verification command. It grants
+// that path to the independent Verifier only; it never widens Builder scope.
+func verifierTestPathsFromStaticCommands(root string, envelope contract.AuthorityEnvelope, commands []aipruntime.CommandSpec) []string {
+	paths := make([]string, 0)
+	for _, command := range commands {
+		static, err := shellparse.ParseStaticCommand(command.Command, shellparse.StaticCommandPolicy{})
+		if err != nil || len(static.Argv) < 2 {
+			continue
+		}
+		for _, argument := range static.Argv[1:] {
+			path, ok := newVerifierTestPathFromCommandArgument(root, envelope, argument)
+			if ok {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return contract.NormalizeStrings(paths)
+}
+
+func newVerifierTestPathFromCommandArgument(root string, envelope contract.AuthorityEnvelope, argument string) (string, bool) {
+	argument = strings.TrimSpace(argument)
+	if argument == "" || strings.HasPrefix(argument, "-") {
+		return "", false
+	}
+	path, err := normalizeAuthorityRelativePath(argument, false)
+	if err != nil || !isLikelyScopeTestPath(path) || !authorityAllowsPath(envelope, path, envelope.CreateRoots) {
+		return "", false
+	}
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); err == nil || !os.IsNotExist(err) {
+		return "", false
+	}
+	return path, true
+}
+
 func isAllowedMethodScopeVerificationExecutable(executable string) bool {
 	name := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(executable)), ".exe"), ".com")
 	switch name {

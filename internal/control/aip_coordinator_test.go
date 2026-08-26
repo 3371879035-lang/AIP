@@ -260,6 +260,24 @@ func TestControllerAIPReadOnlyTurnDoesNotInjectInteractivePlanContract(t *testin
 	}
 }
 
+func TestControllerAIPReadOnlyTurnKeepsStructuredPromptFreeOfUserPreferences(t *testing.T) {
+	runner := &aipTestRunner{}
+	c := New(Options{
+		Runner:            runner,
+		AIPRole:           AIPRoleVerifier,
+		ReasoningLanguage: "zh",
+		ResponseLanguage:  "zh",
+	})
+
+	const prompt = `Return one JSON object only. 请不要显示推理过程。`
+	if err := c.RunAIPReadOnlyTurn(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	if runner.input != prompt {
+		t.Fatalf("AIP structured role prompt = %q, want exact contract %q", runner.input, prompt)
+	}
+}
+
 func TestControllerPassesCancellationToAIP(t *testing.T) {
 	want := errors.New("cancel observed")
 	coord := &aipTestCoordinator{run: func(ctx context.Context) error {

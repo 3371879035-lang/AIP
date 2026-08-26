@@ -30,6 +30,7 @@ type orchestratedTurn struct {
 	display          string
 	editedOriginal   string
 	synthetic        bool
+	internalAIP      bool
 	goalContinuation *goalContinuationSnapshot
 }
 
@@ -53,7 +54,7 @@ func (o *turnOrchestrator) runSyntheticTurnWithRawDisplay(ctx context.Context, i
 // lifecycle, but marks it synthetic so it cannot open a user-facing planning
 // or approval flow. The transient AIP permission gate remains authoritative.
 func (o *turnOrchestrator) runAIPReadOnlyTurn(ctx context.Context, input string) error {
-	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: input, synthetic: true})
+	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: input, synthetic: true, internalAIP: true})
 }
 
 func (o *turnOrchestrator) runGoalContinuationTurnWithRawDisplay(
@@ -193,7 +194,12 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 	ctx = agent.WithRawUserInput(ctx, turn.raw)
 	continuation := turn.goalContinuation
 	var input string
-	if continuation != nil {
+	if turn.internalAIP {
+		// Structured AIP contracts are not user turns. In particular, do not
+		// inject language, memory, delivery, or planning presentation context
+		// into an independent verifier/critic/planner prompt.
+		input = turn.input
+	} else if continuation != nil {
 		input = c.composeWithGoal(
 			turn.input,
 			turn.raw,

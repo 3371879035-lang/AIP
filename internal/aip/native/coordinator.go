@@ -392,11 +392,21 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		// authority view or optional L2 inspection before it selects files.
 		directGreenfield = false
 	}
+	directMethodScope, directMethodScopeAvailable := directMethodScopeProposal(inspection, draft)
 	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
 	if directGreenfield {
 		provisionalCommands := append([]aipruntime.CommandSpec{}, inspection.Commands...)
 		provisionalCommands = append(provisionalCommands, directGreenfieldCommands...)
 		preScopeAssessment = assessTaskAssurance(req.RawInput, draft, contract.ScopeProposal{CreatePaths: directGreenfieldScope.CreatePaths}, provisionalCommands)
+	} else if directMethodScopeAvailable {
+		// An exact existing target with a Host-approved static verifier is already
+		// scoped enough to assess. Do not let the absence of a repository test
+		// runner promote it to L2 before the direct verifier is considered.
+		if directCommands, directErr := methodScopeCommands(directMethodScope, inspection.Commands); directErr == nil {
+			preScopeAssessment = assessTaskAssurance(req.RawInput, draft, contract.ScopeProposal{
+				ReadPaths: directMethodScope.ReadPaths, WritePaths: directMethodScope.WritePaths, CreatePaths: directMethodScope.CreatePaths,
+			}, directCommands)
+		}
 	}
 	preScopeVector := preScopeAssessment.Vector
 	preScopeAssurance, _, preScopeAssuranceErr := resolveUserAssurancePreference(preScopeVector, userAssurance)
@@ -438,6 +448,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	var workspace aipruntime.Workspace
 	var proposal contract.ScopeProposal
 	var approval contract.ScopeApproval
+	directStaticScope := false
 	scopeStopState := contract.StateNeedsHumanReview
 	scopeStopStage := "awaiting_scope"
 	scopeStopReason := ""
@@ -449,9 +460,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if directGreenfield && !methodSupport {
 			proposedMethodScope = directGreenfieldScope
 			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
-		} else if direct, ok := directMethodScopeProposal(inspection, draft); ok && !methodSupport {
-			proposedMethodScope = direct
+		} else if directMethodScopeAvailable && !methodSupport {
+			proposedMethodScope = directMethodScope
 			discovery, scopeErr = discoveryFromMethodScope(root, authorityEnvelope, proposedMethodScope, inspection)
+			directStaticScope = scopeErr == nil && len(proposedMethodScope.CommandIDs) == 0 && len(proposedMethodScope.VerificationCommands) == 1
 		} else if !methodSupport {
 			discovery, scopeErr = discoveryFromAuthorityEnvelope(root, authorityEnvelope, inspection)
 			// A clear request can normally use its directory authority directly.
@@ -930,16 +942,22 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
 	}
 	verifierTestPaths = contract.NormalizeStrings(verifierTestPaths)
-	if len(verifierTestPaths) == 0 {
+	mechanicalAcceptance := directMechanicalAcceptanceEligible(assurance, directStaticScope, len(observationStarts), len(discovery.Commands))
+	if len(verifierTestPaths) == 0 && !mechanicalAcceptance {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", "verification-unavailable:no-trusted-test-path", false)
 	}
-	verifierAgent := &adapter.ReasonixVerifier{Options: adapter.ReasonixOptions{
-		Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "verifier"),
-		Budget: budget, Factory: c.Factory,
-		// A Verifier must produce a structured, mechanically applicable patch;
-		// allow a little more than the short read-only roles, but keep it bounded.
-		ModelCallTimeout: verifierModelCallTimeout(assurance),
-	}}
+	var verifierAgent aipruntime.VerifierPort
+	if mechanicalAcceptance {
+		verifierAgent = directMechanicalVerifier{}
+	} else {
+		verifierAgent = &adapter.ReasonixVerifier{Options: adapter.ReasonixOptions{
+			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "verifier"),
+			Budget: budget, Factory: c.Factory,
+			// A Verifier must produce a structured, mechanically applicable patch;
+			// allow a little more than the short read-only roles, but keep it bounded.
+			ModelCallTimeout: verifierModelCallTimeout(assurance),
+		}}
+	}
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "baseline", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		if resetErr := workspace.Reset(); resetErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: resetErr.Error()}, resetErr
@@ -972,9 +990,13 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		if prepareErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: prepareErr.Error()}, prepareErr
 		}
+		stopReason := "acceptance-plan-and-public-failure-test-frozen"
+		if mechanicalAcceptance {
+			stopReason = "host-mechanical-existing-failure-acceptance-frozen"
+		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-			StopReason: "acceptance-plan-and-public-failure-test-frozen",
+			StopReason: stopReason,
 			Artifacts:  []string{"evidence/verifier/acceptance-preparation.json"},
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState, runJournal)

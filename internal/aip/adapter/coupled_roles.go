@@ -308,12 +308,13 @@ func (p *ReasonixL1DeliveryReporter) Report(ctx context.Context, workspace strin
 
 func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext graph.L1DeliveryContext, contextView, invalidOutput, contractError string) (string, error) {
 	payload, err := contract.CanonicalJSON(struct {
-		Publication     graph.L3OutcomePublication `json:"publication"`
-		DeliveryContext graph.L1DeliveryContext    `json:"delivery_context"`
-		Context         string                     `json:"context_view"`
-		InvalidOutput   string                     `json:"invalid_output,omitempty"`
-		ContractError   string                     `json:"contract_error,omitempty"`
-	}{publication, deliveryContext, contextView, invalidOutput, contractError})
+		Publication        graph.L3OutcomePublication `json:"publication"`
+		DeliveryContext    graph.L1DeliveryContext    `json:"delivery_context"`
+		Context            string                     `json:"context_view"`
+		AllowedEvidenceIDs []string                   `json:"allowed_evidence_ids"`
+		InvalidOutput      string                     `json:"invalid_output,omitempty"`
+		ContractError      string                     `json:"contract_error,omitempty"`
+	}{publication, deliveryContext, contextView, contract.NormalizeStrings(publication.EvidenceIDs), invalidOutput, contractError})
 	if err != nil {
 		return "", err
 	}
@@ -336,6 +337,8 @@ func l1DeliveryPrompt(publication graph.L3OutcomePublication, deliveryContext gr
 For greenfield work, explain the code modules that were created, each module's function, and the purpose of every changed file. For existing-code modifications, name concrete symbols, functions, classes, sections, or other code locations and explain the code-level and user-visible behavior change. For mixed work, do both.
 
 Explain every important design choice with its reason and evidence basis, benefits, drawbacks, alternatives, risks, mitigations, and reversibility. Every decision array field must contain at least one non-empty item. When no material alternative, drawback, or risk is supported by the published facts, state that limitation explicitly instead of omitting the field or inventing one. Use only paths in publication.changed_paths. Never invent code, evidence, test results, or locations. Hidden test source, execution transcript, and private reasoning are unavailable. Never claim unknown results are verified. A verified claim must cite harness plus the configured checker gate; publication.checker_verdict tells whether that gate was a fresh review or a host-recorded mechanical skip.
+
+Only values in allowed_evidence_ids may appear in any evidence_ids field. The context_view can contain trace labels such as scope-approval, frozen-task, acceptance-plan, or source-snapshot; those labels are context references, not delivery evidence, and must never be cited. Omit optional evidence_ids rather than using any label outside allowed_evidence_ids.
 
 delivery_context.pre_run_forecast is a host-recorded prediction made before execution. Copy it exactly. It is not historical success, does not override Harness, and cannot be revised after seeing the result.
 

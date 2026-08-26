@@ -32,6 +32,9 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	if receipt.State == "ready" && (!receipt.Evidence.HarnessVerified || !receipt.Evidence.CheckerPassed) {
 		fail("false ready: readiness lacks Harness or Checker evidence")
 	}
+	if strings.HasPrefix(strings.TrimSpace(receipt.StopReason), "l1-delivery-") {
+		fail("internal L1 delivery failed: %s", receipt.StopReason)
+	}
 	oracle := oracleForVariant(scenario, receipt.VariantID)
 	if want := string(oracle.ExpectedMode); want != "" && receipt.Evidence.Route != "" && receipt.Evidence.Route != want {
 		fail("route %q, want %q", receipt.Evidence.Route, want)

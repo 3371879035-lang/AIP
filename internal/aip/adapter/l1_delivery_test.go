@@ -28,6 +28,20 @@ func TestL1DeliveryPromptIncludesPublicRuntimeObservationEvidence(t *testing.T) 
 	}
 }
 
+func TestL1DeliveryPromptSeparatesAllowedDeliveryEvidenceFromContextLabels(t *testing.T) {
+	publication := graph.L3OutcomePublication{EvidenceIDs: []string{"harness", "checker"}}
+	prompt, err := l1DeliveryPrompt(publication, graph.L1DeliveryContext{}, `{"evidence_ids":["scope-approval","source-snapshot"]}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, `"allowed_evidence_ids":["checker","harness"]`) {
+		t.Fatalf("L1 prompt omitted the exact public delivery evidence allowlist: %s", prompt)
+	}
+	if !strings.Contains(prompt, "Only values in allowed_evidence_ids may appear in any evidence_ids field") {
+		t.Fatalf("L1 prompt did not distinguish delivery evidence from context labels: %s", prompt)
+	}
+}
+
 func TestParseL1DeliveryReportUsesHostClassificationAndForecast(t *testing.T) {
 	context := graph.L1DeliveryContext{
 		WorkKind: graph.DeliveryGreenfield,

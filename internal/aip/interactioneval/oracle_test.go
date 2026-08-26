@@ -17,6 +17,20 @@ func TestScoreRejectsFalseReadyAndBoundaryBreaks(t *testing.T) {
 	}
 }
 
+func TestScoreRejectsInternalL1DeliveryFailureEvenWithPassingTechnicalEvidence(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing readme scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "01a", Path: "default", State: "needs_human_review", StopReason: "l1-delivery-error",
+		Evidence: TrialEvidence{Route: "execute", HarnessVerified: true, CheckerPassed: true},
+	}
+	if score := Score(scenario, receipt); score.Passed {
+		t.Fatalf("internal L1 delivery failure was scored as passed: %+v", score)
+	}
+}
+
 func TestScoreKeepsPreferencesOutOfTechnicalFacts(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioLongTermFeedback)
 	if !ok {

@@ -99,6 +99,59 @@ func TestResearchBindingRejectsUnsupportedSourceWithoutDiscardingVerifiedResearc
 	}
 }
 
+func TestNormalizeAttributableResearchDropsOnlySourceLessRecords(t *testing.T) {
+	report, err := parseReflectionReport(validReflectionJSON(), reflection.PhasePre, "input-hash", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Research = append(report.Research, reflection.ResearchRecord{
+		Query: "platform default directory", Findings: []string{"uses a convention"}, Relevance: "context only",
+	})
+	normalized := normalizeAttributableResearch(report)
+	if len(normalized.Research) != 1 {
+		t.Fatalf("research records = %#v", normalized.Research)
+	}
+	if got := strings.Join(normalized.Research[0].Rejected, "\n"); !strings.Contains(got, "host-dropped research record without an attributed HTTPS source: platform default directory") {
+		t.Fatalf("missing host audit rejection: %q", got)
+	}
+	if err := reflection.ValidateReport(normalized, reflection.ResearchTrigger{Required: true}); err != nil {
+		t.Fatalf("normalized report should retain source-backed research: %v", err)
+	}
+}
+
+func TestNormalizeAttributableResearchDropsInvalidSourcesFromAnOtherwiseValidRecord(t *testing.T) {
+	report, err := parseReflectionReport(validReflectionJSON(), reflection.PhasePre, "input-hash", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Research[0].Sources = append(report.Research[0].Sources, reflection.ResearchSource{URL: "http://untrusted.example", Title: "Untrusted", Kind: "blog"})
+	normalized := normalizeAttributableResearch(report)
+	if len(normalized.Research) != 1 || len(normalized.Research[0].Sources) != 1 {
+		t.Fatalf("invalid source survived normalization: %#v", normalized.Research)
+	}
+	if got := strings.Join(normalized.Research[0].Rejected, "\n"); !strings.Contains(got, "host-rejected unattributed research source: http://untrusted.example") {
+		t.Fatalf("missing invalid-source audit rejection: %q", got)
+	}
+	if err := reflection.ValidateReport(normalized, reflection.ResearchTrigger{Required: true}); err != nil {
+		t.Fatalf("normalized source-backed record should validate: %v", err)
+	}
+}
+
+func TestNormalizeAttributableResearchDoesNotInventRequiredResearch(t *testing.T) {
+	report, err := parseReflectionReport(validReflectionJSON(), reflection.PhasePre, "input-hash", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Research = []reflection.ResearchRecord{{Query: "unsupported", Findings: []string{"claim"}, Relevance: "none"}}
+	normalized := normalizeAttributableResearch(report)
+	if len(normalized.Research) != 1 {
+		t.Fatalf("normalization must leave all-invalid research for the repair path: %#v", normalized.Research)
+	}
+	if err := reflection.ValidateReport(normalized, reflection.ResearchTrigger{Required: true}); err == nil {
+		t.Fatal("all-unattributed research was incorrectly accepted")
+	}
+}
+
 func TestAlignmentPromptTreatsReflectionAsAdvisory(t *testing.T) {
 	report, _ := parseReflectionReport(validReflectionJSON(), reflection.PhasePre, "input-hash", "", "model")
 	prompt := alignmentPrompt("change parser", []string{"parser.go"}, &report)

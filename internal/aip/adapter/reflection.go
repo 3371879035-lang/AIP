@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -89,6 +90,7 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 	}
 	report, err := parseReflectionReport(sink.LastMessage(), reflection.PhasePre, inputHash, "", r.Options.Model)
 	if err == nil {
+		report = normalizeAttributableResearch(report)
 		err = reflection.ValidateReport(report, trigger)
 	}
 	if err != nil {
@@ -97,7 +99,7 @@ func (r *ReasonixReflector) PreReflect(ctx context.Context, rawRequest, workspac
 		if repairErr != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("pre-reflection format repair remained invalid after %v: %w", err, repairErr)
 		}
-		report = repaired
+		report = normalizeAttributableResearch(repaired)
 		if err := reflection.ValidateReport(report, trigger); err != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("pre-reflection format repair remained invalid: %w", err)
 		}
@@ -154,7 +156,7 @@ func (r *ReasonixReflector) PostReflect(ctx context.Context, workspaceRoot strin
 		if repairErr != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("post-reflection format repair remained invalid after %v: %w", err, repairErr)
 		}
-		report = repaired
+		report = normalizeAttributableResearch(repaired)
 		if err := reflection.ValidateReport(report, reflection.ResearchTrigger{}); err != nil {
 			return ReflectionResult{SessionID: repairSession, Transcript: transcript}, fmt.Errorf("post-reflection format repair remained invalid: %w", err)
 		}
@@ -319,6 +321,58 @@ func decodeObjectOrArray[T any](raw json.RawMessage) ([]T, error) {
 		return nil, err
 	}
 	return []T{one}, nil
+}
+
+// normalizeAttributableResearch removes only research records that cannot be
+// treated as research evidence at all. Original model output remains in the
+// transcript; the persisted report records the host rejection beside a valid
+// source-backed record. If none are attributable, strict validation still
+// fails and the normal one-shot repair path remains in control.
+func normalizeAttributableResearch(report reflection.Report) reflection.Report {
+	if len(report.Research) == 0 {
+		return report
+	}
+	kept := make([]reflection.ResearchRecord, 0, len(report.Research))
+	dropped := make([]string, 0)
+	changed := false
+	for _, record := range report.Research {
+		validSources := make([]reflection.ResearchSource, 0, len(record.Sources))
+		rejected := append([]string(nil), record.Rejected...)
+		for _, source := range record.Sources {
+			if attributableResearchSource(source) {
+				validSources = append(validSources, source)
+				continue
+			}
+			changed = true
+			rejected = append(rejected, "host-rejected unattributed research source: "+strings.TrimSpace(source.URL))
+		}
+		if strings.TrimSpace(record.Query) == "" || len(record.Findings) == 0 || strings.TrimSpace(record.Relevance) == "" || len(validSources) == 0 {
+			label := strings.TrimSpace(record.Query)
+			if label == "" {
+				label = "unnamed record"
+			}
+			dropped = append(dropped, "host-dropped research record without an attributed HTTPS source: "+label)
+			changed = true
+			continue
+		}
+		record.Sources = validSources
+		record.Rejected = contract.NormalizeStrings(rejected)
+		kept = append(kept, record)
+	}
+	if len(kept) == 0 || !changed {
+		return report
+	}
+	if len(dropped) > 0 {
+		kept[0].Rejected = contract.NormalizeStrings(append(kept[0].Rejected, dropped...))
+	}
+	report.Research = kept
+	return report
+}
+
+func attributableResearchSource(source reflection.ResearchSource) bool {
+	parsed, err := url.Parse(strings.TrimSpace(source.URL))
+	return err == nil && parsed.Scheme == "https" && parsed.Host != "" &&
+		strings.TrimSpace(source.Title) != "" && strings.TrimSpace(source.Kind) != "" && strings.TrimSpace(source.License) != ""
 }
 
 func bindResearchEvidence(report reflection.Report, trigger reflection.ResearchTrigger, transcript string) (reflection.Report, error) {

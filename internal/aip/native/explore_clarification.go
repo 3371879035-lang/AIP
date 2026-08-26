@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 )
@@ -158,6 +160,37 @@ func appendExploreClarification(input, supplement string) string {
 		return input
 	}
 	return input + "\n" + supplement
+}
+
+// directMeaningFrame keeps a confirmed exploration read-only at the routing
+// layer while treating the answer to its one L1 value question as a resolved
+// user decision in task semantics. RouteAmbiguousProgramming remains a source
+// compatibility alias for RouteExplore, so passing the route through directly
+// would recreate high-impact unknowns after the user had already answered.
+func directMeaningFrame(brief contract.IdeaBrief, route scope.RouteDecision, clarification *exploreClarification) semantic.MeaningFrame {
+	if clarification == nil || !clarification.ConfirmsTaskIntent || route.Kind != scope.RouteExplore {
+		return meaningFrameFromBrief(brief, route, false)
+	}
+
+	// This only resolves the semantic ambiguity. The caller retains RouteExplore
+	// and therefore still ends in the read-only exploration delivery path.
+	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteExecute, Reason: "l1-explore-clarification-resolved"}, false)
+	decision := contract.GuidanceDecision{
+		Version:       contract.Version,
+		IntentID:      frame.ID,
+		QuestionID:    clarification.QuestionID,
+		Selected:      clarification.Answer,
+		Source:        "user",
+		Rationale:     "The user answered the L1 clarification before task freezing.",
+		Outcome:       clarification.SemanticSupplement,
+		Reversibility: "This decision applies only to the current exploration turn; a later user message may redefine the task.",
+		EvidenceRefs:  []string{"source:user-request"},
+	}
+	frame.Decisions = append(frame.Decisions, decision)
+	for index := range frame.Requirements {
+		frame.Requirements[index].DecisionIDs = append(frame.Requirements[index].DecisionIDs, decision.QuestionID)
+	}
+	return semantic.NormalizeMeaningFrame(frame)
 }
 
 func containsAnyExploreSignal(value string, signals []string) bool {

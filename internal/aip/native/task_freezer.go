@@ -87,7 +87,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
 			}
-			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
+			meaningFrame = directMeaningFrame(brief, input.Route, input.ExploreClarification)
 			var technical []semantic.MeaningRequirement
 			meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
 			if len(technical) > 0 {

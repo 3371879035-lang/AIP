@@ -2,9 +2,12 @@ package native
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/scope"
+	"reasonix/internal/aip/semantic"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 )
@@ -57,6 +60,37 @@ func TestExploreClarificationDoesNotInventAnAnswer(t *testing.T) {
 	}
 	if record == nil || record.Answered || record.ConfirmsTaskIntent {
 		t.Fatalf("unanswered record = %#v", record)
+	}
+}
+
+func TestConfirmedExploreClarificationResolvesOnlyTheAnsweredSemanticQuestion(t *testing.T) {
+	brief := directIdeaBrief("这里性能不对，帮我看看。\n用户澄清：当前优先定位接口响应慢。", []string{"source:user-request"})
+	clarification := &exploreClarification{
+		Kind: "performance-focus", QuestionID: "performance-focus", Answer: "接口响应慢",
+		SemanticSupplement: "用户澄清：当前优先定位接口响应慢。", ConfirmsTaskIntent: true,
+	}
+	frame := directMeaningFrame(brief, scope.RouteDecision{Kind: scope.RouteExplore}, clarification)
+	if len(frame.Unknowns) != 0 {
+		t.Fatalf("answered explore clarification recreated unknowns: %#v", frame.Unknowns)
+	}
+	if len(frame.Decisions) != 1 || frame.Decisions[0].QuestionID != "performance-focus" || frame.Decisions[0].Selected != "接口响应慢" {
+		t.Fatalf("clarification decision = %#v", frame.Decisions)
+	}
+	if len(frame.Requirements) != 1 || !strings.Contains(strings.Join(frame.Requirements[0].DecisionIDs, ","), "performance-focus") {
+		t.Fatalf("requirement did not retain clarification provenance: %#v", frame.Requirements)
+	}
+	if err := semantic.ValidateMeaningFrame(frame); err != nil {
+		t.Fatalf("resolved explore frame invalid: %v", err)
+	}
+	check, err := directSpecCheck(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := semantic.CompileIntent(frame, check); err != nil {
+		t.Fatalf("answered explore clarification still blocks freezing: %v", err)
+	}
+	if frame.Decisions[0].Version != contract.Version {
+		t.Fatalf("decision version = %q", frame.Decisions[0].Version)
 	}
 }
 

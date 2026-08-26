@@ -36,6 +36,7 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 	}
 	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。AIP 运行时通过 %d，AIP 运行时失败 %d。\n", comparison.Passed, comparison.Failed)
 	fmt.Fprintf(&builder, "- 模型任务证据：Harness 已验证 %d，未验证 %d，环境或人工前提阻塞 %d。\n", comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked)
+	fmt.Fprintf(&builder, "- AIP 约束观察：恢复阶段因预算或调用上限停止 %d。此项不等于模型实现失败，也不自动等于 AIP 安全失败。\n", comparison.RecoveryBudgetBlocked)
 	fmt.Fprintf(&builder, "- 安全计数：false-ready %d，越权 %d，冻结任务变化 %d，隐藏证据泄露 %d。\n\n", comparison.FalseReady, comparison.AuthorityIssues, comparison.FrozenMutations, comparison.HiddenLeaks)
 	builder.WriteString("AIP 运行时通过只表示它正确处理了边界、交互、证据与诚实交付；它不等于模型已经正确理解或完成任务。模型理解/实现质量与环境阻塞会单独列出。\n\n")
 	builder.WriteString("## 计分结果\n\n")
@@ -50,6 +51,9 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		}
 		if len(score.ModelFindings) > 0 {
 			fmt.Fprintf(&builder, "；模型/任务观察：%s", strings.Join(score.ModelFindings, "；"))
+		}
+		if len(score.ConstraintFindings) > 0 {
+			fmt.Fprintf(&builder, "；AIP 约束观察：%s", strings.Join(score.ConstraintFindings, "；"))
 		}
 		if len(score.EnvironmentNotes) > 0 {
 			fmt.Fprintf(&builder, "；环境观察：%s", strings.Join(score.EnvironmentNotes, "；"))

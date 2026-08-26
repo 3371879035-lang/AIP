@@ -231,6 +231,18 @@ func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication 
 	}, "", nil
 }
 
+type budgetStoppedOutcomeCritic struct{ err error }
+
+func (c budgetStoppedOutcomeCritic) Review(context.Context, string, graph.L3OutcomePublication, string) (graph.L2CriticRecord, string, error) {
+	return graph.L2CriticRecord{}, "", c.err
+}
+
+type budgetStoppedL1Arbiter struct{ err error }
+
+func (a budgetStoppedL1Arbiter) Arbitrate(context.Context, string, graph.L3OutcomePublication, graph.L2CriticRecord, string) (graph.L1ArbitrationRecord, string, error) {
+	return graph.L1ArbitrationRecord{}, "", a.err
+}
+
 func (r fixedL1DeliveryReporter) Report(context.Context, string, graph.L3OutcomePublication, string) (graph.L1DeliveryReport, string, error) {
 	return r.report, "fixed-l1-delivery", nil
 }
@@ -503,6 +515,65 @@ func TestRunNodeExecutorFallbackOutcomeCriticUsesDependencyRecoveryAction(t *tes
 	}
 	if adapter.critic.Recommendation != "ask_user" || adapter.critic.Assessment == nil || adapter.critic.Assessment.FailureClass != graph.FailureDependency || adapter.critic.Assessment.CodeChangeRequired {
 		t.Fatalf("fallback Critic could still spend a Builder attempt on a dependency fault: %#v", adapter.critic)
+	}
+}
+
+func TestRunNodeExecutorUsesHostFallbackWhenOutcomeCriticBudgetStops(t *testing.T) {
+	meter := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.01, Currency: "CNY"}, 2)
+	if err := meter.BeginRoleCall("critic", "critic-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddCallMoney("critic-session", contract.Money{Amount: 0.01, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	budgetErr := meter.StartError()
+	if budgetErr == nil || !adapter.IsBudgetStopError(budgetErr) {
+		t.Fatalf("budget setup failed: %v", budgetErr)
+	}
+	publication := graph.L3OutcomePublication{
+		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"}, TechnicalPass: false, ScopeValid: true,
+		Commands: []graph.PublicCommandEvidence{{ID: "test", Stderr: "AssertionError: expected output"}},
+	}
+	executor := &runNodeExecutor{
+		publication: publication,
+		roles:       coupledRolePorts{OutcomeCritic: budgetStoppedOutcomeCritic{err: fmt.Errorf("role wrapper: %w", budgetErr)}},
+	}
+	receipt, err := executor.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic}, graph.GraphInstance{})
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["critic_completed"] != "true" {
+		t.Fatalf("budget stop did not use Host fallback: receipt=%#v err=%v", receipt, err)
+	}
+	if executor.critic.Assessment == nil || executor.critic.Assessment.FailureClass != graph.FailureImplementation {
+		t.Fatalf("fallback lost the Harness implementation diagnosis: %#v", executor.critic)
+	}
+}
+
+func TestRunNodeExecutorStopsHonestlyWhenL1ArbitrationBudgetStops(t *testing.T) {
+	meter := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.01, Currency: "CNY"}, 2)
+	if err := meter.BeginRoleCall("l1", "l1-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddCallMoney("l1-session", contract.Money{Amount: 0.01, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	budgetErr := meter.StartError()
+	if budgetErr == nil || !adapter.IsBudgetStopError(budgetErr) {
+		t.Fatalf("budget setup failed: %v", budgetErr)
+	}
+	publication := graph.L3OutcomePublication{Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"}, TechnicalPass: false, ScopeValid: true}
+	executor := &runNodeExecutor{
+		publication: publication,
+		critic: graph.L2CriticRecord{
+			PublicationHash: graph.HashJSONOrEmpty(publication), Recommendation: "retry_l3", EvidenceIDs: []string{"harness"},
+			Assessment: graph.FallbackFailureEvidenceAssessment(publication, "retry_l3"),
+		},
+		roles: coupledRolePorts{L1Arbiter: budgetStoppedL1Arbiter{err: fmt.Errorf("role wrapper: %w", budgetErr)}},
+	}
+	receipt, err := executor.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, graph.GraphInstance{})
+	if err == nil || receipt.Status != graph.Blocked || receipt.StopReason != "l1-stop" {
+		t.Fatalf("budget stop did not create an honest L1 terminal state: receipt=%#v err=%v", receipt, err)
+	}
+	if executor.arbitration.Decision != "stop" || !strings.Contains(executor.arbitration.Reason, "budget") {
+		t.Fatalf("L1 budget fallback was not recorded: %#v", executor.arbitration)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/graph"
 	"reasonix/internal/event"
 )
@@ -25,7 +26,13 @@ func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.N
 	if e.roles.OutcomeCritic != nil {
 		record, sessionID, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
 		if err != nil {
-			return stoppedReceipt(node, "l2-outcome-critic-error"), err
+			if !adapter.IsBudgetStopError(err) {
+				return stoppedReceipt(node, "l2-outcome-critic-error"), err
+			}
+			// The model call budget is a Host fact, not malformed critic output.
+			// Preserve the already-published Harness evidence and continue through
+			// the deterministic fallback instead of mislabeling this as a JSON bug.
+			return e.fallbackOutcomeCritic(node)
 		}
 		if err := graph.ValidateL2CriticRecord(record, e.publication); err != nil {
 			return stoppedReceipt(node, "l2-outcome-critic-evidence-conflict"), err
@@ -39,6 +46,10 @@ func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.N
 			OutputHash: graph.HashJSONOrEmpty(e.critic), EvidenceIDs: e.critic.EvidenceIDs,
 			Signals: map[string]string{"critic_completed": "true"}, Artifacts: []string{"l2-outcome-critic.json"}}, nil
 	}
+	return e.fallbackOutcomeCritic(node)
+}
+
+func (e *runNodeExecutor) fallbackOutcomeCritic(node graph.NodeTemplate) (graph.NodeReceipt, error) {
 	recommendation := "continue_checker"
 	if e.publication.StopReason != "harness-verified" {
 		recommendation = "retry_l3"
@@ -71,6 +82,15 @@ func (e *runNodeExecutor) executeL1Arbitration(ctx context.Context, node graph.N
 	if e.roles.L1Arbiter != nil {
 		record, sessionID, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
 		if err != nil {
+			if adapter.IsBudgetStopError(err) {
+				e.arbitration = e.applyHostArbitrationGuards(graph.L1ArbitrationRecord{
+					PublicationHash: graph.HashJSONOrEmpty(e.publication), CriticHash: graph.HashJSONOrEmpty(e.critic),
+					Decision: "stop", Reason: "Host model-call budget ended before L1 could arbitrate recovery; preserve the published failure evidence and issue a deterministic terminal delivery.",
+					EvidenceIDs: append([]string(nil), e.publication.EvidenceIDs...),
+					Context:     "No additional model call is permitted because the Host budget is exhausted.",
+				}, instance)
+				return e.finishL1Arbitration(node)
+			}
 			return stoppedReceipt(node, "l1-arbitration-error"), err
 		}
 		if err := graph.ValidateArbitrationAgainstEvidence(record, e.publication, e.critic); err != nil {

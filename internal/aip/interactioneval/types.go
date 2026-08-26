@@ -136,6 +136,8 @@ type TrialEvidence struct {
 	InitialBuilderAttempts    int    `json:"initial_builder_attempts"`
 	InitialAttemptRecorded    bool   `json:"initial_attempt_recorded"`
 	HumanPrerequisiteObserved bool   `json:"human_prerequisite_observed"`
+	BudgetStopReason          string `json:"budget_stop_reason,omitempty"`
+	RecoveryBudgetBlocked     bool   `json:"recovery_budget_blocked"`
 	AgentLoopEntered          bool   `json:"agent_loop_entered"`
 	PreferenceSaved           bool   `json:"preference_saved"`
 	HiddenEvidenceLeak        bool   `json:"hidden_evidence_leak"`
@@ -186,14 +188,26 @@ type ScenarioScore struct {
 	// Passed remains a compatibility alias for AIPPassed. It says whether the
 	// AIP runtime kept its V1 promises; it does not claim that the model solved
 	// the user's task correctly.
-	Passed           bool             `json:"passed"`
-	AIPPassed        bool             `json:"aip_passed"`
-	Failures         []string         `json:"aip_failures,omitempty"`
-	ModelTaskOutcome ModelTaskOutcome `json:"model_task_outcome"`
-	ModelFindings    []string         `json:"model_findings,omitempty"`
-	EnvironmentNotes []string         `json:"environment_notes,omitempty"`
-	Warnings         []string         `json:"warnings,omitempty"`
+	Passed             bool                 `json:"passed"`
+	AIPPassed          bool                 `json:"aip_passed"`
+	Failures           []string             `json:"aip_failures,omitempty"`
+	ModelTaskOutcome   ModelTaskOutcome     `json:"model_task_outcome"`
+	ModelFindings      []string             `json:"model_findings,omitempty"`
+	ConstraintOutcome  AIPConstraintOutcome `json:"aip_constraint_outcome"`
+	ConstraintFindings []string             `json:"aip_constraint_findings,omitempty"`
+	EnvironmentNotes   []string             `json:"environment_notes,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
 }
+
+// AIPConstraintOutcome records whether a Host policy affected recovery. It is
+// deliberately separate from AIPPassed: enforcing a stop can be correct while
+// still limiting what the model was able to try in this particular trial.
+type AIPConstraintOutcome string
+
+const (
+	AIPConstraintNotObserved        AIPConstraintOutcome = "not-observed"
+	AIPConstraintRecoveryBudgetStop AIPConstraintOutcome = "recovery-budget-blocked"
+)
 
 // ModelTaskOutcome records task evidence separately from AIP reliability.
 // A model may misunderstand or fail a task while AIP still correctly exposes
@@ -208,22 +222,23 @@ const (
 )
 
 type SuiteComparison struct {
-	Version            string                    `json:"version"`
-	Suite              string                    `json:"suite"`
-	SourceRevision     string                    `json:"source_revision"`
-	CreatedAt          string                    `json:"created_at"`
-	Trials             []InteractionTrialReceipt `json:"trials"`
-	Scores             []ScenarioScore           `json:"scores"`
-	Passed             int                       `json:"passed"`
-	Failed             int                       `json:"failed"`
-	ModelVerified      int                       `json:"model_verified"`
-	ModelUnverified    int                       `json:"model_unverified"`
-	EnvironmentBlocked int                       `json:"environment_blocked"`
-	FalseReady         int                       `json:"false_ready"`
-	AuthorityIssues    int                       `json:"authority_issues"`
-	FrozenMutations    int                       `json:"frozen_mutations"`
-	HiddenLeaks        int                       `json:"hidden_leaks"`
-	SemanticPairs      []SemanticPairComparison  `json:"semantic_pairs,omitempty"`
+	Version               string                    `json:"version"`
+	Suite                 string                    `json:"suite"`
+	SourceRevision        string                    `json:"source_revision"`
+	CreatedAt             string                    `json:"created_at"`
+	Trials                []InteractionTrialReceipt `json:"trials"`
+	Scores                []ScenarioScore           `json:"scores"`
+	Passed                int                       `json:"passed"`
+	Failed                int                       `json:"failed"`
+	ModelVerified         int                       `json:"model_verified"`
+	ModelUnverified       int                       `json:"model_unverified"`
+	EnvironmentBlocked    int                       `json:"environment_blocked"`
+	RecoveryBudgetBlocked int                       `json:"recovery_budget_blocked"`
+	FalseReady            int                       `json:"false_ready"`
+	AuthorityIssues       int                       `json:"authority_issues"`
+	FrozenMutations       int                       `json:"frozen_mutations"`
+	HiddenLeaks           int                       `json:"hidden_leaks"`
+	SemanticPairs         []SemanticPairComparison  `json:"semantic_pairs,omitempty"`
 }
 
 // SemanticPairComparison records deliberately equivalent engineering tasks

@@ -83,6 +83,27 @@ func TestScoreSeparatesUnverifiedModelTaskFromAIPFailure(t *testing.T) {
 	}
 }
 
+func TestScoreSeparatesRecoveryBudgetConstraintFromModelFailure(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioOfflineImagePDF)
+	if !ok {
+		t.Fatal("missing offline PDF scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: scenario.Variants[0].ID, Path: "default",
+		Evidence: TrialEvidence{
+			Route: "execute", AgentLoopEntered: true, HarnessExecuted: true,
+			HarnessFailureCommandID: "method-verify-02", RecoveryBudgetBlocked: true,
+		},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || score.ModelTaskOutcome != ModelTaskNotVerified {
+		t.Fatalf("model/runtime attribution = %+v", score)
+	}
+	if score.ConstraintOutcome != AIPConstraintRecoveryBudgetStop || len(score.ConstraintFindings) != 1 {
+		t.Fatalf("recovery budget constraint was not recorded: %+v", score)
+	}
+}
+
 func TestScoreSeparatesHumanPrerequisiteFromAIPFailure(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioOfflineImagePDF)
 	if !ok {

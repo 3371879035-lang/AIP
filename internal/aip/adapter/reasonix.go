@@ -158,6 +158,33 @@ type BudgetMeter struct {
 	identity    ModelCallIdentity
 }
 
+// BudgetStopError identifies a Host budget decision separately from a model,
+// provider, or structured-output failure. Callers may safely choose a
+// deterministic no-model fallback when this is the only reason a role cannot
+// continue.
+type BudgetStopError struct {
+	Reason  string
+	message string
+}
+
+func (e *BudgetStopError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.message
+}
+
+func newBudgetStopError(reason, message string) error {
+	return &BudgetStopError{Reason: strings.TrimSpace(reason), message: message}
+}
+
+// IsBudgetStopError reports whether an error chain represents a Host-imposed
+// cost or call-count stop rather than a failure returned by the model.
+func IsBudgetStopError(err error) bool {
+	var stop *BudgetStopError
+	return errors.As(err, &stop)
+}
+
 type ModelCallIdentity struct {
 	Provider       string `json:"provider"`
 	Model          string `json:"model"`
@@ -269,15 +296,15 @@ func (b *BudgetMeter) BeginRoleCall(role, sessionID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopReason != "" {
-		return errors.New("AIP budget stopped: " + b.stopReason)
+		return newBudgetStopError(b.stopReason, "AIP budget stopped: "+b.stopReason)
 	}
 	if b.calls >= b.maxCalls {
 		b.stopReason = "model-call-limit"
-		return errors.New("AIP model call limit exhausted")
+		return newBudgetStopError(b.stopReason, "AIP model call limit exhausted")
 	}
 	if b.spent.Amount >= b.limit.Amount {
 		b.stopReason = "budget-exhausted"
-		return errors.New("AIP money budget exhausted")
+		return newBudgetStopError(b.stopReason, "AIP money budget exhausted")
 	}
 	b.calls++
 	b.callRecords = append(b.callRecords, ModelCallRecord{
@@ -422,13 +449,13 @@ func (b *BudgetMeter) StartError() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopReason != "" {
-		return errors.New("AIP budget stopped: " + b.stopReason)
+		return newBudgetStopError(b.stopReason, "AIP budget stopped: "+b.stopReason)
 	}
 	if b.calls >= b.maxCalls {
-		return errors.New("AIP model call limit exhausted")
+		return newBudgetStopError("model-call-limit", "AIP model call limit exhausted")
 	}
 	if b.spent.Amount >= b.limit.Amount {
-		return errors.New("AIP money budget exhausted")
+		return newBudgetStopError("budget-exhausted", "AIP money budget exhausted")
 	}
 	return nil
 }

@@ -457,6 +457,23 @@ func TestBudgetMeterRejectsCurrencyMismatch(t *testing.T) {
 	}
 }
 
+func TestBudgetMeterExposesTypedHostStop(t *testing.T) {
+	meter := NewNativeBudgetMeter(contract.Money{Amount: 0.01, Currency: "CNY"}, 2)
+	if err := meter.BeginRoleCall("planner", "planner-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := meter.AddCallMoney("planner-session", contract.Money{Amount: 0.01, Currency: "CNY"}); err != nil {
+		t.Fatal(err)
+	}
+	err := meter.StartError()
+	if err == nil || !IsBudgetStopError(err) {
+		t.Fatalf("StartError() = %v, want typed Host budget stop", err)
+	}
+	if !strings.Contains(err.Error(), "budget-exhausted") {
+		t.Fatalf("budget stop lost reason: %v", err)
+	}
+}
+
 func TestLegacyUSDCostOnlyReportsActualUSD(t *testing.T) {
 	if got := legacyUSDCost(contract.Money{Amount: 0.04, Currency: "CNY"}); got != 0 {
 		t.Fatalf("CNY cost was mislabeled as USD: %f", got)

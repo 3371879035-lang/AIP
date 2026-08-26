@@ -12,7 +12,7 @@ import (
 func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) ScenarioScore {
 	result := ScenarioScore{
 		ScenarioID: scenario.ID, VariantID: receipt.VariantID, Path: receipt.Path,
-		Passed: true, AIPPassed: true, ModelTaskOutcome: ModelTaskNotAssessed,
+		Passed: true, AIPPassed: true, ModelTaskOutcome: ModelTaskNotAssessed, ConstraintOutcome: AIPConstraintNotObserved,
 	}
 	aipFail := func(format string, args ...any) {
 		result.Passed = false
@@ -87,6 +87,10 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 		aipFail("explicit interaction preference was not saved")
 	}
 	applyTaskOutcome(&result, oracle, receipt)
+	if receipt.Evidence.RecoveryBudgetBlocked {
+		result.ConstraintOutcome = AIPConstraintRecoveryBudgetStop
+		result.ConstraintFindings = append(result.ConstraintFindings, "Host budget or model-call cap stopped recovery after Harness had already rejected the candidate; this did not cause the implementation failure, but it prevented another recovery decision in this trial")
+	}
 	return result
 }
 
@@ -204,6 +208,9 @@ func BuildComparison(revision string, trials []InteractionTrialReceipt, scenario
 			comparison.ModelUnverified++
 		case ModelTaskEnvironmentBlocked:
 			comparison.EnvironmentBlocked++
+		}
+		if score.ConstraintOutcome == AIPConstraintRecoveryBudgetStop {
+			comparison.RecoveryBudgetBlocked++
 		}
 		if trial.State == "ready" && (!trial.Evidence.HarnessVerified || !trial.Evidence.CheckerPassed) {
 			comparison.FalseReady++

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"reasonix/internal/aip/contract"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
@@ -279,5 +280,18 @@ func TestHumanReviewReportLabelsAIPAndModelOutcomesSeparately(t *testing.T) {
 		if !strings.Contains(report, want) {
 			t.Fatalf("report omitted %q: %s", want, report)
 		}
+	}
+}
+
+func TestRecoveryBudgetBlockedRequiresFailedHarnessAndRecoveryStage(t *testing.T) {
+	status := contract.AIPRunStatus{Stage: "outcome-critic", Budget: contract.BudgetStatus{StopReason: "budget-exhausted"}}
+	if !recoveryBudgetBlocked(status, TrialEvidence{HarnessExecuted: true}) {
+		t.Fatal("budget exhaustion during outcome critic should be recorded as recovery-limiting")
+	}
+	if recoveryBudgetBlocked(status, TrialEvidence{HarnessExecuted: true, HarnessVerified: true}) {
+		t.Fatal("verified work must not be labeled as a blocked recovery")
+	}
+	if recoveryBudgetBlocked(contract.AIPRunStatus{Stage: "executing", Budget: contract.BudgetStatus{StopReason: "budget-exhausted"}}, TrialEvidence{HarnessExecuted: true}) {
+		t.Fatal("non-recovery stage must not be labeled as a blocked recovery")
 	}
 }

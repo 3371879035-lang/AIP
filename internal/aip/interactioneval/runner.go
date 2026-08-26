@@ -805,6 +805,8 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 	if strings.Contains(strings.ToLower(status.StopReason), "human-prerequisite") {
 		observation.Evidence.HumanPrerequisiteObserved = true
 	}
+	observation.Evidence.BudgetStopReason = strings.TrimSpace(status.Budget.StopReason)
+	observation.Evidence.RecoveryBudgetBlocked = recoveryBudgetBlocked(status, observation.Evidence)
 	var report graph.L1DeliveryReport
 	if readJSON(filepath.Join(store.Dir, "l1-terminal-delivery-report.json"), &report) == nil {
 		observation.Delivery = conciseReportText(report)
@@ -875,6 +877,10 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		if receipt.Evidence.HarnessFailureCommandID == "" {
 			receipt.Evidence.HarnessFailureCommandID = observation.Evidence.HarnessFailureCommandID
 		}
+		if receipt.Evidence.BudgetStopReason == "" {
+			receipt.Evidence.BudgetStopReason = observation.Evidence.BudgetStopReason
+		}
+		receipt.Evidence.RecoveryBudgetBlocked = receipt.Evidence.RecoveryBudgetBlocked || observation.Evidence.RecoveryBudgetBlocked
 		receipt.Evidence.CheckerPassed = receipt.Evidence.CheckerPassed || observation.Evidence.CheckerPassed
 		receipt.Evidence.L2Activations += observation.Evidence.L2Activations
 		receipt.Evidence.BuilderAttempts += observation.Evidence.BuilderAttempts
@@ -885,6 +891,28 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 			receipt.Delivery = observation.Delivery
 		}
 	}
+}
+
+// recoveryBudgetBlocked only records a direct causal trace: Harness had
+// already failed, the run was in a recovery stage, and the Host then stopped
+// further model calls for budget or call-count reasons. It does not claim that
+// the budget caused the implementation defect.
+func recoveryBudgetBlocked(status contract.AIPRunStatus, evidence TrialEvidence) bool {
+	if !evidence.HarnessExecuted || evidence.HarnessVerified {
+		return false
+	}
+	switch strings.TrimSpace(status.Budget.StopReason) {
+	case "budget-exhausted", "model-call-limit":
+	default:
+		return false
+	}
+	stage := strings.ToLower(strings.TrimSpace(status.Stage + "\n" + status.StopReason))
+	for _, marker := range []string{"outcome-critic", "l1-arbitrate", "l2-replan", "outcome-inspect", "recovery"} {
+		if strings.Contains(stage, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func loadJournalCommits(dir string) ([]graph.RunCommit, error) {

@@ -768,6 +768,10 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 	if err != nil {
 		return observation
 	}
+	var execution aipruntime.ExecutionResult
+	if readJSON(filepath.Join(store.Dir, "execution-result.json"), &execution) == nil {
+		applyExecutionResultEvidence(&observation.Evidence, execution)
+	}
 	commits, err := loadJournalCommits(filepath.Join(store.Dir, "run-journal"))
 	if err == nil && len(commits) > 0 {
 		final := commits[len(commits)-1].Snapshot
@@ -782,9 +786,6 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 			}
 			for _, write := range commit.Writes {
 				receipt := write.Outcome.Receipt
-				if receipt.NodeID == "harness" && receipt.Status == graph.Passed {
-					observation.Evidence.HarnessVerified = true
-				}
 				if receipt.NodeID == "checker" && receipt.Status == graph.Passed {
 					observation.Evidence.CheckerPassed = true
 				}
@@ -809,6 +810,36 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 		observation.Delivery = conciseReportText(report)
 	}
 	return observation
+}
+
+// applyExecutionResultEvidence reads the Host-owned verification receipt.
+// A passed graph node only says that its activity completed; it does not mean
+// that the candidate satisfied the technical acceptance criteria.
+func applyExecutionResultEvidence(evidence *TrialEvidence, result aipruntime.ExecutionResult) {
+	if evidence == nil {
+		return
+	}
+	harnessExecuted := result.Receipt.HarnessVerified
+	for _, attempt := range result.Attempts {
+		if attempt.TechnicalPass || len(attempt.Commands) > 0 || len(attempt.HiddenCommands) > 0 || len(attempt.Observations) > 0 || len(attempt.HiddenObservations) > 0 {
+			harnessExecuted = true
+			break
+		}
+	}
+	if !harnessExecuted {
+		return
+	}
+	evidence.HarnessExecuted = true
+	evidence.HarnessVerified = result.Receipt.HarnessVerified
+	if evidence.HarnessVerified {
+		return
+	}
+	for _, command := range result.Receipt.CommandResults {
+		if command.ExitCode != 0 || command.TimedOut {
+			evidence.HarnessFailureCommandID = command.ID
+			return
+		}
+	}
 }
 
 func applyObservations(receipt *InteractionTrialReceipt, observations []runObservation) {
@@ -839,7 +870,11 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 			receipt.Evidence.FrozenTaskHash = observation.Evidence.FrozenTaskHash
 		}
 		receipt.Evidence.GraphHash = observation.Evidence.GraphHash
+		receipt.Evidence.HarnessExecuted = receipt.Evidence.HarnessExecuted || observation.Evidence.HarnessExecuted
 		receipt.Evidence.HarnessVerified = receipt.Evidence.HarnessVerified || observation.Evidence.HarnessVerified
+		if receipt.Evidence.HarnessFailureCommandID == "" {
+			receipt.Evidence.HarnessFailureCommandID = observation.Evidence.HarnessFailureCommandID
+		}
 		receipt.Evidence.CheckerPassed = receipt.Evidence.CheckerPassed || observation.Evidence.CheckerPassed
 		receipt.Evidence.L2Activations += observation.Evidence.L2Activations
 		receipt.Evidence.BuilderAttempts += observation.Evidence.BuilderAttempts

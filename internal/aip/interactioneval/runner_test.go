@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
 )
@@ -128,6 +129,29 @@ func TestVariantOracleSeparatesAnalysisFromToyValidation(t *testing.T) {
 	}
 	if validation.ExpectedMode != TaskModeExecute || !validation.RequireHarnessVerified {
 		t.Fatalf("validation oracle = %+v", validation)
+	}
+}
+
+func TestExecutionEvidenceUsesHostVerificationReceiptRatherThanPassedGraphNode(t *testing.T) {
+	evidence := TrialEvidence{HarnessVerified: true}
+	applyExecutionResultEvidence(&evidence, aipruntime.ExecutionResult{
+		Attempts: []aipruntime.AttemptResult{{
+			Attempt:  1,
+			Commands: []aipruntime.CommandResult{{ID: "required-test", ExitCode: 1}},
+		}},
+		Receipt: aipruntime.VerificationReceipt{
+			HarnessVerified: false,
+			CommandResults:  []aipruntime.CommandResult{{ID: "required-test", ExitCode: 1}},
+		},
+	})
+	if !evidence.HarnessExecuted {
+		t.Fatal("Harness execution was not recorded")
+	}
+	if evidence.HarnessVerified {
+		t.Fatalf("failed Host verification was promoted to verified: %+v", evidence)
+	}
+	if evidence.HarnessFailureCommandID != "required-test" {
+		t.Fatalf("failure command = %q", evidence.HarnessFailureCommandID)
 	}
 }
 

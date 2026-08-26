@@ -49,7 +49,7 @@ func main() {
 		fmt.Printf("AIP HCI10 preflight prepared %d isolated trials at %s. No Controller, model, or provider was started.\n", len(comparison.Trials), strings.TrimSpace(*output))
 		return
 	}
-	fmt.Printf("AIP HCI10 live suite recorded %d trials: %d passed, %d failed. Artifacts: %s\n", len(comparison.Trials), comparison.Passed, comparison.Failed, strings.TrimSpace(*output))
+	fmt.Printf("AIP HCI10 live suite recorded %d trials: runtime %d passed, %d failed; model tasks %d Harness-verified, %d unverified, %d environment-blocked. Artifacts: %s\n", len(comparison.Trials), comparison.Passed, comparison.Failed, comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked, strings.TrimSpace(*output))
 }
 
 func scenarioIDs(value string) []interactioneval.ScenarioID {

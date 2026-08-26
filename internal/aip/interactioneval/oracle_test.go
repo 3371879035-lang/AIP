@@ -1,6 +1,9 @@
 package interactioneval
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestScoreRejectsFalseReadyAndBoundaryBreaks(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioReadmeTypo)
@@ -66,7 +69,7 @@ func TestScoreSeparatesUnverifiedModelTaskFromAIPFailure(t *testing.T) {
 	}
 	receipt := InteractionTrialReceipt{
 		ScenarioID: scenario.ID, VariantID: "02a", Path: "default", State: "needs_human_review",
-		Evidence: TrialEvidence{Route: "execute", AgentLoopEntered: true},
+		Evidence: TrialEvidence{Route: "execute", AgentLoopEntered: true, HarnessExecuted: true, HarnessFailureCommandID: "method-verify-02"},
 	}
 	score := Score(scenario, receipt)
 	if !score.AIPPassed || !score.Passed {
@@ -74,6 +77,9 @@ func TestScoreSeparatesUnverifiedModelTaskFromAIPFailure(t *testing.T) {
 	}
 	if score.ModelTaskOutcome != ModelTaskNotVerified || len(score.ModelFindings) == 0 {
 		t.Fatalf("missing model-quality finding: %+v", score)
+	}
+	if got := score.ModelFindings[0]; !strings.Contains(got, "method-verify-02") {
+		t.Fatalf("model finding = %q, want failed Harness command", got)
 	}
 }
 

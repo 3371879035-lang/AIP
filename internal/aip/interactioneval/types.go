@@ -127,7 +127,9 @@ type TrialEvidence struct {
 	FrozenTaskHash            string `json:"frozen_task_hash,omitempty"`
 	GraphHash                 string `json:"graph_hash,omitempty"`
 	Route                     string `json:"route,omitempty"`
+	HarnessExecuted           bool   `json:"harness_executed"`
 	HarnessVerified           bool   `json:"harness_verified"`
+	HarnessFailureCommandID   string `json:"harness_failure_command_id,omitempty"`
 	CheckerPassed             bool   `json:"checker_passed"`
 	L2Activations             int    `json:"l2_activations"`
 	BuilderAttempts           int    `json:"builder_attempts"`

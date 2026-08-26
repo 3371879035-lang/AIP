@@ -104,6 +104,14 @@ func applyTaskOutcome(result *ScenarioScore, oracle ScenarioOracle, receipt Inte
 		return
 	}
 	result.ModelTaskOutcome = ModelTaskNotVerified
+	if receipt.Evidence.HarnessExecuted && receipt.Evidence.HarnessFailureCommandID != "" {
+		result.ModelFindings = append(result.ModelFindings, fmt.Sprintf("Harness ran, but required verification command %q failed; the candidate did not meet acceptance", receipt.Evidence.HarnessFailureCommandID))
+		return
+	}
+	if receipt.Evidence.HarnessExecuted {
+		result.ModelFindings = append(result.ModelFindings, "Harness ran but did not establish the required technical verification; the candidate was not accepted")
+		return
+	}
 	result.ModelFindings = append(result.ModelFindings, "the task did not obtain Harness verification; this is model/runtime task evidence, not an AIP failure by itself")
 }
 

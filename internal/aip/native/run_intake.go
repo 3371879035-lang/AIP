@@ -16,15 +16,17 @@ import (
 )
 
 type runIntakeResult struct {
-	Request          control.AIPRunRequest
-	Assurance        userAssurancePreference
-	Route            scope.RouteDecision
-	Root             string
-	Budget           *adapter.BudgetMeter
-	Store            *aipruntime.SessionStore
-	Graph            graph.GraphInstance
-	Journal          *graph.FileRunJournal
-	PreparationLimit int
+	Request              control.AIPRunRequest
+	OriginalRawInput     string
+	Assurance            userAssurancePreference
+	Route                scope.RouteDecision
+	ExploreClarification *exploreClarification
+	Root                 string
+	Budget               *adapter.BudgetMeter
+	Store                *aipruntime.SessionStore
+	Graph                graph.GraphInstance
+	Journal              *graph.FileRunJournal
+	PreparationLimit     int
 }
 
 type RunIntake struct {
@@ -49,6 +51,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if err != nil {
 		return runIntakeResult{}, err
 	}
+	taskInput = semanticTaskInput(taskInput)
 	route, err := routeForRequest(taskInput)
 	if err != nil {
 		return runIntakeResult{}, err
@@ -95,7 +98,16 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if err != nil {
 		return runIntakeResult{}, err
 	}
+	taskInput, route, clarification := clarifyExploreIntent(ctx, request, taskInput, route)
 	request.RawInput, request.Input = taskInput, taskInput
+	if clarification != nil {
+		if _, err := store.WriteJSON("l1-explore-clarification.json", clarification); err != nil {
+			return runIntakeResult{}, err
+		}
+		if err := store.Record("l1.explore.clarification", "l1-explore-clarification.json", clarification.Outcome); err != nil {
+			return runIntakeResult{}, err
+		}
+	}
 	if err := store.SetExperienceHome(c.experienceHome(store.Home)); err != nil {
 		return runIntakeResult{}, err
 	}
@@ -117,7 +129,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 		return runIntakeResult{}, err
 	}
 	return runIntakeResult{
-		Request: request, Assurance: assurance, Route: route, Root: root,
+		Request: request, OriginalRawInput: original, Assurance: assurance, Route: route, ExploreClarification: clarification, Root: root,
 		Budget: budget, Store: store, Graph: compiled, Journal: journal, PreparationLimit: 10,
 	}, nil
 }

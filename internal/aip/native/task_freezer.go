@@ -15,18 +15,19 @@ import (
 )
 
 type taskFreezeInput struct {
-	Request       control.AIPRunRequest
-	Assurance     userAssurancePreference
-	Interaction   InteractionPolicy
-	Root          string
-	Route         scope.RouteDecision
-	Inspection    aipruntime.ProjectInspection
-	Budget        *adapter.BudgetMeter
-	Store         *aipruntime.SessionStore
-	Graph         graph.GraphInstance
-	Journal       graph.RunJournal
-	RecordReceipt func(graph.NodeReceipt) error
-	PersistState  func(graph.GraphInstance) error
+	Request              control.AIPRunRequest
+	Assurance            userAssurancePreference
+	Interaction          InteractionPolicy
+	Root                 string
+	Route                scope.RouteDecision
+	ExploreClarification *exploreClarification
+	Inspection           aipruntime.ProjectInspection
+	Budget               *adapter.BudgetMeter
+	Store                *aipruntime.SessionStore
+	Graph                graph.GraphInstance
+	Journal              graph.RunJournal
+	RecordReceipt        func(graph.NodeReceipt) error
+	PersistState         func(graph.GraphInstance) error
 }
 
 type taskFreezeResult struct {
@@ -58,6 +59,12 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	requestGraph := input.Graph
 	evidencePaths := alignmentEvidence(input.Inspection, input.Request.RawInput)
 	structuredL1 := requiresStructuredL1(input.Request.RawInput, input.Route, input.Assurance)
+	if input.ExploreClarification != nil && input.ExploreClarification.ConfirmsTaskIntent {
+		// The one explicit L1 clarification already resolved the value choice
+		// which made this exploration ambiguous. Do not spend a model call or
+		// ask the same user to confirm it again through a second wrapper.
+		structuredL1 = false
+	}
 	var brief contract.IdeaBrief
 	var draft contract.IntentDraft
 	var meaningFrame semantic.MeaningFrame

@@ -688,7 +688,7 @@ func cliGraphAsk(streams IO, approveScope bool) func(context.Context, []event.As
 			for i, option := range question.Options {
 				fmt.Fprintf(streams.Out, "  %d. %s - %s\n", i+1, option.Label, option.Description)
 			}
-			fmt.Fprint(streams.Out, "Select one option: ")
+			fmt.Fprint(streams.Out, "Select one option, or type a correction: ")
 			line, err := reader.ReadString('\n')
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
@@ -707,7 +707,11 @@ func cliGraphAsk(streams IO, approveScope bool) func(context.Context, []event.As
 					break
 				}
 			}
-			if !valid {
+			// Desktop Ask cards permit a user-authored correction alongside the
+			// offered choices. Preserve that same controller contract for the CLI:
+			// an exact option stays normalized, while any non-empty answer reaches
+			// L1 unchanged for a follow-up alignment turn.
+			if !valid && selected == "" {
 				return nil, fmt.Errorf("AIP question %q was not answered", question.ID)
 			}
 			answers = append(answers, event.AskAnswer{QuestionID: question.ID, Selected: []string{selected}})

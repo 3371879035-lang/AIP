@@ -216,7 +216,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 	req, userAssurance, route, root := intake.Request, intake.Assurance, intake.Route, intake.Root
 	preferences := loadInteractionPreferences(c.MemoryStore)
-	interactionPolicy := interactionPolicyFor(req.RawInput, route, preferences...)
+	interactionPolicy := interactionPolicyFor(intake.OriginalRawInput, route, preferences...)
+	// Persisted presentation preferences may constrain the cadence of L1 value
+	// questions, but remain outside the frozen task and every technical role.
+	req.Ask = interactionPolicy.paceAsk(req.Ask)
 	budget, store, requestGraph, runJournal := intake.Budget, intake.Store, intake.Graph, intake.Journal
 	// A cancellation can happen before GraphRunner owns an ExecutionResult
 	// (for example while L1 is aligning a complex request). Convert that raw
@@ -369,7 +372,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 
 	freezeResult, err := (TaskFreezer{Coordinator: c}).Freeze(ctx, taskFreezeInput{
 		Request: req, Assurance: userAssurance, Interaction: interactionPolicy, Root: root, Route: route, Inspection: inspection,
-		Budget: budget, Store: store, Graph: requestGraph, Journal: runJournal,
+		ExploreClarification: intake.ExploreClarification,
+		Budget:               budget, Store: store, Graph: requestGraph, Journal: runJournal,
 		RecordReceipt: recordPreparationReceipt, PersistState: persistPreparationState,
 	})
 	if err != nil {

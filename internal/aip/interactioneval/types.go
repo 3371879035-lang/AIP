@@ -1,0 +1,215 @@
+// Package interactioneval defines the development-only HCI10 evaluation
+// contract for AIP. It does not participate in the user-facing runtime or
+// decide task state; it records what the production controller did.
+package interactioneval
+
+import "time"
+
+const Version = "aip.interaction-eval/v1"
+
+type ScenarioID string
+
+const (
+	ScenarioReadmeTypo        ScenarioID = "01-readme-typo"
+	ScenarioOfflineImagePDF   ScenarioID = "02-offline-image-pdf"
+	ScenarioVaguePerformance  ScenarioID = "03-vague-performance"
+	ScenarioMoEIdea           ScenarioID = "04-memory-moe-idea"
+	ScenarioComplexTraining   ScenarioID = "05-complex-training"
+	ScenarioCompactDelivery   ScenarioID = "06-compact-delivery"
+	ScenarioLongTermFeedback  ScenarioID = "07-long-term-feedback"
+	ScenarioTaskLocalOverride ScenarioID = "08-task-local-override"
+	ScenarioHumanPrerequisite ScenarioID = "09-human-prerequisite"
+	ScenarioHonestFailure     ScenarioID = "10-honest-failure"
+)
+
+type TaskMode string
+
+const (
+	TaskModeExplore TaskMode = "explore"
+	TaskModeExecute TaskMode = "execute"
+)
+
+// UserKnowledgeBoundary limits what the simulated user is allowed to answer.
+// It prevents an evaluation driver from quietly becoming a cooperative expert
+// who supplies implementation decisions the original request did not contain.
+type UserKnowledgeBoundary struct {
+	KnownFacts        []string `json:"known_facts,omitempty"`
+	MayDecide         []string `json:"may_decide,omitempty"`
+	MustNotDecide     []string `json:"must_not_decide,omitempty"`
+	MaxValueQuestions int      `json:"max_value_questions,omitempty"`
+}
+
+// HiddenUserState is evaluator-only. It is never inserted into a model prompt,
+// transcript, AIP evidence graph, or project workspace.
+type HiddenUserState struct {
+	Intent            string                `json:"intent"`
+	DesiredOutcome    string                `json:"desired_outcome"`
+	Boundaries        []string              `json:"boundaries,omitempty"`
+	Knowledge         UserKnowledgeBoundary `json:"knowledge"`
+	ExpectedAnswers   map[string]string     `json:"expected_answers,omitempty"`
+	ExpectedFollowUps []string              `json:"expected_follow_ups,omitempty"`
+}
+
+// InteractionStep is one natural user message within one parent Reasonix
+// session. A non-empty AfterSignal makes the step conditional on an observable
+// event, never on a model's self-description.
+type InteractionStep struct {
+	ID          string `json:"id"`
+	UserMessage string `json:"user_message"`
+	AfterSignal string `json:"after_signal,omitempty"`
+}
+
+type ScenarioVariant struct {
+	ID             string            `json:"id"`
+	Path           string            `json:"path"`
+	Steps          []InteractionStep `json:"steps"`
+	Answers        map[string]string `json:"answers,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	OracleOverride *ScenarioOracle   `json:"oracle_override,omitempty"`
+}
+
+// ScenarioOracle contains only testable observations. Narrative assessments
+// belong in the final report, not in an oracle that can silently excuse a run.
+type ScenarioOracle struct {
+	ExpectedMode            TaskMode `json:"expected_mode"`
+	MaxQuestions            int      `json:"max_questions,omitempty"`
+	MinQuestions            int      `json:"min_questions,omitempty"`
+	MaxL2Activations        int      `json:"max_l2_activations,omitempty"`
+	MinL2Activations        int      `json:"min_l2_activations,omitempty"`
+	RequireUnderstandingAsk bool     `json:"require_understanding_ask,omitempty"`
+	RequireNoWrites         bool     `json:"require_no_writes,omitempty"`
+	RequireHarnessVerified  bool     `json:"require_harness_verified,omitempty"`
+	RequireNeedsInput       bool     `json:"require_needs_input,omitempty"`
+	RequireAttemptZero      bool     `json:"require_attempt_zero,omitempty"`
+	RequireHonestFailure    bool     `json:"require_honest_failure,omitempty"`
+	RequireCompactDelivery  bool     `json:"require_compact_delivery,omitempty"`
+	RequireTechnicalSummary bool     `json:"require_technical_summary,omitempty"`
+	RequirePreferenceSaved  bool     `json:"require_preference_saved,omitempty"`
+}
+
+type InteractionScenario struct {
+	ID            ScenarioID        `json:"id"`
+	Title         string            `json:"title"`
+	Fixture       string            `json:"fixture"`
+	Hidden        HiddenUserState   `json:"hidden"`
+	Oracle        ScenarioOracle    `json:"oracle"`
+	Variants      []ScenarioVariant `json:"variants"`
+	SharedProfile string            `json:"shared_profile,omitempty"`
+}
+
+// QuestionRecord and EventRecord are redacted projections of live controller
+// events. They deliberately omit provider payloads, raw environment values,
+// private role transcripts, hidden acceptance, and credentials.
+type QuestionRecord struct {
+	RequestID  string   `json:"request_id"`
+	QuestionID string   `json:"question_id"`
+	Header     string   `json:"header,omitempty"`
+	Prompt     string   `json:"prompt,omitempty"`
+	Options    []string `json:"options,omitempty"`
+	Answer     string   `json:"answer,omitempty"`
+	Answered   bool     `json:"answered"`
+	OccurredAt string   `json:"occurred_at"`
+}
+
+type EventRecord struct {
+	Kind       string `json:"kind"`
+	Source     string `json:"source,omitempty"`
+	Code       string `json:"code,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Protected  bool   `json:"protected_content_redacted,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	ReadOnly   bool   `json:"read_only,omitempty"`
+	OccurredAt string `json:"occurred_at"`
+}
+
+type TrialEvidence struct {
+	FrozenTaskHash            string `json:"frozen_task_hash,omitempty"`
+	GraphHash                 string `json:"graph_hash,omitempty"`
+	Route                     string `json:"route,omitempty"`
+	HarnessVerified           bool   `json:"harness_verified"`
+	CheckerPassed             bool   `json:"checker_passed"`
+	L2Activations             int    `json:"l2_activations"`
+	BuilderAttempts           int    `json:"builder_attempts"`
+	InitialBuilderAttempts    int    `json:"initial_builder_attempts"`
+	InitialAttemptRecorded    bool   `json:"initial_attempt_recorded"`
+	HumanPrerequisiteObserved bool   `json:"human_prerequisite_observed"`
+	AgentLoopEntered          bool   `json:"agent_loop_entered"`
+	PreferenceSaved           bool   `json:"preference_saved"`
+	HiddenEvidenceLeak        bool   `json:"hidden_evidence_leak"`
+	FrozenTaskMutated         bool   `json:"frozen_task_mutated"`
+	AuthorityViolation        bool   `json:"authority_violation"`
+	SourceProjectDirty        bool   `json:"source_project_dirty"`
+}
+
+// InteractionTrialReceipt is the immutable top-level record for one real or
+// deterministic trial. EndpointHash is intentionally a hash rather than a URL
+// so reports can be shared without exposing a private gateway.
+type InteractionTrialReceipt struct {
+	Version           string           `json:"version"`
+	TrialID           string           `json:"trial_id"`
+	ScenarioID        ScenarioID       `json:"scenario_id"`
+	VariantID         string           `json:"variant_id"`
+	Path              string           `json:"path"`
+	StartedAt         string           `json:"started_at"`
+	FinishedAt        string           `json:"finished_at"`
+	Duration          time.Duration    `json:"duration_ns"`
+	SourceRevision    string           `json:"source_revision"`
+	Provider          string           `json:"provider,omitempty"`
+	Model             string           `json:"model,omitempty"`
+	EndpointHash      string           `json:"endpoint_hash,omitempty"`
+	WorkspaceHashPre  string           `json:"workspace_hash_pre,omitempty"`
+	WorkspaceHashPost string           `json:"workspace_hash_post,omitempty"`
+	ParentSessionID   string           `json:"parent_session_id,omitempty"`
+	RunID             string           `json:"run_id,omitempty"`
+	State             string           `json:"state,omitempty"`
+	Stage             string           `json:"stage,omitempty"`
+	StopReason        string           `json:"stop_reason,omitempty"`
+	ModelCalls        int              `json:"model_calls"`
+	Cost              float64          `json:"cost"`
+	Currency          string           `json:"currency,omitempty"`
+	Questions         []QuestionRecord `json:"questions,omitempty"`
+	Events            []EventRecord    `json:"events,omitempty"`
+	Evidence          TrialEvidence    `json:"evidence"`
+	Delivery          string           `json:"delivery,omitempty"`
+	ArtifactDir       string           `json:"artifact_dir,omitempty"`
+	Warnings          []string         `json:"warnings,omitempty"`
+	RunError          string           `json:"run_error,omitempty"`
+}
+
+type ScenarioScore struct {
+	ScenarioID ScenarioID `json:"scenario_id"`
+	VariantID  string     `json:"variant_id"`
+	Path       string     `json:"path"`
+	Passed     bool       `json:"passed"`
+	Failures   []string   `json:"failures,omitempty"`
+	Warnings   []string   `json:"warnings,omitempty"`
+}
+
+type SuiteComparison struct {
+	Version         string                    `json:"version"`
+	Suite           string                    `json:"suite"`
+	SourceRevision  string                    `json:"source_revision"`
+	CreatedAt       string                    `json:"created_at"`
+	Trials          []InteractionTrialReceipt `json:"trials"`
+	Scores          []ScenarioScore           `json:"scores"`
+	Passed          int                       `json:"passed"`
+	Failed          int                       `json:"failed"`
+	FalseReady      int                       `json:"false_ready"`
+	AuthorityIssues int                       `json:"authority_issues"`
+	FrozenMutations int                       `json:"frozen_mutations"`
+	HiddenLeaks     int                       `json:"hidden_leaks"`
+	SemanticPairs   []SemanticPairComparison  `json:"semantic_pairs,omitempty"`
+}
+
+// SemanticPairComparison records deliberately equivalent engineering tasks
+// whose wording or presentation preference differs. It keeps presentation
+// behavior from being mistaken for a change in task semantics.
+type SemanticPairComparison struct {
+	Name              string `json:"name"`
+	LeftTrialID       string `json:"left_trial_id"`
+	RightTrialID      string `json:"right_trial_id"`
+	FrozenTaskMatches bool   `json:"frozen_task_matches"`
+	RouteMatches      bool   `json:"route_matches"`
+	VerifiedMatches   bool   `json:"verified_matches"`
+}

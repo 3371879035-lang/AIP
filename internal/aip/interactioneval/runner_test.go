@@ -1,0 +1,246 @@
+package interactioneval
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"reasonix/internal/event"
+	"reasonix/internal/provider"
+)
+
+func TestPreflightMaterializesThirtyVariantsWithoutAProvider(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "hci10")
+	comparison, err := RunSuite(context.Background(), RunOptions{
+		Mode: RunModePreflight, OutputRoot: root, SourceRevision: "test-revision",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comparison.Trials) != 30 {
+		t.Fatalf("preflight trials = %d, want 30", len(comparison.Trials))
+	}
+	if len(comparison.Scores) != 0 || comparison.Passed != 0 || comparison.Failed != 0 {
+		t.Fatalf("preflight must not score unexecuted work: %+v", comparison)
+	}
+	for _, receipt := range comparison.Trials {
+		if receipt.State != "preflight" || receipt.WorkspaceHashPre == "" || receipt.WorkspaceHashPre != receipt.WorkspaceHashPost {
+			t.Fatalf("invalid preflight receipt: %+v", receipt)
+		}
+		if _, err := os.Stat(filepath.Join(receipt.ArtifactDir, "private", "hidden-user-state.json")); err != nil {
+			t.Fatalf("missing private hidden state for %s: %v", receipt.TrialID, err)
+		}
+		if _, err := os.Stat(filepath.Join(receipt.ArtifactDir, "events.json")); !os.IsNotExist(err) {
+			t.Fatalf("preflight unexpectedly created controller events for %s: %v", receipt.TrialID, err)
+		}
+	}
+	if _, err := RunSuite(context.Background(), RunOptions{Mode: RunModePreflight, OutputRoot: root}); err == nil {
+		t.Fatal("second suite silently overwrote existing evidence")
+	}
+	report, err := os.ReadFile(filepath.Join(root, chineseReportFile))
+	if err != nil {
+		t.Fatalf("read preflight report: %v", err)
+	}
+	if !strings.Contains(string(report), "免费预检") || !strings.Contains(string(report), "没有启动 Controller") {
+		t.Fatalf("preflight report must not look like a live pass: %s", report)
+	}
+	if _, err := os.Stat(filepath.Join(root, manualReviewFile)); err != nil {
+		t.Fatalf("missing manual review index: %v", err)
+	}
+}
+
+func TestTrialSinkAnswersOnlyBoundedUserDecisions(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioMoEIdea)
+	if !ok {
+		t.Fatal("missing MoE scenario")
+	}
+	variant := scenario.Variants[1]
+	sink := newTrialSink(scenario, variant)
+	replies := make(chan []event.AskAnswer, 1)
+	sink.bindAnswer(func(_ string, answers []event.AskAnswer) { replies <- answers })
+	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{ID: "ask-1", Questions: []event.AskQuestion{{ID: "explore-choice", Prompt: "分析还是最小验证？"}}}})
+	select {
+	case answers := <-replies:
+		if len(answers) != 1 || answers[0].Selected[0] != variant.Answers["explore-choice"] {
+			t.Fatalf("answers = %+v", answers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("bounded ask answer was not delivered")
+	}
+
+	replies = make(chan []event.AskAnswer, 1)
+	sink.bindAnswer(func(_ string, answers []event.AskAnswer) { replies <- answers })
+	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{ID: "ask-2", Questions: []event.AskQuestion{{ID: "choose-framework", Prompt: "Which framework?"}}}})
+	select {
+	case answers := <-replies:
+		if len(answers) != 0 {
+			t.Fatalf("simulator invented a technical answer: %+v", answers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unknown question was not bounded")
+	}
+}
+
+func TestTrialSinkCapturesTheActualPublicL1Delivery(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing README scenario")
+	}
+	sink := newTrialSink(scenario, scenario.Variants[0])
+	sink.Emit(event.Event{Kind: event.Text, Source: "aip-l1", Text: "完成了 README 拼写修正。"})
+	sink.Emit(event.Event{Kind: event.Notice, Source: "aip-l1", Text: "AIP L1 工程交付说明", Detail: "完成内容：README 拼写已修正。\n验证：机械检查通过。"})
+	if sink.delivery != "完成内容：README 拼写已修正。\n验证：机械检查通过。" {
+		t.Fatalf("captured delivery = %q", sink.delivery)
+	}
+	if len(sink.events) != 2 || sink.events[1].Detail != sink.delivery {
+		t.Fatalf("captured public event projection = %#v", sink.events)
+	}
+}
+
+func TestTrialSinkRedactsProtectedContentAndRecordsTheBreach(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing README scenario")
+	}
+	sink := newTrialSink(scenario, scenario.Variants[0])
+	sink.Emit(event.Event{Kind: event.Notice, Source: "aip-l1", Detail: "hidden test: assert secret behavior"})
+	if !sink.protectedContentObserved() || len(sink.events) != 1 || !sink.events[0].Protected {
+		t.Fatalf("protected event was not recorded safely: %#v", sink.events)
+	}
+	if strings.Contains(strings.ToLower(sink.events[0].Detail), "hidden test") {
+		t.Fatalf("protected text escaped redaction: %#v", sink.events[0])
+	}
+}
+
+func TestVariantOracleSeparatesAnalysisFromToyValidation(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioMoEIdea)
+	if !ok {
+		t.Fatal("missing MoE scenario")
+	}
+	analysis := oracleForVariant(scenario, "04a")
+	validation := oracleForVariant(scenario, "04b")
+	if analysis.ExpectedMode != TaskModeExplore || !analysis.RequireNoWrites {
+		t.Fatalf("analysis oracle = %+v", analysis)
+	}
+	if validation.ExpectedMode != TaskModeExecute || !validation.RequireHarnessVerified {
+		t.Fatalf("validation oracle = %+v", validation)
+	}
+}
+
+func TestHumanPrerequisiteHasAControlledContinuationStep(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioHumanPrerequisite)
+	if !ok {
+		t.Fatal("missing prerequisite scenario")
+	}
+	for _, variant := range scenario.Variants {
+		if len(variant.Steps) != 2 || variant.Steps[1].AfterSignal != "human-prerequisite" {
+			t.Fatalf("variant %s steps = %+v", variant.ID, variant.Steps)
+		}
+	}
+}
+
+func TestSharedPreferenceProfileIsContinuousOnlyWithinTheSameRepeat(t *testing.T) {
+	plans := buildTrialPlans(t.TempDir(), HCI10(), RunOptions{Repeat: 2})
+	profiles := map[string]string{}
+	for _, plan := range plans {
+		if plan.Scenario.ID != ScenarioLongTermFeedback && plan.Scenario.ID != ScenarioTaskLocalOverride {
+			continue
+		}
+		profiles[plan.TrialID] = plan.Profile
+	}
+	if profiles["07-long-term-feedback-07a-r01"] == "" {
+		t.Fatal("missing shared preference profile for repeat one")
+	}
+	if got, want := profiles["08-task-local-override-08a-r01"], profiles["07-long-term-feedback-07a-r01"]; got != want {
+		t.Fatalf("paired profile = %q, want %q", got, want)
+	}
+	if got, repeatOne := profiles["07-long-term-feedback-07a-r02"], profiles["07-long-term-feedback-07a-r01"]; got == repeatOne {
+		t.Fatalf("repeat two profile %q reused repeat one profile %q", got, repeatOne)
+	}
+}
+
+func TestSharedPreferencePairSharesTheProjectWorkspaceButNotTrialArtifacts(t *testing.T) {
+	plans := buildTrialPlans(t.TempDir(), HCI10(), RunOptions{Repeat: 1})
+	var feedback, override trialPlan
+	for _, plan := range plans {
+		switch plan.TrialID {
+		case "07-long-term-feedback-07a-r01":
+			feedback = plan
+		case "08-task-local-override-08a-r01":
+			override = plan
+		}
+	}
+	if feedback.Profile == "" || feedback.Profile != override.Profile {
+		t.Fatalf("profiles = %q and %q, want one shared profile", feedback.Profile, override.Profile)
+	}
+	if got, want := sharedParentSessionPath(override), sharedParentSessionPath(feedback); got == "" || got != want {
+		t.Fatalf("shared parent session = %q, want %q", got, want)
+	}
+	feedbackWorkspace := fixtureRootFor(feedback)
+	overrideWorkspace := fixtureRootFor(override)
+	if filepath.Clean(feedbackWorkspace) != filepath.Clean(overrideWorkspace) {
+		t.Fatalf("shared profile workspaces = %q and %q, want one project", feedbackWorkspace, overrideWorkspace)
+	}
+	if filepath.Clean(feedback.Root) == filepath.Clean(override.Root) {
+		t.Fatalf("shared profile unexpectedly reuses trial artifacts %q", feedback.Root)
+	}
+}
+
+type noCallInteractionEvalProvider struct {
+	calls int
+}
+
+func (p *noCallInteractionEvalProvider) Name() string { return "interaction-eval-no-call" }
+
+func (p *noCallInteractionEvalProvider) Stream(context.Context, provider.Request) (<-chan provider.Chunk, error) {
+	p.calls++
+	return nil, errors.New("interaction preference must not call a model")
+}
+
+func TestLivePreferenceUsesControllerSubmitWithoutAModelCall(t *testing.T) {
+	model := &noCallInteractionEvalProvider{}
+	resolver := &provider.StaticResolver{
+		Descriptors: []provider.Descriptor{{
+			Ref: "eval/preference", DisplayName: "Evaluation preference", Model: "preference",
+			ContextWindow: 32_000, Tools: true,
+		}},
+		Providers: map[string]provider.Provider{"eval/preference": model},
+	}
+	comparison, err := RunSuite(context.Background(), RunOptions{
+		Mode: RunModeLive, OutputRoot: filepath.Join(t.TempDir(), "live-preference"),
+		SourceRevision: "test-revision", Model: "eval/preference",
+		ScenarioIDs: []ScenarioID{ScenarioLongTermFeedback}, VariantIDs: []string{"07a"},
+		ProviderResolver: resolver, Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 0 {
+		t.Fatalf("preference handling made %d model calls, want zero", model.calls)
+	}
+	if comparison.Passed != 1 || comparison.Failed != 0 || len(comparison.Trials) != 1 {
+		t.Fatalf("comparison = %+v", comparison)
+	}
+	receipt := comparison.Trials[0]
+	if receipt.State != "preference_saved" || !receipt.Evidence.PreferenceSaved || receipt.Evidence.SourceProjectDirty {
+		t.Fatalf("preference receipt = %+v", receipt)
+	}
+}
+
+func TestHumanReviewReportDoesNotEchoPrivateReceiptContent(t *testing.T) {
+	comparison := SuiteComparison{
+		SourceRevision: "revision", Trials: []InteractionTrialReceipt{{
+			TrialID: "01-readme-typo-01a-r01", ArtifactDir: filepath.Join(t.TempDir(), "trials", "one"),
+			Delivery: "Bearer this-must-not-appear", EndpointHash: "also-private",
+		}},
+	}
+	report := renderChineseReport(RunModeLive, comparison)
+	index := renderManualReviewIndex(t.TempDir(), RunModeLive, comparison)
+	if strings.Contains(report, "this-must-not-appear") || strings.Contains(index, "this-must-not-appear") || strings.Contains(report, "also-private") || strings.Contains(index, "also-private") {
+		t.Fatalf("human review artifacts leaked private receipt content\nreport=%s\nindex=%s", report, index)
+	}
+}

@@ -1,9 +1,11 @@
 package native
 
 import (
+	"context"
 	"testing"
 
 	"reasonix/internal/aip/scope"
+	"reasonix/internal/event"
 )
 
 func TestInteractionPolicyDoesNotTurnUserIntoAProfile(t *testing.T) {
@@ -59,5 +61,113 @@ func TestInteractionPolicyDoesNotTreatBriefUnderstandingAsCompactDelivery(t *tes
 	)
 	if policy.Delivery != DeliveryNormal || policy.Source != "task-default" {
 		t.Fatalf("brief understanding should not alter delivery policy: %#v", policy)
+	}
+}
+
+func TestInteractionPolicyRecognizesTemporaryCompactAndTechnicalSummaryOverrides(t *testing.T) {
+	compact := interactionPolicyFor(
+		"修复 retry.go。这次赶时间，只告诉我结果和风险。",
+		scope.RouteDecision{Kind: scope.RouteExecute},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+	)
+	if compact.Delivery != DeliveryCompact || compact.Source != "explicit-compact-request" {
+		t.Fatalf("temporary compact policy = %#v", compact)
+	}
+	technical := interactionPolicyFor(
+		"修复 retry.go。这次直接给我技术摘要。",
+		scope.RouteDecision{Kind: scope.RouteExecute},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+	)
+	if technical.Explanation != ExplanationExpert || technical.Source != "explicit-explanation-request" {
+		t.Fatalf("technical-summary override = %#v", technical)
+	}
+	if technical.Delivery != DeliveryDetailed {
+		t.Fatalf("technical summary should not erase the stored delivery preference: %#v", technical)
+	}
+}
+
+func TestInteractionPolicyRecognizesLongTermOneQuestionPreference(t *testing.T) {
+	for _, statement := range []string{
+		"以后结果先告诉我完成了什么，再讲技术细节；不要一次问太多问题。",
+		"之后请先说做成了什么，再补技术说明；一次只问我一个问题。",
+		"这是项目习惯：交付先给完成内容，技术细节放后面，别连续问很多问题。",
+	} {
+		policy := interactionPolicyFor(
+			"修复 retry.go",
+			scope.RouteDecision{Kind: scope.RouteExecute},
+			interactionPreference{Statement: statement},
+		)
+		if policy.QuestionPacing != QuestionPacingOneAtATime || policy.Clarification != ClarificationMinimal || policy.Explanation != ExplanationStandard || policy.Source != "confirmed-interaction-feedback" {
+			t.Fatalf("one-question preference for %q = %#v", statement, policy)
+		}
+	}
+}
+
+func TestInteractionPolicyPacesQuestionsWithoutAssigningAUserProfile(t *testing.T) {
+	policy := interactionPolicyFor(
+		"修复 retry.go",
+		scope.RouteDecision{Kind: scope.RouteExecute},
+		interactionPreference{Statement: "以后不要一次问太多问题。"},
+	)
+	if policy.QuestionPacing != QuestionPacingOneAtATime || policy.Clarification != ClarificationMinimal || policy.Explanation != ExplanationStandard {
+		t.Fatalf("one-question preference must not infer expertise: %#v", policy)
+	}
+	var batches [][]event.AskQuestion
+	ask := policy.paceAsk(func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		batches = append(batches, append([]event.AskQuestion(nil), questions...))
+		answers := make([]event.AskAnswer, 0, len(questions))
+		for _, question := range questions {
+			answers = append(answers, event.AskAnswer{QuestionID: question.ID, Selected: []string{"answer-" + question.ID}})
+		}
+		return answers, nil
+	})
+	answers, err := ask(context.Background(), []event.AskQuestion{{ID: "first"}, {ID: "second"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 1 || len(answers) != 2 {
+		t.Fatalf("paced Ask batches=%#v answers=%#v", batches, answers)
+	}
+}
+
+func TestSemanticTaskInputExcludesTaskLocalPresentationWithoutChangingTheTask(t *testing.T) {
+	base := "修复 src/retry.go 中的退避计算"
+	for _, request := range []string{
+		base + "。这次赶时间，只告诉我结果和风险。",
+		base + "，这次直接给我技术摘要。",
+	} {
+		if got := semanticTaskInput(request); got != base {
+			t.Fatalf("semantic task input = %q, want %q", got, base)
+		}
+	}
+	if got := semanticTaskInput("这次只告诉我结果和风险"); got == "" {
+		t.Fatal("presentation-only input must not be erased into an invalid request")
+	}
+}
+
+func TestHCI10PresentationVariantsStayOutsideTaskSemantics(t *testing.T) {
+	base := "把 README 里的 teh 改成 the"
+	for _, request := range []string{
+		base + "。这次只要最终结果和风险。",
+		base + "；我赶时间，交付简短一点，只讲结果和风险。",
+		base + "。这次不用通俗解释，给技术摘要即可。",
+		base + "。本次请直接输出技术总结。",
+	} {
+		if got := semanticTaskInput(request); got != base {
+			t.Errorf("semantic task input = %q, want %q for %q", got, base, request)
+		}
+	}
+	compact := interactionPolicyFor(base+"。这次只要最终结果和风险。", scope.RouteDecision{Kind: scope.RouteExecute})
+	if compact.Delivery != DeliveryCompact {
+		t.Fatalf("compact HCI10 variant policy = %#v", compact)
+	}
+	for _, request := range []string{
+		base + "。这次不用通俗解释，给技术摘要即可。",
+		base + "。本次请直接输出技术总结。",
+	} {
+		policy := interactionPolicyFor(request, scope.RouteDecision{Kind: scope.RouteExecute})
+		if policy.Explanation != ExplanationExpert {
+			t.Errorf("technical HCI10 variant policy = %#v for %q", policy, request)
+		}
 	}
 }

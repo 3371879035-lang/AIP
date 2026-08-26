@@ -266,6 +266,24 @@ func TestAIPRunEventSinkReturnsCLIAskAnswerToController(t *testing.T) {
 	}
 }
 
+func TestCLIGraphAskPreservesFreeTextCorrection(t *testing.T) {
+	var out bytes.Buffer
+	streams := IO{In: strings.NewReader("我想先做一个最小验证，不要直接开始完整实验。\n"), Out: &out, Err: &out}
+	answers, err := cliGraphAsk(streams, false)(context.Background(), []event.AskQuestion{{
+		ID: "aip-understanding", Header: "AIP L1 需求理解", Prompt: "请选择，或直接输入修正。",
+		Options: []event.AskOption{{Label: "准确，继续"}, {Label: "存在偏差"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 1 || len(answers[0].Selected) != 1 || answers[0].Selected[0] != "我想先做一个最小验证，不要直接开始完整实验。" {
+		t.Fatalf("free-text answer = %#v", answers)
+	}
+	if !strings.Contains(out.String(), "type a correction") {
+		t.Fatalf("CLI did not explain free-text correction: %q", out.String())
+	}
+}
+
 type recordingInteractiveTurnController struct {
 	request string
 	calls   int

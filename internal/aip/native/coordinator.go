@@ -717,7 +717,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			assuranceResolution = "model-requested-reflection"
 			assuranceAssessment.Signals = append(assuranceAssessment.Signals, "model-requested-reflection")
 		}
-		requestGraph, graphErr = graph.ApplyMethodProposal(requestGraph, methodGraphResult.Proposal, "method-graph", "reflection")
+		requestGraph, graphErr = graph.ApplyMethodProposalWithHostVector(requestGraph, methodGraphResult.Proposal, taskVector, "method-graph", "reflection")
 		if graphErr != nil {
 			return c.stop(store, budget, contract.StateNeedsHumanReview, "method-graph", graphErr.Error(), false)
 		}

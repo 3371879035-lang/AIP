@@ -162,7 +162,18 @@ type MethodGraphProposal struct {
 }
 
 func (p MethodGraphProposal) Apply(template GraphTemplate) (GraphTemplate, error) {
-	if _, err := p.Vector.ResolveAssurance(p.Assurance); err != nil {
+	return p.ApplyWithHostVector(template, p.Vector)
+}
+
+// ApplyWithHostVector keeps a model's task vector as an auditable explanation
+// while deriving the assurance boundary from Host-observed task facts. A model
+// may request more scrutiny, but its own characterization cannot turn a
+// contained task into a different deterministic-risk class.
+func (p MethodGraphProposal) ApplyWithHostVector(template GraphTemplate, hostVector TaskVector) (GraphTemplate, error) {
+	if err := p.Vector.Validate(); err != nil {
+		return GraphTemplate{}, err
+	}
+	if _, err := hostVector.ResolveAssurance(p.Assurance); err != nil {
 		return GraphTemplate{}, err
 	}
 	if p.Alternatives < 0 || p.Alternatives > 5 {

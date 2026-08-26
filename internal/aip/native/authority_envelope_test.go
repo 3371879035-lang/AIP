@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 )
@@ -306,5 +307,46 @@ func TestAuthorityEnvelopeCanDriveClearExistingSourceTaskWithoutL2FileGuess(t *t
 	proposal = applyDirectoryAuthorityRisk(proposal, envelope)
 	if proposal.Risk == contract.ScopeHigh {
 		t.Fatalf("directory-authorized existing source scope stayed blocked: %#v", proposal)
+	}
+}
+
+func TestDirectMethodScopeProposalHandlesNamedDocumentLiteralReplacementWithoutL2(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Example\n\nThis is teh only intentional typo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	draft := contract.IntentDraft{RawRequest: "把 README 里的 `teh` 改成 `the`。", Goal: "把 README 里的 teh 改成 the", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "把 README 里的 teh 改成 the"}}}
+	envelope, err := authorityEnvelopeFromRequest(root, draft.RawRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	methodScope, ok := directMethodScopeProposal(metadata, draft)
+	if !ok {
+		t.Fatal("named README literal replacement should use the direct A1 path")
+	}
+	if got := strings.Join(methodScope.WritePaths, ","); got != "README.md" {
+		t.Fatalf("direct write paths = %q, want README.md", got)
+	}
+	if len(methodScope.VerificationCommands) != 1 {
+		t.Fatalf("direct document scope must synthesize one mechanical verifier: %#v", methodScope)
+	}
+	discovery, err := discoveryFromMethodScope(root, envelope, methodScope, metadata)
+	if err != nil {
+		t.Fatalf("direct document scope was not materializable: %v", err)
+	}
+	assessment := assessTaskAssurance(draft.RawRequest, draft, contract.ScopeProposal{ReadPaths: methodScope.ReadPaths, WritePaths: methodScope.WritePaths}, discovery.Commands)
+	assurance, err := assessment.Vector.MinimumAssurance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assurance != graph.AssuranceA1 {
+		t.Fatalf("README typo assurance = %s, want A1 (%+v)", assurance, assessment)
+	}
+	if methodSupportRequired(draft.RawRequest, scope.RouteDecision{Kind: scope.RouteExecute}, assurance) {
+		t.Fatal("clear named README edit unnecessarily activated L2")
 	}
 }

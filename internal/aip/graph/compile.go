@@ -305,13 +305,23 @@ func ApplyDelta(template GraphTemplate, delta GraphDelta) (GraphTemplate, error)
 // the insertion lane: model-supplied edges are rejected so an L2 plan cannot
 // route around the verifier, Harness, Checker, or delivery gate.
 func ApplyMethodProposal(instance GraphInstance, proposal MethodGraphProposal, afterID, beforeID string) (GraphInstance, error) {
+	return ApplyMethodProposalWithHostVector(instance, proposal, proposal.Vector, afterID, beforeID)
+}
+
+// ApplyMethodProposalWithHostVector applies a model-generated method graph
+// using the TaskVector collected by the Host. The model vector remains on the
+// proposal for audit, but it cannot become the authoritative assurance floor.
+func ApplyMethodProposalWithHostVector(instance GraphInstance, proposal MethodGraphProposal, hostVector TaskVector, afterID, beforeID string) (GraphInstance, error) {
 	if !instance.TaskFrozen || instance.AcceptanceFrozen || instance.Sealed {
 		return GraphInstance{}, errors.New("method graph may only change after task freeze and before acceptance freeze")
 	}
 	if len(proposal.Delta.AddEdges) != 0 {
 		return GraphInstance{}, errors.New("method graph proposal may not supply edges")
 	}
-	if _, err := proposal.Vector.ResolveAssurance(proposal.Assurance); err != nil {
+	if err := proposal.Vector.Validate(); err != nil {
+		return GraphInstance{}, err
+	}
+	if _, err := hostVector.ResolveAssurance(proposal.Assurance); err != nil {
 		return GraphInstance{}, err
 	}
 	if _, ok := templateNode(instance.Template, afterID); !ok {
@@ -325,7 +335,7 @@ func ApplyMethodProposal(instance GraphInstance, proposal MethodGraphProposal, a
 			return GraphInstance{}, fmt.Errorf("method graph node id %q is reserved", node.ID)
 		}
 	}
-	template, err := proposal.Apply(instance.Template)
+	template, err := proposal.ApplyWithHostVector(instance.Template, hostVector)
 	if err != nil {
 		return GraphInstance{}, err
 	}

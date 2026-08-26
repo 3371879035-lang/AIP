@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -456,8 +457,14 @@ func isAllowedMethodScopeVerificationExecutable(executable string) bool {
 // planner instead of asking the user to name technical files.
 func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (contract.MethodScopeProposal, bool) {
 	query := strings.ToLower(strings.Join(append([]string{draft.RawRequest, draft.Goal}, intentRequirementText(draft)...), "\n"))
-	writes := make([]string, 0, 1)
+	writes := directNamedEditablePaths(inspection, query)
+	if len(writes) == 0 {
+		writes = make([]string, 0, 1)
+	}
 	for _, file := range inspection.Snapshot.Files {
+		if len(writes) != 0 {
+			break
+		}
 		path := filepath.ToSlash(file.Path)
 		lower := strings.ToLower(path)
 		base := strings.ToLower(filepath.Base(path))
@@ -496,13 +503,79 @@ func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft co
 	for _, command := range inspection.Commands {
 		commandIDs = append(commandIDs, command.ID)
 	}
+	verificationCommands := make([]string, 0, 1)
 	if len(commandIDs) == 0 {
-		return contract.MethodScopeProposal{}, false
+		command, ok := directLiteralReplacementVerification(draft, writes[0])
+		if !ok {
+			return contract.MethodScopeProposal{}, false
+		}
+		verificationCommands = append(verificationCommands, command)
 	}
 	return contract.NormalizeMethodScopeProposal(contract.MethodScopeProposal{
-		ReadPaths: reads, WritePaths: writes, CommandIDs: commandIDs,
+		ReadPaths: reads, WritePaths: writes, CommandIDs: commandIDs, VerificationCommands: verificationCommands,
 		Reason: "one exact existing implementation target is named or mechanically unique",
 	}), true
+}
+
+// directNamedEditablePaths permits a clear A0/A1 request to name one existing
+// text asset such as README.md without widening the ordinary directory-wide
+// source projection. Broader direct authority remains code-only; this narrow
+// path is exact because the user named the target.
+func directNamedEditablePaths(inspection aipruntime.ProjectInspection, query string) []string {
+	paths := make([]string, 0, 1)
+	for _, file := range inspection.Snapshot.Files {
+		path := filepath.ToSlash(file.Path)
+		if isLikelyScopeTestPath(path) || !isLikelyDirectEditablePath(path) || !pathNamedByRequest(query, path) {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return contract.NormalizeStrings(paths)
+}
+
+func isLikelyDirectEditablePath(path string) bool {
+	if isLikelyScopeCodePath(path) {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".html", ".css", ".sh", ".ps1":
+		return true
+	default:
+		return false
+	}
+}
+
+func pathNamedByRequest(query, path string) bool {
+	path = strings.ToLower(filepath.ToSlash(path))
+	base := strings.ToLower(filepath.Base(path))
+	stem := strings.TrimSuffix(base, strings.ToLower(filepath.Ext(base)))
+	return strings.Contains(query, path) || strings.Contains(query, base) || (stem != "" && strings.Contains(query, stem))
+}
+
+// directLiteralReplacementVerification turns an explicit two-literal text
+// replacement into a static pre-change failure oracle. It is deliberately
+// limited to an exact named file and two inline literals so it cannot infer a
+// broader implementation strategy on behalf of the parent Agent Loop.
+func directLiteralReplacementVerification(draft contract.IntentDraft, path string) (string, bool) {
+	literals := make([]string, 0, 2)
+	for _, literal := range inlineCodeSegments(explicitIntentText(draft)) {
+		if pathNamedByRequest(strings.ToLower(literal), path) {
+			continue
+		}
+		literal = strings.TrimSpace(literal)
+		if literal != "" {
+			literals = append(literals, literal)
+		}
+	}
+	if len(literals) != 2 || literals[0] == literals[1] || strings.ContainsAny(literals[0]+literals[1], "\r\n") {
+		return "", false
+	}
+	script := fmt.Sprintf("from pathlib import Path; p=Path(%s); s=p.read_text(encoding='utf-8'); assert %s not in s, %s; assert %s in s, %s", strconv.Quote(path), strconv.Quote(literals[0]), strconv.Quote("expected original literal remains"), strconv.Quote(literals[1]), strconv.Quote("expected replacement literal is missing"))
+	command := "python -c " + strconv.Quote(script)
+	if _, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{}); err != nil {
+		return "", false
+	}
+	return command, true
 }
 
 // directGreenfieldMethodScopeProposal handles the narrow low-ceremony case in

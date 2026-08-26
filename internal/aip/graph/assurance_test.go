@@ -123,6 +123,39 @@ func TestApplyMethodProposalInsertsOnlyIntoHostReflectionLane(t *testing.T) {
 	}
 }
 
+func TestApplyMethodProposalWithHostVectorKeepsModelRiskVectorAdvisory(t *testing.T) {
+	template := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
+		{ID: "freeze-task", Kind: NodeFreezeTask, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "task"}},
+		{ID: "method-graph", Kind: NodeMethodGraph, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "method"}},
+		{ID: "reflection", Kind: NodeMetaCheck, Role: RoleCritic, Contract: PromptContract{Role: RoleCritic, OutputSchema: "reflection"}},
+	}, Edges: []Edge{{From: "freeze-task", To: "method-graph"}, {From: "method-graph", To: "reflection"}}}
+	instance, err := Start(template, GraphSeed{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err = FreezeTask(instance, FrozenTask{Goal: "replace a typo", Requirements: []string{"replace teh with the"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := MethodGraphProposal{
+		// This is a model explanation, not a Host-observed fact. The old
+		// implementation accidentally used it as the deterministic floor.
+		Vector:    TaskVector{VerificationGap: 3},
+		Assurance: AssuranceA3,
+		Delta: GraphDelta{RequestedBy: RoleAligner, Reason: "extra review", AddNodes: []NodeTemplate{{
+			ID: "method-alternatives", Kind: NodeAlternative, Role: RoleAligner,
+			Contract: PromptContract{Role: RoleAligner, OutputSchema: "alternatives"},
+		}}},
+	}
+	updated, err := ApplyMethodProposalWithHostVector(instance, proposal, TaskVector{Novelty: 1}, "method-graph", "reflection")
+	if err != nil {
+		t.Fatalf("host A1 vector should accept an optional A3 method request: %v", err)
+	}
+	if updated.TemplateHash == instance.TemplateHash {
+		t.Fatal("accepted method proposal did not preserve normal graph progression")
+	}
+}
+
 func TestApplyMethodProposalRejectsModelEdgesAndPostAcceptanceMutation(t *testing.T) {
 	template := GraphTemplate{Version: "aip-graph-v1", Nodes: []NodeTemplate{
 		{ID: "freeze-task", Kind: NodeFreezeTask, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "task"}},

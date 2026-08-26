@@ -75,6 +75,23 @@ func TestParseMethodGraphCandidateAllowsReadOnlyResearchWithoutAcceptanceReferen
 	}
 }
 
+func TestParseMethodGraphCandidateClassifiesUnavailableL2ToolRequestForRepair(t *testing.T) {
+	raw := `{
+  "assurance":"A3",
+  "alternatives":[],
+  "nodes":[],
+  "work_packages":[
+    {"id":"runtime-probe","goal":"run python --version","responsibility":"L2","context_refs":["frozen-task"],"tool_requests":["run python --version"],"expected_artifacts":["runtime-notes"]},
+    {"id":"implement","goal":"implement the frozen behavior","dependencies":["runtime-probe"],"responsibility":"L3","write_scope_refs":["frozen-write-scope"],"expected_artifacts":["candidate-patch"],"verification_refs":["frozen-acceptance"]}
+  ],
+  "reason":"runtime needs checking"
+}`
+	_, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if !errors.Is(err, ErrMethodGraphFormat) || !strings.Contains(err.Error(), "unavailable tool") {
+		t.Fatalf("unavailable L2 tool request error = %v, want repairable method graph format error", err)
+	}
+}
+
 func TestParseMethodGraphCandidateRetainsL2MethodScopeProposal(t *testing.T) {
 	result, err := parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":[],"scope":{"read_paths":["README.md","src/app.py"],"create_paths":["experiments/run/train.py"],"verification_commands":["python -m unittest discover -s experiments/run"],"reason":"new task needs the documented entry point"},"reason":"new bounded experiment"}`, graph.TaskVector{Scope: 2})
 	if err != nil {
@@ -284,6 +301,9 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "authority_envelope") || !strings.Contains(prompt, "verification_commands") || !strings.Contains(prompt, "before L3 creates production files") {
 		t.Fatalf("method graph prompt omitted the L2 method scope contract: %q", prompt)
+	}
+	if !strings.Contains(prompt, "L2, L3, and critic packages must use tool_requests:[]") || !strings.Contains(prompt, "probe a Python/Node/runtime") {
+		t.Fatalf("method graph prompt omitted the read-only tool boundary: %q", prompt)
 	}
 }
 

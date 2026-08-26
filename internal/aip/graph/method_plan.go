@@ -17,7 +17,17 @@ const (
 	WorkL3       WorkResponsibility = "L3"
 	WorkResearch WorkResponsibility = "research"
 	WorkCritic   WorkResponsibility = "critic"
+
+	// ToolRequestWebResearch is the only non-empty tool request supported by a
+	// pre-write method package. It grants no shell or installation capability.
+	ToolRequestWebResearch = "web-research"
 )
+
+// ErrUnsupportedReadOnlyToolRequest means a plan assigned an action to a
+// read-only responsibility that its Host recipe cannot actually perform. L2
+// and Critic work consumes already-published repository and Host facts; only a
+// dedicated research package may request external read-only research.
+var ErrUnsupportedReadOnlyToolRequest = errors.New("read-only work package requested an unavailable tool")
 
 type WorkPackage struct {
 	ID                string             `json:"id"`
@@ -173,14 +183,20 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 			if len(item.WriteScopeRefs) != 0 {
 				return fmt.Errorf("read-only work package %q requested write scope", item.ID)
 			}
+			if err := validateMethodWorkToolRequests(item); err != nil {
+				return err
+			}
 			// Read-only discovery and review can establish an intermediate
 			// evidence artifact before a frozen acceptance check exists. It must
 			// still be grounded in a declared source rather than becoming an
 			// untraceable free-form model call.
-			if len(item.VerificationRefs) == 0 && len(item.ContextRefs) == 0 && len(item.ToolRequests) == 0 {
-				return fmt.Errorf("read-only work package %q without verification refs requires context or tool evidence", item.ID)
+			if len(item.VerificationRefs) == 0 && len(item.ContextRefs) == 0 {
+				return fmt.Errorf("read-only work package %q without verification refs requires context evidence", item.ID)
 			}
 		case WorkL3:
+			if err := validateMethodWorkToolRequests(item); err != nil {
+				return err
+			}
 			if len(item.WriteScopeRefs) == 0 {
 				return fmt.Errorf("L3 work package %q requires frozen write-scope refs", item.ID)
 			}
@@ -225,6 +241,16 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 		return err
 	}
 	return nil
+}
+
+func validateMethodWorkToolRequests(item WorkPackage) error {
+	if len(item.ToolRequests) == 0 {
+		return nil
+	}
+	if item.Responsibility == WorkResearch && len(item.ToolRequests) == 1 && item.ToolRequests[0] == ToolRequestWebResearch {
+		return nil
+	}
+	return fmt.Errorf("%w: %s work package %q may request only %q when it is a research package", ErrUnsupportedReadOnlyToolRequest, item.Responsibility, item.ID, ToolRequestWebResearch)
 }
 
 func methodPlanDepth(items map[string]WorkPackage) (int, error) {

@@ -184,9 +184,15 @@ shell command. Every read_paths, write_paths, and create_paths item must name
 one exact file; never use a directory root or glob such as src/**. Every L3 work
 package must name at least one verification_refs entry. A read-only L2,
 research, or critic package may use an empty verification_refs array only when
-it names at least one context_refs or tool_requests evidence source, and it
-must not claim verification. Return JSON only.
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
+it names at least one context_refs evidence source, and it
+must not claim verification. tool_requests may be ["web-research"] only for a
+responsibility="research" package; every other responsibility must emit an
+empty array. It cannot request shell execution. No work package can probe a
+local runtime or install a dependency. If the parse error
+identifies an unavailable L2 or critic tool request, remove that request and
+remove or rewire any package that existed only to run the unavailable probe;
+do not add a replacement permission, command, or scope. Return JSON only.
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
 Parse error: %s
 %s
 Invalid output:
@@ -234,6 +240,16 @@ possible Skill, MCP, or agent helper, state
 one short capability_need. This requests read-only research only, never a
 download, installation, credential, external write, or enablement.
 
+Tool boundary: tool_requests has one narrow meaning. A research package may
+use exactly ["web-research"] for read-only external documentation or source
+research. L2, L3, and critic packages must use tool_requests:[] and consume
+only Host-projected repository facts and evidence.
+No work package can run shell commands, probe a Python/Node/runtime
+installation, install a dependency, or change the environment. The Host owns
+static verification command resolution and precheck after planning. Do not
+create a pre-write package merely to probe a local runtime; let the Host
+precheck report a real environment prerequisite instead.
+
 You cannot change the task, authority envelope, permissions, acceptance, test commands,
 worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
 Do not claim that work is verified. When an authority envelope is present,
@@ -252,11 +268,11 @@ already-existing test discoverer; compile-only commands remain useful
 regression evidence but are not a generated-failure oracle.
 Every L3 work package must name at least one verification_refs entry. A
 read-only L2, research, or critic package may return an empty verification_refs
-array only when it includes at least one context_refs or tool_requests evidence
-source; such a package produces intermediate evidence and must not claim
+array only when it includes at least one context_refs evidence source; such a
+package produces intermediate evidence and must not claim
 verification.
 Return exactly one JSON object, no prose:
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"why these exact paths and commands are needed"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["capability request"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"why these exact paths and commands are needed"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
 
 The host-computed minimum assurance is %s. Your assurance value must be %s or
 higher. This is a mechanical safety floor, not a suggestion.
@@ -383,6 +399,9 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		WorkPackages: workPackages,
 	}.Normalize()
 	if err := plan.Validate(graph.DefaultMethodGraphPolicy()); err != nil {
+		if errors.Is(err, graph.ErrUnsupportedReadOnlyToolRequest) {
+			return MethodGraphResult{}, fmt.Errorf("%w: invalid task method plan: %v", ErrMethodGraphFormat, err)
+		}
 		return MethodGraphResult{}, fmt.Errorf("invalid task method plan: %w", err)
 	}
 	verificationCommands, err := normalizeMethodScopeVerificationCommands(candidate.Scope.VerificationCommands)

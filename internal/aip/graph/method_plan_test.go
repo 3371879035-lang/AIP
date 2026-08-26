@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -92,12 +93,33 @@ func TestMethodPlanAllowsReadOnlyEvidencePackageWithoutAcceptanceReference(t *te
 	}
 }
 
+func TestMethodPlanRejectsUnavailableL2OrCriticToolRequests(t *testing.T) {
+	plan := validMethodPlan("task")
+	plan.WorkPackages[1].ToolRequests = []string{"run python --version"}
+	err := plan.Validate(DefaultMethodGraphPolicy())
+	if !errors.Is(err, ErrUnsupportedReadOnlyToolRequest) {
+		t.Fatalf("L2 runtime tool request error = %v, want unavailable tool contract", err)
+	}
+
+	plan = validMethodPlan("task")
+	plan.WorkPackages[0].ToolRequests = []string{ToolRequestWebResearch}
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err != nil {
+		t.Fatalf("research package was rejected despite its dedicated read-only research capability: %v", err)
+	}
+
+	plan.WorkPackages[0].ToolRequests = []string{"run python --version"}
+	err = plan.Validate(DefaultMethodGraphPolicy())
+	if !errors.Is(err, ErrUnsupportedReadOnlyToolRequest) {
+		t.Fatalf("research shell request error = %v, want unavailable tool contract", err)
+	}
+}
+
 func TestMethodPlanRejectsUnanchoredReadOnlyPackageAndUnverifiedWriter(t *testing.T) {
 	plan := validMethodPlan("task")
 	plan.WorkPackages[0].VerificationRefs = nil
 	plan.WorkPackages[0].ContextRefs = nil
 	plan.WorkPackages[0].ToolRequests = nil
-	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "requires context or tool evidence") {
+	if err := plan.Validate(DefaultMethodGraphPolicy()); err == nil || !strings.Contains(err.Error(), "requires context evidence") {
 		t.Fatalf("unanchored read-only package was accepted: %v", err)
 	}
 

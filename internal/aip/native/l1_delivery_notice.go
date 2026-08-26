@@ -56,7 +56,15 @@ func classifyDeliveryWork(scope contract.ScopeProposal) graph.DeliveryWorkKind {
 	}
 }
 
-func formatL1DeliveryReport(report graph.L1DeliveryReport) string {
+func formatL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...string) string {
+	deliveryStyle := DeliveryNormal
+	if len(deliveryStyles) > 0 {
+		switch DeliveryStyle(strings.TrimSpace(deliveryStyles[0])) {
+		case DeliveryCompact, DeliveryDetailed:
+			deliveryStyle = DeliveryStyle(strings.TrimSpace(deliveryStyles[0]))
+		}
+	}
+
 	var lines []string
 	if strings.TrimSpace(report.Summary) != "" {
 		lines = append(lines, report.Summary)
@@ -71,10 +79,12 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport) string {
 	}
 	for _, change := range report.FileChanges {
 		line := fmt.Sprintf("文件 %s（%s）：%s", change.Path, change.ChangeKind, change.Purpose)
-		if len(change.Locations) > 0 {
+		if deliveryStyle == DeliveryDetailed && len(change.Locations) > 0 {
 			line += "\n位置：" + strings.Join(change.Locations, "、")
 		}
-		line += "\n代码细节：" + strings.Join(change.Details, "；")
+		if deliveryStyle == DeliveryDetailed && len(change.Details) > 0 {
+			line += "\n代码细节：" + strings.Join(change.Details, "；")
+		}
 		if len(change.UserImpact) > 0 {
 			line += "\n用户可见影响：" + strings.Join(change.UserImpact, "；")
 		}
@@ -82,27 +92,36 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport) string {
 	}
 	for _, asset := range report.VerificationAssets {
 		line := fmt.Sprintf("验收资产 %s（%s）：%s", asset.Path, asset.ChangeKind, asset.Purpose)
-		if len(asset.Locations) > 0 {
+		if deliveryStyle == DeliveryDetailed && len(asset.Locations) > 0 {
 			line += "\n位置：" + strings.Join(asset.Locations, "、")
 		}
-		line += "\n验证细节：" + strings.Join(asset.Details, "；")
+		if deliveryStyle == DeliveryDetailed && len(asset.Details) > 0 {
+			line += "\n验证细节：" + strings.Join(asset.Details, "；")
+		}
 		if len(asset.UserImpact) > 0 {
 			line += "\n验收含义：" + strings.Join(asset.UserImpact, "；")
 		}
 		lines = append(lines, line)
 	}
 	for _, decision := range report.Decisions {
-		lines = append(lines,
-			"方案选择："+decision.Choice,
-			"为什么这样做："+decision.Why,
-			"依据："+strings.Join(decision.Basis, "；"),
-			"好处："+strings.Join(decision.Benefits, "；"),
-			"缺点："+strings.Join(decision.Drawbacks, "；"),
-			"替代方案："+noticeList(decision.Alternatives),
-			"风险："+strings.Join(decision.Risks, "；"),
-			"风险应对："+strings.Join(decision.Mitigations, "；"),
-			"可逆性："+decision.Reversibility,
-		)
+		decisionLines := []string{
+			"方案选择：" + decision.Choice,
+			"为什么这样做：" + decision.Why,
+		}
+		if deliveryStyle != DeliveryCompact {
+			decisionLines = append(decisionLines,
+				"好处："+strings.Join(decision.Benefits, "；"),
+				"缺点："+strings.Join(decision.Drawbacks, "；"),
+				"替代方案："+noticeList(decision.Alternatives),
+				"风险："+strings.Join(decision.Risks, "；"),
+				"风险应对："+strings.Join(decision.Mitigations, "；"),
+				"可逆性："+decision.Reversibility,
+			)
+		}
+		if deliveryStyle == DeliveryDetailed {
+			decisionLines = append(decisionLines, "依据："+strings.Join(decision.Basis, "；"))
+		}
+		lines = append(lines, decisionLines...)
 	}
 	if report.Forecast.RecordedBeforeRun {
 		lines = append(lines,
@@ -132,11 +151,11 @@ func noticeList(values []string) string {
 	return strings.Join(values, "；")
 }
 
-func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport) {
+func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...string) {
 	if strings.TrimSpace(report.Summary) == "" {
 		return
 	}
-	formatted := formatL1DeliveryReport(report)
+	formatted := formatL1DeliveryReport(report, deliveryStyles...)
 	c.mu.RLock()
 	publish := c.publishL1Message
 	c.mu.RUnlock()

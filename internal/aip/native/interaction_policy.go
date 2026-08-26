@@ -74,9 +74,15 @@ func interactionPolicyFor(request string, route scope.RouteDecision, preferences
 		policy.Source = "explicit-guidance-request"
 	}
 	if containsAnyInteractionSignal(lower, []string{
-		"专家", "只给结论", "不用解释", "简短", "简洁", "technical detail",
-		"expert", "concise", "brief", "no explanation",
+		"专家", "technical detail", "expert",
 	}) {
+		policy.Explanation = ExplanationExpert
+		policy.Source = "explicit-explanation-request"
+	}
+	// "请先简洁复述" controls the understanding checkpoint, not the final
+	// delivery. Treat compact delivery as an explicit result-facing request so
+	// an execution prompt cannot accidentally suppress its own final report.
+	if hasExplicitCompactDeliveryRequest(lower) {
 		policy.Explanation = ExplanationExpert
 		policy.Delivery = DeliveryCompact
 		policy.Source = "explicit-compact-request"
@@ -89,6 +95,15 @@ func interactionPolicyFor(request string, route scope.RouteDecision, preferences
 		policy.Source = "explicit-delivery-request"
 	}
 	return policy
+}
+
+func hasExplicitCompactDeliveryRequest(value string) bool {
+	return containsAnyInteractionSignal(value, []string{
+		"只给结论", "不用解释", "最后简短", "最后简洁", "最终简短", "最终简洁",
+		"交付简短", "交付简洁", "结果简短", "结果简洁", "简短说明", "简洁说明",
+		"简短回答", "简洁回答", "compact delivery", "brief delivery", "brief answer",
+		"concise answer", "no explanation",
+	})
 }
 
 func applyInteractionPreference(policy InteractionPolicy, statement string) InteractionPolicy {

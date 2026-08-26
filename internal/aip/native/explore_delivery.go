@@ -26,7 +26,7 @@ func (c *Coordinator) completeExplore(store *aipruntime.SessionStore, budget *ad
 	if err := store.UpdateResult("explore", "read-only-exploration-complete", "", "", 0); err != nil {
 		return err
 	}
-	c.emitL1DeliveryReport(report)
+	c.emitL1DeliveryReport(report, string(policy.Delivery))
 	return nil
 }
 

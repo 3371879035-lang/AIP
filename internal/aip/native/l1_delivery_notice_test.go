@@ -46,10 +46,37 @@ func TestFormatL1DeliveryReportExplainsCodeWithoutRequiringDiffReview(t *testing
 		Forecast:           graph.DeliveryForecast{Low: 0.4, High: 0.7, Basis: []string{"新任务"}, Assumptions: []string{"平台可用"}, FailureFactors: []string{"接口差异"}, RecordedBeforeRun: true},
 		Claims:             []graph.DeliveryClaim{{Statement: "公开验证通过", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}},
 	}
-	got := formatL1DeliveryReport(report)
+	got := formatL1DeliveryReport(report, string(DeliveryDetailed))
 	for _, want := range []string{"模块：记忆路由", "文件 experiment.py", "代码细节：组合三条时间线程", "验收资产 test_experiment.py", "验证细节：验证训练入口", "为什么这样做：保护平台源码", "执行前成功预测：40%-70%", "历史样本量：0"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("delivery explanation missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestFormatL1DeliveryReportNormalExplainsBehaviorWithoutCodeWalkthrough(t *testing.T) {
+	report := graph.L1DeliveryReport{
+		Summary: "已完成小工程。",
+		FileChanges: []graph.DeliveryFileChange{{
+			Path: "tool.py", ChangeKind: "created", Purpose: "提供温度转换功能",
+			Locations: []string{"module docs", "converter"}, Details: []string{"uses 9.0/5.0"},
+			UserImpact: []string{"可直接调用转换函数"},
+		}},
+		VerificationAssets: []graph.DeliveryFileChange{{
+			Path: "test_tool.py", ChangeKind: "created", Purpose: "验证正负数和零",
+			Locations: []string{"test_positive"}, Details: []string{"pytest.approx"},
+			UserImpact: []string{"真实命令已通过"},
+		}},
+	}
+	got := formatL1DeliveryReport(report, string(DeliveryNormal))
+	for _, unwanted := range []string{"代码细节：", "验证细节：", "位置："} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("normal delivery must not require code walkthrough %q:\n%s", unwanted, got)
+		}
+	}
+	for _, want := range []string{"文件 tool.py", "提供温度转换功能", "用户可见影响：可直接调用转换函数", "验收资产 test_tool.py", "验收含义：真实命令已通过"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("normal delivery missing %q:\n%s", want, got)
 		}
 	}
 }

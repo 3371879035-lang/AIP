@@ -70,7 +70,7 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		if err := input.Evidence.WriteProjections(filepath.Join(input.Store.Dir, "evidence", "graph")); err != nil {
 			return err
 		}
-		c.emitL1DeliveryReport(report)
+		c.emitL1DeliveryReport(report, input.DeliveryContext.DeliveryStyle)
 		return nil
 	}
 
@@ -119,7 +119,7 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		}
 	}
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, input.Budget)
-	c.emitL1DeliveryReport(input.Executor.delivery)
+	c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 	delivery, deliveryErr := c.awaitDelivery(input.Context, input.Request, input.Store, input.Budget, input.Workspace, input.Commands, result.FinalDiff)
 	if err := c.writeRunSnapshot(input.Store, input.Budget, delivery.Decision); err != nil {
 		return err

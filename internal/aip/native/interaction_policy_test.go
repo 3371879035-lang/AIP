@@ -51,3 +51,13 @@ func TestInteractionPolicyUsesConfirmedFeedbackOnlyAsL1RenderingHint(t *testing.
 		t.Fatalf("explicit request must override feedback, got %#v", explicit)
 	}
 }
+
+func TestInteractionPolicyDoesNotTreatBriefUnderstandingAsCompactDelivery(t *testing.T) {
+	policy := interactionPolicyFor(
+		"请先用简洁中文复述你理解的目标和边界，然后直接执行。",
+		scope.RouteDecision{Kind: scope.RouteExecute},
+	)
+	if policy.Delivery != DeliveryNormal || policy.Source != "task-default" {
+		t.Fatalf("brief understanding should not alter delivery policy: %#v", policy)
+	}
+}

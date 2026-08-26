@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -40,7 +41,7 @@ func WriteFixture(root string, scenario InteractionScenario) (FixtureManifest, e
 	if err := os.MkdirAll(abs, 0o700); err != nil {
 		return FixtureManifest{}, err
 	}
-	files, outputs, hint, err := fixtureDefinition(scenario.Fixture)
+	files, outputs, hint, err := fixtureFiles(scenario.Fixture)
 	if err != nil {
 		return FixtureManifest{}, err
 	}
@@ -62,6 +63,57 @@ func WriteFixture(root string, scenario InteractionScenario) (FixtureManifest, e
 		}
 	}
 	return FixtureManifest{Name: scenario.Fixture, Root: abs, Files: paths, ExpectedOutputs: outputs, ServiceHint: hint}, nil
+}
+
+// fixtureFiles adds evaluator-declared runtime products to the fixture's
+// baseline .gitignore. The Harness still verifies that these files exist, but
+// they cannot be mistaken for a source patch merely because a real test writes
+// a binary result into the project workspace.
+func fixtureFiles(name string) (map[string][]byte, []string, string, error) {
+	files, outputs, hint, err := fixtureDefinition(name)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := addExpectedOutputIgnoreRules(files, outputs); err != nil {
+		return nil, nil, "", err
+	}
+	return files, outputs, hint, nil
+}
+
+func addExpectedOutputIgnoreRules(files map[string][]byte, outputs []string) error {
+	if len(outputs) == 0 {
+		return nil
+	}
+	rules := make([]string, 0, len(outputs))
+	seen := make(map[string]struct{}, len(outputs))
+	for _, output := range outputs {
+		rule := path.Clean(strings.TrimSpace(strings.ReplaceAll(output, "\\", "/")))
+		if rule == "" || rule == "." || rule == ".." || strings.HasPrefix(rule, "../") || path.IsAbs(rule) || strings.ContainsRune(rule, '\x00') {
+			return fmt.Errorf("invalid expected output path %q", output)
+		}
+		if _, exists := seen[rule]; exists {
+			continue
+		}
+		seen[rule] = struct{}{}
+		rules = append(rules, rule)
+	}
+	sort.Strings(rules)
+	if len(rules) == 0 {
+		return nil
+	}
+	current := strings.TrimRight(string(files[".gitignore"]), "\r\n")
+	var builder strings.Builder
+	if current != "" {
+		builder.WriteString(current)
+		builder.WriteByte('\n')
+	}
+	builder.WriteString("# AIP interaction evaluation runtime artifacts\n")
+	for _, rule := range rules {
+		builder.WriteString(rule)
+		builder.WriteByte('\n')
+	}
+	files[".gitignore"] = []byte(builder.String())
+	return nil
 }
 
 func fixtureDefinition(name string) (map[string][]byte, []string, string, error) {

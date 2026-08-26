@@ -506,7 +506,7 @@ func fixtureRootFor(plan trialPlan) string {
 }
 
 func existingSharedFixture(root string, scenario InteractionScenario) (string, FixtureManifest, error) {
-	files, outputs, hint, err := fixtureDefinition(scenario.Fixture)
+	files, outputs, hint, err := fixtureFiles(scenario.Fixture)
 	if err != nil {
 		return "", FixtureManifest{}, err
 	}

@@ -97,6 +97,28 @@ func TestCoordinatorDefaultModelCallLimitSupportsOneCorrectionLoop(t *testing.T)
 	}
 }
 
+func TestMethodMetaCheckUsesHostResolvedAssuranceAfterModelEscalationIsCapped(t *testing.T) {
+	// The planner's explanation can observe a large verification gap, but only
+	// host-observed facts determine whether that becomes the A4 human-review
+	// class. Once the host has capped it to A3, a later meta check must not
+	// reapply the model vector and reject the same proposal.
+	hostVector := graph.TaskVector{Novelty: 2}
+	proposal := graph.MethodGraphProposal{
+		Vector:    graph.TaskVector{VerificationGap: 3, Novelty: 2},
+		Assurance: graph.AssuranceA3,
+	}
+	if _, err := proposal.Vector.ResolveAssurance(proposal.Assurance); err == nil {
+		t.Fatal("fixture no longer represents the model-vector rejection")
+	}
+	resolved, err := hostResolvedMethodAssurance(hostVector, proposal)
+	if err != nil {
+		t.Fatalf("host-resolved A3 proposal was rejected: %v", err)
+	}
+	if resolved != graph.AssuranceA3 {
+		t.Fatalf("resolved assurance = %s, want A3", resolved)
+	}
+}
+
 func TestExecutionModeDirectiveCannotRouteChatIntoAIP(t *testing.T) {
 	coordinator := &Coordinator{}
 	if coordinator.ShouldHandle("我们先讨论一下这个想法\nAIP 执行模式：完整") {

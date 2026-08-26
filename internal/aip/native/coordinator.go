@@ -683,7 +683,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			if methodGraphResult == nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "method-graph-result-missing"}, errors.New("method graph result is missing")
 			}
-			resolved, resolveErr := taskVector.ResolveAssurance(methodGraphResult.Proposal.Assurance)
+			resolved, resolveErr := hostResolvedMethodAssurance(taskVector, methodGraphResult.Proposal)
 			if resolveErr != nil {
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: resolveErr.Error()}, resolveErr
 			}
@@ -793,7 +793,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				if methodGraphResult == nil {
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: "method-graph-result-missing"}, errors.New("method graph result is missing")
 				}
-				if _, checkErr := methodGraphResult.Proposal.Vector.ResolveAssurance(methodGraphResult.Proposal.Assurance); checkErr != nil {
+				if _, checkErr := hostResolvedMethodAssurance(taskVector, methodGraphResult.Proposal); checkErr != nil {
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: checkErr.Error()}, checkErr
 				}
 				if _, writeErr := store.WriteJSON("method-graph-meta-check.json", struct {
@@ -1543,6 +1543,14 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		Worker: selectedWorker, TaskView: taskView, WorkerStarted: workerStarted, FrozenTask: frozenTask,
 		RepositoryHash: inspection.Snapshot.SHA256, Canonical: canonical, Workspace: workspace, Commands: discovery.Commands,
 	})
+}
+
+// hostResolvedMethodAssurance is the only assurance authority after a Method
+// Graph proposal enters the host. The model vector remains an auditable
+// explanation, but cannot invalidate the host's bounded resolution later in
+// the same graph.
+func hostResolvedMethodAssurance(hostVector graph.TaskVector, proposal graph.MethodGraphProposal) (graph.AssuranceLevel, error) {
+	return hostVector.ResolveAssurance(proposal.Assurance)
 }
 
 func specCheckRequiresSemanticRepair(result semantic.SpecCheckResult) bool {

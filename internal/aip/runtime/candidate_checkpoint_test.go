@@ -40,7 +40,8 @@ func TestExecuteRestoresCumulativeCandidateBeforeRepair(t *testing.T) {
 	program.FailurePolicy.MaxRepairRounds = 1
 	result, err := Execute(context.Background(), ExecutionRequest{
 		Program: program, Scope: scope, Workspace: workspace, Worker: stagedPatchWorker{},
-		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		Commands:    []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		CheckerMode: CheckerModeMechanicalSkip,
 	})
 	if err != nil {
 		t.Fatal(err)

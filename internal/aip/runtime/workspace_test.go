@@ -853,7 +853,7 @@ func TestExecuteAcceptsFrozenExistingFailureAfterWorkerFixesIt(t *testing.T) {
 	}
 	result, err := Execute(context.Background(), ExecutionRequest{
 		Program: program, Scope: scope, Workspace: workspace, Commands: commands,
-		Worker: editingWorker{path: "app.txt", content: "good\n"}, AcceptancePlan: &plan,
+		Worker: editingWorker{path: "app.txt", content: "good\n"}, AcceptancePlan: &plan, CheckerMode: CheckerModeMechanicalSkip,
 		FrozenBaseline: baseline,
 	})
 	if err != nil {
@@ -1102,6 +1102,7 @@ func TestExecuteRestoresFrozenAcceptanceBeforeEveryWorkerAttempt(t *testing.T) {
 		Commands:          []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		Worker:            frozenAwareWorker{},
 		AcceptancePlan:    &plan,
+		CheckerMode:       CheckerModeMechanicalSkip,
 		FrozenPublicPatch: patch,
 		FrozenTestPaths:   []string{"test.ps1"},
 	})

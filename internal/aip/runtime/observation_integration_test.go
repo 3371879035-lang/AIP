@@ -146,7 +146,7 @@ func interactionExecutionRequest(t *testing.T, observer observation.RuntimeObser
 		Program: program, TaskView: WorkerTaskView{InteractionCases: semanticInteractions, ObservationPlans: semanticPlans},
 		Scope: scope, AuthorityScope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test.ps1", EnforceSandbox: false}},
-		Worker:   editingWorker{path: "app.txt", content: "good\n"}, AcceptancePlan: &plan,
+		Worker:   editingWorker{path: "app.txt", content: "good\n"}, AcceptancePlan: &plan, CheckerMode: CheckerModeMechanicalSkip,
 		ObservationStarts: map[string]observation.StartSpec{"serve": {CommandID: "serve", Executable: "fixture-server", BaseURL: "http://127.0.0.1:4312"}},
 		Observers:         map[semantic.InteractionTarget]observation.RuntimeObserver{semantic.TargetWeb: observer},
 		ArtifactsDir:      t.TempDir(),

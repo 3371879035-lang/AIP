@@ -63,6 +63,32 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 	}
 }
 
+func TestCompileMethodPlanKeepsHostPathForReadOnlyRuntime(t *testing.T) {
+	template := testTemplate()
+	template.Nodes = append(template.Nodes, NodeTemplate{ID: "precheck", Kind: NodePrecheck, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "precheck"}})
+	template.Edges = []Edge{{From: "inspect", To: "precheck"}, {From: "precheck", To: "builder"}, {From: "builder", To: "harness"}, {From: "harness", To: "checker"}}
+	instance, err := Compile(template, testTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := MethodPlan{Revision: 1, TaskHash: instance.FrozenTaskHash, Assurance: AssuranceA2, Reason: "run an existing local service probe", ReadOnlyRuntime: true}
+	compiled, err := CompileMethodPlan(instance, plan, "inspect", "precheck", "builder", DefaultMethodGraphPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node, _ := templateNode(compiled.Template, "builder"); !strings.HasPrefix(node.WorkPackageID, "method-plan:") {
+		t.Fatalf("read-only runtime did not bind the Host Builder boundary: %#v", node)
+	}
+	if !containsMethodEdge(compiled.Template.Edges, Edge{From: "precheck", To: "builder"}) {
+		t.Fatalf("read-only runtime lost the Host precheck path: %#v", compiled.Template.Edges)
+	}
+	for _, node := range compiled.Template.Nodes {
+		if strings.HasPrefix(node.ID, "work-") {
+			t.Fatalf("read-only runtime unexpectedly created a model work package: %#v", node)
+		}
+	}
+}
+
 func containsMethodEdge(edges []Edge, want Edge) bool {
 	for _, edge := range edges {
 		if edge.From == want.From && edge.To == want.To && edge.Condition == want.Condition && edge.Loop == want.Loop {

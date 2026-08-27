@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+
+	"reasonix/internal/aip/graph"
 )
 
 type ExecutionPhase string
@@ -31,19 +33,20 @@ type PhaseOutcome struct {
 // ActivityRunner holds immutable outputs between GraphRunner node calls. It
 // performs no background work, has no phase gate, and cannot advance itself.
 type ActivityRunner struct {
-	request       ExecutionRequest
-	result        ExecutionResult
-	precheck      PrecheckActivityState
-	builder       BuilderActivityState
-	methodBuilder MethodBuilderActivityState
-	verify        VerifyActivityState
-	checker       CheckerActivityState
-	prechecked    bool
-	built         bool
-	verified      bool
-	postchecked   bool
-	feedback      *FailureEvidence
-	fingerprint   string
+	request         ExecutionRequest
+	result          ExecutionResult
+	precheck        PrecheckActivityState
+	builder         BuilderActivityState
+	methodBuilder   MethodBuilderActivityState
+	verify          VerifyActivityState
+	checker         CheckerActivityState
+	prechecked      bool
+	built           bool
+	verified        bool
+	postchecked     bool
+	readOnlyRuntime bool
+	feedback        *FailureEvidence
+	fingerprint     string
 }
 
 func NewActivityRunner(request ExecutionRequest) *ActivityRunner {
@@ -93,6 +96,31 @@ func (r *ActivityRunner) RunBuilderAttempt(ctx context.Context) (PhaseOutcome, e
 	}
 	r.built = true
 	return state.Outcome, nil
+}
+
+// RunReadOnlyRuntime marks a Host-approved existing runtime command ready for
+// mechanical verification. It never invokes the worker, modifies the
+// workspace, or reserves a Builder attempt.
+func (r *ActivityRunner) RunReadOnlyRuntime(_ context.Context) (PhaseOutcome, error) {
+	if !r.prechecked {
+		return PhaseOutcome{Phase: PhaseBuilder}, errors.New("precheck required before read-only runtime verification")
+	}
+	if len(r.precheck.AuthorityScope.WritePaths)+len(r.precheck.AuthorityScope.CreatePaths) != 0 {
+		return PhaseOutcome{Phase: PhaseBuilder}, errors.New("read-only runtime plan has write authority")
+	}
+	const sessionID = "host-read-only-runtime"
+	attempt := AttemptResult{
+		Attempt: 0, WorkerSession: sessionID, WorkerCall: "read-only-runtime",
+		ScopeValid: true, TargetLifecycle: append([]graph.TargetLifecycle(nil), r.precheck.TargetLifecycle...),
+	}
+	r.builder = BuilderActivityState{
+		Request: r.request, Result: r.result, Attempt: attempt,
+		Worker: WorkerResult{SessionID: sessionID, CallID: "read-only-runtime"},
+	}
+	setNode(&r.result, "synthesize", "skipped", 0)
+	setNode(&r.result, "patch", "skipped", 0)
+	r.readOnlyRuntime, r.built = true, true
+	return PhaseOutcome{Phase: PhaseBuilder, Attempt: 0, Passed: true, StopReason: "read-only-runtime-ready"}, nil
 }
 
 func (r *ActivityRunner) VerifyAttempt(ctx context.Context) (PhaseOutcome, error) {
@@ -205,7 +233,7 @@ func (r *ActivityRunner) PrepareRepairAttempt() {
 	r.methodBuilder = MethodBuilderActivityState{}
 	r.verify = VerifyActivityState{}
 	r.checker = CheckerActivityState{}
-	r.built, r.verified, r.postchecked = false, false, false
+	r.built, r.verified, r.postchecked, r.readOnlyRuntime = false, false, false, false
 }
 
 func (r *ActivityRunner) Close() {}

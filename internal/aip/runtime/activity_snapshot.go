@@ -43,6 +43,7 @@ type ActivityRunnerSnapshot struct {
 	Built                        bool                     `json:"built"`
 	Verified                     bool                     `json:"verified"`
 	Postchecked                  bool                     `json:"postchecked"`
+	ReadOnlyRuntime              bool                     `json:"read_only_runtime,omitempty"`
 	Feedback                     *FailureEvidence         `json:"feedback,omitempty"`
 	Fingerprint                  string                   `json:"fingerprint,omitempty"`
 }
@@ -72,7 +73,7 @@ func (r *ActivityRunner) Snapshot() ActivityRunnerSnapshot {
 		MechanicalFeedback: cloneFailureEvidence(r.verify.MechanicalFeedback),
 		CheckerAttempt:     sanitizeAttemptForSnapshot(r.checker.Attempt), CheckerPassed: r.checker.Passed,
 		CheckerFeedback: cloneFailureEvidence(r.checker.Feedback),
-		Prechecked:      r.prechecked, Built: r.built, Verified: r.verified, Postchecked: r.postchecked,
+		Prechecked:      r.prechecked, Built: r.built, Verified: r.verified, Postchecked: r.postchecked, ReadOnlyRuntime: r.readOnlyRuntime,
 		Feedback: cloneFailureEvidence(r.feedback), Fingerprint: strings.TrimSpace(r.fingerprint),
 	}
 }
@@ -93,8 +94,11 @@ func RestoreActivityRunner(request ExecutionRequest, snapshot ActivityRunnerSnap
 	if snapshot.Postchecked && !snapshot.Verified {
 		return nil, errors.New("activity snapshot has Checker state without verification state")
 	}
-	if snapshot.Built && len(candidatePatch) == 0 {
+	if snapshot.Built && !snapshot.ReadOnlyRuntime && len(candidatePatch) == 0 {
 		return nil, errors.New("activity snapshot is missing the committed candidate patch")
+	}
+	if snapshot.ReadOnlyRuntime && !snapshot.Built {
+		return nil, errors.New("activity snapshot has read-only runtime state without Builder state")
 	}
 	if snapshot.MethodBuilderActive && !snapshot.Prechecked {
 		return nil, errors.New("activity snapshot has method Builder state without precheck state")
@@ -140,7 +144,7 @@ func RestoreActivityRunner(request ExecutionRequest, snapshot ActivityRunnerSnap
 			Request: request, Result: result, Attempt: sanitizeAttemptForSnapshot(snapshot.CheckerAttempt),
 			Passed: snapshot.CheckerPassed, Feedback: cloneFailureEvidence(snapshot.CheckerFeedback),
 		},
-		prechecked: snapshot.Prechecked, built: snapshot.Built, verified: snapshot.Verified,
+		prechecked: snapshot.Prechecked, built: snapshot.Built, verified: snapshot.Verified, readOnlyRuntime: snapshot.ReadOnlyRuntime,
 		postchecked: snapshot.Postchecked, feedback: cloneFailureEvidence(snapshot.Feedback),
 		fingerprint: strings.TrimSpace(snapshot.Fingerprint),
 	}

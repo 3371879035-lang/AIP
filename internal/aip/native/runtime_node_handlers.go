@@ -55,6 +55,23 @@ func (e *runNodeExecutor) executePrecheck(ctx context.Context, node graph.NodeTe
 }
 
 func (e *runNodeExecutor) executeBuilder(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.roles.MethodPlan.ReadOnlyRuntime {
+		phases, ok := e.session.(readOnlyRuntimeExecutionPhases)
+		if !ok {
+			return stoppedReceipt(node, "read-only-runtime-runner-unavailable"), errors.New("read-only runtime runner is unavailable")
+		}
+		outcome, err := phases.RunReadOnlyRuntime(ctx)
+		if err != nil {
+			e.captureResult()
+			return stoppedReceipt(node, phaseStop(outcome, err)), err
+		}
+		return graph.NodeReceipt{
+			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
+			Signals:    map[string]string{"attempt": "0", "builder_succeeded": "true", "read_only_runtime": "true"},
+			StopReason: "read-only-runtime-ready",
+			Artifacts:  []string{"read-only-runtime.json"},
+		}, nil
+	}
 	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.methodPlanHasWrites() {
 		phases, ok := e.session.(methodBuilderExecutionPhases)
 		if !ok {

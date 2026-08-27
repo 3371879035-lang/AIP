@@ -348,6 +348,37 @@ func TestValidateMethodScopeRepresentationRejectsCompoundVerificationCommand(t *
 	}
 }
 
+func TestValidateMethodScopeRepresentationAllowsReadOnlyRuntimeScope(t *testing.T) {
+	err := validateMethodScopeRepresentation(contract.MethodScopeProposal{
+		ReadPaths:            []string{"README.md", "probe.py"},
+		VerificationCommands: []string{"python probe.py"},
+		Reason:               "run the existing local service probe without changing project files",
+	}, []string{"README.md", "probe.py"})
+	if err != nil {
+		t.Fatalf("read-only runtime scope was rejected: %v", err)
+	}
+}
+
+func TestValidateMethodScopeRepresentationRejectsUnanchoredReadOnlyScope(t *testing.T) {
+	err := validateMethodScopeRepresentation(contract.MethodScopeProposal{
+		VerificationCommands: []string{"python probe.py"},
+		Reason:               "run an unspecified probe",
+	}, []string{"README.md", "probe.py"})
+	if !errors.Is(err, ErrMethodGraphFormat) || !strings.Contains(err.Error(), "read path") {
+		t.Fatalf("unanchored read-only scope error = %v, want exact-read-path rejection", err)
+	}
+}
+
+func TestParseMethodGraphCandidateBuildsReadOnlyRuntimePlanWithoutL3(t *testing.T) {
+	result, err := parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":[],"scope":{"read_paths":["README.md","probe.py"],"verification_commands":["python probe.py"],"reason":"run the existing probe"},"reason":"the task only runs an existing local probe"}`, graph.TaskVector{Scope: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Plan.ReadOnlyRuntime || len(result.Plan.WorkPackages) != 0 {
+		t.Fatalf("read-only runtime plan = %#v", result.Plan)
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

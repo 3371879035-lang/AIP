@@ -138,6 +138,45 @@ func TestMethodScopeAllowsCreateOnlyProjectWithoutReadingSourceFiles(t *testing.
 	}
 }
 
+func TestMethodScopeAllowsReadOnlyExistingRuntimeProbe(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"README.md": "# Local service probe\n\nRun probe.py against the configured local service.\n",
+		"probe.py":  "print('probe')\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envelope := contract.AuthorityEnvelope{ReadRoots: []string{"."}}
+	metadata, err := aipruntime.InspectProjectMetadata(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := discoveryFromMethodScope(root, envelope, contract.MethodScopeProposal{
+		ReadPaths:            []string{"README.md", "probe.py"},
+		VerificationCommands: []string{"python probe.py"},
+		Reason:               "run the existing local service probe without changing project files",
+	}, metadata)
+	if err != nil {
+		t.Fatalf("read-only probe scope was rejected: %v", err)
+	}
+	if len(discovery.Candidate.WritePaths) != 0 || len(discovery.Candidate.CreatePaths) != 0 {
+		t.Fatalf("read-only probe unexpectedly gained write authority: %#v", discovery.Candidate)
+	}
+	paths := make([]string, 0, len(discovery.Snapshot.Files))
+	for _, file := range discovery.Snapshot.Files {
+		paths = append(paths, file.Path)
+	}
+	if got := strings.Join(paths, ","); got == "" || !strings.Contains(got, "probe.py") {
+		t.Fatalf("read-only probe snapshot omitted declared evidence: %#v", discovery.Snapshot.Files)
+	}
+	if len(discovery.Commands) != 1 || discovery.Commands[0].Command != "python probe.py" {
+		t.Fatalf("probe command = %#v", discovery.Commands)
+	}
+}
+
 func TestStaticVerificationCommandCanAuthorizeOnlyANewExactTestPath(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "existing_test.py"), []byte("# existing\n"), 0o600); err != nil {

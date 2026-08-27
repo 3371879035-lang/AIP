@@ -326,8 +326,8 @@ func discoveryFromMethodScope(root string, envelope contract.AuthorityEnvelope, 
 	if proposed.Reason == "" {
 		return aipruntime.Discovery{}, errors.New("method scope proposal requires a reason")
 	}
-	if len(proposed.WritePaths)+len(proposed.CreatePaths) == 0 {
-		return aipruntime.Discovery{}, errors.New("method scope proposal requires at least one write or create path")
+	if len(proposed.WritePaths)+len(proposed.CreatePaths) == 0 && len(proposed.ReadPaths) == 0 {
+		return aipruntime.Discovery{}, errors.New("read-only method scope proposal requires at least one exact read path")
 	}
 	for _, path := range proposed.ReadPaths {
 		if !authorityAllowsPath(envelope, path, envelope.ReadRoots) {

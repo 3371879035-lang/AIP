@@ -30,6 +30,10 @@ type methodBuilderExecutionPhases interface {
 	MethodBuilderActive() bool
 }
 
+type readOnlyRuntimeExecutionPhases interface {
+	RunReadOnlyRuntime(context.Context) (aipruntime.PhaseOutcome, error)
+}
+
 type repairAttemptPhases interface {
 	PrepareRepairAttempt()
 }
@@ -190,6 +194,9 @@ func (e *runNodeExecutor) PrepareNode(node graph.NodeTemplate, instance graph.Gr
 		return nil
 	}
 	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.methodPlanHasWrites() {
+		return nil
+	}
+	if strings.HasPrefix(node.WorkPackageID, "method-plan:") && e.roles.MethodPlan.ReadOnlyRuntime {
 		return nil
 	}
 	if item, ok := e.methodPackage(node.WorkPackageID); ok && item.Responsibility == graph.WorkL3 {

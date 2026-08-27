@@ -45,12 +45,13 @@ type WorkPackage struct {
 func (p WorkPackage) ReadOnly() bool { return p.Responsibility != WorkL3 }
 
 type MethodPlan struct {
-	Version      string         `json:"version"`
-	Revision     int            `json:"revision"`
-	TaskHash     string         `json:"task_hash"`
-	Assurance    AssuranceLevel `json:"assurance"`
-	Reason       string         `json:"reason"`
-	WorkPackages []WorkPackage  `json:"work_packages"`
+	Version         string         `json:"version"`
+	Revision        int            `json:"revision"`
+	TaskHash        string         `json:"task_hash"`
+	Assurance       AssuranceLevel `json:"assurance"`
+	Reason          string         `json:"reason"`
+	ReadOnlyRuntime bool           `json:"read_only_runtime,omitempty"`
+	WorkPackages    []WorkPackage  `json:"work_packages"`
 }
 
 type MethodPlanRevision struct {
@@ -163,8 +164,8 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 	if p.Version != MethodPlanVersion || p.Revision < 1 || p.TaskHash == "" || p.Reason == "" {
 		return errors.New("method plan requires version, revision, task hash and reason")
 	}
-	if len(p.WorkPackages) == 0 || len(p.WorkPackages) > policy.MaxPackages {
-		return fmt.Errorf("method plan requires 1..%d work packages", policy.MaxPackages)
+	if len(p.WorkPackages) > policy.MaxPackages || (!p.ReadOnlyRuntime && len(p.WorkPackages) == 0) {
+		return fmt.Errorf("method plan requires 1..%d work packages unless it is a read-only runtime plan", policy.MaxPackages)
 	}
 	ids := make(map[string]WorkPackage, len(p.WorkPackages))
 	parallel := map[string]int{}
@@ -194,6 +195,9 @@ func (p MethodPlan) Validate(policy MethodGraphPolicy) error {
 				return fmt.Errorf("read-only work package %q without verification refs requires context evidence", item.ID)
 			}
 		case WorkL3:
+			if p.ReadOnlyRuntime {
+				return fmt.Errorf("read-only runtime plan cannot contain L3 work package %q", item.ID)
+			}
 			if err := validateMethodWorkToolRequests(item); err != nil {
 				return err
 			}

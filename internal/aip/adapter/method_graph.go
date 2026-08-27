@@ -260,6 +260,11 @@ example: ["python3.8 -m compileall experiments/new_run"]. Do not emit cd, &&,
 pipes, redirects, or multiple shell commands. Select existing read paths from
 authorized_existing_files and never use directory roots or glob patterns. The Host validates them; a
 path outside the envelope is a hard stop, not a request for broader authority.
+For a pure existing runtime or probe task that must not modify source, use a
+read-only runtime scope: name one or more exact existing read_paths, leave
+write_paths and create_paths empty, and include a trusted command ID or one
+static verification command. Do not invent an L3 package or a file change for
+such a task; the Host will run the command and can surface a human prerequisite.
 For a greenfield source-test task, include at least one command that can run
 before L3 creates production files once the Verifier adds one approved test
 file. Do not make every acceptance command depend on a test runner that L3
@@ -286,8 +291,8 @@ func validateMethodScopeRepresentation(scope contract.MethodScopeProposal, proje
 	if scope.Reason == "" {
 		return fmt.Errorf("%w: method scope requires a reason", ErrMethodGraphFormat)
 	}
-	if len(scope.WritePaths)+len(scope.CreatePaths) == 0 {
-		return fmt.Errorf("%w: method scope requires at least one exact write or create file", ErrMethodGraphFormat)
+	if len(scope.WritePaths)+len(scope.CreatePaths) == 0 && len(scope.ReadPaths) == 0 {
+		return fmt.Errorf("%w: read-only method scope requires at least one exact read path", ErrMethodGraphFormat)
 	}
 	known := make(map[string]struct{}, len(projectPaths))
 	for _, path := range contract.NormalizeStrings(projectPaths) {
@@ -376,8 +381,10 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		Vector: vector, Assurance: candidate.Assurance, Alternatives: len(alternatives),
 		Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason), AddNodes: nodes},
 	}
+	candidate.Scope = contract.NormalizeMethodScopeProposal(candidate.Scope)
+	readOnlyRuntime := len(candidate.Scope.WritePaths)+len(candidate.Scope.CreatePaths) == 0 && len(candidate.Scope.ReadPaths) > 0 && len(candidate.Scope.CommandIDs)+len(candidate.Scope.VerificationCommands) > 0
 	workPackages := append([]graph.WorkPackage(nil), candidate.WorkPackages...)
-	if len(workPackages) == 0 {
+	if len(workPackages) == 0 && !readOnlyRuntime {
 		workPackages = []graph.WorkPackage{{
 			ID:                "implement",
 			Goal:              "implement the frozen task",
@@ -392,11 +399,12 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		return MethodGraphResult{}, err
 	}
 	plan := graph.MethodPlan{
-		Revision:     1,
-		TaskHash:     "host-pending",
-		Assurance:    candidate.Assurance,
-		Reason:       strings.TrimSpace(candidate.Reason),
-		WorkPackages: workPackages,
+		Revision:        1,
+		TaskHash:        "host-pending",
+		Assurance:       candidate.Assurance,
+		Reason:          strings.TrimSpace(candidate.Reason),
+		ReadOnlyRuntime: readOnlyRuntime,
+		WorkPackages:    workPackages,
 	}.Normalize()
 	if err := plan.Validate(graph.DefaultMethodGraphPolicy()); err != nil {
 		if errors.Is(err, graph.ErrUnsupportedReadOnlyToolRequest) {

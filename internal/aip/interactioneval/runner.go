@@ -453,12 +453,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 	}
 	applyObservations(&receipt, observations)
 	events, questions, delivery := trialEventProjection(plan.Root)
-	if len(events) > 0 || len(questions) > 0 || delivery != "" {
-		receipt.Events, receipt.Questions = events, questions
-		if receipt.Delivery == "" {
-			receipt.Delivery = delivery
-		}
-	}
+	applyTrialEventProjection(&receipt, events, questions, delivery)
 	if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
 		receipt.Evidence.L1UnderstandingPublished = true
 	}
@@ -481,6 +476,16 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		return receipt, runErr
 	}
 	return receipt, nil
+}
+
+func applyTrialEventProjection(receipt *InteractionTrialReceipt, events []EventRecord, questions []QuestionRecord, delivery string) {
+	if receipt == nil || (len(events) == 0 && len(questions) == 0 && strings.TrimSpace(delivery) == "") {
+		return
+	}
+	receipt.Events, receipt.Questions = events, questions
+	if delivery = strings.TrimSpace(delivery); delivery != "" {
+		receipt.Delivery = delivery
+	}
 }
 
 func expectedHumanPrerequisiteStop(err error, observation runObservation) bool {

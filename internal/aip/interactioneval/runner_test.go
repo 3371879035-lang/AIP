@@ -201,6 +201,14 @@ func TestExpectedHumanPrerequisiteStopPermitsTheControlledContinuation(t *testin
 	}
 }
 
+func TestApplyTrialEventProjectionPrefersActualPublicL1Delivery(t *testing.T) {
+	receipt := InteractionTrialReceipt{Delivery: "artifact-only delivery"}
+	applyTrialEventProjection(&receipt, []EventRecord{{Kind: "text", Source: "aip-l1", Text: "public delivery"}}, nil, "public delivery")
+	if receipt.Delivery != "public delivery" {
+		t.Fatalf("delivery = %q, want actual public L1 delivery", receipt.Delivery)
+	}
+}
+
 func TestLoadRunDeliveryReportUsesGraphDeliveryWhenNoTerminalReportExists(t *testing.T) {
 	dir := t.TempDir()
 	want := graph.L1DeliveryReport{Summary: "The verified execution completed after the prerequisite was available."}

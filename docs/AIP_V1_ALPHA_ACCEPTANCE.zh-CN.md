@@ -1,14 +1,61 @@
-# AIP v1.0.0-alpha.3 第一版验收记录
+# AIP v1.0.0-alpha.4 第一版验收记录
 
-日期：2026-08-27
+日期：2026-08-28
 源码分支：`aip-v1-native-integration`
-运行时代码 revision：`5bb927ff324cb7bdf4dd24b59f4e5c5a03d1334d`
+比赛包源码 revision：`f51008f34c8bf1d1b02b1d8a2b92ad7856f495b6`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.3` 是当前个人使用与比赛展示的 Alpha 构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+`AIP v1.0.0-alpha.4` 是当前个人使用与比赛展示的 Alpha 构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+
+## Alpha.4 比赛发行
+
+Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状态机。它只将已有 AIP 运行时的公开事实投影到既有工作台，并完成独立品牌与可复现发行包：
+
+- `AIPWorkbenchView` 只从当前 Run 的固定白名单收据读取模型理解、目标/非目标、授权边界、验收、Attempt、可选方法计划、Harness、Checker 和 L1 交付；没有任意路径读取、图状态写入或模型调用。
+- 右侧既有“概览 / 文件 / 改动”保持原布局。存在 AIP Run 时，概览显示真实任务和证据；普通聊天没有 AIP Run 时仍显示原 ContextPanel，绝不生成演示数据。
+- 该投影不包含隐藏验收、环境变量、凭据、宿主敏感路径、角色 transcript 或私有推理。没有 L2 计划或没有验证证据时，界面明确显示“尚未生成”，不会写成“已验证”。
+- 比赛构建的可见产品身份、窗口/托盘文案、启动与帮助文案均为 `AIP`。上游更新服务在比赛构建中禁用，AIP 只接受 AIP 发行包更新；关于页、LICENSE 和 `OPEN_SOURCE_NOTICES.md` 保留 MIT 来源说明。
+- AIP 命令安装器只复制 `aip.exe` 到 `%LOCALAPPDATA%\AIP\bin` 并添加这一项用户 PATH；它不会删除、移动或覆盖 `reasonix` 命令。
+
+### Alpha.4 免费回归和发行验证
+
+以下源码回归均在 Alpha.4 Workbench/品牌代码提交后完成：
+
+| 验证 | 结果 |
+| --- | --- |
+| `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 20m` | 通过。 |
+| `go test ./... -p 2 -count=1 -timeout 20m` | 通过。 |
+| `go vet ./...` | 通过。 |
+| `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过；Desktop 主包约 439 秒。 |
+| `cd desktop/frontend && pnpm test:all` | 通过。 |
+| `cd desktop/frontend && VITE_AIP_COMPETITION_BUILD=true pnpm build` | 通过；AIP 工作台分包、中文/繁中包和 bundle budget 均通过。 |
+| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 份 PowerShell 合约、8 项 pytest 与 UTF-8 扫描均通过。 |
+
+发行脚本在真实 Wails 构建中还发现并修复了三个只影响交付、并非运行时的确定性问题：Wails 子进程未继承固定 Go 工具链、当前 Wails 版本输出无扩展名 Windows 文件、该输出未带可读取的 Windows version resource。Alpha.4 脚本现在显式暴露固定 Go、接受两种 Wails 文件名，并使用仓库已有 `windows-resource` 工具为便携副本写入 AIP 图标和 Windows 元数据。
+
+构建工具链：Go `1.26.5`、Wails `2.12.0`、pnpm `11.19.0`、Windows `amd64`。包目录：
+
+`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.4-20260828`
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `AIP.exe` | `efef8fc4d544f8b4ebac0f0eebf84a1111eefb84c15d63b486c37c8c93da9e58` |
+| `cli\aip.exe` | `b2cd52f1cb0b9ac885e2f7a8e6d2546583c5a3d543807bdb949f11a251aff80a` |
+| `AIP-v1.0.0-alpha.4-windows-amd64-portable.zip` | `64aa4eee47e4ffe36061921cd222177b337b9f712446fca841c4764544f9016f` |
+
+`build-manifest.json` 记录源码 revision、工具链、成员 SHA-256、MIT 上游说明以及“未跟踪实验产物未进入发行包”；`portable-verification.json` 已解压便携 ZIP 并逐成员复算哈希，所有成员一致。
+
+隔离验证事实：
+
+- `cli\aip.exe help` 显示 AIP 命令面。
+- 在独立 `AIP_HOME/AIP_STATE_HOME` 下，`cli\aip.exe smoke 004 --worker mock --checker mechanical --yes` 通过：Run ID `20260827T194558.892Z-d1190ba1`，状态 `ready`，源 fixture 未修改，零 provider 调用。
+- `AIP.exe` 的 Windows `ProductName` 为 `AIP`，文件描述为“`AIP 人-AI协作编程工具`”。独立状态目录启动 12 秒后进程仍存活，并由验证流程正常关闭。
+- 安装器已实际写入 `C:\Users\huani\AppData\Local\AIP\bin\aip.exe`；用用户 PATH 启动的新 PowerShell 环境可直接解析并运行 `aip help`。原 `reasonix` 命令仍指向 `C:\Users\huani\AppData\Roaming\npm\reasonix.ps1`。
+
+本机没有配置 Midscene 的视觉模型，因此没有把原生鼠标/键盘自动化伪装成已完成的高 DPI 截图验收。现有 Desktop 单元测试、竞争构建、隔离启动 smoke、AIP Workbench 后端/前端测试和静态 bundle 检查均已完成；赛前仍建议人工打开最终 `AIP.exe`，在 `1366×768`、`1920×1080` 与高 DPI 下快速检查右侧概览的长文本换行和空状态。
 
 Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录级授权、Harness 环境事实、诚实交付和 L1 理解纠正，只修复一个有确定性证据的安全问题：需要 Fresh-Context Checker 时，Checker 不可用必须 fail-closed，不能再被误当成通过。
 
@@ -138,4 +185,4 @@ Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录�
 
 ## 结论
 
-Alpha.3 已修复已知的 Fresh-Context Checker 缺失放行问题，并以完整免费回归、隔离启动与便携包哈希完成交付。AIP 仍在用户边界内让模型决定如何工作，同时把需求理解可见性、权限、真实验证、独立验收与面向人的交付保留为稳定责任。后续真实实验只用于发现可复现缺陷并产生小版本修正，不能把未验证的模型能力或研究效果宣传为 AIP 已有能力。
+Alpha.4 在 Alpha.3 安全修复基础上，完成了可审计 AIP 工作台投影、独立品牌、禁用上游更新的比赛构建、直接 `aip` 命令以及完整便携包哈希验证。AIP 仍在用户边界内让模型决定如何工作，同时把需求理解可见性、权限、真实验证、独立验收与面向人的交付保留为稳定责任。后续真实实验只用于发现可复现缺陷并产生小版本修正，不能把未验证的模型能力或研究效果宣传为 AIP 已有能力。

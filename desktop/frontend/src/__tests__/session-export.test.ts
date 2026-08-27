@@ -75,6 +75,7 @@ const pdfText = new TextDecoder("latin1").decode(pdf);
 assert.equal(pdfText.startsWith("%PDF-1.4"), true);
 assert.match(pdfText, /\/Count 2/);
 assert.equal((pdfText.match(/\/Subtype \/Image/g) ?? []).length, 2);
+assert.match(pdfText, /\/Producer \(AIP\)/);
 assert.match(pdfText, /startxref\n\d+\n%%EOF/);
 
 console.log("session export tests passed");

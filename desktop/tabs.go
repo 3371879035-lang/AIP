@@ -21,6 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -8203,6 +8204,19 @@ func (a *App) ContextPanel(tabID string) ContextPanelInfo {
 	}
 
 	return info
+}
+
+// AIPWorkbench returns the active tab's safe, read-only AIP run projection.
+// It intentionally shares the existing Overview surface rather than creating
+// a competing workbench or an action API.
+func (a *App) AIPWorkbench(tabID string) contract.AIPWorkbenchView {
+	ctrl := a.ctrlByTabID(tabID)
+	if provider, ok := ctrl.(interface {
+		AIPWorkbench() contract.AIPWorkbenchView
+	}); ok {
+		return provider.AIPWorkbench()
+	}
+	return contract.AIPWorkbenchView{}
 }
 
 // --- utility ----------------------------------------------------------------

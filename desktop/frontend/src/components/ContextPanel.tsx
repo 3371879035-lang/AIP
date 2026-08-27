@@ -1,12 +1,18 @@
 // ContextPanel shows the active tab's context gauge and token usage.
 // All visible text is routed through the i18n dictionary.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { asArray } from "../lib/array";
 import { app } from "../lib/bridge";
 import { useI18n, type Locale, type Translator } from "../lib/i18n";
 import { formatMoneyLocalized } from "../lib/money";
 import type { DictKey } from "../locales/en";
-import type { BalanceInfo, ContextInfo, ContextPanelInfo, UsageSourceStats, WireUsage } from "../lib/types";
+import type { AIPWorkbenchView, BalanceInfo, ContextInfo, ContextPanelInfo, UsageSourceStats, WireUsage } from "../lib/types";
+
+// Ordinary chats never need the AIP-only evidence projection. Keep this
+// visual layer out of their initial bundle and load it only for a real AIP run.
+const AIPWorkbenchOverview = lazy(async () => ({
+  default: (await import("./AIPWorkbenchOverviewEntry")).default,
+}));
 
 interface ContextPanelProps {
   tabId?: string;
@@ -326,6 +332,8 @@ export function ContextPanel({
 }: ContextPanelProps) {
   const { locale, t } = useI18n();
   const [info, setInfo] = useState<ContextPanelInfo | null>(null);
+  const [workbench, setWorkbench] = useState<AIPWorkbenchView | null>(null);
+  const [resourcesOpen, setResourcesOpen] = useState(true);
   const [analysisView, setAnalysisView] = useState<UsageAnalysisView>("source");
   const refreshSeq = useRef(0);
   const lastRefreshTime = useRef(0);
@@ -335,9 +343,10 @@ export function ContextPanel({
     if (!tabId) return;
     const seq = ++refreshSeq.current;
     try {
-      const next = await app.ContextPanel(tabId);
+      const [next, nextWorkbench] = await Promise.all([app.ContextPanel(tabId), app.AIPWorkbench(tabId)]);
       if (refreshSeq.current === seq) {
         setInfo(next);
+        setWorkbench(nextWorkbench);
       }
     } catch {
       /* bridge unavailable */
@@ -347,8 +356,16 @@ export function ContextPanel({
   useEffect(() => {
     refreshSeq.current += 1;
     setInfo(null);
+    setWorkbench(null);
     void refresh();
   }, [refresh, sessionGen]);
+
+  useEffect(() => {
+    // An AIP task puts its evidence first; regular chat keeps the familiar
+    // context metrics expanded. This only reacts to task-type changes, not
+    // every telemetry refresh, so users can still open the resource section.
+    setResourcesOpen(!workbench?.available);
+  }, [workbench?.available]);
 
   useEffect(() => {
     void refresh();
@@ -495,7 +512,15 @@ export function ContextPanel({
   return (
     <div className="context-panel">
       <div className="context-panel__body">
-        <section className="context-panel__overview">
+        <section className={`context-panel__overview${workbench?.available ? " context-panel__overview--aip" : ""}`}>
+          {workbench?.available && (
+            <Suspense fallback={null}>
+              <AIPWorkbenchOverview view={workbench} locale={locale} />
+            </Suspense>
+          )}
+          <details className="context-panel__resources" open={resourcesOpen} onToggle={(event) => setResourcesOpen(event.currentTarget.open)}>
+            <summary>{t("context.sessionMetrics")}</summary>
+            <div className="context-panel__resources-body">
           <section className="context-panel__usage">
             <SectionHeading title={t("context.windowTitle")} />
             <div className={`context-panel__capacity-card context-panel__capacity-card--${windowStatus.tone}`}>
@@ -644,6 +669,8 @@ export function ContextPanel({
               </div>
             )}
           </section>
+            </div>
+          </details>
         </section>
       </div>
 

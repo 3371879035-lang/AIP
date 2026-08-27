@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Pencil, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
 import { app } from "../lib/bridge";
-import { useT } from "../lib/i18n";
+import { productSurfaceText, useT } from "../lib/i18n";
 import { THEME_STYLES, type ThemeStyle, isThemeStyle } from "../lib/theme";
 import {
   type ThemePackBackground,
@@ -503,7 +503,7 @@ function OfficialThemeCard({
         </div>
         {desc ? <div className="theme-lib-card__desc">{desc}</div> : null}
         <div className="theme-lib-card__sub">
-          {pack.license || "MIT"} · {pack.author || "Reasonix Contributors"}
+          {pack.license || "MIT"} · {productSurfaceText(pack.author || "AIP Contributors")}
         </div>
       </div>
       <div className="theme-lib-card__swatches" aria-hidden="true">

@@ -1,0 +1,30 @@
+.aip-about {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 13px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elev) 70%, transparent);
+}
+
+.aip-about__head,
+.aip-about__facts,
+.aip-about__facts > div { display: flex; align-items: baseline; }
+
+.aip-about__head { justify-content: space-between; gap: 14px; }
+
+.aip-about__head h3,
+.aip-about__head p,
+.aip-about__copy,
+.aip-about__facts { margin: 0; }
+
+.aip-about__head h3 { color: var(--fg); font-size: var(--font-control); }
+.aip-about__head p,
+.aip-about__copy { color: var(--fg-dim); font-size: var(--font-control-small); line-height: 1.5; }
+.aip-about__version { color: var(--fg); font-size: var(--font-control-small); white-space: nowrap; }
+.aip-about__facts { flex-wrap: wrap; gap: 8px 18px; }
+.aip-about__facts > div { gap: 6px; min-width: 0; }
+.aip-about__facts dt { color: var(--fg-faint); font-size: var(--font-control-small); }
+.aip-about__facts dd { min-width: 0; color: var(--fg-dim); font-size: var(--font-control-small); }
+.aip-about__facts code { font-family: var(--font-mono); font-size: 0.95em; overflow-wrap: anywhere; }

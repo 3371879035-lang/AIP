@@ -3807,8 +3807,8 @@ a[href] {
 
 .aip-brand {
   display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   color: var(--fg);
   line-height: 1;
   white-space: nowrap;
@@ -20711,12 +20711,13 @@ body > .mermaid-diagram--fullscreen {
   flex-direction: column;
   gap: 14px;
 }
-.onboarding__logo {
-  width: 36px;
-  height: 36px;
+.onboarding__brand {
+  display: inline-flex;
   align-self: flex-start;
   margin-bottom: 4px;
 }
+.onboarding__brand .aip-brand__name { font-size: 28px; }
+.onboarding__brand .aip-brand__subtitle { display: none; }
 .onboarding__title {
   font-size: 18px;
   font-weight: 600;
@@ -24213,6 +24214,8 @@ body > .mermaid-diagram--fullscreen {
   flex-direction: column;
   gap: 10px;
 }
+
+.context-panel__resources > summary { display: none; }
 
 .context-panel__usage,
 .context-panel__section {

@@ -96,6 +96,13 @@ type AIPCoordinator interface {
 	Status() contract.AIPRunStatus
 }
 
+// AIPWorkbenchProvider is deliberately optional so existing coordinator
+// implementations and test doubles keep their small controller-facing port.
+// Native AIP implements it to expose a redacted, read-only desktop projection.
+type AIPWorkbenchProvider interface {
+	Workbench() contract.AIPWorkbenchView
+}
+
 func (c *Controller) shouldRouteAIP(raw string) bool {
 	return c != nil && c.aipRole == AIPRoleUser && c.aipCoordinator != nil && c.aipCoordinator.ShouldHandle(raw)
 }
@@ -184,4 +191,17 @@ func (c *Controller) AIPStatus() contract.AIPRunStatus {
 		return contract.AIPRunStatus{}
 	}
 	return c.aipCoordinator.Status()
+}
+
+// AIPWorkbench exposes the active run's safe presentation projection. A zero
+// view means this controller has no native AIP run; it does not imply a failed
+// programming task.
+func (c *Controller) AIPWorkbench() contract.AIPWorkbenchView {
+	if c == nil || c.aipCoordinator == nil {
+		return contract.AIPWorkbenchView{}
+	}
+	if provider, ok := c.aipCoordinator.(AIPWorkbenchProvider); ok {
+		return provider.Workbench()
+	}
+	return contract.AIPWorkbenchView{}
 }

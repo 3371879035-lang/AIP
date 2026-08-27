@@ -22,6 +22,7 @@ import type {
   AutoResearchFindingView,
   AutoResearchEvidenceView,
   AutoResearchStatusView,
+  AIPWorkbenchView,
   RemoteHostView,
   RemoteHostInput,
   RemoteConnectionStatus,
@@ -515,6 +516,7 @@ export interface AppBindings {
   TrashTopic(topicID: string): Promise<void>;
   SetTopicPinned(topicID: string, pinned: boolean): Promise<void>;
   ContextPanel(tabID: string): Promise<ContextPanelInfo>;
+  AIPWorkbench(tabID: string): Promise<AIPWorkbenchView>;
   // New native-feel bindings (added with the desktop native-feel plan).
   ConfirmAction(req: NativeConfirmRequest): Promise<boolean>;
   SaveWindowState(state: DesktopWindowState): Promise<void>;
@@ -4957,6 +4959,29 @@ function makeMockApp(): AppBindings {
           { path: t("mock.changedFile1Path"), sources: ["session"], gitStatus: "modified", turns: [5, 6], latestPrompt: t("mock.changedFile1Prompt"), latestTime: now - 2 * 60 * 1000 },
           { path: t("mock.changedFile2Path"), sources: ["session"], gitStatus: "added", turns: [6], latestPrompt: t("mock.changedFile2Prompt"), latestTime: now - 60 * 1000 },
         ],
+      };
+    },
+    async AIPWorkbench(_tabID: string) {
+      // Browser development has no native AIP run directory. Return an
+      // explicitly unavailable projection instead of showing invented task
+      // or evidence data in the real Overview UI.
+      return {
+        available: false,
+        status: {},
+        understanding: { available: false, questions: [] },
+        task: { available: false, outcomes: [], nonGoals: [] },
+        boundary: { available: false, permissions: [], riskBounds: [] },
+        acceptance: [],
+        evidence: [],
+        delivery: {
+          available: false,
+          completed: [],
+          partial: [],
+          failed: [],
+          unknown: [],
+          risks: [],
+          evidence: [],
+        },
       };
     },
 

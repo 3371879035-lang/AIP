@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
-import logo from "../assets/logo.svg";
 import { useT } from "../lib/i18n";
 import { app, openExternal } from "../lib/bridge";
+import { AIPBrand } from "./AIPBrand";
 
 // Full-window first-run guide: DeepSeek stays the fastest path, while users can
 // open the provider settings or defer setup without being trapped in the gate.
@@ -51,7 +51,7 @@ export function OnboardingOverlay({
   return (
     <div className="onboarding" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <div className="onboarding__card">
-        <img src={logo} className="onboarding__logo" alt="Reasonix" draggable={false} />
+        <AIPBrand className="onboarding__brand" />
         <div id="onboarding-title" className="onboarding__title">{t("onboarding.title")}</div>
         <div className="onboarding__tag">{t("onboarding.tagline")}</div>
 

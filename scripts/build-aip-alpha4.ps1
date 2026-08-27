@@ -1,0 +1,180 @@
+[CmdletBinding()]
+param(
+    [string]$Version = "v1.0.0-alpha.4",
+    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.4-20260828"
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+$desktopRoot = Join-Path $repoRoot "desktop"
+$go = "D:\AI编程项目\.toolchains\go1.26.5\go\bin\go.exe"
+$wails = "D:\AI编程项目\.toolchains\wails-v2.12.0\wails.exe"
+
+foreach ($required in @($go, $wails, (Join-Path $repoRoot "cmd\aip\main.go"))) {
+    if (-not (Test-Path -LiteralPath $required)) {
+        throw "Required build input is missing: $required"
+    }
+}
+
+$outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $outputRoot) {
+    throw "Refusing to overwrite an existing AIP release directory: $outputRoot"
+}
+
+function Get-ReleaseMember([string]$Root, [string]$Path) {
+    $item = Get-Item -LiteralPath (Join-Path $Root $Path)
+    $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [ordered]@{
+        path = $Path.Replace("\", "/")
+        bytes = [int64]$item.Length
+        sha256 = $hash
+    }
+}
+
+function Copy-ReleaseMember([string]$SourceRoot, [string]$TargetRoot, [string]$Path) {
+    $source = Join-Path $SourceRoot $Path
+    $target = Join-Path $TargetRoot $Path
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    Copy-Item -LiteralPath $source -Destination $target -Force
+}
+
+$sourceRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
+$trackedSourceDirty = $false
+& git -C $repoRoot diff --quiet --exit-code
+if ($LASTEXITCODE -ne 0) {
+    $trackedSourceDirty = $true
+}
+& git -C $repoRoot diff --cached --quiet --exit-code
+if ($LASTEXITCODE -ne 0) {
+    $trackedSourceDirty = $true
+}
+if ($trackedSourceDirty) {
+    $sourceRevision = "$sourceRevision+dirty"
+}
+
+New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
+$cliDirectory = Join-Path $outputRoot "cli"
+New-Item -ItemType Directory -Force -Path $cliDirectory | Out-Null
+
+$cliOutput = Join-Path $cliDirectory "aip.exe"
+& $go build -trimpath -ldflags "-s -w -X main.version=$Version" -o $cliOutput "./cmd/aip"
+if ($LASTEXITCODE -ne 0) {
+    throw "AIP CLI build failed with exit code $LASTEXITCODE"
+}
+
+$previousCompetitionBuild = $env:VITE_AIP_COMPETITION_BUILD
+try {
+    $env:VITE_AIP_COMPETITION_BUILD = "true"
+    Push-Location $desktopRoot
+    try {
+        & $wails build -clean -trimpath -o "AIP" -ldflags "-s -w -X main.version=$Version -X main.aipCompetitionBuild=true"
+        if ($LASTEXITCODE -ne 0) {
+            throw "AIP desktop build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+} finally {
+    if ($null -eq $previousCompetitionBuild) {
+        Remove-Item Env:VITE_AIP_COMPETITION_BUILD -ErrorAction SilentlyContinue
+    } else {
+        $env:VITE_AIP_COMPETITION_BUILD = $previousCompetitionBuild
+    }
+}
+
+$desktopOutput = Join-Path $desktopRoot "build\bin\AIP.exe"
+if (-not (Test-Path -LiteralPath $desktopOutput -PathType Leaf)) {
+    throw "Wails did not produce the expected desktop executable: $desktopOutput"
+}
+Copy-Item -LiteralPath $desktopOutput -Destination (Join-Path $outputRoot "AIP.exe") -Force
+
+$versionInfo = (Get-Item -LiteralPath (Join-Path $outputRoot "AIP.exe")).VersionInfo
+if ($versionInfo.ProductName -ne "AIP") {
+    throw "Desktop version metadata ProductName is '$($versionInfo.ProductName)', expected 'AIP'"
+}
+
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $outputRoot "LICENSE") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "docs\release\AIP_PORTABLE_README.zh-CN.md") -Destination (Join-Path $outputRoot "README.md") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "docs\release\OPEN_SOURCE_NOTICES.md") -Destination (Join-Path $outputRoot "OPEN_SOURCE_NOTICES.md") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "scripts\install-aip-command.ps1") -Destination (Join-Path $outputRoot "install-aip-command.ps1") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "scripts\uninstall-aip-command.ps1") -Destination (Join-Path $outputRoot "uninstall-aip-command.ps1") -Force
+
+$members = @(
+    "AIP.exe",
+    "cli\aip.exe",
+    "LICENSE",
+    "README.md",
+    "OPEN_SOURCE_NOTICES.md",
+    "install-aip-command.ps1",
+    "uninstall-aip-command.ps1"
+)
+
+$portableRoot = Join-Path $outputRoot "portable"
+New-Item -ItemType Directory -Force -Path $portableRoot | Out-Null
+foreach ($member in $members) {
+    Copy-ReleaseMember $outputRoot $portableRoot $member
+}
+
+$archiveName = "AIP-v1.0.0-alpha.4-windows-amd64-portable.zip"
+$archivePath = Join-Path $outputRoot $archiveName
+Compress-Archive -Path (Join-Path $portableRoot "*") -DestinationPath $archivePath -CompressionLevel Optimal
+
+$verificationRoot = Join-Path $outputRoot "portable-verify"
+Expand-Archive -LiteralPath $archivePath -DestinationPath $verificationRoot
+$portableVerification = @()
+foreach ($member in $members) {
+    $source = Get-ReleaseMember $portableRoot $member
+    $verified = Get-ReleaseMember $verificationRoot $member
+    if ($source.sha256 -ne $verified.sha256) {
+        throw "Portable verification hash mismatch for $member"
+    }
+    $source["verified_sha256"] = $verified.sha256
+    $portableVerification += $source
+}
+
+$payload = foreach ($member in $members) {
+    Get-ReleaseMember $outputRoot $member
+}
+$archive = Get-ReleaseMember $outputRoot $archiveName
+
+[ordered]@{
+    archive = $archiveName
+    members = $portableVerification
+    all_member_hashes_match = $true
+} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputRoot "portable-verification.json") -Encoding utf8
+
+[ordered]@{
+    version = $Version
+    source_revision = $sourceRevision
+    source_tree = [ordered]@{
+        tracked_changes = if ($trackedSourceDirty) { "present" } else { "clean" }
+        untracked_experiment_artifacts = "excluded from this release package"
+    }
+    build_time = (Get-Date).ToUniversalTime().ToString("o")
+    platform = "windows-amd64"
+    product = "AIP 人-AI协作编程工具"
+    upstream = [ordered]@{
+        project = "DeepSeek-Reasonix"
+        license = "MIT"
+    }
+    tools = [ordered]@{
+        go = (& $go version).Trim()
+        wails = (& $wails version).Trim()
+        pnpm = (& pnpm --version).Trim()
+    }
+    payload = $payload
+    portable_archive = $archive
+    verification = [ordered]@{
+        desktop_product_metadata = "passed"
+        portable_payload_hashes = "passed"
+        upstream_updates_disabled = "compiled with main.aipCompetitionBuild=true"
+    }
+} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputRoot "build-manifest.json") -Encoding utf8
+
+$checksums = @($payload + $archive | ForEach-Object { "$($_.sha256)  $($_.path)" })
+$checksums | Set-Content -LiteralPath (Join-Path $outputRoot "SHA256SUMS.txt") -Encoding ascii
+
+Write-Host "AIP Alpha.4 package built: $outputRoot"
+Write-Host "Portable archive: $archivePath"

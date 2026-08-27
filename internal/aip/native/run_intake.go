@@ -124,6 +124,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 		Version: contract.Version, RunID: store.Status.SessionID, ParentSessionID: request.SessionPath,
 		Role: "user", Risk: contract.ScopeLow, Budget: budget.Status(),
 	}
+	c.workbenchDir = store.Dir
 	c.mu.Unlock()
 	if err := c.transition(store, budget, contract.StateAligning, "aligning", "alignment.started", "", false); err != nil {
 		return runIntakeResult{}, err

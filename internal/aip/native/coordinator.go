@@ -82,8 +82,12 @@ type Coordinator struct {
 	// projected here for desktop visibility and ordinary-session recall.
 	MemoryStore memory.Store
 
-	mu               sync.RWMutex
-	status           contract.AIPRunStatus
+	mu     sync.RWMutex
+	status contract.AIPRunStatus
+	// workbenchDir points at the current parent-session AIP artifact directory.
+	// It is only a locator for the read-only desktop projection; SessionStore and
+	// GraphRunner remain authoritative for the underlying state.
+	workbenchDir     string
 	publishL1Message func(context.Context, string)
 }
 

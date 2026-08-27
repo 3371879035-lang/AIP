@@ -71,6 +71,7 @@ import { SoundSelect } from "./SoundSelect";
 import { getSuccessPreference, setSuccessPreference, getAttentionPreference, setAttentionPreference, playSuccessChime, playAttentionChime, type SoundWavPref } from "../lib/sound";
 import { ModalCloseButton } from "./ModalCloseButton";
 import { ShortcutComboDisplay } from "./ShortcutComboDisplay";
+import { aipCopy, type AIPCopyKey } from "./AIPCopy";
 
 const SETTINGS_TABS: SettingsTab[] = ["general", "models", "bots", "mcp", "remote", "skills", "subagents", "plugins", "memory", "hooks", "diagnostics", "shortcuts", "permissions", "sandbox", "network", "appearance", "updates"];
 export type SettingsInitialFocus =
@@ -6998,6 +6999,7 @@ function SandboxSection({ s, busy, apply, windows }: SectionProps & { windows: b
 
 const MB = 1024 * 1024;
 const mb = (n: number) => (n / MB).toFixed(1);
+const AIP_UPSTREAM_COMMIT = "34af76be31668b40a710e98e44c50a82ab9ff333";
 
 // UpdatesSection is the manual side of the auto-updater: it shows the startup
 // check preference, running version, and a Check button, then the same state
@@ -7019,6 +7021,8 @@ function UpdatesSection({
   applySettings: (fn: () => Promise<void>) => Promise<boolean>;
 }) {
   const t = useT();
+  const { locale } = useI18n();
+  const aip = (key: AIPCopyKey, values?: Record<string, string | number>) => aipCopy(locale, key, values);
   const { status, check, apply: applyUpdate } = useUpdater();
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -7111,8 +7115,29 @@ function UpdatesSection({
         className="updates-control__hint"
         style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 8px" }}
       >
-        <span>AIP competition builds use local AIP release packages and do not contact the upstream update service.</span>
+        <span>{aip("aboutLocalReleaseHint")}</span>
       </div>
+      <section className="aip-about" aria-labelledby="aip-about-title">
+        <div className="aip-about__head">
+          <div>
+            <h3 id="aip-about-title">{aip("aboutTitle")}</h3>
+            <p>{aip("aboutSubtitle")}</p>
+          </div>
+          <span className="aip-about__version">{aip("aboutVersion", { v: version || "…" })}</span>
+        </div>
+        <dl className="aip-about__facts">
+          <div>
+            <dt>{aip("aboutUpstream")}</dt>
+            <dd>DeepSeek-Reasonix · <code>{AIP_UPSTREAM_COMMIT.slice(0, 12)}</code></dd>
+          </div>
+          <div>
+            <dt>{aip("aboutLicense")}</dt>
+            <dd>MIT</dd>
+          </div>
+        </dl>
+        <p className="aip-about__copy">{aip("aboutDistribution")}</p>
+        <p className="aip-about__copy">{aip("aboutFeatures")}</p>
+      </section>
       {status.kind === "available" && (
         <div className="updates-control__action">
           <div className="updates-control__action-copy">
@@ -7153,20 +7178,6 @@ function UpdatesSection({
           </button>
         </div>
       )}
-      <SettingsField
-        className="settings-field--wide-copy"
-        label="AIP release record"
-        hint="This local Alpha records its acceptance evidence and release manifest in the packaged documentation."
-      >
-        <span aria-hidden="true" />
-      </SettingsField>
-      <SettingsField
-        className="settings-field--wide-copy"
-        label="AIP feedback"
-        hint="Record competition feedback with the task evidence. This Alpha does not submit it to an upstream issue tracker."
-      >
-        <span aria-hidden="true" />
-      </SettingsField>
       <details
         className="provider-editor-advanced"
         style={{

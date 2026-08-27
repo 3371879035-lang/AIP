@@ -896,11 +896,18 @@ func (c *ReasonixCritic) repairCandidate(ctx context.Context, input aipruntime.C
 }
 
 func AlignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, options ReasonixOptions) (IdeaBriefCandidate, error) {
-	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, nil, options)
+	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, nil, nil, options)
 }
 
 func AlignIdeaBriefWithReflection(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
-	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, advisory, options)
+	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, nil, advisory, options)
+}
+
+// AlignIdeaBriefWithAdditionalEvidenceLabels gives the Aligner explicit
+// non-file evidence labels, such as a typed user correction. Labels appear in
+// the structured response contract but never become read paths or tool grants.
+func AlignIdeaBriefWithAdditionalEvidenceLabels(ctx context.Context, request, workspaceRoot string, evidencePaths, additionalLabels []string, options ReasonixOptions) (IdeaBriefCandidate, error) {
+	return alignIdeaBrief(ctx, request, workspaceRoot, evidencePaths, additionalLabels, nil, options)
 }
 
 // RepairIdeaBriefFromSpecCheck gives the Aligner one bounded opportunity to
@@ -965,28 +972,29 @@ func RepairIdeaBriefFromSpecCheck(ctx context.Context, request, workspaceRoot st
 	return IdeaBriefCandidate{Brief: brief, CostUSD: legacyUSDCost(money), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
 }
 
-func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
+func alignIdeaBrief(ctx context.Context, request, workspaceRoot string, evidencePaths, additionalLabels []string, advisory *reflection.Report, options ReasonixOptions) (IdeaBriefCandidate, error) {
 	if options.Budget != nil {
 		if err := options.Budget.StartError(); err != nil {
 			return IdeaBriefCandidate{}, fmt.Errorf("AIP cannot start alignment call: %w", err)
 		}
 	}
+	evidenceLabels := contract.NormalizeStrings(append(append([]string{}, evidencePaths...), additionalLabels...))
 	result, err := runStructuredRoleWithReceipt(ctx, structuredRoleCall[contract.IdeaBrief]{
 		Options: options, Workspace: workspaceRoot, Role: control.AIPRoleAligner,
 		Label: "aligner", RepairLabel: "aligner-format-repair", ContractName: "Idea Brief",
-		Prompt: alignmentPrompt(request, evidencePaths, advisory), ReadPaths: evidencePaths,
+		Prompt: alignmentPrompt(request, evidenceLabels, advisory), ReadPaths: evidencePaths,
 		Parse: func(raw string) (contract.IdeaBrief, error) {
 			brief, err := parseIdeaBrief(raw, request)
 			if err != nil {
 				return contract.IdeaBrief{}, err
 			}
-			return normalizeIdeaBriefEvidence(brief, evidencePaths)
+			return normalizeIdeaBriefEvidence(brief, evidenceLabels)
 		},
 		ShouldRepair: func(err error) bool {
 			return errors.Is(err, ErrIdeaBriefFormat)
 		},
 		RepairPrompt: func(raw string, parseErr error) (string, error) {
-			return alignmentFormatRepairPrompt(request, evidencePaths, raw, parseErr.Error())
+			return alignmentFormatRepairPrompt(request, evidenceLabels, raw, parseErr.Error())
 		},
 	})
 	if err != nil {

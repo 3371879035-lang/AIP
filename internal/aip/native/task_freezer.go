@@ -210,7 +210,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			if hashErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understanding", hashErr.Error(), false, hashErr)
 			}
-			candidate, alignErr := adapter.AlignIdeaBrief(ctx, revisedSource, input.Root, evidencePaths, adapter.ReasonixOptions{
+			candidate, alignErr := adapter.AlignIdeaBriefWithAdditionalEvidenceLabels(ctx, revisedSource, input.Root, evidencePaths, []string{"source:user-correction"}, adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, fmt.Sprintf("aligner-understanding-revision-%02d", understandingCorrectionRound)),
 				Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: alignerModelCallTimeout,
 			})

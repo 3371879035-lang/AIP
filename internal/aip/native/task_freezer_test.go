@@ -20,7 +20,7 @@ const l1CorrectionRequest = "从零创建一个本地训练实验，只在新实
 
 func TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze(t *testing.T) {
 	initialBrief := `{"intent_summary":"创建一个本地训练实验","requirements":["在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新"],"non_goals":["不限制外部平台"],"unknowns":[],"evidence_refs":["source:user-request"]}`
-	revisedBrief := `{"intent_summary":"创建仅在新实验目录写入的本地训练实验","requirements":["只在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新","checkpoint 必须能够重新加载"],"non_goals":["不接入外部平台"],"unknowns":[],"evidence_refs":["source:user-request"]}`
+	revisedBrief := `{"intent_summary":"创建仅在新实验目录写入的本地训练实验","requirements":["只在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新","checkpoint 必须能够重新加载"],"non_goals":["不接入外部平台"],"unknowns":[],"evidence_refs":["source:user-request","source:user-correction"]}`
 
 	backend := testutil.NewMock("l1-correction-test", testutil.Turn{Text: initialBrief}, testutil.Turn{Text: revisedBrief})
 	var answers []string

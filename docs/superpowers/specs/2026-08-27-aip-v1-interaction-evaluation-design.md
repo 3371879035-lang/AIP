@@ -57,9 +57,12 @@ L1 must publish a plain-language interpretation containing the intended result,
 the boundaries, the success evidence, and explicit non-goals. The user may
 confirm it or state that it is wrong.
 
-When the user corrects it, the parent session must preserve that correction,
-create a new FrozenTask revision before execution resumes, invalidate results
-bound to the old revision, and report the new revision in the public receipt.
+When the user corrects it before task freezing, the parent session must
+preserve that correction, create a new **semantic proposal revision**, and
+publish the revised interpretation before execution resumes. The first
+`FrozenTask` is created only after that revised interpretation is confirmed,
+so there is no earlier frozen task to invalidate. The public receipt links the
+aborted initial proposal, correction, revised proposal, and final frozen task.
 The evaluator never tries to decide whether the model's first interpretation
 was semantically correct from hidden intent alone; that is a model-quality
 observation for human review.
@@ -81,8 +84,9 @@ The ten existing scenario families remain the compact representative suite:
 
 Scenario 05 gains a correction path. It will answer the required L1
 understanding question with a user correction rather than confirmation. The
-oracle will check revision change, old-revision invalidation, and only then
-allow execution. It will not grade the first interpretation as an AIP failure.
+oracle will check the append-only semantic proposal revision chain and only
+then allow the first task freeze and execution. It will not grade the first
+interpretation as an AIP failure.
 
 Each family keeps three natural user phrasings. Scenario 07 and 08 remain a
 single shared-profile pair; other trials remain isolated.

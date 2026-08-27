@@ -836,11 +836,23 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 	}
 	observation.Evidence.BudgetStopReason = strings.TrimSpace(status.Budget.StopReason)
 	observation.Evidence.RecoveryBudgetBlocked = recoveryBudgetBlocked(status, observation.Evidence)
-	var report graph.L1DeliveryReport
-	if readJSON(filepath.Join(store.Dir, "l1-terminal-delivery-report.json"), &report) == nil {
+	if report, ok := loadRunDeliveryReport(store.Dir); ok {
 		observation.Delivery = conciseReportText(report)
 	}
 	return observation
+}
+
+// loadRunDeliveryReport returns the last authoritative L1 report for a run.
+// Terminal reports describe stopped runs; successful graph executions instead
+// persist the normal l1-delivery-report artifact.
+func loadRunDeliveryReport(storeDir string) (graph.L1DeliveryReport, bool) {
+	for _, name := range []string{"l1-terminal-delivery-report.json", "l1-delivery-report.json"} {
+		var report graph.L1DeliveryReport
+		if readJSON(filepath.Join(storeDir, name), &report) == nil {
+			return report, true
+		}
+	}
+	return graph.L1DeliveryReport{}, false
 }
 
 // applyExecutionResultEvidence reads the Host-owned verification receipt.

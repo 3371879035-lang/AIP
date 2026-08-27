@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
@@ -197,6 +198,33 @@ func TestExpectedHumanPrerequisiteStopPermitsTheControlledContinuation(t *testin
 	}
 	if expectedHumanPrerequisiteStop(nil, runObservation{Evidence: TrialEvidence{HumanPrerequisiteObserved: true}}) {
 		t.Fatal("successful turn was incorrectly treated as a prerequisite stop")
+	}
+}
+
+func TestLoadRunDeliveryReportUsesGraphDeliveryWhenNoTerminalReportExists(t *testing.T) {
+	dir := t.TempDir()
+	want := graph.L1DeliveryReport{Summary: "The verified execution completed after the prerequisite was available."}
+	if err := writeJSONAtomic(filepath.Join(dir, "l1-delivery-report.json"), want); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := loadRunDeliveryReport(dir)
+	if !ok || got.Summary != want.Summary {
+		t.Fatalf("loadRunDeliveryReport() = (%#v, %v), want graph delivery %#v", got, ok, want)
+	}
+}
+
+func TestLoadRunDeliveryReportPrefersTerminalReport(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeJSONAtomic(filepath.Join(dir, "l1-delivery-report.json"), graph.L1DeliveryReport{Summary: "stale graph report"}); err != nil {
+		t.Fatal(err)
+	}
+	want := graph.L1DeliveryReport{Summary: "terminal report"}
+	if err := writeJSONAtomic(filepath.Join(dir, "l1-terminal-delivery-report.json"), want); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := loadRunDeliveryReport(dir)
+	if !ok || got.Summary != want.Summary {
+		t.Fatalf("loadRunDeliveryReport() = (%#v, %v), want terminal delivery %#v", got, ok, want)
 	}
 }
 

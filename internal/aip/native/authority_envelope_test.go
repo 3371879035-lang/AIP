@@ -158,6 +158,19 @@ func TestStaticVerificationCommandCanAuthorizeOnlyANewExactTestPath(t *testing.T
 	}
 }
 
+func TestUnittestDiscoveryCommandAuthorizesOneDeterministicGreenfieldVerifierTest(t *testing.T) {
+	root := t.TempDir()
+	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"."}, DeniedRoots: []string{"private"}}
+	commands := []aipruntime.CommandSpec{
+		{ID: "discover", Command: "python -m unittest discover -s tests -p test_*.py"},
+		{ID: "wrong-pattern", Command: "python -m unittest discover -s specs -p spec_*.py"},
+		{ID: "denied-root", Command: "python -m unittest discover -s private/tests -p test_*.py"},
+	}
+	if got, want := verifierTestPathsFromStaticCommands(root, envelope, commands), []string{"tests/test_aip_acceptance.py"}; !slices.Equal(got, want) {
+		t.Fatalf("static verifier discovery paths = %#v, want %#v", got, want)
+	}
+}
+
 func TestDirectGreenfieldMethodScopeUsesExplicitFilesAndCommand(t *testing.T) {
 	draft := contract.IntentDraft{RawRequest: "在当前项目根目录从零创建 `temperature_tools.py`、`test_temperature_tools.py` 和 `README.md`；实际运行 `python -m pytest -q`。"}
 	proposal, commands, ok := directGreenfieldMethodScopeProposal(draft)

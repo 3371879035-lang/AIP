@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -429,9 +430,10 @@ func methodScopeCommands(proposed contract.MethodScopeProposal, known []aiprunti
 	return commands, nil
 }
 
-// verifierTestPathsFromStaticCommands admits only a new, exact test path that
-// L2 already named in a Host-approved static verification command. It grants
-// that path to the independent Verifier only; it never widens Builder scope.
+// verifierTestPathsFromStaticCommands admits only a new, exact test path named
+// in a Host-approved static verification command. For Python unittest discovery
+// it may derive one deterministic verifier-only target from an explicit start
+// directory and filename pattern. Neither form widens Builder scope.
 func verifierTestPathsFromStaticCommands(root string, envelope contract.AuthorityEnvelope, commands []aipruntime.CommandSpec) []string {
 	paths := make([]string, 0)
 	for _, command := range commands {
@@ -439,12 +441,19 @@ func verifierTestPathsFromStaticCommands(root string, envelope contract.Authorit
 		if err != nil || len(static.Argv) < 2 {
 			continue
 		}
+		commandPaths := make([]string, 0, 1)
 		for _, argument := range static.Argv[1:] {
 			path, ok := newVerifierTestPathFromCommandArgument(root, envelope, argument)
 			if ok {
-				paths = append(paths, path)
+				commandPaths = append(commandPaths, path)
 			}
 		}
+		if len(commandPaths) == 0 {
+			if path, ok := newVerifierTestPathFromUnittestDiscovery(root, envelope, static.Argv); ok {
+				commandPaths = append(commandPaths, path)
+			}
+		}
+		paths = append(paths, commandPaths...)
 	}
 	return contract.NormalizeStrings(paths)
 }
@@ -462,6 +471,71 @@ func newVerifierTestPathFromCommandArgument(root string, envelope contract.Autho
 		return "", false
 	}
 	return path, true
+}
+
+// newVerifierTestPathFromUnittestDiscovery permits a single verifier-owned
+// public test for the narrowly parsed form `python -m unittest discover -s
+// directory -p pattern`. This makes a greenfield verification command useful
+// before production code exists without granting a directory or glob write to
+// the Builder.
+func newVerifierTestPathFromUnittestDiscovery(root string, envelope contract.AuthorityEnvelope, argv []string) (string, bool) {
+	startDirectory, pattern, ok := unittestDiscoveryArguments(argv)
+	if !ok {
+		return "", false
+	}
+	startDirectory, err := normalizeAuthorityRelativePath(startDirectory, false)
+	if err != nil {
+		return "", false
+	}
+	for _, name := range []string{"test_aip_acceptance.py", "aip_acceptance_test.py"} {
+		matches, err := path.Match(pattern, name)
+		if err != nil || !matches {
+			continue
+		}
+		target := path.Join(startDirectory, name)
+		if !isLikelyScopeTestPath(target) || !authorityAllowsPath(envelope, target, envelope.CreateRoots) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(target))); err == nil || !os.IsNotExist(err) {
+			continue
+		}
+		return target, true
+	}
+	return "", false
+}
+
+func unittestDiscoveryArguments(argv []string) (startDirectory, pattern string, ok bool) {
+	if len(argv) < 6 || !isPythonVerificationExecutable(argv[0]) || argv[1] != "-m" || strings.ToLower(argv[2]) != "unittest" || strings.ToLower(argv[3]) != "discover" {
+		return "", "", false
+	}
+	for index := 4; index+1 < len(argv); index++ {
+		switch argv[index] {
+		case "-s", "--start-directory":
+			startDirectory = argv[index+1]
+			index++
+		case "-p", "--pattern":
+			pattern = argv[index+1]
+			index++
+		}
+	}
+	return startDirectory, pattern, startDirectory != "" && pattern != ""
+}
+
+func isPythonVerificationExecutable(executable string) bool {
+	name := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(executable))), ".exe"), ".com")
+	if name == "python" || name == "python3" {
+		return true
+	}
+	if !strings.HasPrefix(name, "python3.") {
+		return false
+	}
+	version := strings.TrimPrefix(name, "python3.")
+	for _, value := range version {
+		if value < '0' || value > '9' {
+			return false
+		}
+	}
+	return version != ""
 }
 
 func isAllowedMethodScopeVerificationExecutable(executable string) bool {

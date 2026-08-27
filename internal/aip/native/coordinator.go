@@ -1434,7 +1434,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	if preReflection != nil {
 		deliveryForecast = &preReflection.Report.Forecast
 	}
-	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast, interactionPolicy)
+	deliveryPolicy := deliveryPolicyForTask(interactionPolicy, assurance, mechanicalAcceptance, workerScope)
+	deliveryContext := buildL1DeliveryContext(frozenTask, workerScope, deliveryForecast, deliveryPolicy)
 	coupledRoles := coupledRolePorts{WorkspaceRoot: workspace.Root, L2Context: string(l2DecisionContext), L1Context: string(l1DecisionContext), DeliveryContext: deliveryContext, Interactive: req.Interactive, Ask: req.Ask, MethodTask: frozenTask, MethodContext: string(l2DecisionContext)}
 	if methodGraphResult != nil {
 		coupledRoles.MethodPlan = methodGraphResult.Plan

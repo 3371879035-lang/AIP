@@ -41,6 +41,25 @@ func buildL1DeliveryContext(task graph.FrozenTask, scope contract.ScopeProposal,
 	return context
 }
 
+// deliveryPolicyForTask keeps a clear, single-file mechanical correction from
+// turning into a full audit narrative. The complete evidence-bound report is
+// still persisted; this only selects its user-facing presentation. Explicit
+// compact or detailed requests always take precedence.
+func deliveryPolicyForTask(policy InteractionPolicy, assurance graph.AssuranceLevel, mechanicalAcceptance bool, scope contract.ScopeProposal) InteractionPolicy {
+	if policy.Delivery != DeliveryNormal {
+		return policy
+	}
+	if graph.AtLeast(assurance, graph.AssuranceA2) || !mechanicalAcceptance {
+		return policy
+	}
+	if len(scope.CreatePaths) != 0 || len(scope.WritePaths) != 1 {
+		return policy
+	}
+	policy.Delivery = DeliveryCompact
+	policy.Source = "host-clear-mechanical-delivery"
+	return policy
+}
+
 func classifyDeliveryWork(scope contract.ScopeProposal) graph.DeliveryWorkKind {
 	hasWrites := len(scope.WritePaths) > 0
 	hasCreates := len(scope.CreatePaths) > 0
@@ -63,6 +82,9 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...str
 		case DeliveryCompact, DeliveryDetailed:
 			deliveryStyle = DeliveryStyle(strings.TrimSpace(deliveryStyles[0]))
 		}
+	}
+	if deliveryStyle == DeliveryCompact {
+		return formatCompactL1DeliveryReport(report)
 	}
 
 	var lines []string
@@ -142,6 +164,46 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...str
 		lines = append(lines, "回滚方式："+report.Rollback)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func formatCompactL1DeliveryReport(report graph.L1DeliveryReport) string {
+	lines := make([]string, 0, 4)
+	if summary := compactDeliveryText(report.Summary, 360); summary != "" {
+		lines = append(lines, summary)
+	}
+	changes := make([]string, 0, len(report.FileChanges))
+	for _, change := range report.FileChanges {
+		if path := strings.TrimSpace(change.Path); path != "" {
+			changes = append(changes, path+" - "+compactDeliveryText(change.Purpose, 140))
+		}
+	}
+	if len(changes) > 0 {
+		lines = append(lines, "改动："+strings.Join(changes, "；"))
+	}
+	claims := make([]string, 0, len(report.Claims))
+	for _, claim := range report.Claims {
+		if claim.Status == graph.ClaimVerified || claim.Status == graph.ClaimPartial || claim.Status == graph.ClaimFailed {
+			claims = append(claims, compactDeliveryText(claim.Statement, 180))
+		}
+	}
+	if len(claims) > 0 {
+		lines = append(lines, "验证："+strings.Join(claims, "；"))
+	}
+	if len(report.Risks) > 0 {
+		if risk := compactDeliveryText(report.Risks[0], 180); risk != "" {
+			lines = append(lines, "风险："+risk)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func compactDeliveryText(value string, limit int) string {
+	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+	if limit <= 0 || len([]rune(value)) <= limit {
+		return value
+	}
+	runes := []rune(value)
+	return strings.TrimSpace(string(runes[:limit])) + "..."
 }
 
 func noticeList(values []string) string {

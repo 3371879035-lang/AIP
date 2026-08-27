@@ -36,6 +36,20 @@ func TestBuildL1DeliveryContextUsesInteractionOnlyForL1Presentation(t *testing.T
 	}
 }
 
+func TestDeliveryPolicyForTaskCompactsClearMechanicalSingleFileModification(t *testing.T) {
+	base := InteractionPolicy{Explanation: ExplanationStandard, Delivery: DeliveryNormal, Source: "task-default"}
+	got := deliveryPolicyForTask(base, graph.AssuranceA1, true, contract.ScopeProposal{WritePaths: []string{"README.md"}})
+	if got.Delivery != DeliveryCompact || got.Source != "host-clear-mechanical-delivery" {
+		t.Fatalf("clear mechanical delivery policy = %#v", got)
+	}
+	if got := deliveryPolicyForTask(base, graph.AssuranceA1, true, contract.ScopeProposal{CreatePaths: []string{"tool.py"}}); got.Delivery != DeliveryNormal {
+		t.Fatalf("greenfield task delivery policy = %#v, want normal", got)
+	}
+	if got := deliveryPolicyForTask(InteractionPolicy{Delivery: DeliveryDetailed}, graph.AssuranceA1, true, contract.ScopeProposal{WritePaths: []string{"README.md"}}); got.Delivery != DeliveryDetailed {
+		t.Fatalf("explicit detailed policy = %#v, want detailed", got)
+	}
+}
+
 func TestFormatL1DeliveryReportExplainsCodeWithoutRequiringDiffReview(t *testing.T) {
 	report := graph.L1DeliveryReport{
 		Summary:            "完成了统一记忆实验骨架。",
@@ -78,5 +92,35 @@ func TestFormatL1DeliveryReportNormalExplainsBehaviorWithoutCodeWalkthrough(t *t
 		if !strings.Contains(got, want) {
 			t.Fatalf("normal delivery missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestFormatL1DeliveryReportCompactKeepsResultEvidenceAndRiskWithoutAuditNarrative(t *testing.T) {
+	report := graph.L1DeliveryReport{
+		Summary: "README.md 中的 teh 已改为 the，且只修改了这一处文档文本。",
+		FileChanges: []graph.DeliveryFileChange{{
+			Path: "README.md", ChangeKind: "modified", Purpose: "修正唯一的拼写错误",
+			Details: []string{"replace teh with the"}, UserImpact: []string{"文档显示正确拼写"},
+		}},
+		Decisions: []graph.DeliveryDecision{{
+			Choice: "最小修改", Why: "范围受限", Benefits: []string{"小"}, Drawbacks: []string{"无"},
+			Risks: []string{"无"}, Mitigations: []string{"验证"}, Reversibility: "revert",
+		}},
+		Claims: []graph.DeliveryClaim{{Statement: "mechanical verification passed", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}},
+		Risks:  []string{"机械检查未覆盖未来新增的其他拼写错误。"},
+	}
+	got := formatL1DeliveryReport(report, string(DeliveryCompact))
+	for _, want := range []string{"README.md 中的 teh 已改为 the", "改动：README.md", "验证：mechanical verification passed", "风险：机械检查"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compact delivery missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"方案选择：", "为什么这样做：", "好处：", "缺点：", "替代方案：", "回滚方式："} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compact delivery leaked audit narrative %q:\n%s", unwanted, got)
+		}
+	}
+	if len([]rune(got)) > 900 {
+		t.Fatalf("compact delivery length = %d, want <= 900:\n%s", len([]rune(got)), got)
 	}
 }

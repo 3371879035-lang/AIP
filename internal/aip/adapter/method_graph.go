@@ -575,21 +575,36 @@ func delegatePostWriteHostOwnedPackages(packages []graph.WorkPackage) ([]graph.W
 	return projected, delegatedIDs, nil
 }
 
-// normalizeJSONObject accepts only a single JSON object or a single fenced
-// JSON object. It does not search arbitrary prose for a JSON fragment, which
-// would turn an explanation into an ambiguous authority-bearing proposal.
+// normalizeJSONObject accepts only a single JSON object or one explicit JSON
+// fence. A short repair note may precede that one fence, but arbitrary prose
+// fragments, multiple fences, and trailing text stay invalid so a model cannot
+// smuggle an ambiguous authority-bearing proposal through the parser.
 func normalizeJSONObject(raw string) string {
 	value := strings.TrimSpace(raw)
-	if !strings.HasPrefix(value, "```") {
+	if strings.HasPrefix(value, "{") {
 		return value
 	}
-	newline := strings.IndexByte(value, '\n')
+	open := strings.Index(value, "```")
+	if open < 0 {
+		return value
+	}
+	newline := strings.IndexByte(value[open:], '\n')
 	if newline < 0 {
 		return value
 	}
-	inner := strings.TrimSpace(value[newline+1:])
-	if !strings.HasSuffix(inner, "```") {
+	newline += open
+	language := strings.TrimSpace(value[open+3 : newline])
+	if language != "" && !strings.EqualFold(language, "json") {
 		return value
 	}
-	return strings.TrimSpace(strings.TrimSuffix(inner, "```"))
+	inner := value[newline+1:]
+	close := strings.LastIndex(inner, "```")
+	if close < 0 || strings.TrimSpace(inner[close+3:]) != "" {
+		return value
+	}
+	content := strings.TrimSpace(inner[:close])
+	if content == "" || strings.Contains(content, "```") {
+		return value
+	}
+	return content
 }

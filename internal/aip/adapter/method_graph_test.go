@@ -28,6 +28,25 @@ func TestParseMethodGraphCandidateBuildsOnlyHostBoundedNodes(t *testing.T) {
 	}
 }
 
+func TestParseMethodGraphCandidateAcceptsOneExplicitJSONFenceAfterRepairNote(t *testing.T) {
+	raw := "The previous response had a trailing comma. I repaired only that formatting error.\n\n```json\n" +
+		"{\"assurance\":\"A3\",\"alternatives\":[],\"nodes\":[],\"reason\":\"bounded repair\"}\n```"
+	result, err := parseMethodGraphCandidate(raw, graph.TaskVector{Novelty: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proposal.Assurance != graph.AssuranceA3 || result.Plan.Reason != "bounded repair" {
+		t.Fatalf("repaired fenced plan = %+v", result)
+	}
+}
+
+func TestNormalizeJSONObjectRejectsMultipleFences(t *testing.T) {
+	raw := "```json\n{\"reason\":\"first\"}\n```\n```json\n{\"reason\":\"second\"}\n```"
+	if got := normalizeJSONObject(raw); got != raw {
+		t.Fatalf("multiple fenced proposals were normalized: %q", got)
+	}
+}
+
 func TestParseMethodGraphCandidateBuildsTaskSpecificWorkPackages(t *testing.T) {
 	raw := `{
   "assurance":"A3",

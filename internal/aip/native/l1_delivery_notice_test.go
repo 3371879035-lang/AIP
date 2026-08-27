@@ -65,13 +65,34 @@ func TestFormatL1DeliveryReportExplainsCodeWithoutRequiringDiffReview(t *testing
 		FileChanges:        []graph.DeliveryFileChange{{Path: "experiment.py", ChangeKind: "created", Purpose: "实验入口", Details: []string{"组合三条时间线程"}, UserImpact: []string{"可以启动训练"}}},
 		VerificationAssets: []graph.DeliveryFileChange{{Path: "test_experiment.py", ChangeKind: "created", Purpose: "Verifier 冻结的验收资产", Details: []string{"验证训练入口"}, UserImpact: []string{"说明验证覆盖"}}},
 		Decisions:          []graph.DeliveryDecision{{Choice: "独立实验目录", Why: "保护平台源码", Basis: []string{"冻结范围"}, Benefits: []string{"可回滚"}, Drawbacks: []string{"需要额外入口"}, Risks: []string{"接口不匹配"}, Mitigations: []string{"平台 smoke"}, Reversibility: "删除实验目录"}},
-		Forecast:           graph.DeliveryForecast{Low: 0.4, High: 0.7, Basis: []string{"新任务"}, Assumptions: []string{"平台可用"}, FailureFactors: []string{"接口差异"}, RecordedBeforeRun: true},
+		Forecast:           graph.DeliveryForecast{Low: 0.4, High: 0.7, Basis: []string{"新任务"}, Assumptions: []string{"平台可用"}, FailureFactors: []string{"接口差异"}, RecordedBeforeRun: true, HistoricalSamples: 8},
 		Claims:             []graph.DeliveryClaim{{Statement: "公开验证通过", Status: graph.ClaimVerified, EvidenceIDs: []string{"harness", "checker"}}},
 	}
 	got := formatL1DeliveryReport(report, string(DeliveryDetailed))
-	for _, want := range []string{"模块：记忆路由", "文件 experiment.py", "代码细节：组合三条时间线程", "验收资产 test_experiment.py", "验证细节：验证训练入口", "为什么这样做：保护平台源码", "执行前成功预测：40%-70%", "历史样本量：0"} {
+	for _, want := range []string{"模块：记忆路由", "文件 experiment.py", "代码细节：组合三条时间线程", "验收资产 test_experiment.py", "验证细节：验证训练入口", "为什么这样做：保护平台源码", "执行前成功预测：40%-70%", "历史样本量：8"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("delivery explanation missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestFormatL1DeliveryReportSuppressesUnsupportedForecastRange(t *testing.T) {
+	report := graph.L1DeliveryReport{
+		Summary: "任务因外部依赖无法完成。",
+		Forecast: graph.DeliveryForecast{
+			Low: 0.7, High: 0.95, Basis: []string{"当前任务判断"}, Assumptions: []string{"依赖可用"}, FailureFactors: []string{"运行环境缺少依赖"},
+			RecordedBeforeRun: true,
+		},
+	}
+	got := formatL1DeliveryReport(report, string(DeliveryNormal))
+	for _, want := range []string{"执行前成功预测：暂无可靠区间。", "历史样本量：0", "预测依据：当前任务判断"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("unsupported forecast delivery missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"70%", "95%"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("unsupported forecast leaked pseudo-precise range %q:\n%s", unwanted, got)
 		}
 	}
 }

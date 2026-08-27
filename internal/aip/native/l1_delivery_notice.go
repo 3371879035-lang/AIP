@@ -146,13 +146,27 @@ func formatL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...str
 		lines = append(lines, decisionLines...)
 	}
 	if report.Forecast.RecordedBeforeRun {
-		lines = append(lines,
-			fmt.Sprintf("执行前成功预测：%.0f%%-%.0f%%", report.Forecast.Low*100, report.Forecast.High*100),
-			"预测依据："+noticeList(report.Forecast.Basis),
-			"成立假设："+noticeList(report.Forecast.Assumptions),
-			"主要失败因素："+noticeList(report.Forecast.FailureFactors),
-			fmt.Sprintf("历史样本量：%d。该区间是执行前模型判断，不是 Harness 结果，也不改变成功状态。", report.Forecast.HistoricalSamples),
-		)
+		forecastLines := []string{
+			"预测依据：" + noticeList(report.Forecast.Basis),
+			"成立假设：" + noticeList(report.Forecast.Assumptions),
+			"主要失败因素：" + noticeList(report.Forecast.FailureFactors),
+		}
+		if report.Forecast.HistoricalSamples > 0 {
+			forecastLines = append([]string{
+				fmt.Sprintf("执行前成功预测：%.0f%%-%.0f%%", report.Forecast.Low*100, report.Forecast.High*100),
+			}, forecastLines...)
+			forecastLines = append(forecastLines,
+				fmt.Sprintf("历史样本量：%d。该区间是执行前模型判断，不是 Harness 结果，也不改变成功状态。", report.Forecast.HistoricalSamples),
+			)
+		} else {
+			forecastLines = append([]string{
+				"执行前成功预测：暂无可靠区间。",
+			}, forecastLines...)
+			forecastLines = append(forecastLines,
+				"历史样本量：0。当前只有本次任务的定性判断，不是 Harness 结果，也不改变成功状态。",
+			)
+		}
+		lines = append(lines, forecastLines...)
 	}
 	for _, claim := range report.Claims {
 		lines = append(lines, fmt.Sprintf("结果声明 [%s]：%s（证据：%s）", claim.Status, claim.Statement, noticeList(claim.EvidenceIDs)))

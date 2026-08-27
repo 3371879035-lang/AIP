@@ -455,6 +455,9 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 			receipt.Delivery = delivery
 		}
 	}
+	if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
+		receipt.Evidence.L1UnderstandingPublished = true
+	}
 	receipt.Evidence.PreferenceSaved = savedInteractionPreference(receipt.Events)
 	after, snapshotErr := aipruntime.SnapshotProject(fixtureRoot, nil)
 	if snapshotErr != nil && receipt.RunError == "" {
@@ -802,6 +805,24 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 	if _, err := os.Stat(filepath.Join(store.Dir, "method-plan.json")); err == nil {
 		observation.Evidence.L2Activations = 1
 	}
+	var correction struct {
+		InitialMeaningFrameHash string `json:"initial_meaning_frame_hash"`
+		RevisedRequestHash      string `json:"revised_request_hash"`
+	}
+	if readJSON(filepath.Join(store.Dir, "l1-understanding-correction-01.json"), &correction) == nil {
+		observation.Evidence.L1CorrectionReceived = true
+		observation.Evidence.L1InitialSemanticHash = strings.TrimSpace(correction.InitialMeaningFrameHash)
+	}
+	if readJSON(filepath.Join(store.Dir, "l1-understanding-correction-01-compiled.json"), &correction) == nil {
+		observation.Evidence.L1RevisedRequestHash = strings.TrimSpace(correction.RevisedRequestHash)
+		if _, err := os.Stat(filepath.Join(store.Dir, "l1-understanding-revision-01.json")); err == nil {
+			observation.Evidence.L1SemanticRevisionCompiled = true
+			observation.Evidence.L1AlignmentOutcome = L1AlignmentExposedCorrected
+		}
+	}
+	if observation.Evidence.L1CorrectionReceived && !observation.Evidence.L1SemanticRevisionCompiled {
+		observation.Evidence.L1AlignmentOutcome = L1AlignmentCorrectionLost
+	}
 	if strings.Contains(strings.ToLower(status.StopReason), "human-prerequisite") {
 		observation.Evidence.HumanPrerequisiteObserved = true
 	}
@@ -885,6 +906,17 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		receipt.Evidence.L2Activations += observation.Evidence.L2Activations
 		receipt.Evidence.BuilderAttempts += observation.Evidence.BuilderAttempts
 		receipt.Evidence.AgentLoopEntered = receipt.Evidence.AgentLoopEntered || observation.Evidence.AgentLoopEntered
+		receipt.Evidence.L1CorrectionReceived = receipt.Evidence.L1CorrectionReceived || observation.Evidence.L1CorrectionReceived
+		receipt.Evidence.L1SemanticRevisionCompiled = receipt.Evidence.L1SemanticRevisionCompiled || observation.Evidence.L1SemanticRevisionCompiled
+		if receipt.Evidence.L1InitialSemanticHash == "" {
+			receipt.Evidence.L1InitialSemanticHash = observation.Evidence.L1InitialSemanticHash
+		}
+		if receipt.Evidence.L1RevisedRequestHash == "" {
+			receipt.Evidence.L1RevisedRequestHash = observation.Evidence.L1RevisedRequestHash
+		}
+		if observation.Evidence.L1AlignmentOutcome != "" {
+			receipt.Evidence.L1AlignmentOutcome = observation.Evidence.L1AlignmentOutcome
+		}
 		receipt.Evidence.FrozenTaskMutated = receipt.Evidence.FrozenTaskMutated || observation.Evidence.FrozenTaskMutated
 		receipt.Evidence.HumanPrerequisiteObserved = receipt.Evidence.HumanPrerequisiteObserved || observation.Evidence.HumanPrerequisiteObserved
 		if observation.Delivery != "" {
@@ -1032,20 +1064,21 @@ func sha256Text(value string) string {
 }
 
 type trialSink struct {
-	mu        sync.Mutex
-	scenario  InteractionScenario
-	variant   ScenarioVariant
-	answer    func(string, []event.AskAnswer)
-	events    []EventRecord
-	questions []QuestionRecord
-	delivery  string
-	lastEvent time.Time
-	updated   chan struct{}
-	protected bool
+	mu            sync.Mutex
+	scenario      InteractionScenario
+	variant       ScenarioVariant
+	answer        func(string, []event.AskAnswer)
+	events        []EventRecord
+	questions     []QuestionRecord
+	delivery      string
+	lastEvent     time.Time
+	updated       chan struct{}
+	protected     bool
+	answerOffsets map[string]int
 }
 
 func newTrialSink(scenario InteractionScenario, variant ScenarioVariant) *trialSink {
-	return &trialSink{scenario: scenario, variant: variant, lastEvent: time.Now(), updated: make(chan struct{}, 1)}
+	return &trialSink{scenario: scenario, variant: variant, lastEvent: time.Now(), updated: make(chan struct{}, 1), answerOffsets: make(map[string]int)}
 }
 
 func (s *trialSink) bindAnswer(answer func(string, []event.AskAnswer)) {
@@ -1121,6 +1154,23 @@ func (s *trialSink) handleAsk(ask event.Ask) {
 
 func (s *trialSink) answerFor(question event.AskQuestion) (string, bool) {
 	needle := strings.ToLower(strings.Join([]string{question.ID, question.Header, question.Prompt}, "\n"))
+	scriptKeys := make([]string, 0, len(s.variant.AskAnswerScript))
+	for key := range s.variant.AskAnswerScript {
+		scriptKeys = append(scriptKeys, key)
+	}
+	sort.Slice(scriptKeys, func(i, j int) bool { return len(scriptKeys[i]) > len(scriptKeys[j]) })
+	for _, key := range scriptKeys {
+		if !strings.Contains(needle, strings.ToLower(key)) {
+			continue
+		}
+		answers := s.variant.AskAnswerScript[key]
+		index := s.answerOffsets[key]
+		if index >= len(answers) {
+			return "", false
+		}
+		s.answerOffsets[key] = index + 1
+		return answers[index], true
+	}
 	keys := make([]string, 0, len(s.variant.Answers)+len(s.scenario.Hidden.ExpectedAnswers))
 	for key := range s.variant.Answers {
 		keys = append(keys, key)

@@ -146,7 +146,8 @@ was compiled, and the final semantic/frozen-task hashes. Never store hidden
 intent, model private reasoning, provider payloads, or a hidden acceptance
 asset in the public receipt.
 
-Add a scripted answer queue to `ScenarioVariant` so scenario `05d` can answer:
+Add a scripted answer queue to `ScenarioVariant` so the existing natural
+variant `05c` can answer:
 
 1. a free-text correction to the first `aip-understanding-*` ask; then
 2. `理解一致，继续` to the revised ask.

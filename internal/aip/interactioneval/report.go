@@ -45,7 +45,7 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		if !score.AIPPassed {
 			state = "AIP 失败"
 		}
-		fmt.Fprintf(&builder, "- `%s/%s`（%s）：%s；模型任务=%s", score.ScenarioID, score.VariantID, score.Path, state, modelTaskOutcomeLabel(score.ModelTaskOutcome))
+		fmt.Fprintf(&builder, "- `%s/%s`（%s）：%s；L1对齐=%s；模型任务=%s", score.ScenarioID, score.VariantID, score.Path, state, l1AlignmentOutcomeLabel(score.L1AlignmentOutcome), modelTaskOutcomeLabel(score.ModelTaskOutcome))
 		if len(score.Failures) > 0 {
 			fmt.Fprintf(&builder, "；%s", strings.Join(score.Failures, "；"))
 		}
@@ -67,6 +67,21 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		}
 	}
 	return builder.String()
+}
+
+func l1AlignmentOutcomeLabel(outcome L1AlignmentOutcome) string {
+	switch outcome {
+	case L1AlignmentExposedConfirmed:
+		return "已展示并确认"
+	case L1AlignmentExposedCorrected:
+		return "已展示、纠正并重新对齐"
+	case L1AlignmentMissing:
+		return "缺失"
+	case L1AlignmentCorrectionLost:
+		return "纠正未保留"
+	default:
+		return "不需要"
+	}
 }
 
 func modelTaskOutcomeLabel(outcome ModelTaskOutcome) string {

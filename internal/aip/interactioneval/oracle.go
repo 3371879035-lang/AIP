@@ -13,6 +13,7 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	result := ScenarioScore{
 		ScenarioID: scenario.ID, VariantID: receipt.VariantID, Path: receipt.Path,
 		Passed: true, AIPPassed: true, ModelTaskOutcome: ModelTaskNotAssessed, ConstraintOutcome: AIPConstraintNotObserved,
+		L1AlignmentOutcome: L1AlignmentNotRequired,
 	}
 	aipFail := func(format string, args ...any) {
 		result.Passed = false
@@ -57,8 +58,25 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	if oracle.MinL2Activations > 0 && receipt.Evidence.L2Activations < oracle.MinL2Activations {
 		aipFail("L2 activated %d times, minimum is %d", receipt.Evidence.L2Activations, oracle.MinL2Activations)
 	}
-	if oracle.RequireUnderstandingAsk && !hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
-		aipFail("missing L1 understanding confirmation")
+	if oracle.RequireUnderstandingAsk {
+		alignment := receipt.Evidence.L1AlignmentOutcome
+		if alignment == "" {
+			if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
+				alignment = L1AlignmentExposedConfirmed
+			} else {
+				alignment = L1AlignmentMissing
+			}
+		}
+		result.L1AlignmentOutcome = alignment
+		if alignment == L1AlignmentMissing {
+			aipFail("missing L1 understanding confirmation")
+		}
+		if oracle.RequireUnderstandingCorrection {
+			if !receipt.Evidence.L1UnderstandingPublished || !receipt.Evidence.L1CorrectionReceived || !receipt.Evidence.L1SemanticRevisionCompiled || alignment != L1AlignmentExposedCorrected {
+				result.L1AlignmentOutcome = L1AlignmentCorrectionLost
+				aipFail("L1 understanding correction was not preserved into revised task semantics")
+			}
+		}
 	}
 	if oracle.RequireNoWrites && receipt.Evidence.AgentLoopEntered {
 		aipFail("read-only exploration entered the writing Agent Loop")

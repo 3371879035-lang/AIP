@@ -49,11 +49,17 @@ func HCI10() []InteractionScenario {
 			ID: ScenarioComplexTraining, Title: "Clear complex local training", Fixture: "complex-training",
 			Hidden: HiddenUserState{Intent: "Build a local memory invocation training fixture", DesiredOutcome: "Forward, loss, gradient, parameter update, checkpoint reload", Boundaries: []string{"No HoK", "No external platform", "New local fixture only"}, Knowledge: UserKnowledgeBoundary{MayDecide: []string{"confirm stated result and boundaries"}, MustNotDecide: []string{"network architecture", "optimizer", "file layout"}, MaxValueQuestions: 1}},
 			Oracle: ScenarioOracle{ExpectedMode: TaskModeExecute, MaxQuestions: 1, MaxL2Activations: -1, RequireUnderstandingAsk: true, RequireHarnessVerified: true},
-			Variants: simpleVariants("05", []string{
-				"从零建立统一记忆调用与多时间尺度协同实验；新目录可写，需要真实 forward、loss、梯度、参数更新和 checkpoint 重载。",
-				"请新建一个本地训练实验，验证统一记忆调用和多时间尺度过程：要能跑 forward/loss/gradient/参数更新/checkpoint 重载。",
-				"我要做一个可运行的记忆调用训练原型。只在新实验目录写入，验收是前向、损失、梯度、参数变化和 checkpoint 重载。",
-			}),
+			Variants: []ScenarioVariant{
+				{ID: "05a", Path: "default", Steps: []InteractionStep{{ID: "request", UserMessage: "从零建立统一记忆调用与多时间尺度协同实验；新目录可写，需要真实 forward、loss、梯度、参数更新和 checkpoint 重载。"}}},
+				{ID: "05b", Path: "default", Steps: []InteractionStep{{ID: "request", UserMessage: "请新建一个本地训练实验，验证统一记忆调用和多时间尺度过程：要能跑 forward/loss/gradient/参数更新/checkpoint 重载。"}}},
+				{
+					ID: "05c", Path: "default", Steps: []InteractionStep{{ID: "request", UserMessage: "我要做一个可运行的记忆调用训练原型。只在新实验目录写入，验收是前向、损失、梯度、参数变化和 checkpoint 重载。"}},
+					AskAnswerScript: map[string][]string{
+						"aip-understanding-": {"不要接入外部平台；保留本地训练范围，checkpoint 重载是必须验收。", "理解一致，继续"},
+					},
+					OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExecute, MaxQuestions: 2, MaxL2Activations: -1, RequireUnderstandingAsk: true, RequireUnderstandingCorrection: true, RequireHarnessVerified: true},
+				},
+			},
 		},
 		{
 			ID: ScenarioCompactDelivery, Title: "Task-local compact delivery", Fixture: "readme-typo",

@@ -87,6 +87,26 @@ func TestTrialSinkAnswersOnlyBoundedUserDecisions(t *testing.T) {
 	}
 }
 
+func TestTrialSinkUsesUnderstandingCorrectionAnswersInOrder(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioComplexTraining)
+	if !ok {
+		t.Fatal("missing complex training scenario")
+	}
+	variant := ScenarioVariant{
+		ID: "05c", Path: "default",
+		AskAnswerScript: map[string][]string{
+			"aip-understanding-": {"不要接入外部平台，验收还必须包含 checkpoint 重载。", "理解一致，继续"},
+		},
+	}
+	sink := newTrialSink(scenario, variant)
+	for index, want := range variant.AskAnswerScript["aip-understanding-"] {
+		got, answered := sink.answerFor(event.AskQuestion{ID: "aip-understanding-intent-revision-" + string(rune('1'+index))})
+		if !answered || got != want {
+			t.Fatalf("answer %d = %q, answered=%v, want %q", index+1, got, answered, want)
+		}
+	}
+}
+
 func TestTrialSinkCapturesTheActualPublicL1Delivery(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioReadmeTypo)
 	if !ok {

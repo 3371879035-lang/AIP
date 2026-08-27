@@ -46,6 +46,11 @@ type AIPRunRequest struct {
 	// conversation. Child transcripts and hidden verification assets never
 	// cross this boundary.
 	PublishL1Message func(context.Context, string)
+	// RecordUserSemanticReply preserves a typed answer to an L1 semantic
+	// checkpoint in the parent conversation. It is intentionally narrower than
+	// a general transcript bridge: internal role prompts and private reasoning
+	// must never be appended as user messages.
+	RecordUserSemanticReply func(context.Context, string)
 	// ParentTaskAgent is the one continuous execution loop for a programming
 	// task. It shares the parent Reasonix session with L1, while the Host swaps
 	// in an isolated AIP workspace, tool registry, and authority gate for each
@@ -158,6 +163,15 @@ func (c *Controller) runNativeAIPTurn(ctx context.Context, input, raw, display s
 			}
 			c.sink.Emit(event.Event{Kind: event.Text, Text: message, Source: "aip-l1"})
 			c.sink.Emit(event.Event{Kind: event.Message, Text: message, Source: "aip-l1"})
+		},
+		RecordUserSemanticReply: func(_ context.Context, reply string) {
+			reply = strings.TrimSpace(reply)
+			if reply == "" || c.executor == nil {
+				return
+			}
+			c.executor.Session().Add(provider.Message{
+				Role: provider.RoleUser, Content: "AIP 理解纠正：" + reply, CreatedAt: time.Now().UnixMilli(),
+			})
 		},
 	}
 	return c.aipCoordinator.Run(ctx, req)

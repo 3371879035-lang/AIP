@@ -17,6 +17,18 @@ const (
 	understandingRevisionLabel  = "有偏差，暂停本轮"
 )
 
+// l1UnderstandingCorrectionSource keeps the original user request authoritative
+// while making a typed correction explicit for one bounded re-alignment pass.
+// It is semantic input, not an execution instruction or a new top-level task.
+func l1UnderstandingCorrectionSource(request, correction string) string {
+	request = strings.TrimSpace(request)
+	correction = strings.TrimSpace(correction)
+	if correction == "" {
+		return request
+	}
+	return request + "\n\n[User correction to AIP's understanding; same task]\n" + correction
+}
+
 func buildL1UnderstandingPublication(
 	brief contract.IdeaBrief,
 	frame semantic.MeaningFrame,

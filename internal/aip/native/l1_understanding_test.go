@@ -133,3 +133,17 @@ func TestAskL1UnderstandingConfirmationAcceptsOnlyExplicitAgreement(t *testing.T
 		t.Fatalf("answer=%q confirmed=%v", answer, confirmed)
 	}
 }
+
+func TestL1UnderstandingCorrectionSourceKeepsOriginalRequestAndTypedCorrection(t *testing.T) {
+	original := "从零创建一个本地训练实验，只在新目录写入。"
+	correction := "不要接入外部平台，验收还必须包含 checkpoint 重载。"
+	revised := l1UnderstandingCorrectionSource(original, correction)
+	for _, want := range []string{original, correction, "User correction to AIP's understanding"} {
+		if !strings.Contains(revised, want) {
+			t.Fatalf("revised semantic source omitted %q:\n%s", want, revised)
+		}
+	}
+	if strings.Contains(l1UnderstandingCorrectionSource(original, "   "), "User correction") {
+		t.Fatal("blank correction unexpectedly changed semantic source")
+	}
+}

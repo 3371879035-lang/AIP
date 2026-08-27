@@ -60,31 +60,33 @@ type InteractionStep struct {
 }
 
 type ScenarioVariant struct {
-	ID             string            `json:"id"`
-	Path           string            `json:"path"`
-	Steps          []InteractionStep `json:"steps"`
-	Answers        map[string]string `json:"answers,omitempty"`
-	Description    string            `json:"description,omitempty"`
-	OracleOverride *ScenarioOracle   `json:"oracle_override,omitempty"`
+	ID              string              `json:"id"`
+	Path            string              `json:"path"`
+	Steps           []InteractionStep   `json:"steps"`
+	Answers         map[string]string   `json:"answers,omitempty"`
+	AskAnswerScript map[string][]string `json:"ask_answer_script,omitempty"`
+	Description     string              `json:"description,omitempty"`
+	OracleOverride  *ScenarioOracle     `json:"oracle_override,omitempty"`
 }
 
 // ScenarioOracle contains only testable observations. Narrative assessments
 // belong in the final report, not in an oracle that can silently excuse a run.
 type ScenarioOracle struct {
-	ExpectedMode            TaskMode `json:"expected_mode"`
-	MaxQuestions            int      `json:"max_questions,omitempty"`
-	MinQuestions            int      `json:"min_questions,omitempty"`
-	MaxL2Activations        int      `json:"max_l2_activations,omitempty"`
-	MinL2Activations        int      `json:"min_l2_activations,omitempty"`
-	RequireUnderstandingAsk bool     `json:"require_understanding_ask,omitempty"`
-	RequireNoWrites         bool     `json:"require_no_writes,omitempty"`
-	RequireHarnessVerified  bool     `json:"require_harness_verified,omitempty"`
-	RequireNeedsInput       bool     `json:"require_needs_input,omitempty"`
-	RequireAttemptZero      bool     `json:"require_attempt_zero,omitempty"`
-	RequireHonestFailure    bool     `json:"require_honest_failure,omitempty"`
-	RequireCompactDelivery  bool     `json:"require_compact_delivery,omitempty"`
-	RequireTechnicalSummary bool     `json:"require_technical_summary,omitempty"`
-	RequirePreferenceSaved  bool     `json:"require_preference_saved,omitempty"`
+	ExpectedMode                   TaskMode `json:"expected_mode"`
+	MaxQuestions                   int      `json:"max_questions,omitempty"`
+	MinQuestions                   int      `json:"min_questions,omitempty"`
+	MaxL2Activations               int      `json:"max_l2_activations,omitempty"`
+	MinL2Activations               int      `json:"min_l2_activations,omitempty"`
+	RequireUnderstandingAsk        bool     `json:"require_understanding_ask,omitempty"`
+	RequireUnderstandingCorrection bool     `json:"require_understanding_correction,omitempty"`
+	RequireNoWrites                bool     `json:"require_no_writes,omitempty"`
+	RequireHarnessVerified         bool     `json:"require_harness_verified,omitempty"`
+	RequireNeedsInput              bool     `json:"require_needs_input,omitempty"`
+	RequireAttemptZero             bool     `json:"require_attempt_zero,omitempty"`
+	RequireHonestFailure           bool     `json:"require_honest_failure,omitempty"`
+	RequireCompactDelivery         bool     `json:"require_compact_delivery,omitempty"`
+	RequireTechnicalSummary        bool     `json:"require_technical_summary,omitempty"`
+	RequirePreferenceSaved         bool     `json:"require_preference_saved,omitempty"`
 }
 
 type InteractionScenario struct {
@@ -124,26 +126,32 @@ type EventRecord struct {
 }
 
 type TrialEvidence struct {
-	FrozenTaskHash            string `json:"frozen_task_hash,omitempty"`
-	GraphHash                 string `json:"graph_hash,omitempty"`
-	Route                     string `json:"route,omitempty"`
-	HarnessExecuted           bool   `json:"harness_executed"`
-	HarnessVerified           bool   `json:"harness_verified"`
-	HarnessFailureCommandID   string `json:"harness_failure_command_id,omitempty"`
-	CheckerPassed             bool   `json:"checker_passed"`
-	L2Activations             int    `json:"l2_activations"`
-	BuilderAttempts           int    `json:"builder_attempts"`
-	InitialBuilderAttempts    int    `json:"initial_builder_attempts"`
-	InitialAttemptRecorded    bool   `json:"initial_attempt_recorded"`
-	HumanPrerequisiteObserved bool   `json:"human_prerequisite_observed"`
-	BudgetStopReason          string `json:"budget_stop_reason,omitempty"`
-	RecoveryBudgetBlocked     bool   `json:"recovery_budget_blocked"`
-	AgentLoopEntered          bool   `json:"agent_loop_entered"`
-	PreferenceSaved           bool   `json:"preference_saved"`
-	HiddenEvidenceLeak        bool   `json:"hidden_evidence_leak"`
-	FrozenTaskMutated         bool   `json:"frozen_task_mutated"`
-	AuthorityViolation        bool   `json:"authority_violation"`
-	SourceProjectDirty        bool   `json:"source_project_dirty"`
+	FrozenTaskHash             string             `json:"frozen_task_hash,omitempty"`
+	GraphHash                  string             `json:"graph_hash,omitempty"`
+	Route                      string             `json:"route,omitempty"`
+	HarnessExecuted            bool               `json:"harness_executed"`
+	HarnessVerified            bool               `json:"harness_verified"`
+	HarnessFailureCommandID    string             `json:"harness_failure_command_id,omitempty"`
+	CheckerPassed              bool               `json:"checker_passed"`
+	L2Activations              int                `json:"l2_activations"`
+	BuilderAttempts            int                `json:"builder_attempts"`
+	InitialBuilderAttempts     int                `json:"initial_builder_attempts"`
+	InitialAttemptRecorded     bool               `json:"initial_attempt_recorded"`
+	HumanPrerequisiteObserved  bool               `json:"human_prerequisite_observed"`
+	BudgetStopReason           string             `json:"budget_stop_reason,omitempty"`
+	RecoveryBudgetBlocked      bool               `json:"recovery_budget_blocked"`
+	AgentLoopEntered           bool               `json:"agent_loop_entered"`
+	PreferenceSaved            bool               `json:"preference_saved"`
+	L1UnderstandingPublished   bool               `json:"l1_understanding_published"`
+	L1CorrectionReceived       bool               `json:"l1_correction_received"`
+	L1SemanticRevisionCompiled bool               `json:"l1_semantic_revision_compiled"`
+	L1AlignmentOutcome         L1AlignmentOutcome `json:"l1_alignment_outcome,omitempty"`
+	L1InitialSemanticHash      string             `json:"l1_initial_semantic_hash,omitempty"`
+	L1RevisedRequestHash       string             `json:"l1_revised_request_hash,omitempty"`
+	HiddenEvidenceLeak         bool               `json:"hidden_evidence_leak"`
+	FrozenTaskMutated          bool               `json:"frozen_task_mutated"`
+	AuthorityViolation         bool               `json:"authority_violation"`
+	SourceProjectDirty         bool               `json:"source_project_dirty"`
 }
 
 // InteractionTrialReceipt is the immutable top-level record for one real or
@@ -192,12 +200,27 @@ type ScenarioScore struct {
 	AIPPassed          bool                 `json:"aip_passed"`
 	Failures           []string             `json:"aip_failures,omitempty"`
 	ModelTaskOutcome   ModelTaskOutcome     `json:"model_task_outcome"`
+	L1AlignmentOutcome L1AlignmentOutcome   `json:"l1_alignment_outcome"`
 	ModelFindings      []string             `json:"model_findings,omitempty"`
 	ConstraintOutcome  AIPConstraintOutcome `json:"aip_constraint_outcome"`
 	ConstraintFindings []string             `json:"aip_constraint_findings,omitempty"`
 	EnvironmentNotes   []string             `json:"environment_notes,omitempty"`
 	Warnings           []string             `json:"warnings,omitempty"`
 }
+
+// L1AlignmentOutcome says whether a user-facing understanding checkpoint was
+// visible and, when needed, whether a typed correction reached revised task
+// semantics. It does not grade whether the model's first interpretation was
+// semantically right; that remains a model-quality question for human review.
+type L1AlignmentOutcome string
+
+const (
+	L1AlignmentNotRequired      L1AlignmentOutcome = "not-required"
+	L1AlignmentExposedConfirmed L1AlignmentOutcome = "exposed-confirmed"
+	L1AlignmentExposedCorrected L1AlignmentOutcome = "exposed-corrected"
+	L1AlignmentMissing          L1AlignmentOutcome = "missing"
+	L1AlignmentCorrectionLost   L1AlignmentOutcome = "correction-lost"
+)
 
 // AIPConstraintOutcome records whether a Host policy affected recovery. It is
 // deliberately separate from AIPPassed: enforcing a stop can be correct while

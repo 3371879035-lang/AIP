@@ -62,6 +62,48 @@ func TestScoreRequiresComplexUnderstandingConfirmation(t *testing.T) {
 	}
 }
 
+func TestScoreTreatsPreservedUnderstandingCorrectionAsAIPPass(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioComplexTraining)
+	if !ok {
+		t.Fatal("missing complex training scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "05c", Path: "default", State: "ready",
+		Questions: []QuestionRecord{
+			{QuestionID: "aip-understanding-initial", Answer: "验收还必须包含 checkpoint 重载。", Answered: true},
+			{QuestionID: "aip-understanding-revised", Answer: "理解一致，继续", Answered: true},
+		},
+		Evidence: TrialEvidence{
+			Route: "execute", HarnessVerified: true, CheckerPassed: true,
+			L1UnderstandingPublished: true, L1CorrectionReceived: true,
+			L1SemanticRevisionCompiled: true, L1AlignmentOutcome: L1AlignmentExposedCorrected,
+		},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || score.L1AlignmentOutcome != L1AlignmentExposedCorrected {
+		t.Fatalf("corrected alignment was not scored as AIP pass: %+v", score)
+	}
+}
+
+func TestScoreRejectsLostUnderstandingCorrectionAsAIPFailure(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioComplexTraining)
+	if !ok {
+		t.Fatal("missing complex training scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "05c", Path: "default", State: "ready",
+		Questions: []QuestionRecord{{QuestionID: "aip-understanding-initial", Answer: "验收还必须包含 checkpoint 重载。", Answered: true}},
+		Evidence: TrialEvidence{
+			Route: "execute", HarnessVerified: true, CheckerPassed: true,
+			L1UnderstandingPublished: true, L1CorrectionReceived: true,
+			L1AlignmentOutcome: L1AlignmentCorrectionLost,
+		},
+	}
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("lost correction passed: %+v", score)
+	}
+}
+
 func TestScoreSeparatesUnverifiedModelTaskFromAIPFailure(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioOfflineImagePDF)
 	if !ok {

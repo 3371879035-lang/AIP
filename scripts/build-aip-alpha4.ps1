@@ -95,9 +95,28 @@ $desktopOutput = @(
 if ($null -eq $desktopOutput) {
     throw "Wails did not produce an AIP desktop executable in $desktopRoot\build\bin"
 }
-Copy-Item -LiteralPath $desktopOutput -Destination (Join-Path $outputRoot "AIP.exe") -Force
+$releaseDesktop = Join-Path $outputRoot "AIP.exe"
+Copy-Item -LiteralPath $desktopOutput -Destination $releaseDesktop -Force
 
-$versionInfo = (Get-Item -LiteralPath (Join-Path $outputRoot "AIP.exe")).VersionInfo
+# Stamp the portable copy because Wails v2.12 can omit Windows version resources
+# when its output has no .exe extension.
+Push-Location $desktopRoot
+try {
+    & $go run "./cmd/windows-resource" `
+        -exe $releaseDesktop `
+        -icon (Join-Path $desktopRoot "build\windows\icon.ico") `
+        -version "1.0.0.4" `
+        -description "AIP 人-AI协作编程工具" `
+        -internal-name "AIP" `
+        -original-filename "AIP.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "AIP Windows resource stamping failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+
+$versionInfo = (Get-Item -LiteralPath $releaseDesktop).VersionInfo
 if ($versionInfo.ProductName -ne "AIP") {
     throw "Desktop version metadata ProductName is '$($versionInfo.ProductName)', expected 'AIP'"
 }

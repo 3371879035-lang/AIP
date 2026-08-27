@@ -247,19 +247,74 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 	}
 	e.methodWorkResults[item.ID] = result
 	status := graph.Passed
+	stopReason := result.StopReason
+	advisory := !e.methodPackageRequiredForWrite(item.ID)
 	if result.StopReason != "package-complete" {
-		status = graph.Blocked
+		if advisory {
+			// A detached L2/Critic observation can improve a plan but cannot
+			// veto implementation when no write package depends on it. Preserve
+			// the gap as an auditable skip rather than treating it as a hard
+			// prerequisite invented by a model-generated method graph.
+			status = graph.Skipped
+			stopReason = "advisory-" + result.StopReason
+		} else {
+			status = graph.Blocked
+		}
 	}
 	receipt := graph.NodeReceipt{
-		NodeID: node.ID, Role: node.Role, Status: status, StopReason: result.StopReason,
+		NodeID: node.ID, Role: node.Role, Status: status, StopReason: stopReason,
 		OutputHash: graph.HashJSONOrEmpty(result), EvidenceIDs: append([]string(nil), result.EvidenceIDs...),
-		Signals:   map[string]string{"method_package": item.ID, "method_package_complete": fmt.Sprint(status == graph.Passed)},
+		Signals: map[string]string{
+			"method_package":          item.ID,
+			"method_package_complete": fmt.Sprint(status == graph.Passed),
+			"method_package_advisory": fmt.Sprint(advisory),
+		},
 		Artifacts: []string{"method-work-" + item.ID + ".json"},
 	}
 	if status != graph.Passed {
+		if status == graph.Skipped {
+			return receipt, nil
+		}
 		return receipt, fmt.Errorf("method work package %s stopped: %s", item.ID, result.StopReason)
 	}
 	return receipt, nil
+}
+
+// methodPackageRequiredForWrite derives hard preconditions from the immutable
+// MethodPlan dependency graph. A model may propose advisory L2/Critic work,
+// but only a package that a later L3 write transitively depends on can block
+// entry to the authorized Agent execution loop.
+func (e *runNodeExecutor) methodPackageRequiredForWrite(id string) bool {
+	items := make(map[string]graph.WorkPackage, len(e.roles.MethodPlan.WorkPackages))
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		items[item.ID] = item
+	}
+	for _, item := range e.roles.MethodPlan.WorkPackages {
+		if item.Responsibility != graph.WorkL3 {
+			continue
+		}
+		if methodPackageDependsOn(items, item.ID, id, map[string]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
+func methodPackageDependsOn(items map[string]graph.WorkPackage, current, target string, seen map[string]bool) bool {
+	if seen[current] {
+		return false
+	}
+	seen[current] = true
+	item, found := items[current]
+	if !found {
+		return false
+	}
+	for _, dependency := range item.Dependencies {
+		if dependency == target || methodPackageDependsOn(items, dependency, target, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // methodWorkContextView shares only typed public results from completed
@@ -362,6 +417,9 @@ func (e *runNodeExecutor) methodBuilderContextView() (string, error) {
 	results := make([]adapter.MethodWorkResult, 0, len(e.methodWorkResults))
 	for _, item := range e.roles.MethodPlan.WorkPackages {
 		if result, ok := e.methodWorkResults[item.ID]; ok {
+			if result.StopReason != "package-complete" {
+				continue
+			}
 			result.Transcript = ""
 			results = append(results, result)
 		}

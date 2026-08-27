@@ -1279,6 +1279,66 @@ func TestDynamicMethodWorkPackageProjectsReferencedPublishedDependencyWithoutTra
 	}
 }
 
+func TestAdvisoryMethodWorkEvidenceInsufficientDoesNotBlockBuilderPath(t *testing.T) {
+	advice := graph.WorkPackage{
+		ID: "advisory-review", Goal: "review an optional implementation concern", Responsibility: graph.WorkCritic,
+		ContextRefs: []string{"frozen-task"}, ExpectedArtifacts: []string{"advisory-notes"},
+	}
+	writer := graph.WorkPackage{
+		ID: "implement", Goal: "implement the task", Responsibility: graph.WorkL3,
+		WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"candidate"}, VerificationRefs: []string{"acceptance"},
+	}
+	runner := &recordingMethodWorkRunner{results: map[string]adapter.MethodWorkResult{
+		advice.ID: {
+			PackageID: advice.ID, Summary: "the optional review lacks discriminating evidence",
+			EvidenceIDs: []string{"frozen-task"}, StopReason: "evidence-insufficient",
+		},
+	}}
+	executor := &runNodeExecutor{roles: coupledRolePorts{
+		MethodWork: runner, MethodTask: graph.FrozenTask{Goal: "implement"}, MethodContext: "method context",
+		MethodPlan: graph.MethodPlan{WorkPackages: []graph.WorkPackage{advice, writer}},
+	}}
+	receipt, err := executor.executeMethodWorkPackage(context.Background(), graph.NodeTemplate{ID: "work-" + advice.ID, WorkPackageID: advice.ID}, graph.GraphInstance{})
+	if err != nil {
+		t.Fatalf("optional method work stopped the task: receipt=%+v err=%v", receipt, err)
+	}
+	if receipt.Status != graph.Skipped || receipt.StopReason != "advisory-evidence-insufficient" || receipt.Signals["method_package_advisory"] != "true" {
+		t.Fatalf("optional evidence gap must be an auditable skip, got %+v", receipt)
+	}
+	contextView, err := executor.methodBuilderContextView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(contextView, "optional review lacks discriminating evidence") {
+		t.Fatalf("incomplete advisory evidence leaked into Builder context: %s", contextView)
+	}
+}
+
+func TestRequiredMethodWorkEvidenceInsufficientStillBlocksBuilderPath(t *testing.T) {
+	preflight := graph.WorkPackage{
+		ID: "required-preflight", Goal: "establish a required fact", Responsibility: graph.WorkL2,
+		ContextRefs: []string{"frozen-task"}, ExpectedArtifacts: []string{"preflight-fact"},
+	}
+	writer := graph.WorkPackage{
+		ID: "implement", Goal: "implement the task", Dependencies: []string{preflight.ID}, Responsibility: graph.WorkL3,
+		WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"candidate"}, VerificationRefs: []string{"acceptance"},
+	}
+	runner := &recordingMethodWorkRunner{results: map[string]adapter.MethodWorkResult{
+		preflight.ID: {
+			PackageID: preflight.ID, Summary: "the required fact is unavailable",
+			EvidenceIDs: []string{"frozen-task"}, StopReason: "evidence-insufficient",
+		},
+	}}
+	executor := &runNodeExecutor{roles: coupledRolePorts{
+		MethodWork: runner, MethodTask: graph.FrozenTask{Goal: "implement"},
+		MethodPlan: graph.MethodPlan{WorkPackages: []graph.WorkPackage{preflight, writer}},
+	}}
+	receipt, err := executor.executeMethodWorkPackage(context.Background(), graph.NodeTemplate{ID: "work-" + preflight.ID, WorkPackageID: preflight.ID}, graph.GraphInstance{})
+	if err == nil || receipt.Status != graph.Blocked || receipt.StopReason != "evidence-insufficient" {
+		t.Fatalf("required method evidence gap must stop the task, receipt=%+v err=%v", receipt, err)
+	}
+}
+
 func TestDynamicL3PackagesUseOneGraphRunnerBuilderAttempt(t *testing.T) {
 	inspect := graph.WorkPackage{ID: "inspect", Goal: "inspect repository", Responsibility: graph.WorkResearch, ContextRefs: []string{"repository-index"}, ExpectedArtifacts: []string{"notes"}}
 	first := graph.WorkPackage{ID: "create-core", Goal: "create core", Responsibility: graph.WorkL3, WriteScopeRefs: []string{"scope"}, ExpectedArtifacts: []string{"core"}, VerificationRefs: []string{"acceptance"}}
@@ -1289,7 +1349,7 @@ func TestDynamicL3PackagesUseOneGraphRunnerBuilderAttempt(t *testing.T) {
 		request: aipruntime.ExecutionRequest{AttemptLedger: ledger}, session: phases,
 		methodBaseContext: "l3-frozen-view",
 		roles:             coupledRolePorts{MethodContext: "l2-method-view", MethodPlan: graph.MethodPlan{TaskHash: "task", WorkPackages: []graph.WorkPackage{inspect, first, second}}},
-		methodWorkResults: map[string]adapter.MethodWorkResult{"inspect": {PackageID: "inspect", Summary: "repository fact", EvidenceIDs: []string{"repository-index"}, Transcript: "private transcript must not cross roles"}},
+		methodWorkResults: map[string]adapter.MethodWorkResult{"inspect": {PackageID: "inspect", Summary: "repository fact", EvidenceIDs: []string{"repository-index"}, StopReason: "package-complete", Transcript: "private transcript must not cross roles"}},
 	}
 	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
 	for _, item := range []graph.WorkPackage{first, second} {

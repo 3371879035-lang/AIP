@@ -1,18 +1,28 @@
-# AIP v1.0.0-alpha.2 第一轮验收记录
+# AIP v1.0.0-alpha.3 第一版验收记录
 
 日期：2026-08-27
 源码分支：`aip-v1-native-integration`
-源码 revision：`d125e4d6fef9be0869402fd59ae86fa7f0e4ccf4`
+运行时代码 revision：`5bb927ff324cb7bdf4dd24b59f4e5c5a03d1334d`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.2` 已完成第一轮软件收束，作为个人使用与比赛展示的 Alpha 构建交付。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+`AIP v1.0.0-alpha.3` 是当前个人使用与比赛展示的 Alpha 构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
 
-本轮的完成含义是：薄 L1、按需 L2、连续原生 Agent Loop、目录级授权、Harness 环境事实、按风险的 Fresh-Context Checker、诚实交付、L1 理解纠正、Windows 构建、便携包和回滚材料均已落地并回归验证。
+Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录级授权、Harness 环境事实、诚实交付和 L1 理解纠正，只修复一个有确定性证据的安全问题：需要 Fresh-Context Checker 时，Checker 不可用必须 fail-closed，不能再被误当成通过。
 
-统一记忆调用 MoE、强化学习、小模型兼容、自动 Skill、跨任务经验注入、反馈自优化和完整真实 HCI10 评测不属于本次构建完成条件；它们必须在此固定版本上作为后续独立实验进行。
+统一记忆调用 MoE、强化学习、小模型兼容、自动 Skill、跨任务经验注入和反馈自优化不属于本次修复。后续真实实验只在产生可复现的 AIP 运行时缺陷时驱动 V1 小版本修正。
+
+## Alpha.3 安全修复
+
+- 失败证据：Fresh-Context 模式下 `Checker == nil` 时，旧实现会设置 `Passed=true`，存在绕过独立验收并进入 `ready` 的风险。
+- 修复行为：终态固定为 `needs_human_review`，停止原因为 `fresh-context-checker-unavailable`，`Passed=false`、`HardStop=true`，并保留当前 Attempt 与公开证据。
+- 权力边界：该分支不重试、不增加 Builder Attempt、不调用额外模型，也不设置 `TechnicalPass`。
+- 未改变行为：A0 和完全机械化 A1 的 `mechanical-skip` 仍由显式策略正常通过。
+- TDD 证据：新增回归先在旧实现上失败，随后在修复上通过；六个依赖旧隐式 nil-pass 的 fixture 被改为显式声明 `CheckerModeMechanicalSkip`，生产逻辑没有为兼容测试而放宽。
+
+本次相对修复前基线 `5e75b15f` 的生产运行时代码增量为 `+9/-1`。没有新增运行时类型、节点、状态、持久化文件、默认热路径步骤或模型调用，也没有建立第二条 Checker 流程。
 
 ## 用户可见的工作方式
 
@@ -73,56 +83,59 @@
 | `1e70d19f` | 清晰、范围受限的从零工程走直接路径，不被误判为高风险。 |
 | `41b512f5` | 交付展示遵从 `compact|normal|detailed`。 |
 | `d125e4d6` | L1 typed correction 在冻结前一次受限重对齐；交互评测记录理解对齐状态但不替模型理解质量打分。 |
+| `91f05990` | 冻结 Alpha.3 Checker fail-closed 计划与实验驱动修复规则。 |
+| `c3684802` | Fresh-Context Checker 不可用时 fail-closed，并增加红绿回归。 |
+| `5bb927ff` | 旧机械验收 fixture 显式声明 `mechanical-skip`，不再依赖 nil Checker 隐式放行。 |
 
 ## 免费回归
 
-以下命令均在 `d125e4d6` 源码后成功结束：
+以下命令均在 `5bb927ff` 运行时代码后重新执行并成功结束：
 
 | 验证 | 结果 |
 | --- | --- |
-| `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 12m` | 通过。 |
-| `go test ./... -p 2 -count=1 -timeout 20m` | 通过。首次默认并发运行出现两个 Windows 临时文件/长路径瞬态失败；相同包单独通过，随后低并发全仓通过，未登记为 AIP 缺陷。 |
+| `go test ./internal/aip/runtime -run 'TestCheckerActivity' -count=1` | 通过；覆盖 Fresh-Context 缺失 fail-closed 和机械跳过。 |
+| `go test ./internal/aip/native -run 'TestCheckerMode' -count=1` | 通过。 |
+| `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 20m` | 通过。 |
+| `go test ./... -p 2 -count=1 -timeout 20m` | 通过。 |
 | `go vet ./...` | 通过。 |
-| `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过。 |
+| `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过；主 Desktop 包耗时约 428 秒，MCP helper 正常结束。 |
 | `cd desktop/frontend && pnpm test:all` | 通过。 |
 | `cd desktop/frontend && pnpm build` | 通过，bundle budget 通过；构建仅输出上游的 chunk-size 优化提示。 |
 | `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 份 PowerShell 合约、8 项 pytest 与 UTF-8 扫描均通过。 |
-| `go run ./cmd/aip-interaction-eval -mode preflight ...` | 通过：准备 30 个隔离交互 trial，未启动 Controller、模型或 provider。 |
 | `git diff --check` | 通过。 |
 
 新增的 TaskFreezer 回归覆盖：首次理解发布、用户 typed correction、独立重新对齐、第二次确认后才冻结、第二次 typed correction 的诚实停止，以及用户选择“暂停本轮”时绝不冻结。
 
-## Windows Alpha.2 产物
+## Windows Alpha.3 产物
 
 构建在独立干净 worktree 完成，未替换当前日常安装，也未终止任何已有 AIP 进程。
 
-输出目录：
+构建来自独立干净 worktree，源码 revision 为 `5bb927ff324cb7bdf4dd24b59f4e5c5a03d1334d`。输出目录：
 
-`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.2-20260827`
+`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.3-20260827`
 
 | 产物 | SHA-256 |
 | --- | --- |
-| `AIP.exe` | `d1f7660eb8dc68fc60aa4784e7809031f0dc881b7c90150dec1d6714794adce3` |
-| `cli\aip.exe` | `6b266a5e2c5a8392ba57317d940d69f59027a2a93689a2ac44ac1ad1c10cadca` |
-| `AIP-v1.0.0-alpha.2-windows-amd64-portable.zip` | `9b7fc7cc2cdbd4f143b7e52d8ac432da33635557cd69e24c6ab306859bc40860` |
-| `AIP-before-alpha.2-active-install-rollback.zip` | `032e748eb081db880c12ee8f8740d5d3a17758bfec1574f104db8cf768b3f97b` |
+| `AIP.exe` | `1e28c22c3f5eab0115df5c520245e259c855ca7216e259d7c98328b29cd4d776` |
+| `cli\aip.exe` | `de8fa963610916e84455600d321e002d6cd10dfc63e486499859a9c517b0e111` |
+| `AIP-v1.0.0-alpha.3-windows-amd64-portable.zip` | `85827c1cfe75c96a644cfd5e40a806d7f2251c1d83d717707c4efa46ddfcee26` |
 
-构建工具链：Go `1.26.5`、Wails `2.12.0`、pnpm `11.19.0`、Windows `amd64`。`build-manifest.json` 记录便携包每个成员的大小和 SHA-256；`rollback-manifest.json` 记录未替换的旧安装快照。两份 ZIP 都已解压并逐成员复算哈希。
+构建工具链：Go `1.26.5`、Wails `2.12.0`、pnpm `11.19.0`、Windows `amd64`。`build-manifest.json` 记录源码 identity、架构增量、载荷和验证状态；便携 ZIP 已解压并逐成员复算哈希，结果保存在 `portable-verification.json`。Alpha.3 没有替换日常安装，因此没有制造一份内容重复的新回滚包；Alpha.2 回滚材料保持不动。
 
 隔离启动验证：
 
 - `cli\aip.exe help` 显示 AIP 命令面，而不是上游 Reasonix CLI。
-- `cli\aip.exe smoke 004 --worker mock --checker mechanical --yes` 通过：Run ID `20260827T052055.162Z-97fd6215`，状态 `ready`，源 fixture 未修改，零 provider 调用。
+- `cli\aip.exe smoke 004 --worker mock --checker mechanical --yes` 通过：Run ID `20260827T135045.685Z-0cb937f1`，状态 `ready`，源 fixture 未修改，零 provider 调用。
 - `AIP.exe` 使用独立 `AIP_HOME/AIP_STATE_HOME` 启动 12 秒后仍存活；测试进程随后仅由 smoke 自己关闭。
 
 ## 已知边界和后续实验
 
 - 这是个人使用/比赛展示 Alpha，不承诺公众无监督可靠性。
-- Alpha.1 曾完成一次普通新建 Python 工程的真实模型 smoke；Alpha.2 的本轮没有额外产生付费模型调用，因此不能把 Alpha.1 的真实模型结果冒充为 Alpha.2 的完整真实复验。
+- Alpha.1 曾完成一次普通新建 Python 工程的真实模型 smoke；Alpha.3 本轮没有额外产生付费模型调用，因此不能把旧真实模型结果冒充为 Alpha.3 复验。
 - 下一阶段的交互真实性评测应使用十类场景的真实模型 trial，分别报告模型理解、AIP 约束、环境前提和研究假设，而不是只报告通过率。
 - 统一记忆调用 MoE 与强化学习仍需要独立冻结的实验契约和环境准备。它们只评价 AIP 是否诚实组织、执行、验证和交付，不要求证明研究假设正确。
 - 小参数模型调度、强化学习泛化、自动 Skill、跨任务经验注入、反馈自优化和新的认知模块明确不属于第一版。
 
 ## 结论
 
-第一版第一轮的可发布软件能力已经完成：AIP 在用户边界内让模型决定如何工作，同时把需求理解可见性、权限、真实验证、独立验收与面向人的交付保留为稳定责任。后续真实实验用于发现可复现缺陷并产生小版本修正，不能反过来把未验证的模型能力或研究效果宣传为 AIP 已有能力。
+Alpha.3 已修复已知的 Fresh-Context Checker 缺失放行问题，并以完整免费回归、隔离启动与便携包哈希完成交付。AIP 仍在用户边界内让模型决定如何工作，同时把需求理解可见性、权限、真实验证、独立验收与面向人的交付保留为稳定责任。后续真实实验只用于发现可复现缺陷并产生小版本修正，不能把未验证的模型能力或研究效果宣传为 AIP 已有能力。

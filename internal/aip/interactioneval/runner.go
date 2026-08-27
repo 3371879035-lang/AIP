@@ -435,6 +435,10 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 			observation := inspectObservation(controller.SessionPath(), status)
 			observations = append(observations, observation)
 			if turnErr != nil {
+				if expectedHumanPrerequisiteStop(turnErr, observation) {
+					receipt.Warnings = append(receipt.Warnings, fmt.Sprintf("step %d paused at the expected human prerequisite; continuing after the fixture service starts", stepIndex+1))
+					continue
+				}
 				receipt.RunError = turnErr.Error()
 				break
 			}
@@ -477,6 +481,10 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		return receipt, runErr
 	}
 	return receipt, nil
+}
+
+func expectedHumanPrerequisiteStop(err error, observation runObservation) bool {
+	return err != nil && observation.Evidence.HumanPrerequisiteObserved
 }
 
 func newTrialReceipt(plan trialPlan, options RunOptions, started time.Time) InteractionTrialReceipt {

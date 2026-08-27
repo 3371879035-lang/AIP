@@ -531,6 +531,11 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		}
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
+			if aipruntime.IsHumanPrerequisiteStop(scopeStopReason) {
+				scopeStopState = contract.StateNeedsInput
+				scopeStopStage = "human-prerequisite"
+				scopeNeedsInput = true
+			}
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
 		if workspace.SourceSnapshot.SHA256 != discovery.Snapshot.SHA256 {

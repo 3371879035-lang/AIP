@@ -577,6 +577,22 @@ func TestInfrastructureLaunchErrorExplainsPythonOverride(t *testing.T) {
 	}
 }
 
+func TestHumanPrerequisiteErrorDoesNotBlameTheInterpreter(t *testing.T) {
+	err := formatCommandInfrastructureError(
+		"human-prerequisite:gamecore-server-not-ready",
+		CommandSpec{ID: "hok-platform-probe", Command: "python probe.py"},
+		CommandResult{Executable: `D:\python\python.exe`, ExitCode: 1, Stderr: "hok gamecore connection failed: timed out"},
+	)
+	for _, want := range []string{"human-prerequisite:gamecore-server-not-ready", "hok-platform-probe", "local service or runtime condition"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("human prerequisite error %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "AIP_PYTHON") {
+		t.Fatalf("human prerequisite error blamed the interpreter: %q", err)
+	}
+}
+
 func TestVerificationStaticCommandAvoidsShell(t *testing.T) {
 	sh := sandbox.Shell{Kind: sandbox.ShellPowerShell, Path: "powershell"}
 	argv, err := verificationCommandArgs(sh, "go version")

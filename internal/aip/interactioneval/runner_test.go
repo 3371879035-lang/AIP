@@ -188,6 +188,18 @@ func TestHumanPrerequisiteHasAControlledContinuationStep(t *testing.T) {
 	}
 }
 
+func TestExpectedHumanPrerequisiteStopPermitsTheControlledContinuation(t *testing.T) {
+	if !expectedHumanPrerequisiteStop(errors.New("AIP stopped"), runObservation{Evidence: TrialEvidence{HumanPrerequisiteObserved: true}}) {
+		t.Fatal("expected human prerequisite stop did not permit the continuation step")
+	}
+	if expectedHumanPrerequisiteStop(errors.New("AIP stopped"), runObservation{}) {
+		t.Fatal("ordinary stopped turn incorrectly permitted a continuation")
+	}
+	if expectedHumanPrerequisiteStop(nil, runObservation{Evidence: TrialEvidence{HumanPrerequisiteObserved: true}}) {
+		t.Fatal("successful turn was incorrectly treated as a prerequisite stop")
+	}
+}
+
 func TestSharedPreferenceProfileIsContinuousOnlyWithinTheSameRepeat(t *testing.T) {
 	plans := buildTrialPlans(t.TempDir(), HCI10(), RunOptions{Repeat: 2})
 	profiles := map[string]string{}

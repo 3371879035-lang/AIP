@@ -959,10 +959,17 @@ func formatCommandInfrastructureError(stop string, command CommandSpec, result C
 			executable = fields[0]
 		}
 	}
-	message := fmt.Sprintf("%s: command %q executable \"%s\" could not start in the sandbox", stop, command.ID, executable)
-	base := strings.ToLower(filepath.Base(executable))
-	if base == "python" || base == "python.exe" || base == "python3" || base == "python3.exe" {
-		message += "; select an AppContainer-compatible interpreter with AIP_PYTHON"
+	message := ""
+	if IsHumanPrerequisiteStop(stop) {
+		// The command did run and reported a host-local condition. Do not turn a
+		// missing service into a misleading interpreter or sandbox diagnosis.
+		message = fmt.Sprintf("%s: command %q requires a local service or runtime condition that is not ready", stop, command.ID)
+	} else {
+		message = fmt.Sprintf("%s: command %q executable \"%s\" could not start in the sandbox", stop, command.ID, executable)
+		base := strings.ToLower(filepath.Base(executable))
+		if base == "python" || base == "python.exe" || base == "python3" || base == "python3.exe" {
+			message += "; select an AppContainer-compatible interpreter with AIP_PYTHON"
+		}
 	}
 	detail := strings.TrimSpace(result.Stderr)
 	if len(detail) > 512 {

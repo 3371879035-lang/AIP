@@ -88,9 +88,12 @@ try {
     }
 }
 
-$desktopOutput = Join-Path $desktopRoot "build\bin\AIP.exe"
-if (-not (Test-Path -LiteralPath $desktopOutput -PathType Leaf)) {
-    throw "Wails did not produce the expected desktop executable: $desktopOutput"
+$desktopOutput = @(
+    (Join-Path $desktopRoot "build\bin\AIP.exe"),
+    (Join-Path $desktopRoot "build\bin\AIP")
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($null -eq $desktopOutput) {
+    throw "Wails did not produce an AIP desktop executable in $desktopRoot\build\bin"
 }
 Copy-Item -LiteralPath $desktopOutput -Destination (Join-Path $outputRoot "AIP.exe") -Force
 

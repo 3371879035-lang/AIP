@@ -34,6 +34,7 @@ type runFinalization struct {
 	Canonical        semantic.CompileResult
 	Workspace        aipruntime.Workspace
 	Commands         []aipruntime.CommandSpec
+	Assurance        graph.AssuranceLevel
 }
 
 type RunFinalizer struct {
@@ -43,6 +44,12 @@ type RunFinalizer struct {
 func verifiedNoSourceRuntime(result aipruntime.ExecutionResult) bool {
 	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" && result.Receipt.HarnessVerified
 }
+
+func requiresUserDeliveryAcceptance(assurance graph.AssuranceLevel) bool {
+	return assurance == graph.AssuranceA4
+}
+
+const isolatedDeliveryNotice = "交付状态：以上修改已在隔离工作区完成验证，源项目尚未写回。"
 
 func (f RunFinalizer) Finalize(input runFinalization) error {
 	c := f.Coordinator
@@ -127,7 +134,12 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
 	}
-	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, input.Budget)
+	if !requiresUserDeliveryAcceptance(input.Assurance) {
+		c.setStatus(contract.StateReady, "ready", "verified patch is isolated; source writeback remains user-controlled", false, input.Budget)
+		c.emitL1DeliveryReportWithNotice(input.Executor.delivery, isolatedDeliveryNotice, input.DeliveryContext.DeliveryStyle)
+		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
+	}
+	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting required user acceptance", false, input.Budget)
 	c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 	delivery, deliveryErr := c.awaitDelivery(input.Context, input.Request, input.Store, input.Budget, input.Workspace, input.Commands, result.FinalDiff)
 	if err := c.writeRunSnapshot(input.Store, input.Budget, delivery.Decision); err != nil {

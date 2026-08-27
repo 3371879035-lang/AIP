@@ -214,10 +214,14 @@ func noticeList(values []string) string {
 }
 
 func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport, deliveryStyles ...string) {
+	c.emitL1DeliveryReportWithNotice(report, "", deliveryStyles...)
+}
+
+func (c *Coordinator) emitL1DeliveryReportWithNotice(report graph.L1DeliveryReport, notice string, deliveryStyles ...string) {
 	if strings.TrimSpace(report.Summary) == "" {
 		return
 	}
-	formatted := formatL1DeliveryReport(report, deliveryStyles...)
+	formatted := formatL1DeliveryReportWithNotice(report, notice, deliveryStyles...)
 	c.mu.RLock()
 	publish := c.publishL1Message
 	c.mu.RUnlock()
@@ -230,4 +234,12 @@ func (c *Coordinator) emitL1DeliveryReport(report graph.L1DeliveryReport, delive
 			Detail: formatted, Source: "aip-l1",
 		})
 	}
+}
+
+func formatL1DeliveryReportWithNotice(report graph.L1DeliveryReport, notice string, deliveryStyles ...string) string {
+	formatted := formatL1DeliveryReport(report, deliveryStyles...)
+	if notice = strings.TrimSpace(notice); notice != "" {
+		formatted += "\n" + notice
+	}
+	return formatted
 }

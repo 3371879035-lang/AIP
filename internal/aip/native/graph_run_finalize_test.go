@@ -231,3 +231,19 @@ func TestVerifiedNoSourceRuntimeRequiresVerifiedNoChangeEvidence(t *testing.T) {
 		t.Fatalf("unverified runtime was treated as delivered: %#v", result)
 	}
 }
+
+func TestRequiresUserDeliveryAcceptanceOnlyForA4(t *testing.T) {
+	for _, assurance := range []graph.AssuranceLevel{
+		graph.AssuranceA0,
+		graph.AssuranceA1,
+		graph.AssuranceA2,
+		graph.AssuranceA3,
+	} {
+		if requiresUserDeliveryAcceptance(assurance) {
+			t.Fatalf("%s unexpectedly requires a final user acceptance question", assurance)
+		}
+	}
+	if !requiresUserDeliveryAcceptance(graph.AssuranceA4) {
+		t.Fatal("A4 must retain its final user acceptance question")
+	}
+}

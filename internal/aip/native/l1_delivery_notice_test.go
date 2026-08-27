@@ -36,6 +36,14 @@ func TestBuildL1DeliveryContextUsesInteractionOnlyForL1Presentation(t *testing.T
 	}
 }
 
+func TestFormatL1DeliveryReportWithNoticeMakesIsolatedStateVisible(t *testing.T) {
+	report := graph.L1DeliveryReport{Summary: "README 拼写已在候选工作区修正。"}
+	got := formatL1DeliveryReportWithNotice(report, isolatedDeliveryNotice, string(DeliveryCompact))
+	if !strings.Contains(got, report.Summary) || !strings.Contains(got, isolatedDeliveryNotice) {
+		t.Fatalf("host delivery notice was not visible: %q", got)
+	}
+}
+
 func TestDeliveryPolicyForTaskCompactsClearMechanicalSingleFileModification(t *testing.T) {
 	base := InteractionPolicy{Explanation: ExplanationStandard, Delivery: DeliveryNormal, Source: "task-default"}
 	got := deliveryPolicyForTask(base, graph.AssuranceA1, true, contract.ScopeProposal{WritePaths: []string{"README.md"}})

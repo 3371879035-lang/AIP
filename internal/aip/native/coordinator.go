@@ -1577,6 +1577,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		DeliveryContext: deliveryContext, Executor: graphExecutor, Evidence: evidenceGraph,
 		Worker: selectedWorker, TaskView: taskView, WorkerStarted: workerStarted, FrozenTask: frozenTask,
 		RepositoryHash: inspection.Snapshot.SHA256, Canonical: canonical, Workspace: workspace, Commands: discovery.Commands,
+		Assurance: assurance,
 	})
 }
 

@@ -945,13 +945,17 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		verifierTestPaths = append(verifierTestPaths, repositoryIndex.AdjacentTests[filepath.ToSlash(path)]...)
 	}
 	verifierTestPaths = contract.NormalizeStrings(verifierTestPaths)
-	mechanicalAcceptance := directMechanicalAcceptanceEligible(assurance, directStaticScope, len(observationStarts), len(discovery.Commands))
+	directMechanicalAcceptance := directMechanicalAcceptanceEligible(assurance, directStaticScope, len(observationStarts), len(discovery.Commands))
+	readOnlyRuntimeAcceptance := methodGraphResult != nil && readOnlyRuntimeMechanicalAcceptanceEligible(methodGraphResult.Plan, proposal, len(observationStarts), len(discovery.Commands))
+	mechanicalAcceptance := directMechanicalAcceptance || readOnlyRuntimeAcceptance
 	if len(verifierTestPaths) == 0 && !mechanicalAcceptance {
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", "verification-unavailable:no-trusted-test-path", false)
 	}
 	var verifierAgent aipruntime.VerifierPort
-	if mechanicalAcceptance {
+	if directMechanicalAcceptance {
 		verifierAgent = directMechanicalVerifier{}
+	} else if readOnlyRuntimeAcceptance {
+		verifierAgent = readOnlyRuntimeMechanicalVerifier{}
 	} else {
 		verifierAgent = &adapter.ReasonixVerifier{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "verifier"),
@@ -981,6 +985,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "graph.baseline", graphErr.Error(), false)
 	}
 	var preparedAcceptance aipruntime.AcceptancePreparationResult
+	var verifierHumanPrerequisite string
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "verifier", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
 		var prepareErr error
 		preparedAcceptance, prepareErr = aipruntime.PrepareAcceptance(ctx, aipruntime.AcceptancePreparationRequest{
@@ -991,11 +996,16 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 			ObservationStarts:  observationStarts, Observers: observers,
 		})
 		if prepareErr != nil {
+			if aipruntime.IsHumanPrerequisiteStop(prepareErr.Error()) {
+				verifierHumanPrerequisite = prepareErr.Error()
+			}
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: prepareErr.Error()}, prepareErr
 		}
 		stopReason := "acceptance-plan-and-public-failure-test-frozen"
-		if mechanicalAcceptance {
+		if directMechanicalAcceptance {
 			stopReason = "host-mechanical-existing-failure-acceptance-frozen"
+		} else if readOnlyRuntimeAcceptance {
+			stopReason = "host-mechanical-read-only-runtime-acceptance-frozen"
 		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
@@ -1004,6 +1014,9 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {
+		if verifierHumanPrerequisite != "" {
+			return c.stop(store, budget, contract.StateNeedsInput, "human-prerequisite", verifierHumanPrerequisite, true)
+		}
 		return c.stop(store, budget, contract.StateNeedsHumanReview, "verifier", graphErr.Error(), false)
 	}
 	acceptance.BehaviorCases = append([]contract.BehaviorCase(nil), preparedAcceptance.Plan.Cases...)
@@ -1014,6 +1027,14 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	hiddenOverlay := aipruntime.FrozenHiddenOverlay{}
 	acceptanceCriticDeferred := false
 	requiresAcceptanceReview, acceptanceReviewRoute := requiresAcceptanceCritic(assurance, preparedAcceptance.Plan)
+	// A Host-approved read-only runtime probe has no writable product or test
+	// surface for a pre-work counterexample. Do not spend an isolated Critic
+	// call asking it to manufacture a hidden patch that Host must reject; the
+	// probe still runs through Harness and the final Checker.
+	if readOnlyRuntimeAcceptance {
+		requiresAcceptanceReview = false
+		acceptanceReviewRoute = "host-read-only-runtime-mechanical-route"
+	}
 	if requiresAcceptanceReview {
 		criticAgent := &adapter.ReasonixCritic{Options: adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(store.Dir, "critic"),

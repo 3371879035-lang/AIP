@@ -90,7 +90,15 @@ func CheckerActivity(ctx context.Context, input CheckerActivityInput) (state Che
 	}
 
 	if request.Checker == nil {
-		state.Outcome = PhaseOutcome{Phase: PhasePostcheck, Attempt: attempt, Passed: true, Evidence: publishAttemptEvidence(attemptResult, nil, input.Diff)}
+		const stopReason = "fresh-context-checker-unavailable"
+		setNode(&result, "review", "blocked", attempt)
+		result.Attempts = append(result.Attempts, attemptResult)
+		result.State, result.StopReason = contract.StateNeedsHumanReview, stopReason
+		state.Passed, state.HardStop = false, true
+		state.Outcome = PhaseOutcome{
+			Phase: PhasePostcheck, Attempt: attempt, Passed: false, StopReason: stopReason,
+			Evidence: publishAttemptEvidence(attemptResult, nil, input.Diff),
+		}
 		return state, nil
 	}
 	setNode(&result, "review", "running", attempt)

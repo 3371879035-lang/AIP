@@ -295,6 +295,48 @@ func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *
 	}
 }
 
+func TestPrepareAcceptanceRejectsGeneratedFailureWithUnavailableExternalDependency(t *testing.T) {
+	source := makeSourceRepo(t)
+	runnerPath := filepath.Join(source, "verify-feature.ps1")
+	command := "powershell -NoProfile -File verify-feature.ps1"
+	runner := "if (Test-Path 'tests/test_feature.py') { [Console]::Error.WriteLine(\"ModuleNotFoundError: No module named 'torch'\"); exit 1 }\nexit 0\n"
+	if goruntime.GOOS != "windows" {
+		runnerPath = filepath.Join(source, "verify-feature.sh")
+		command = "sh verify-feature.sh"
+		runner = "if [ -f tests/test_feature.py ]; then echo \"ModuleNotFoundError: No module named 'torch'\" >&2; exit 1; fi\nexit 0\n"
+	}
+	if err := os.WriteFile(runnerPath, []byte(runner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, source, "add", filepath.Base(runnerPath))
+	gitTest(t, source, "commit", "-qm", "add feature verifier runner")
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte("diff --git a/tests/test_feature.py b/tests/test_feature.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_feature.py\n@@ -0,0 +1 @@\n+import torch\n")
+	_, err = PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent:    contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "create a local feature"}}},
+		Scope:     contract.ScopeProposal{ID: "scope-1", ProjectRoot: workspace.Root, CreatePaths: []string{"feature.py"}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow},
+		Workspace: workspace,
+		Commands:  []CommandSpec{{ID: "acceptance", Command: command}},
+		Verifier:  generatedFailureVerifier{patch: patch}, AllowedTestPaths: []string{"tests/test_feature.py"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "verifier-acceptance-unavailable-dependency: torch") {
+		t.Fatalf("generated acceptance froze an unavailable external dependency: %v", err)
+	}
+}
+
+func TestGeneratedAcceptanceUnavailableDependencyAllowsScopeOwnedPythonModule(t *testing.T) {
+	scope := contract.ScopeProposal{CreatePaths: []string{"memory_recall/model.py"}}
+	if got := generatedAcceptanceUnavailableDependency(CommandResult{ExitCode: 1, Stderr: "ModuleNotFoundError: No module named 'memory_recall'"}, scope); got != "" {
+		t.Fatalf("scope-owned module was treated as an unavailable dependency: %q", got)
+	}
+	if got := generatedAcceptanceUnavailableDependency(CommandResult{ExitCode: 1, Stderr: "ModuleNotFoundError: No module named 'torch'"}, scope); got != "torch" {
+		t.Fatalf("external dependency detection = %q, want torch", got)
+	}
+}
+
 func TestGreenfieldAcceptanceScopeAllowsDocumentationButRejectsExistingCodeWrite(t *testing.T) {
 	root := t.TempDir()
 	greenfield, err := greenfieldAcceptanceScope(root, contract.ScopeProposal{

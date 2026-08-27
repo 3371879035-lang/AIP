@@ -197,6 +197,9 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 			if !commandResultFailed(frozenCommand) {
 				return AcceptancePreparationResult{}, errors.New("verifier-test-did-not-fail")
 			}
+			if dependency := generatedAcceptanceUnavailableDependency(frozenCommand, request.Scope); dependency != "" {
+				return AcceptancePreparationResult{}, fmt.Errorf("verifier-acceptance-unavailable-dependency: %s", dependency)
+			}
 			if greenfield && commandResultFailed(originalCommand) && sameCommandFailureEvidence(originalCommand, frozenCommand) {
 				return AcceptancePreparationResult{}, errors.New("verifier-test-not-collected")
 			}
@@ -520,6 +523,56 @@ func sameCommandFailureEvidence(before, after CommandResult) bool {
 		before.TimedOut == after.TimedOut &&
 		before.Stdout == after.Stdout &&
 		before.Stderr == after.Stderr
+}
+
+// generatedAcceptanceUnavailableDependency rejects a verifier-owned red test
+// that can only fail because the selected runtime lacks an external Python
+// module. A missing project module that the approved scope creates remains a
+// valid greenfield red signal.
+func generatedAcceptanceUnavailableDependency(result CommandResult, scope contract.ScopeProposal) string {
+	module := pythonMissingModuleName(result)
+	if module == "" || scopeProvidesPythonModule(scope, module) {
+		return ""
+	}
+	return module
+}
+
+func pythonMissingModuleName(result CommandResult) string {
+	const marker = "no module named"
+	output := strings.ToLower(strings.Join([]string{result.Stdout, result.Stderr}, "\n"))
+	index := strings.Index(output, marker)
+	if index < 0 {
+		return ""
+	}
+	tail := strings.TrimLeft(output[index+len(marker):], " \t:'\"`")
+	end := 0
+	for end < len(tail) {
+		character := tail[end]
+		if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '_' || character == '.' {
+			end++
+			continue
+		}
+		break
+	}
+	return strings.Trim(tail[:end], ".")
+}
+
+func scopeProvidesPythonModule(scope contract.ScopeProposal, module string) bool {
+	module = strings.Split(strings.TrimSpace(module), ".")[0]
+	if module == "" {
+		return false
+	}
+	paths := append(append([]string(nil), scope.CreatePaths...), scope.WritePaths...)
+	for _, path := range paths {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		for _, segment := range strings.Split(clean, "/") {
+			name := strings.TrimSuffix(segment, filepath.Ext(segment))
+			if strings.EqualFold(name, module) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func samePathSet(left, right []string) bool {

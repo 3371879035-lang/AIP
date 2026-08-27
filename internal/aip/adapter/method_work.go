@@ -101,7 +101,11 @@ func methodWorkPrompt(task graph.FrozenTask, item graph.WorkPackage, contextView
 Use only the frozen task, the package-specific context, and permitted read-only
 tools. Do not modify files, task semantics, scope, acceptance, permissions,
 graph structure, Builder instructions, Harness facts, or success state. Do not
-claim verification. Return exactly one JSON object and no prose:
+claim verification. Context_view may include published_method_evidence from
+completed dependency packages. Treat those typed records as the permitted facts
+for their dependencies, not as filesystem paths; do not try to read a similarly
+named artifact unless that artifact is separately listed in your approved read
+paths. Return exactly one JSON object and no prose:
 {"package_id":"%s","summary":"bounded result","findings":["finding"],"artifacts":["descriptive artifact name"],"evidence_ids":["one of the package context or verification refs"],"stop_reason":"package-complete|evidence-insufficient|permission-required"}
 
 Package input:

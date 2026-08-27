@@ -43,6 +43,18 @@ func TestMethodWorkFormatRepairPromptKeepsEvidenceBounded(t *testing.T) {
 	}
 }
 
+func TestMethodWorkPromptTreatsPublishedDependenciesAsContextRatherThanFiles(t *testing.T) {
+	prompt, err := methodWorkPrompt(graph.FrozenTask{Goal: "review the design"}, graph.WorkPackage{ID: "critique", ContextRefs: []string{"design artifact"}}, `{"published_method_evidence":[{"package_id":"design"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"published_method_evidence", "not as filesystem paths", "unless that artifact is separately listed"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("method work prompt omitted %q: %q", want, prompt)
+		}
+	}
+}
+
 func TestMethodWorkRunnerRejectsWritePackage(t *testing.T) {
 	runner := &ReasonixMethodWorkRunner{}
 	_, err := runner.Run(t.Context(), t.TempDir(), graph.FrozenTask{}, graph.WorkPackage{ID: "write", Responsibility: graph.WorkL3}, "")

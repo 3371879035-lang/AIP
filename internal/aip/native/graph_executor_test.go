@@ -1237,7 +1237,7 @@ func TestDynamicMethodWorkPackageProjectsReferencedPublishedDependencyWithoutTra
 	}
 	critique := graph.WorkPackage{
 		ID: "critique", Goal: "review the published design", Dependencies: []string{"design"}, Responsibility: graph.WorkCritic,
-		ContextRefs: []string{"design"}, ExpectedArtifacts: []string{"critique-notes"},
+		ContextRefs: []string{"design-notes (artifact of design)"}, ExpectedArtifacts: []string{"critique-notes"},
 	}
 	unrelated := graph.WorkPackage{ID: "unrelated", Goal: "unrelated note", Responsibility: graph.WorkL2, ContextRefs: []string{"frozen-task"}, ExpectedArtifacts: []string{"unrelated-notes"}}
 	runner := &recordingMethodWorkRunner{results: map[string]adapter.MethodWorkResult{

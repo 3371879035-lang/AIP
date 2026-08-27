@@ -255,9 +255,9 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 	return receipt, nil
 }
 
-// methodWorkContextView shares only the typed public result of work packages
-// that the current package explicitly names. It is the task's shared memory
-// boundary, not a transcript handoff between role sessions.
+// methodWorkContextView shares only typed public results from completed
+// dependencies and any explicitly referenced work packages. It is the task's
+// shared memory boundary, not a transcript handoff between role sessions.
 func (e *runNodeExecutor) methodWorkContextView(item graph.WorkPackage) (string, error) {
 	published, err := e.referencedMethodWorkResults(item)
 	if err != nil {
@@ -277,15 +277,22 @@ func (e *runNodeExecutor) methodWorkContextView(item graph.WorkPackage) (string,
 }
 
 func (e *runNodeExecutor) referencedMethodWorkResults(item graph.WorkPackage) ([]adapter.MethodWorkResult, error) {
-	if len(item.ContextRefs) == 0 || len(e.methodWorkResults) == 0 {
+	if len(e.methodWorkResults) == 0 {
 		return nil, nil
 	}
 	knownPackages := make(map[string]bool, len(e.roles.MethodPlan.WorkPackages))
 	for _, candidate := range e.roles.MethodPlan.WorkPackages {
 		knownPackages[candidate.ID] = true
 	}
-	results := make([]adapter.MethodWorkResult, 0, len(item.ContextRefs))
+	references := append([]string{}, item.Dependencies...)
 	for _, reference := range item.ContextRefs {
+		if knownPackages[reference] {
+			references = append(references, reference)
+		}
+	}
+	references = contract.NormalizeStrings(references)
+	results := make([]adapter.MethodWorkResult, 0, len(references))
+	for _, reference := range references {
 		if !knownPackages[reference] {
 			continue
 		}

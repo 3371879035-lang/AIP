@@ -1336,7 +1336,8 @@ func commandHumanPrerequisite(result CommandResult) string {
 		return humanPrerequisitePrefix + "docker-not-running"
 	}
 	if (strings.Contains(output, "gamecore") || strings.Contains(output, "hok") || strings.Contains(output, "aiarena")) &&
-		(strings.Contains(output, "connection refused") || strings.Contains(output, "failed to connect") || strings.Contains(output, "connection reset")) {
+		(strings.Contains(output, "connection refused") || strings.Contains(output, "failed to connect") || strings.Contains(output, "connection reset") ||
+			strings.Contains(output, "connection timed out") || strings.Contains(output, "timed out") || strings.Contains(output, "timeout")) {
 		return humanPrerequisitePrefix + "gamecore-server-not-ready"
 	}
 	return ""

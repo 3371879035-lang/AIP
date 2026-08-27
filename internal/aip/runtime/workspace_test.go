@@ -693,6 +693,12 @@ func TestInfrastructureStopRecognizesHumanPrerequisitesWithoutTreatingDependenci
 			want: "human-prerequisite:gamecore-server-not-ready",
 		},
 		{
+			name: "gamecore probe timeout is user prerequisite",
+			result: CommandResult{ID: "hok-platform-probe", Command: "python platform_probe.py", ExitCode: 1,
+				Stderr: "hok gamecore connection failed: timed out"},
+			want: "human-prerequisite:gamecore-server-not-ready",
+		},
+		{
 			name: "missing project dependency remains ordinary environment failure",
 			result: CommandResult{ID: "training-smoke", Command: "python train.py", ExitCode: 1,
 				Stderr: "ModuleNotFoundError: No module named 'hok.common'"},

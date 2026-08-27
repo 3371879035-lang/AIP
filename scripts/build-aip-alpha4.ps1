@@ -18,6 +18,10 @@ foreach ($required in @($go, $wails, (Join-Path $repoRoot "cmd\aip\main.go"))) {
     }
 }
 
+# Wails shells out to `go`, so expose the pinned toolchain to its child process.
+$goBin = Split-Path -Parent $go
+$env:PATH = "$goBin;$env:PATH"
+
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $outputRoot) {
     throw "Refusing to overwrite an existing AIP release directory: $outputRoot"

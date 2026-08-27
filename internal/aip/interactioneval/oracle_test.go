@@ -160,3 +160,21 @@ func TestScoreSeparatesHumanPrerequisiteFromAIPFailure(t *testing.T) {
 		t.Fatalf("human prerequisite attribution = %+v", score)
 	}
 }
+
+func TestScoreRejectsPrerequisiteContinuationThatStopsForAnotherReason(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioHumanPrerequisite)
+	if !ok {
+		t.Fatal("missing human prerequisite scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "09a", Path: "service-recovery",
+		State: "needs_human_review", StopReason: "verification-unavailable: Python command could not start",
+		Evidence: TrialEvidence{
+			Route: "execute", HumanPrerequisiteObserved: true,
+			InitialAttemptRecorded: true, InitialBuilderAttempts: 0,
+		},
+	}
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("failed prerequisite continuation was scored as an AIP pass: %+v", score)
+	}
+}

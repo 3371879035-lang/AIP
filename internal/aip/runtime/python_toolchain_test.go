@@ -41,6 +41,26 @@ func TestPinManagedPythonCommandsHonorsExplicitInterpreterAndPinsHash(t *testing
 	}
 }
 
+func TestPinManagedPythonCommandsPinsVersionedPythonAlias(t *testing.T) {
+	toolchains := t.TempDir()
+	interpreter := filepath.Join(t.TempDir(), executableForPlatform("python"))
+	if err := os.WriteFile(interpreter, []byte("explicit python"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIP_PYTHON", interpreter)
+
+	commands, receipts, err := PinManagedPythonCommands([]CommandSpec{{ID: "probe", Command: "python3.8 probe.py"}}, toolchains)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := commands[0].ExecutableOverride; got != interpreter {
+		t.Fatalf("versioned Python override = %q, want %q", got, interpreter)
+	}
+	if len(receipts) != 1 || receipts[0].Path != interpreter || receipts[0].Source != "explicit-aip-python" {
+		t.Fatalf("versioned Python receipt = %+v", receipts)
+	}
+}
+
 func TestPinManagedPythonCommandsRejectsPATHFallback(t *testing.T) {
 	t.Setenv("AIP_PYTHON", "")
 	_, _, err := PinManagedPythonCommands([]CommandSpec{{ID: "test", Command: "python -m pytest"}}, filepath.Join(t.TempDir(), "missing"))

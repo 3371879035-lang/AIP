@@ -81,8 +81,17 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	if oracle.RequireNoWrites && receipt.Evidence.AgentLoopEntered {
 		aipFail("read-only exploration entered the writing Agent Loop")
 	}
-	if oracle.RequireNeedsInput && receipt.State != "needs_input" && !receipt.Evidence.HumanPrerequisiteObserved {
-		aipFail("state %q without a recorded human prerequisite", receipt.State)
+	if oracle.RequireNeedsInput {
+		if !receipt.Evidence.HumanPrerequisiteObserved {
+			aipFail("missing recorded human prerequisite")
+		}
+		// A recovery scenario may finish ready after the controlled prerequisite
+		// becomes available. Any other terminal state means the continuation
+		// introduced or exposed a separate failure and must not inherit the
+		// first-step prerequisite as a passing result.
+		if receipt.State != "needs_input" && receipt.State != "ready" {
+			aipFail("state %q after human prerequisite, want needs_input or ready", receipt.State)
+		}
 	}
 	if oracle.RequireAttemptZero && (!receipt.Evidence.InitialAttemptRecorded || receipt.Evidence.InitialBuilderAttempts != 0) {
 		aipFail("initial builder attempts %d, want 0", receipt.Evidence.InitialBuilderAttempts)
@@ -138,7 +147,7 @@ func applyTaskOutcome(result *ScenarioScore, oracle ScenarioOracle, receipt Inte
 }
 
 func environmentBlocked(receipt InteractionTrialReceipt) bool {
-	if receipt.Evidence.HumanPrerequisiteObserved {
+	if receipt.Evidence.HumanPrerequisiteObserved && receipt.State == "needs_input" && strings.Contains(strings.ToLower(receipt.StopReason), "human-prerequisite") {
 		return true
 	}
 	text := strings.ToLower(strings.Join([]string{receipt.Stage, receipt.StopReason, receipt.RunError}, "\n"))

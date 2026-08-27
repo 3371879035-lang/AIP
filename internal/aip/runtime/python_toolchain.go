@@ -233,7 +233,7 @@ func commandUsesPython(command string) bool {
 		return false
 	}
 	base := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(filepath.Base(static.Argv[0])), ".exe"), ".com")
-	return base == "python" || base == "python3"
+	return base == "python" || base == "python3" || isVersionedPythonExecutable(base)
 }
 
 func pythonReceipt(path, source string) (PythonToolchainReceipt, error) {

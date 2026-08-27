@@ -193,6 +193,10 @@ func (e *runNodeExecutor) executeDeliver(ctx context.Context, node graph.NodeTem
 	if e.requireManualDelivery {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "assurance-a4-manual-acceptance-required"}, errors.New("delivery requires manual acceptance for assurance A4")
 	}
+	artifacts := []string{"verification-receipt.json"}
+	if !result.NoSourceChanges {
+		artifacts = append(artifacts, "delivery.diff")
+	}
 	return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-		Signals: map[string]string{"ready": "true"}, Artifacts: []string{"verification-receipt.json", "delivery.diff"}}, nil
+		Signals: map[string]string{"ready": "true"}, Artifacts: artifacts}, nil
 }

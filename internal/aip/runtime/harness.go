@@ -513,13 +513,16 @@ type ExecutionRequest struct {
 }
 
 type ExecutionResult struct {
-	State                contract.State                     `json:"state"`
-	StopReason           string                             `json:"stop_reason"`
-	Precheck             contract.CheckResult               `json:"precheck"`
-	PrecheckReview       contract.CheckReview               `json:"precheck_review"`
-	Attempts             []AttemptResult                    `json:"attempts"`
-	FinalDiff            []byte                             `json:"-"`
-	FinalSHA256          string                             `json:"final_patch_sha256"`
+	State          contract.State       `json:"state"`
+	StopReason     string               `json:"stop_reason"`
+	Precheck       contract.CheckResult `json:"precheck"`
+	PrecheckReview contract.CheckReview `json:"precheck_review"`
+	Attempts       []AttemptResult      `json:"attempts"`
+	FinalDiff      []byte               `json:"-"`
+	FinalSHA256    string               `json:"final_patch_sha256"`
+	// NoSourceChanges is set only for Host-owned read-only runtime work. It
+	// distinguishes a verified probe from a missing Builder candidate.
+	NoSourceChanges      bool                               `json:"no_source_changes,omitempty"`
 	SpentUSD             float64                            `json:"spent_usd"`
 	Spent                contract.Money                     `json:"spent"`
 	NodeResults          []NodeResult                       `json:"node_results"`

@@ -212,3 +212,22 @@ func TestBuildPreExecutionTerminalL1DeliveryReportDoesNotAskForTechnicalInputOnI
 		t.Fatalf("internal stop did not explain that technical input is unnecessary: %q", joined)
 	}
 }
+
+func TestVerifiedNoSourceRuntimeRequiresVerifiedNoChangeEvidence(t *testing.T) {
+	result := aipruntime.ExecutionResult{
+		NoSourceChanges: true,
+		Receipt:         aipruntime.VerificationReceipt{HarnessVerified: true},
+	}
+	if !verifiedNoSourceRuntime(result) {
+		t.Fatalf("verified Host no-source runtime was not recognized: %#v", result)
+	}
+	result.FinalSHA256 = "unexpected-patch"
+	if verifiedNoSourceRuntime(result) {
+		t.Fatalf("result with a patch hash was treated as no-source: %#v", result)
+	}
+	result.FinalSHA256 = ""
+	result.Receipt.HarnessVerified = false
+	if verifiedNoSourceRuntime(result) {
+		t.Fatalf("unverified runtime was treated as delivered: %#v", result)
+	}
+}

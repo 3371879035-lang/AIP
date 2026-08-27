@@ -81,7 +81,7 @@ func TestActivityRunnerReadOnlyRuntimeDoesNotReserveBuilderAttempt(t *testing.T)
 	if got := ledger.Snapshot(); len(got.Reservations) != 0 {
 		t.Fatalf("read-only runtime reserved Builder attempts: %#v", got)
 	}
-	if !runner.built || !runner.readOnlyRuntime || runner.builder.Attempt.Attempt != 0 || runner.builder.Worker.SessionID != "host-read-only-runtime" {
+	if !runner.built || !runner.readOnlyRuntime || !runner.result.NoSourceChanges || runner.builder.Attempt.Attempt != 0 || runner.builder.Worker.SessionID != "host-read-only-runtime" {
 		t.Fatalf("read-only runtime builder state = %#v", runner.builder)
 	}
 
@@ -93,7 +93,7 @@ func TestActivityRunnerReadOnlyRuntimeDoesNotReserveBuilderAttempt(t *testing.T)
 	if err != nil {
 		t.Fatalf("restore read-only runtime snapshot: %v", err)
 	}
-	if !restored.readOnlyRuntime || !restored.built || restored.builder.Attempt.Attempt != 0 {
+	if !restored.readOnlyRuntime || !restored.built || !restored.result.NoSourceChanges || restored.builder.Attempt.Attempt != 0 {
 		t.Fatalf("restored read-only runtime = %#v", restored)
 	}
 }

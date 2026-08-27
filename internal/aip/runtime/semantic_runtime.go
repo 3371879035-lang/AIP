@@ -255,7 +255,8 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 		receipt.HiddenVerification = last.HiddenVerification
 		hiddenVerified := !requiresHiddenVerification(request.HiddenOverlay) || last.HiddenVerification == HiddenVerificationPassed
 		observationVerified := len(request.TaskView.ObservationPlans) == 0 || observationsPass(last.Observations)
-		receipt.HarnessVerified = result.State == contract.StateReady && result.FinalSHA256 != "" && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
+		candidateVerified := result.FinalSHA256 != "" || isVerifiedHostReadOnlyRuntime(result, last)
+		receipt.HarnessVerified = result.State == contract.StateReady && candidateVerified && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
 	}
 	if receipt.HiddenVerification == "" {
 		if requiresHiddenVerification(request.HiddenOverlay) {
@@ -271,6 +272,14 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 	hashView.ReceiptSHA256 = ""
 	receipt.ReceiptSHA256, _ = contract.SHA256(hashView)
 	return receipt
+}
+
+// isVerifiedHostReadOnlyRuntime recognizes the one legitimate no-diff success
+// case: a Host-owned read-only runtime probe. A Worker cannot create this
+// identity, and ordinary empty candidates still require a patch hash.
+func isVerifiedHostReadOnlyRuntime(result ExecutionResult, attempt AttemptResult) bool {
+	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" &&
+		attempt.Attempt == 0 && attempt.WorkerSession == "host-read-only-runtime" && attempt.WorkerCall == "read-only-runtime"
 }
 
 func commandResultsPass(results []CommandResult) bool {

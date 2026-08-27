@@ -40,6 +40,10 @@ type RunFinalizer struct {
 	Coordinator *Coordinator
 }
 
+func verifiedNoSourceRuntime(result aipruntime.ExecutionResult) bool {
+	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" && result.Receipt.HarnessVerified
+}
+
 func (f RunFinalizer) Finalize(input runFinalization) error {
 	c := f.Coordinator
 	result := finalizeGraphFailure(input.ExecutionRequest, input.Result, input.FinalGraph, input.LastReceipt, input.RunError)
@@ -117,6 +121,11 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		if err := c.advanceToReady(input.Store, input.Budget, filepath.Base(resultPath)); err != nil {
 			return err
 		}
+	}
+	if verifiedNoSourceRuntime(result) {
+		c.setStatus(contract.StateReady, "ready", "verified read-only runtime; source project unchanged", false, input.Budget)
+		c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
+		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
 	}
 	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting user acceptance", false, input.Budget)
 	c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)

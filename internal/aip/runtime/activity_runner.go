@@ -75,6 +75,7 @@ func (r *ActivityRunner) RunBuilderAttempt(ctx context.Context) (PhaseOutcome, e
 	if r.methodBuilder.Active {
 		return PhaseOutcome{Phase: PhaseBuilder, Attempt: r.methodBuilder.Attempt.Attempt}, errors.New("L3 work packages require Builder finalization")
 	}
+	r.result.NoSourceChanges = false
 	state, err := BuilderActivity(ctx, BuilderActivityInput{
 		Request: r.request, Result: r.result, FrozenTestHashes: r.precheck.FrozenTestHashes,
 		TargetLifecycle: r.precheck.TargetLifecycle, Feedback: r.feedback, LastFingerprint: r.fingerprint,
@@ -109,6 +110,7 @@ func (r *ActivityRunner) RunReadOnlyRuntime(_ context.Context) (PhaseOutcome, er
 		return PhaseOutcome{Phase: PhaseBuilder}, errors.New("read-only runtime plan has write authority")
 	}
 	const sessionID = "host-read-only-runtime"
+	r.result.NoSourceChanges = true
 	attempt := AttemptResult{
 		Attempt: 0, WorkerSession: sessionID, WorkerCall: "read-only-runtime",
 		ScopeValid: true, TargetLifecycle: append([]graph.TargetLifecycle(nil), r.precheck.TargetLifecycle...),
@@ -229,6 +231,7 @@ func (r *ActivityRunner) SetDecisionContext(value string) { r.request.DecisionCo
 // frozen precheck, failure evidence, attempt ledger, and cumulative candidate
 // remain intact for the next GraphRunner-authorized Builder entry.
 func (r *ActivityRunner) PrepareRepairAttempt() {
+	r.result.NoSourceChanges = false
 	r.builder = BuilderActivityState{}
 	r.methodBuilder = MethodBuilderActivityState{}
 	r.verify = VerifyActivityState{}

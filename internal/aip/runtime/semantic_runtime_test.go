@@ -89,6 +89,36 @@ func TestVerificationReceiptCannotClaimVerifiedWithoutHarnessEvidence(t *testing
 	}
 }
 
+func TestVerificationReceiptAllowsOnlyHostReadOnlyRuntimeWithoutADiff(t *testing.T) {
+	compiled, plan, scope := canonicalRuntimeFixture(t)
+	view, err := NewWorkerTaskView(compiled, plan, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ExecutionRequest{TaskView: view, AcceptancePlan: &plan}
+	readOnly := BuildVerificationReceipt(request, ExecutionResult{
+		State: contract.StateReady, StopReason: "verified", NoSourceChanges: true,
+		Attempts: []AttemptResult{{
+			WorkerSession: "host-read-only-runtime", WorkerCall: "read-only-runtime",
+			ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "probe", ExitCode: 0}},
+		}},
+	})
+	if !readOnly.HarnessVerified {
+		t.Fatalf("verified Host read-only runtime was rejected without a diff: %+v", readOnly)
+	}
+
+	ordinary := BuildVerificationReceipt(request, ExecutionResult{
+		State: contract.StateReady, StopReason: "verified", NoSourceChanges: true,
+		Attempts: []AttemptResult{{
+			WorkerSession: "worker-session", WorkerCall: "worker-call",
+			ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "probe", ExitCode: 0}},
+		}},
+	})
+	if ordinary.HarnessVerified {
+		t.Fatalf("ordinary empty candidate bypassed the diff gate: %+v", ordinary)
+	}
+}
+
 func TestVerificationReceiptDoesNotMisstateAbsentHiddenChecks(t *testing.T) {
 	compiled, plan, scope := canonicalRuntimeFixture(t)
 	view, err := NewWorkerTaskView(compiled, plan, scope)

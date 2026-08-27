@@ -41,7 +41,7 @@ func authorityEnvelopeFromRequest(root, request string) (contract.AuthorityEnvel
 		CreateRoots: []string{"."},
 		DeniedRoots: []string{
 			".git", ".env", ".aip", "node_modules", "__pycache__", ".pytest_cache",
-			"artifacts", "aip-runs", "aip-sessions", "checkpoints", "archive",
+			"artifacts", "aip-runs", "aip-sessions", "archive",
 		},
 		Permissions: []string{
 			"read-authorized-source", "write-authorized-scope", "create-authorized-scope",

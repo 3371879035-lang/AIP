@@ -72,6 +72,25 @@ func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *
 	}
 }
 
+func TestAuthorityEnvelopeAllowsCheckpointOutputsUnlessUserExplicitlyDeniesThem(t *testing.T) {
+	root := t.TempDir()
+	envelope, err := authorityEnvelopeFromRequest(root, "从零创建本地训练原型，必须保存并重载 checkpoint。")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !authorityAllowsPath(envelope, "checkpoints/model.ckpt.json", envelope.CreateRoots) {
+		t.Fatalf("checkpoint output was blocked by default: %#v", envelope)
+	}
+
+	restricted, err := authorityEnvelopeFromRequest(root, "aip authority deny roots: checkpoints")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authorityAllowsPath(restricted, "checkpoints/model.ckpt.json", restricted.CreateRoots) {
+		t.Fatalf("explicit checkpoint restriction was ignored: %#v", restricted)
+	}
+}
+
 func TestMethodScopeRejectsDeniedAndOutOfRootPaths(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "app.py"), []byte("pass\n"), 0o600); err != nil {

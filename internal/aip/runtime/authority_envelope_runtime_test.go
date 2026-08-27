@@ -23,3 +23,14 @@ func TestValidateChangesWithAuthorityAllowsOnlyBoundedDynamicPaths(t *testing.T)
 		t.Fatalf("findings = %#v", findings)
 	}
 }
+
+func TestValidateChangesWithAuthorityAllowsAuthorizedCheckpointOutsideMethodProjection(t *testing.T) {
+	_, findings := ValidateChangesWithAuthority([]WorkspaceChange{
+		{Status: "??", Path: "checkpoints/model.ckpt.json"},
+	}, contract.ScopeProposal{CreatePaths: []string{"memory_recall.py", "train.py"}}, contract.AuthorityEnvelope{
+		CreateRoots: []string{"."},
+	})
+	if len(findings) != 0 {
+		t.Fatalf("directory-authorized checkpoint was rejected: %#v", findings)
+	}
+}

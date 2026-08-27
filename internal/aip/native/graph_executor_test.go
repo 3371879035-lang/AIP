@@ -34,6 +34,23 @@ type fakeMethodBuilderPhases struct {
 	contexts []string
 }
 
+type recordingMethodWorkRunner struct {
+	results  map[string]adapter.MethodWorkResult
+	contexts map[string]string
+}
+
+func (r *recordingMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, item graph.WorkPackage, contextView string) (adapter.MethodWorkResult, error) {
+	if r.contexts == nil {
+		r.contexts = map[string]string{}
+	}
+	r.contexts[item.ID] = contextView
+	result, ok := r.results[item.ID]
+	if !ok {
+		return adapter.MethodWorkResult{}, fmt.Errorf("missing method work result for %s", item.ID)
+	}
+	return result, nil
+}
+
 func (f *fakeMethodBuilderPhases) RunBuilderWorkPackage(_ context.Context, item graph.WorkPackage) (aipruntime.PhaseOutcome, error) {
 	if !f.active {
 		f.active = true
@@ -1210,6 +1227,55 @@ func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 	artifact, ok := executor.CoupledArtifact("work-inspect-api").(adapter.MethodWorkResult)
 	if !ok || artifact.PackageID != item.ID || artifact.SessionID == "" {
 		t.Fatalf("dynamic package artifact = %#v", executor.CoupledArtifact("work-inspect-api"))
+	}
+}
+
+func TestDynamicMethodWorkPackageProjectsReferencedPublishedDependencyWithoutTranscript(t *testing.T) {
+	design := graph.WorkPackage{
+		ID: "design", Goal: "write a public design", Responsibility: graph.WorkL2,
+		ContextRefs: []string{"frozen-task"}, ExpectedArtifacts: []string{"design-notes"},
+	}
+	critique := graph.WorkPackage{
+		ID: "critique", Goal: "review the published design", Dependencies: []string{"design"}, Responsibility: graph.WorkCritic,
+		ContextRefs: []string{"design"}, ExpectedArtifacts: []string{"critique-notes"},
+	}
+	unrelated := graph.WorkPackage{ID: "unrelated", Goal: "unrelated note", Responsibility: graph.WorkL2, ContextRefs: []string{"frozen-task"}, ExpectedArtifacts: []string{"unrelated-notes"}}
+	runner := &recordingMethodWorkRunner{results: map[string]adapter.MethodWorkResult{
+		"design": {
+			PackageID: "design", Summary: "published toy design", Findings: []string{"use a seeded baseline"},
+			Artifacts: []string{"design-notes"}, EvidenceIDs: []string{"frozen-task"}, StopReason: "package-complete",
+			Transcript: "private design transcript must not cross contexts",
+		},
+		"critique": {
+			PackageID: "critique", Summary: "design is reviewable", Findings: []string{"baseline is explicit"},
+			Artifacts: []string{"critique-notes"}, EvidenceIDs: []string{"design"}, StopReason: "package-complete",
+		},
+		"unrelated": {
+			PackageID: "unrelated", Summary: "unrelated published note", EvidenceIDs: []string{"frozen-task"}, StopReason: "package-complete",
+		},
+	}}
+	executor := &runNodeExecutor{roles: coupledRolePorts{
+		MethodWork: runner, MethodTask: graph.FrozenTask{Goal: "validate a toy"}, MethodContext: "base method context",
+		MethodPlan: graph.MethodPlan{WorkPackages: []graph.WorkPackage{design, critique, unrelated}},
+	}}
+	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
+	for _, item := range []graph.WorkPackage{design, critique} {
+		receipt, err := executor.executeMethodWorkPackage(context.Background(), graph.NodeTemplate{ID: "work-" + item.ID, WorkPackageID: item.ID}, instance)
+		if err != nil || receipt.Status != graph.Passed {
+			t.Fatalf("package %s receipt=%+v err=%v", item.ID, receipt, err)
+		}
+	}
+	contextView := runner.contexts["critique"]
+	for _, want := range []string{"base method context", "published toy design", "seeded baseline", "design-notes"} {
+		if !strings.Contains(contextView, want) {
+			t.Fatalf("Critic context omitted published dependency %q:\n%s", want, contextView)
+		}
+	}
+	if strings.Contains(contextView, "private design transcript") {
+		t.Fatalf("Critic context leaked a private method transcript:\n%s", contextView)
+	}
+	if strings.Contains(contextView, "unrelated published note") {
+		t.Fatalf("Critic context leaked an unreferenced method result:\n%s", contextView)
 	}
 }
 

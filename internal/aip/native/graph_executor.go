@@ -227,7 +227,11 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 	if e.roles.MethodWork == nil {
 		return stoppedReceipt(node, "method-work-runner-unavailable"), errors.New("method work runner is unavailable")
 	}
-	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, item, e.roles.MethodContext)
+	contextView, contextErr := e.methodWorkContextView(item)
+	if contextErr != nil {
+		return stoppedReceipt(node, "method-work-context-invalid"), contextErr
+	}
+	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, item, contextView)
 	if err != nil {
 		return stoppedReceipt(node, "method-work-failed"), err
 	}
@@ -249,6 +253,50 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 		return receipt, fmt.Errorf("method work package %s stopped: %s", item.ID, result.StopReason)
 	}
 	return receipt, nil
+}
+
+// methodWorkContextView shares only the typed public result of work packages
+// that the current package explicitly names. It is the task's shared memory
+// boundary, not a transcript handoff between role sessions.
+func (e *runNodeExecutor) methodWorkContextView(item graph.WorkPackage) (string, error) {
+	published, err := e.referencedMethodWorkResults(item)
+	if err != nil {
+		return "", err
+	}
+	data, err := contract.CanonicalJSON(struct {
+		MethodContext     string                     `json:"method_context,omitempty"`
+		PublishedEvidence []adapter.MethodWorkResult `json:"published_method_evidence,omitempty"`
+	}{
+		MethodContext:     strings.TrimSpace(e.roles.MethodContext),
+		PublishedEvidence: published,
+	})
+	if err != nil {
+		return "", fmt.Errorf("assemble method work context: %w", err)
+	}
+	return string(data), nil
+}
+
+func (e *runNodeExecutor) referencedMethodWorkResults(item graph.WorkPackage) ([]adapter.MethodWorkResult, error) {
+	if len(item.ContextRefs) == 0 || len(e.methodWorkResults) == 0 {
+		return nil, nil
+	}
+	knownPackages := make(map[string]bool, len(e.roles.MethodPlan.WorkPackages))
+	for _, candidate := range e.roles.MethodPlan.WorkPackages {
+		knownPackages[candidate.ID] = true
+	}
+	results := make([]adapter.MethodWorkResult, 0, len(item.ContextRefs))
+	for _, reference := range item.ContextRefs {
+		if !knownPackages[reference] {
+			continue
+		}
+		result, ok := e.methodWorkResults[reference]
+		if !ok || result.StopReason != "package-complete" {
+			return nil, fmt.Errorf("referenced method package %q is not a completed public result", reference)
+		}
+		result.Transcript = ""
+		results = append(results, result)
+	}
+	return results, nil
 }
 
 func (e *runNodeExecutor) executeMethodBuilderWorkPackage(ctx context.Context, node graph.NodeTemplate, item graph.WorkPackage, instance graph.GraphInstance) (graph.NodeReceipt, error) {

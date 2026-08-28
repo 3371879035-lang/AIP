@@ -1,8 +1,15 @@
 [CmdletBinding()]
 param(
     [string]$Source = (Join-Path $PSScriptRoot "cli\aip.exe"),
+    [string]$DesktopSource = (Join-Path $PSScriptRoot "AIP.exe"),
     [string]$BinDirectory = (Join-Path $env:LOCALAPPDATA "AIP\bin"),
-    [switch]$SkipPathUpdate
+    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA "Programs\AIP"),
+    [string]$CommandShimDirectory = (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"),
+    [string]$DesktopDirectory = [Environment]::GetFolderPath("Desktop"),
+    [string]$StartMenuDirectory = [Environment]::GetFolderPath("Programs"),
+    [switch]$SkipPathUpdate,
+    [switch]$SkipDesktopInstall,
+    [switch]$SkipCommandShim
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,6 +72,41 @@ namespace AIP {
     )
 }
 
+function Set-AIPShortcut([string]$ShortcutPath, [string]$TargetPath) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ShortcutPath) | Out-Null
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($ShortcutPath)
+        try {
+            $shortcut.TargetPath = $TargetPath
+            $shortcut.WorkingDirectory = Split-Path -Parent $TargetPath
+            $shortcut.IconLocation = "$TargetPath,0"
+            $shortcut.Description = "AIP 人-AI协作编程工具"
+            $shortcut.Save()
+        } finally {
+            if ($null -ne $shortcut) {
+                [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)
+            }
+        }
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+    }
+}
+
+function Write-AIPCommandShim([string]$ShimPath, [string]$TargetPath) {
+    $marker = "AIP_COMMAND_SHIM_V1"
+    if (Test-Path -LiteralPath $ShimPath -PathType Leaf) {
+        $existing = Get-Content -LiteralPath $ShimPath -Raw
+        if ($existing -notmatch [regex]::Escape($marker)) {
+            throw "Refusing to overwrite an unrelated command shim at '$ShimPath'."
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ShimPath) | Out-Null
+    $content = "@echo off`r`nrem $marker`r`n`"$TargetPath`" %*`r`n"
+    Set-Content -LiteralPath $ShimPath -Value $content -Encoding ascii -NoNewline
+}
+
 $sourcePath = [IO.Path]::GetFullPath($Source)
 if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
     throw "AIP CLI was not found at '$sourcePath'. Run this script from an extracted AIP portable package or pass -Source."
@@ -94,9 +136,40 @@ if (-not $SkipPathUpdate) {
     Notify-EnvironmentChange
 }
 
+$installedDesktop = $null
+if (-not $SkipDesktopInstall) {
+    $desktopSourcePath = [IO.Path]::GetFullPath($DesktopSource)
+    if (-not (Test-Path -LiteralPath $desktopSourcePath -PathType Leaf)) {
+        throw "AIP desktop application was not found at '$desktopSourcePath'. Run this script from an extracted AIP portable package or pass -DesktopSource."
+    }
+
+    $installPath = [IO.Path]::GetFullPath($InstallDirectory)
+    New-Item -ItemType Directory -Force -Path $installPath | Out-Null
+    $installedDesktop = Join-Path $installPath "AIP.exe"
+    if ((Normalize-PathEntry $desktopSourcePath) -ine (Normalize-PathEntry $installedDesktop)) {
+        Copy-Item -LiteralPath $desktopSourcePath -Destination $installedDesktop -Force
+    }
+
+    Set-AIPShortcut (Join-Path $DesktopDirectory "AIP.lnk") $installedDesktop
+    Set-AIPShortcut (Join-Path $StartMenuDirectory "AIP.lnk") $installedDesktop
+}
+
+$commandShim = $null
+if (-not $SkipCommandShim) {
+    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.cmd"
+    Write-AIPCommandShim $commandShim $destination
+}
+
 Write-Host "AIP command installed: $destination"
+if ($null -ne $installedDesktop) {
+    Write-Host "AIP desktop installed: $installedDesktop"
+    Write-Host "Desktop and Start menu shortcuts created."
+}
+if ($null -ne $commandShim) {
+    Write-Host "AIP immediate command shim installed: $commandShim"
+}
 if ($SkipPathUpdate) {
     Write-Host "User PATH was not changed because -SkipPathUpdate was supplied."
 } else {
-    Write-Host "Open a new PowerShell window and run: aip help"
+    Write-Host "Run now: aip help"
 }

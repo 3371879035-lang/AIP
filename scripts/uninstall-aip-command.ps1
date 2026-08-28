@@ -1,7 +1,13 @@
 [CmdletBinding()]
 param(
     [string]$BinDirectory = (Join-Path $env:LOCALAPPDATA "AIP\bin"),
-    [switch]$SkipPathUpdate
+    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA "Programs\AIP"),
+    [string]$CommandShimDirectory = (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"),
+    [string]$DesktopDirectory = [Environment]::GetFolderPath("Desktop"),
+    [string]$StartMenuDirectory = [Environment]::GetFolderPath("Programs"),
+    [switch]$SkipPathUpdate,
+    [switch]$SkipDesktopInstall,
+    [switch]$SkipCommandShim
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,10 +63,60 @@ namespace AIP {
     )
 }
 
+function Remove-AIPShortcut([string]$ShortcutPath, [string]$ExpectedTarget) {
+    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) {
+        return
+    }
+
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($ShortcutPath)
+        try {
+            if ((Normalize-PathEntry $shortcut.TargetPath) -ine (Normalize-PathEntry $ExpectedTarget)) {
+                Write-Warning "Skipped unrelated shortcut: $ShortcutPath"
+                return
+            }
+        } finally {
+            if ($null -ne $shortcut) {
+                [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)
+            }
+        }
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+    }
+
+    Remove-Item -LiteralPath $ShortcutPath -Force
+}
+
 $binPath = [IO.Path]::GetFullPath($BinDirectory)
 $commandPath = Join-Path $binPath "aip.exe"
 if (Test-Path -LiteralPath $commandPath -PathType Leaf) {
     Remove-Item -LiteralPath $commandPath -Force
+}
+
+if (-not $SkipCommandShim) {
+    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.cmd"
+    if (Test-Path -LiteralPath $commandShim -PathType Leaf) {
+        $content = Get-Content -LiteralPath $commandShim -Raw
+        if ($content -match "AIP_COMMAND_SHIM_V1") {
+            Remove-Item -LiteralPath $commandShim -Force
+        } else {
+            Write-Warning "Skipped unrelated command shim: $commandShim"
+        }
+    }
+}
+
+if (-not $SkipDesktopInstall) {
+    $installPath = [IO.Path]::GetFullPath($InstallDirectory)
+    $installedDesktop = Join-Path $installPath "AIP.exe"
+    Remove-AIPShortcut (Join-Path $DesktopDirectory "AIP.lnk") $installedDesktop
+    Remove-AIPShortcut (Join-Path $StartMenuDirectory "AIP.lnk") $installedDesktop
+    if (Test-Path -LiteralPath $installedDesktop -PathType Leaf) {
+        Remove-Item -LiteralPath $installedDesktop -Force
+    }
+    if (Test-Path -LiteralPath $installPath -PathType Container) {
+        Remove-Item -LiteralPath $installPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if (-not $SkipPathUpdate) {
@@ -79,6 +135,9 @@ if (-not $SkipPathUpdate) {
 }
 
 Write-Host "AIP command removed from: $binPath"
+if (-not $SkipDesktopInstall) {
+    Write-Host "AIP desktop application and shortcuts removed."
+}
 if ($SkipPathUpdate) {
     Write-Host "User PATH was not changed because -SkipPathUpdate was supplied."
 } else {

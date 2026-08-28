@@ -6,8 +6,7 @@
 
 ## 快速开始
 
-1. 双击 `AIP.exe` 启动桌面工作台。
-2. 如需在新 PowerShell 终端中直接使用 CLI，运行：
+1. 运行安装脚本：
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -15,7 +14,9 @@ Set-ExecutionPolicy -Scope Process Bypass
 aip help
 ```
 
-安装只会把 `aip.exe` 放到 `%LOCALAPPDATA%\AIP\bin`，并添加一个用户级 PATH 条目；不会修改 `reasonix` 命令或其数据。需要移除命令时运行 `uninstall-aip-command.ps1`。
+安装会把桌面程序放到 `%LOCALAPPDATA%\Programs\AIP`，创建桌面与开始菜单快捷方式，并把 CLI 放到 `%LOCALAPPDATA%\AIP\bin`。`aip` 命令会立即可用，同时保留用户级 PATH 作为长期入口。安装不会修改 `reasonix` 命令或其数据。
+
+也可以不安装，直接双击便携包中的 `AIP.exe`。需要移除 AIP 安装内容时运行 `uninstall-aip-command.ps1`；该脚本只删除 AIP 自己创建的程序、快捷方式和 PATH 项。
 
 ## 使用边界
 

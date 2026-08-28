@@ -18,8 +18,8 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 - 右侧既有“概览 / 文件 / 改动”保持原布局。存在 AIP Run 时，概览显示真实任务和证据；普通聊天没有 AIP Run 时仍显示原 ContextPanel，绝不生成演示数据。
 - 该投影不包含隐藏验收、环境变量、凭据、宿主敏感路径、角色 transcript 或私有推理。没有 L2 计划或没有验证证据时，界面明确显示“尚未生成”，不会写成“已验证”。
 - 比赛构建的可见产品身份、窗口/托盘文案、启动与帮助文案均为 `AIP`。上游更新服务在比赛构建中禁用，AIP 只接受 AIP 发行包更新；关于页、LICENSE 和 `OPEN_SOURCE_NOTICES.md` 保留 MIT 来源说明。
-- 安装器会向 Windows 广播用户 PATH 变更，降低新开的终端继续使用旧环境的概率；已经打开的 PowerShell 是独立进程，仍需重新打开或在该窗口手动刷新 PATH。
-- AIP 命令安装器只复制 `aip.exe` 到 `%LOCALAPPDATA%\AIP\bin` 并添加这一项用户 PATH；它不会删除、移动或覆盖 `reasonix` 命令。
+- 安装器同时写入用户 PATH 并在 Windows 用户命令目录创建薄启动入口；已经打开的 PowerShell 无需手动刷新 PATH 即可解析 `aip`。
+- AIP 用户级安装器复制桌面程序到 `%LOCALAPPDATA%\Programs\AIP`，创建桌面和开始菜单快捷方式，并安装 `aip` 命令；它不会删除、移动或覆盖 `reasonix` 命令。
 
 ### Alpha.4 免费回归和发行验证
 
@@ -54,7 +54,7 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 - `cli\aip.exe help` 显示 AIP 命令面。
 - 在独立 `AIP_HOME/AIP_STATE_HOME` 下，`cli\aip.exe smoke 004 --worker mock --checker mechanical --yes` 通过：Run ID `20260827T194558.892Z-d1190ba1`，状态 `ready`，源 fixture 未修改，零 provider 调用。
 - `AIP.exe` 的 Windows `ProductName` 为 `AIP`，文件描述为“`AIP 人-AI协作编程工具`”。独立状态目录启动 12 秒后进程仍存活，并由验证流程正常关闭。
-- 安装器已实际写入 `C:\Users\huani\AppData\Local\AIP\bin\aip.exe`；用用户 PATH 启动的新 PowerShell 环境可直接解析并运行 `aip help`。原 `reasonix` 命令仍指向 `C:\Users\huani\AppData\Roaming\npm\reasonix.ps1`。
+- 安装器已实际写入 `C:\Users\huani\AppData\Local\AIP\bin\aip.exe` 与 `C:\Users\huani\AppData\Local\Programs\AIP\AIP.exe`，创建桌面和开始菜单快捷方式；在刻意移除 AIP bin PATH 后，当前 Windows PowerShell 仍能通过用户命令入口解析 `aip` 与 `AIP` 并输出帮助。重复安装没有产生重复 PATH 项，原 `reasonix` 仍指向 `C:\Users\huani\AppData\Roaming\npm\reasonix.ps1`。
 
 本机没有配置 Midscene 的视觉模型，因此没有把原生鼠标/键盘自动化伪装成已完成的高 DPI 截图验收。现有 Desktop 单元测试、竞争构建、隔离启动 smoke、AIP Workbench 后端/前端测试和静态 bundle 检查均已完成；赛前仍建议人工打开最终 `AIP.exe`，在 `1366×768`、`1920×1080` 与高 DPI 下快速检查右侧概览的长文本换行和空状态。
 

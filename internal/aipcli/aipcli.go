@@ -749,7 +749,7 @@ Usage:
   aip run [--yes|--yolo] [flags] "<request>"
   aip smoke <004|005|006> [flags]
   aip semantic-smoke file-advisor --profile expert|guided|foundational
-  aip corpus-smoke <case-id> --worker mock|reasonix|aider
+  aip corpus-smoke <case-id> [developer flags]
   aip status [session]
   aip trace <session>
   aip review <session>
@@ -757,9 +757,7 @@ Usage:
   aip reject [session]
   aip rollback [session]
 
-Programming turns use the AIP runtime. Compatibility commands retain the
-MIT-derived Reasonix kernel without presenting this build as an official
-Reasonix release.`)
+Programming turns use the AIP runtime.`)
 }
 
 type mechanicalChecker struct{}

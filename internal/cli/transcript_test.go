@@ -53,6 +53,17 @@ func TestAssistantMarkdownUsesAIPProductIdentity(t *testing.T) {
 	}
 }
 
+func TestTUIBannerUsesAIPProductIdentity(t *testing.T) {
+	t.Setenv("AIP_PRODUCT_SURFACE", "1")
+	plain := ansi.Strip(renderTUIBanner("deepseek-v4-flash", "", 80))
+	if !strings.Contains(plain, "◆ AIP  · deepseek-v4-flash") {
+		t.Fatalf("AIP banner = %q", plain)
+	}
+	if strings.Contains(strings.ToLower(plain), "reasonix") {
+		t.Fatalf("AIP banner leaked upstream product identity: %q", plain)
+	}
+}
+
 func TestReplaySectionsKeepAssistantIdentity(t *testing.T) {
 	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
 	activeColorProfile = colorprofile.NoTTY

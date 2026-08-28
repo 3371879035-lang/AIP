@@ -27,3 +27,10 @@ func cliCommandName() string {
 	}
 	return "reasonix"
 }
+
+func cliBannerProductName() string {
+	if aipProductSurfaceEnabled() {
+		return "AIP"
+	}
+	return "reasonix"
+}

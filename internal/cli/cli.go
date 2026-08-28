@@ -168,7 +168,7 @@ func Run(args []string, version string) int {
 		configureCLIThemeFromConfig()
 		return upgradeCommand(rest, version)
 	case "version", "--version", "-v":
-		fmt.Println("reasonix", version)
+		fmt.Println(cliBannerProductName(), version)
 		return 0
 	case "help", "--help", "-h":
 		usage()
@@ -1439,7 +1439,7 @@ func setupConfig(args []string) int {
 	if isInteractive() {
 		rc := interactiveSetup(t.config, t.env)
 		if rc == 0 {
-			fmt.Printf(i18n.M.TryHintFmt+"\n", bold("reasonix"))
+			fmt.Printf(i18n.M.TryHintFmt+"\n", bold(cliCommandName()))
 		}
 		return rc
 	}
@@ -1511,7 +1511,7 @@ func interactiveSetup(configPath, envPath string) int {
 	// in their language before any substantive prompt.
 	fmt.Println()
 	fmt.Print(boxed([]string{
-		accent("◆") + " " + fmt.Sprintf(i18n.M.WelcomeTitleFmt, bold("reasonix")),
+		accent("◆") + " " + fmt.Sprintf(i18n.M.WelcomeTitleFmt, bold(cliBannerProductName())),
 		"",
 		dim(i18n.M.NoConfigYet),
 	}))

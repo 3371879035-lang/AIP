@@ -27,6 +27,9 @@ func TestExplainError(t *testing.T) {
 	if !strings.Contains(auth.Error(), i18n.M.ProviderErrAuth) {
 		t.Errorf("401 without a key should use the missing-key message: %q", auth.Error())
 	}
+	if strings.Contains(strings.ToLower(auth.Error()), "reasonix setup") {
+		t.Errorf("401 recovery guidance must not point AIP users to the upstream command: %q", auth.Error())
+	}
 
 	rejected := explainError(&provider.AuthError{Provider: "mimo", KeyEnv: "MIMO_API_KEY", Status: 401, HasKey: true})
 	if !strings.Contains(rejected.Error(), i18n.M.ProviderErrAuthRejected) {

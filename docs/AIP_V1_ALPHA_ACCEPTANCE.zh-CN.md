@@ -2,7 +2,7 @@
 
 日期：2026-08-28
 源码分支：`aip-v1-native-integration`
-比赛包源码 revision：`f51008f34c8bf1d1b02b1d8a2b92ad7856f495b6`
+比赛包源码 revision：`4b2689f080b198992be49e75973c8a3765a5b65a`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
@@ -18,6 +18,7 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 - 右侧既有“概览 / 文件 / 改动”保持原布局。存在 AIP Run 时，概览显示真实任务和证据；普通聊天没有 AIP Run 时仍显示原 ContextPanel，绝不生成演示数据。
 - 该投影不包含隐藏验收、环境变量、凭据、宿主敏感路径、角色 transcript 或私有推理。没有 L2 计划或没有验证证据时，界面明确显示“尚未生成”，不会写成“已验证”。
 - 比赛构建的可见产品身份、窗口/托盘文案、启动与帮助文案均为 `AIP`。上游更新服务在比赛构建中禁用，AIP 只接受 AIP 发行包更新；关于页、LICENSE 和 `OPEN_SOURCE_NOTICES.md` 保留 MIT 来源说明。
+- 安装器会向 Windows 广播用户 PATH 变更，降低新开的终端继续使用旧环境的概率；已经打开的 PowerShell 是独立进程，仍需重新打开或在该窗口手动刷新 PATH。
 - AIP 命令安装器只复制 `aip.exe` 到 `%LOCALAPPDATA%\AIP\bin` 并添加这一项用户 PATH；它不会删除、移动或覆盖 `reasonix` 命令。
 
 ### Alpha.4 免费回归和发行验证
@@ -34,7 +35,7 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 | `cd desktop/frontend && VITE_AIP_COMPETITION_BUILD=true pnpm build` | 通过；AIP 工作台分包、中文/繁中包和 bundle budget 均通过。 |
 | `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 份 PowerShell 合约、8 项 pytest 与 UTF-8 扫描均通过。 |
 
-发行脚本在真实 Wails 构建中还发现并修复了三个只影响交付、并非运行时的确定性问题：Wails 子进程未继承固定 Go 工具链、当前 Wails 版本输出无扩展名 Windows 文件、该输出未带可读取的 Windows version resource。Alpha.4 脚本现在显式暴露固定 Go、接受两种 Wails 文件名，并使用仓库已有 `windows-resource` 工具为便携副本写入 AIP 图标和 Windows 元数据。
+发行脚本在真实 Wails 构建中还发现并修复了三个只影响交付、并非运行时的确定性问题：Wails 子进程未继承固定 Go 工具链、当前 Wails 版本输出无扩展名 Windows 文件、该输出未带可读取的 Windows version resource。Alpha.4 脚本现在显式暴露固定 Go、接受两种 Wails 文件名，并使用仓库已有 `windows-resource` 工具为便携副本写入 AIP 图标和 Windows 元数据；便携安装脚本也会广播 PATH 变更。
 
 构建工具链：Go `1.26.5`、Wails `2.12.0`、pnpm `11.19.0`、Windows `amd64`。包目录：
 
@@ -42,9 +43,9 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 
 | 产物 | SHA-256 |
 | --- | --- |
-| `AIP.exe` | `efef8fc4d544f8b4ebac0f0eebf84a1111eefb84c15d63b486c37c8c93da9e58` |
+| `AIP.exe` | `430f177e7e697f4fe5b22ecc38de3ce20b92fc9b1abb788aa709129e9cd2a138` |
 | `cli\aip.exe` | `b2cd52f1cb0b9ac885e2f7a8e6d2546583c5a3d543807bdb949f11a251aff80a` |
-| `AIP-v1.0.0-alpha.4-windows-amd64-portable.zip` | `64aa4eee47e4ffe36061921cd222177b337b9f712446fca841c4764544f9016f` |
+| `AIP-v1.0.0-alpha.4-windows-amd64-portable.zip` | `931b1048bd365480bea5bb4e2d4645d445c9b2d68bffa24e9637319f23adf754` |
 
 `build-manifest.json` 记录源码 revision、工具链、成员 SHA-256、MIT 上游说明以及“未跟踪实验产物未进入发行包”；`portable-verification.json` 已解压便携 ZIP 并逐成员复算哈希，所有成员一致。
 

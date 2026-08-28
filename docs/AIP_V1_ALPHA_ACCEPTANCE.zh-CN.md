@@ -2,7 +2,7 @@
 
 日期：2026-08-28
 源码分支：`aip-v1-native-integration`
-比赛包源码 revision：`4b2689f080b198992be49e75973c8a3765a5b65a`
+比赛包源码 revision：`a1212bbbb76b73bfad7b0caeb9fa8773f0fb6323`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
@@ -39,13 +39,13 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 
 构建工具链：Go `1.26.5`、Wails `2.12.0`、pnpm `11.19.0`、Windows `amd64`。包目录：
 
-`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.4-20260828`
+`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.4-20260828-r3`
 
 | 产物 | SHA-256 |
 | --- | --- |
-| `AIP.exe` | `430f177e7e697f4fe5b22ecc38de3ce20b92fc9b1abb788aa709129e9cd2a138` |
+| `AIP.exe` | `47e27dc30b58ba2c1535865cc9027d72c18266ef722cb8e66336c8342b376410` |
 | `cli\aip.exe` | `b2cd52f1cb0b9ac885e2f7a8e6d2546583c5a3d543807bdb949f11a251aff80a` |
-| `AIP-v1.0.0-alpha.4-windows-amd64-portable.zip` | `931b1048bd365480bea5bb4e2d4645d445c9b2d68bffa24e9637319f23adf754` |
+| `AIP-v1.0.0-alpha.4-windows-amd64-portable.zip` | `da807c6218af69cb809ddb96e0526fd392647a5f107a2466bd26a6e205d521e0` |
 
 `build-manifest.json` 记录源码 revision、工具链、成员 SHA-256、MIT 上游说明以及“未跟踪实验产物未进入发行包”；`portable-verification.json` 已解压便携 ZIP 并逐成员复算哈希，所有成员一致。
 
@@ -53,7 +53,7 @@ Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状
 
 - `cli\aip.exe help` 显示 AIP 命令面。
 - 在独立 `AIP_HOME/AIP_STATE_HOME` 下，`cli\aip.exe smoke 004 --worker mock --checker mechanical --yes` 通过：Run ID `20260827T194558.892Z-d1190ba1`，状态 `ready`，源 fixture 未修改，零 provider 调用。
-- `AIP.exe` 的 Windows `ProductName` 为 `AIP`，文件描述为“`AIP 人-AI协作编程工具`”。独立状态目录启动 12 秒后进程仍存活，并由验证流程正常关闭。
+- `AIP.exe` 的 Windows `ProductName` 为 `AIP`，文件描述为“`AIP 人-AI协作编程工具`”。安装后的桌面程序在独立状态目录启动 10 秒后进程仍存活，并由验证流程正常关闭。
 - 安装器已实际写入 `C:\Users\huani\AppData\Local\AIP\bin\aip.exe` 与 `C:\Users\huani\AppData\Local\Programs\AIP\AIP.exe`，创建桌面和开始菜单快捷方式；在刻意移除 AIP bin PATH 后，当前 Windows PowerShell 仍能通过用户命令入口解析 `aip` 与 `AIP` 并输出帮助。重复安装没有产生重复 PATH 项，原 `reasonix` 仍指向 `C:\Users\huani\AppData\Roaming\npm\reasonix.ps1`。
 
 本机没有配置 Midscene 的视觉模型，因此没有把原生鼠标/键盘自动化伪装成已完成的高 DPI 截图验收。现有 Desktop 单元测试、竞争构建、隔离启动 smoke、AIP Workbench 后端/前端测试和静态 bundle 检查均已完成；赛前仍建议人工打开最终 `AIP.exe`，在 `1366×768`、`1920×1080` 与高 DPI 下快速检查右侧概览的长文本换行和空状态。
@@ -134,6 +134,8 @@ Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录�
 | `91f05990` | 冻结 Alpha.3 Checker fail-closed 计划与实验驱动修复规则。 |
 | `c3684802` | Fresh-Context Checker 不可用时 fail-closed，并增加红绿回归。 |
 | `5bb927ff` | 旧机械验收 fixture 显式声明 `mechanical-skip`，不再依赖 nil Checker 隐式放行。 |
+| `aea2db39` | 补齐用户级桌面安装、桌面和开始菜单快捷方式，以及当前终端可用的 `aip` 命令入口。 |
+| `a1212bbb` | 修复发行包安装脚本在 Windows PowerShell 5.1 中解析默认输入路径失败。 |
 
 ## 免费回归
 

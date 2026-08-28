@@ -95,6 +95,11 @@ func Run(args []string, version string) int {
 	}
 
 	if len(args) == 0 && cliIsInteractive() {
+		if aipProductSurfaceEnabled() {
+			if rc := ensureAIPInteractiveCredential(os.Stdin, os.Stdout, os.Stderr); rc != 0 {
+				return rc
+			}
+		}
 		return runInteractiveSession(nil, version)
 	}
 	if len(args) == 0 {
@@ -178,6 +183,66 @@ func Run(args []string, version string) int {
 		usage()
 		return 2
 	}
+}
+
+// ensureAIPInteractiveCredential keeps a first AIP terminal launch out of an
+// unusable chat session. It reuses the existing global credential store and is
+// intentionally limited to the selected default model; setup remains the
+// explicit path for editing providers or adding optional planner models.
+func ensureAIPInteractiveCredential(in io.Reader, out, errOut io.Writer) int {
+	return ensureAIPInteractiveCredentialWithReader(in, out, errOut, readAIPCredentialSecret)
+}
+
+func ensureAIPInteractiveCredentialWithReader(
+	in io.Reader,
+	out, errOut io.Writer,
+	readCredential func(io.Reader, io.Writer) (string, error),
+) int {
+	cfg, err := config.Load()
+	if err != nil {
+		return 0 // The normal boot path reports configuration errors in full.
+	}
+	entry, ok := cfg.ResolveModel(cfg.DefaultModel)
+	if !ok || strings.TrimSpace(entry.APIKeyEnv) == "" || entry.Configured() {
+		return 0
+	}
+
+	keyEnv := strings.TrimSpace(entry.APIKeyEnv)
+	fmt.Fprintln(out, i18n.M.EnterAPIKeysHeader)
+	fmt.Fprintf(out, "%s: ", fmt.Sprintf(i18n.M.SetupPromptAPIKeyFmt, keyEnv))
+	secret, err := readCredential(in, out)
+	if err != nil {
+		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, err)
+		return 1
+	}
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, "API key was not entered; AIP did not start")
+		return 1
+	}
+	path, err := config.SetCredential(keyEnv, secret)
+	if err != nil {
+		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, err)
+		return 1
+	}
+	fmt.Fprintf(out, i18n.M.WroteFileFmt+"\n", displayPath(path))
+	return 0
+}
+
+func readAIPCredentialSecret(in io.Reader, out io.Writer) (string, error) {
+	if file, ok := in.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		value, err := term.ReadPassword(int(file.Fd()))
+		fmt.Fprintln(out)
+		return string(value), err
+	}
+	scanner := bufio.NewScanner(in)
+	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return "", err
+		}
+		return "", io.EOF
+	}
+	return scanner.Text(), nil
 }
 
 func isDoctorRepairCommand(args []string) bool {

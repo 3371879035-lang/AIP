@@ -23,6 +23,7 @@ import (
 
 	// Blank imports wire compile-time built-ins into their registries, exactly as
 	// cmd/reasonix does — boot.Build resolves providers/tools from these registries.
+	"reasonix/internal/config"
 	_ "reasonix/internal/provider/anthropic"
 	_ "reasonix/internal/provider/openai"
 	_ "reasonix/internal/provider/responses"
@@ -105,6 +106,13 @@ func main() {
 	if handled, exitCode := maybeRunMacUpdateHandoff(os.Args[1:]); handled {
 		os.Exit(exitCode)
 	}
+	if aipCompetitionBuildEnabled() {
+		if err := config.ConfigureAIPProcessDefaults(); err != nil {
+			println("AIP startup error:", err.Error())
+			os.Exit(1)
+		}
+		_ = os.Setenv("AIP_PRODUCT_SURFACE", "1")
+	}
 	capturePreviousFatalCrash()
 	installFatalCrashOutput()
 
@@ -145,6 +153,10 @@ func main() {
 	// Other platforms provide a no-op implementation.
 	scheduleWebKitSignalHandlerRepair()
 
+	backgroundColour := &options.RGBA{R: 26, G: 26, B: 46, A: 255}
+	if aipCompetitionBuildEnabled() {
+		backgroundColour = &options.RGBA{R: 7, G: 11, B: 13, A: 255}
+	}
 	err := wails.Run(&options.App{
 		Title:     title,
 		Width:     width,
@@ -155,7 +167,7 @@ func main() {
 		MinHeight: 480,
 		// Match the dark UI shell so the initial webview background doesn't flash
 		// white before CSS loads — particularly visible on WebKitGTK.
-		BackgroundColour: &options.RGBA{R: 26, G: 26, B: 46, A: 255},
+		BackgroundColour: backgroundColour,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 			Middleware: assetserver.ChainMiddleware(
@@ -201,7 +213,7 @@ func main() {
 			WebviewGpuIsDisabled: windowsWebview2GPUDisabled(),
 		},
 		Linux: &linux.Options{
-			ProgramName: "Reasonix",
+			ProgramName: desktopProductName(),
 			// WebKitGTK GPU compositing is inconsistent across distros/drivers and
 			// is the one real cross-platform rough edge for a Go+webview stack:
 			// "always" can yield blank or flickering webviews on some setups, so

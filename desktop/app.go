@@ -66,7 +66,17 @@ import (
 // `data:` frames.
 const eventChannel = "agent:event"
 
-const singleInstanceIDPrefix = "com.reasonix.desktop"
+const (
+	reasonixSingleInstanceIDPrefix = "com.reasonix.desktop"
+	aipSingleInstanceIDPrefix      = "com.aip.desktop"
+)
+
+func singleInstanceIDPrefix() string {
+	if aipCompetitionBuildEnabled() {
+		return aipSingleInstanceIDPrefix
+	}
+	return reasonixSingleInstanceIDPrefix
+}
 
 // singleInstanceID is used by Wails to route a second desktop launch back to the
 // process that owns the same Reasonix data home. Basing the identity on the
@@ -74,9 +84,10 @@ const singleInstanceIDPrefix = "com.reasonix.desktop"
 // same sessions concurrently. Explicit REASONIX_HOME isolation still produces
 // an independent instance; REASONIX_DEV continues to bypass the lock entirely.
 func singleInstanceID() string {
+	prefix := singleInstanceIDPrefix()
 	root := strings.TrimSpace(config.ReasonixHomeDir())
 	if root == "" {
-		return singleInstanceIDPrefix
+		return prefix
 	}
 	// Reuse the lease path canonicalizer so a missing home below a symlink or
 	// junction still hashes to the same physical data directory.
@@ -85,7 +96,7 @@ func singleInstanceID() string {
 	}
 	root = filepath.Clean(root)
 	sum := sha256.Sum256([]byte(root))
-	return singleInstanceIDPrefix + "." + hex.EncodeToString(sum[:8])
+	return prefix + "." + hex.EncodeToString(sum[:8])
 }
 
 // PromptHistoryEntry is one user prompt extracted from a session JSONL file.

@@ -95,13 +95,24 @@ if (Test-Path -LiteralPath $commandPath -PathType Leaf) {
 }
 
 if (-not $SkipCommandShim) {
-    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.cmd"
-    if (Test-Path -LiteralPath $commandShim -PathType Leaf) {
-        $content = Get-Content -LiteralPath $commandShim -Raw
-        if ($content -match "AIP_COMMAND_SHIM_V1") {
+    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.exe"
+    $commandMarker = "$commandShim.aip-managed"
+    if (Test-Path -LiteralPath $commandMarker -PathType Leaf) {
+        if (Test-Path -LiteralPath $commandShim -PathType Leaf) {
             Remove-Item -LiteralPath $commandShim -Force
+        }
+        Remove-Item -LiteralPath $commandMarker -Force
+    } elseif (Test-Path -LiteralPath $commandShim -PathType Leaf) {
+        Write-Warning "Skipped unrelated executable: $commandShim"
+    }
+
+    $legacyShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.cmd"
+    if (Test-Path -LiteralPath $legacyShim -PathType Leaf) {
+        $content = Get-Content -LiteralPath $legacyShim -Raw
+        if ($content -match "AIP_COMMAND_SHIM_V1") {
+            Remove-Item -LiteralPath $legacyShim -Force
         } else {
-            Write-Warning "Skipped unrelated command shim: $commandShim"
+            Write-Warning "Skipped unrelated command shim: $legacyShim"
         }
     }
 }

@@ -47,6 +47,42 @@ func aipHomeDir() string { return cleanEnvDir("AIP_HOME") }
 
 func aipStateHomeDir() string { return cleanEnvDir("AIP_STATE_HOME") }
 
+// ConfigureAIPProcessDefaults gives the independently distributed AIP binaries
+// their own config and state roots without changing the upstream-compatible
+// defaults used by reasonix binaries. Explicit AIP_HOME/AIP_STATE_HOME values
+// always win; an explicit AIP_HOME also keeps the historical "state follows
+// home" behavior.
+func ConfigureAIPProcessDefaults() error {
+	explicitHome := strings.TrimSpace(os.Getenv("AIP_HOME")) != ""
+	root := ""
+	if !explicitHome {
+		switch runtimeGOOS {
+		case "windows":
+			if dir := osUserCacheDir(); dir != "" {
+				root = filepath.Join(dir, "AIP")
+			}
+		default:
+			if home, err := osUserHomeDir(); err == nil && home != "" {
+				root = filepath.Join(home, ".aip")
+			} else if dir := osUserConfigDir(); dir != "" {
+				root = filepath.Join(dir, "aip")
+			}
+		}
+		if root == "" {
+			return fmt.Errorf("AIP data directory is unavailable")
+		}
+		if err := os.Setenv("AIP_HOME", filepath.Join(root, "home")); err != nil {
+			return fmt.Errorf("set AIP_HOME: %w", err)
+		}
+	}
+	if strings.TrimSpace(os.Getenv("AIP_STATE_HOME")) == "" && !explicitHome {
+		if err := os.Setenv("AIP_STATE_HOME", filepath.Join(root, "state")); err != nil {
+			return fmt.Errorf("set AIP_STATE_HOME: %w", err)
+		}
+	}
+	return nil
+}
+
 func reasonixHomeDir() string {
 	if dir := aipHomeDir(); dir != "" {
 		return dir

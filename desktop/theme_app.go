@@ -312,6 +312,12 @@ func (a *App) desktopAppearanceLocked() (themeMode, baseStyle string) {
 		themeMode = "auto"
 	}
 	baseStyle = cfg.DesktopThemeStyle()
+	themeMode, baseStyle = aipCompetitionDesktopAppearance(
+		themeMode,
+		baseStyle,
+		cfg.Desktop.Theme,
+		cfg.Desktop.ThemeStyle,
+	)
 	// Frontend maps legacy aliases; for API consumers normalize known bases.
 	if !isBuiltinThemeID(baseStyle) {
 		switch baseStyle {

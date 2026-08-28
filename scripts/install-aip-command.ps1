@@ -100,18 +100,28 @@ function Set-AIPShortcut([string]$ShortcutPath, [string]$TargetPath) {
     }
 }
 
-function Write-AIPCommandShim([string]$ShimPath, [string]$TargetPath) {
-    $marker = "AIP_COMMAND_SHIM_V1"
-    if (Test-Path -LiteralPath $ShimPath -PathType Leaf) {
-        $existing = Get-Content -LiteralPath $ShimPath -Raw
-        if ($existing -notmatch [regex]::Escape($marker)) {
-            throw "Refusing to overwrite an unrelated command shim at '$ShimPath'."
-        }
+function Install-AIPImmediateCommand([string]$CommandPath, [string]$TargetPath) {
+    $markerPath = "$CommandPath.aip-managed"
+    if ((Test-Path -LiteralPath $CommandPath -PathType Leaf) -and -not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+        throw "Refusing to overwrite an unrelated executable at '$CommandPath'."
     }
 
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ShimPath) | Out-Null
-    $content = "@echo off`r`nrem $marker`r`n`"$TargetPath`" %*`r`n"
-    Set-Content -LiteralPath $ShimPath -Value $content -Encoding ascii -NoNewline
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $CommandPath) | Out-Null
+    Copy-Item -LiteralPath $TargetPath -Destination $CommandPath -Force
+    $hash = (Get-FileHash -LiteralPath $CommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    @(
+        "AIP_IMMEDIATE_COMMAND_V2"
+        "target=$TargetPath"
+        "sha256=$hash"
+    ) | Set-Content -LiteralPath $markerPath -Encoding ascii
+
+    $legacyShim = [IO.Path]::ChangeExtension($CommandPath, ".cmd")
+    if (Test-Path -LiteralPath $legacyShim -PathType Leaf) {
+        $legacyContent = Get-Content -LiteralPath $legacyShim -Raw
+        if ($legacyContent -match "AIP_COMMAND_SHIM_V1") {
+            Remove-Item -LiteralPath $legacyShim -Force
+        }
+    }
 }
 
 $sourcePath = [IO.Path]::GetFullPath($Source)
@@ -163,8 +173,8 @@ if (-not $SkipDesktopInstall) {
 
 $commandShim = $null
 if (-not $SkipCommandShim) {
-    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.cmd"
-    Write-AIPCommandShim $commandShim $destination
+    $commandShim = Join-Path ([IO.Path]::GetFullPath($CommandShimDirectory)) "aip.exe"
+    Install-AIPImmediateCommand $commandShim $destination
 }
 
 Write-Host "AIP command installed: $destination"
@@ -173,7 +183,7 @@ if ($null -ne $installedDesktop) {
     Write-Host "Desktop and Start menu shortcuts created."
 }
 if ($null -ne $commandShim) {
-    Write-Host "AIP immediate command shim installed: $commandShim"
+    Write-Host "AIP immediate executable installed: $commandShim"
 }
 if ($SkipPathUpdate) {
     Write-Host "User PATH was not changed because -SkipPathUpdate was supplied."

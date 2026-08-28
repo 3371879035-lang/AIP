@@ -21,3 +21,23 @@ func aipCompetitionBuildEnabled() bool {
 		return false
 	}
 }
+
+func desktopProductName() string {
+	if aipCompetitionBuildEnabled() {
+		return aipProductName
+	}
+	return "Reasonix"
+}
+
+func aipCompetitionDesktopAppearance(theme, style, rawTheme, rawStyle string) (string, string) {
+	if !aipCompetitionBuildEnabled() {
+		return theme, style
+	}
+	if strings.TrimSpace(rawTheme) == "" {
+		theme = "dark"
+	}
+	if strings.TrimSpace(rawStyle) == "" {
+		style = "carbon"
+	}
+	return theme, style
+}

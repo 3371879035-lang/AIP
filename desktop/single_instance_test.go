@@ -21,8 +21,8 @@ func TestSingleInstanceLockRestoresExistingInstance(t *testing.T) {
 	if lock.UniqueId != id {
 		t.Fatalf("UniqueId = %q, want %q", lock.UniqueId, id)
 	}
-	if !strings.HasPrefix(lock.UniqueId, singleInstanceIDPrefix+".") {
-		t.Fatalf("UniqueId = %q, want prefix %s.", lock.UniqueId, singleInstanceIDPrefix)
+	if !strings.HasPrefix(lock.UniqueId, reasonixSingleInstanceIDPrefix+".") {
+		t.Fatalf("UniqueId = %q, want prefix %s.", lock.UniqueId, reasonixSingleInstanceIDPrefix)
 	}
 	if lock.OnSecondInstanceLaunch == nil {
 		t.Fatal("OnSecondInstanceLaunch should restore the existing window")
@@ -55,6 +55,24 @@ func TestSingleInstanceIDDoesNotSplitReleaseChannels(t *testing.T) {
 	channel = "canary"
 	if got := singleInstanceID(); got != stableID {
 		t.Fatalf("same data home split by channel: stable=%q canary=%q", stableID, got)
+	}
+}
+
+func TestAIPCompetitionBuildUsesIndependentSingleInstanceNamespace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AIP_HOME", home)
+	previous := aipCompetitionBuild
+	aipCompetitionBuild = "false"
+	reasonixID := singleInstanceID()
+	aipCompetitionBuild = "true"
+	t.Cleanup(func() { aipCompetitionBuild = previous })
+	aipID := singleInstanceID()
+
+	if reasonixID == aipID {
+		t.Fatalf("AIP and upstream desktop share single-instance id %q", aipID)
+	}
+	if !strings.HasPrefix(aipID, "com.aip.desktop.") {
+		t.Fatalf("AIP single-instance id = %q, want AIP namespace", aipID)
 	}
 }
 

@@ -2624,18 +2624,11 @@ func formatCompactRatioPercent(ratio float64) string {
 }
 
 func configUsage() {
-	fmt.Print(`Usage:
-  reasonix config reasoning-language [--local] [auto|zh|en]
-  reasonix config compact-ratio [--local] [65..85]
-  reasonix config currency [auto|CNY|USD]
-  reasonix config telemetry [auto|on|off]
-`)
+	fmt.Printf("Usage:\n  %s config reasoning-language [--local] [auto|zh|en]\n  %s config compact-ratio [--local] [65..85]\n  %s config currency [auto|CNY|USD]\n  %s config telemetry [auto|on|off]\n", cliCommandName(), cliCommandName(), cliCommandName(), cliCommandName())
 }
 
 func configTelemetryUsage() {
-	fmt.Print(`Usage:
-  reasonix config telemetry [auto|on|off]
-`)
+	fmt.Printf("Usage:\n  %s config telemetry [auto|on|off]\n", cliCommandName())
 }
 
 func configCompactRatioUsage() {
@@ -2649,6 +2642,11 @@ func startCLITelemetry(cfg *config.Config, opts telemetry.Options) *telemetry.Re
 }
 
 func startCLITelemetryWithIO(cfg *config.Config, opts telemetry.Options, in io.Reader, out, errOut io.Writer) *telemetry.Reporter {
+	// AIP is an independent distribution and must not ask users to send data to
+	// the upstream Reasonix telemetry service.
+	if aipProductSurfaceEnabled() {
+		return nil
+	}
 	if cfg == nil {
 		cfg = config.Default()
 	}

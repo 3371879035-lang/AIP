@@ -38,6 +38,21 @@ func TestAssistantMarkdownHasIdentityAndIndentedBody(t *testing.T) {
 	}
 }
 
+func TestAssistantMarkdownUsesAIPProductIdentity(t *testing.T) {
+	t.Setenv("AIP_PRODUCT_SURFACE", "1")
+	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
+	activeColorProfile = colorprofile.NoTTY
+	configureCLITheme("dark")
+
+	plain := ansi.Strip(renderAssistantMarkdown("Hello", 80))
+	if !strings.HasPrefix(plain, "  ◆ AIP\n\n") {
+		t.Fatalf("AIP assistant header = %q", plain)
+	}
+	if strings.Contains(plain, "Reasonix") {
+		t.Fatalf("AIP assistant header exposes upstream product: %q", plain)
+	}
+}
+
 func TestReplaySectionsKeepAssistantIdentity(t *testing.T) {
 	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
 	activeColorProfile = colorprofile.NoTTY

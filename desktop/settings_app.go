@@ -861,11 +861,12 @@ func officialProviderAddedSet(cfg *config.Config) map[string]bool {
 
 func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettingsView {
 	if cfg == nil {
+		theme, style := aipCompetitionDesktopAppearance("auto", "graphite", "", "")
 		return DesktopStartupSettingsView{
 			Bot:                  botSettingsView(config.BotConfig{}),
 			DesktopLayoutStyle:   "workbench",
-			DesktopTheme:         "auto",
-			DesktopThemeStyle:    "graphite",
+			DesktopTheme:         theme,
+			DesktopThemeStyle:    style,
 			DesktopTerminalTheme: "auto",
 			DisplayMode:          "standard",
 			StatusBarStyle:       "text",
@@ -875,12 +876,18 @@ func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettings
 			ConversationWidth:    "standard",
 		}
 	}
+	theme, style := aipCompetitionDesktopAppearance(
+		cfg.DesktopTheme(),
+		cfg.DesktopThemeStyle(),
+		cfg.Desktop.Theme,
+		cfg.Desktop.ThemeStyle,
+	)
 	return DesktopStartupSettingsView{
 		Bot:                  botSettingsView(cfg.Bot),
 		DesktopLanguage:      cfg.DesktopLanguage(),
 		DesktopLayoutStyle:   cfg.DesktopLayoutStyle(),
-		DesktopTheme:         cfg.DesktopTheme(),
-		DesktopThemeStyle:    cfg.DesktopThemeStyle(),
+		DesktopTheme:         theme,
+		DesktopThemeStyle:    style,
 		DesktopTerminalTheme: cfg.DesktopTerminalTheme(),
 		DisplayMode:          cfg.DesktopDisplayMode(),
 		StatusBarStyle:       cfg.DesktopStatusBarStyle(),
@@ -996,6 +1003,12 @@ func (a *App) Settings() SettingsView {
 		effectiveWorkspaceRoot = writeRoots[0]
 	}
 	effectiveShell := sandbox.ResolveShell(cfg.Tools.Shell.Prefer, cfg.Tools.Shell.Path, nil)
+	desktopTheme, desktopThemeStyle := aipCompetitionDesktopAppearance(
+		cfg.DesktopTheme(),
+		cfg.DesktopThemeStyle(),
+		cfg.Desktop.Theme,
+		cfg.Desktop.ThemeStyle,
+	)
 	v := SettingsView{
 		DefaultModel:      cfg.DefaultModel,
 		PlannerModel:      cfg.Agent.PlannerModel,
@@ -1046,8 +1059,8 @@ func (a *App) Settings() SettingsView {
 		DesktopLanguage:         cfg.DesktopLanguage(),
 		DesktopCurrency:         cfg.DesktopCurrency(),
 		DesktopLayoutStyle:      cfg.DesktopLayoutStyle(),
-		DesktopTheme:            cfg.DesktopTheme(),
-		DesktopThemeStyle:       cfg.DesktopThemeStyle(),
+		DesktopTheme:            desktopTheme,
+		DesktopThemeStyle:       desktopThemeStyle,
 		DesktopTerminalTheme:    cfg.DesktopTerminalTheme(),
 		CloseBehavior:           cfg.DesktopCloseBehavior(),
 		DisplayMode:             cfg.DesktopDisplayMode(),

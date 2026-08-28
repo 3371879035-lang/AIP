@@ -19,6 +19,44 @@ function Normalize-PathEntry([string]$Value) {
     }
 }
 
+function Notify-EnvironmentChange {
+    if ($env:OS -ne "Windows_NT") {
+        return
+    }
+
+    if ($null -eq ("AIP.EnvironmentChangeNotifier" -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace AIP {
+    public static class EnvironmentChangeNotifier {
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd,
+            uint message,
+            IntPtr wParam,
+            string lParam,
+            uint flags,
+            uint timeout,
+            out IntPtr result);
+    }
+}
+'@
+    }
+
+    $result = [IntPtr]::Zero
+    [void][AIP.EnvironmentChangeNotifier]::SendMessageTimeout(
+        [IntPtr]0xffff,
+        0x001A,
+        [IntPtr]::Zero,
+        "Environment",
+        0x0002,
+        5000,
+        [ref]$result
+    )
+}
+
 $binPath = [IO.Path]::GetFullPath($BinDirectory)
 $commandPath = Join-Path $binPath "aip.exe"
 if (Test-Path -LiteralPath $commandPath -PathType Leaf) {
@@ -36,6 +74,8 @@ if (-not $SkipPathUpdate) {
         -not [string]::IsNullOrWhiteSpace($_) -and ((Normalize-PathEntry $_) -ine (Normalize-PathEntry $binPath))
     })
     $env:Path = $processSegments -join ";"
+
+    Notify-EnvironmentChange
 }
 
 Write-Host "AIP command removed from: $binPath"

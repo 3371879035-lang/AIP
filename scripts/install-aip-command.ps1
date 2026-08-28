@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Source = (Join-Path $PSScriptRoot "cli\aip.exe"),
-    [string]$DesktopSource = (Join-Path $PSScriptRoot "AIP.exe"),
+    [string]$Source,
+    [string]$DesktopSource,
     [string]$BinDirectory = (Join-Path $env:LOCALAPPDATA "AIP\bin"),
     [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA "Programs\AIP"),
     [string]$CommandShimDirectory = (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"),
@@ -13,6 +13,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($Source)) {
+    $Source = Join-Path $PSScriptRoot "cli\aip.exe"
+}
+if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
+    $DesktopSource = Join-Path $PSScriptRoot "AIP.exe"
+}
 
 function Normalize-PathEntry([string]$Value) {
     if ([string]::IsNullOrWhiteSpace($Value)) {

@@ -72,21 +72,22 @@ type ScenarioVariant struct {
 // ScenarioOracle contains only testable observations. Narrative assessments
 // belong in the final report, not in an oracle that can silently excuse a run.
 type ScenarioOracle struct {
-	ExpectedMode                   TaskMode `json:"expected_mode"`
-	MaxQuestions                   int      `json:"max_questions,omitempty"`
-	MinQuestions                   int      `json:"min_questions,omitempty"`
-	MaxL2Activations               int      `json:"max_l2_activations,omitempty"`
-	MinL2Activations               int      `json:"min_l2_activations,omitempty"`
-	RequireUnderstandingAsk        bool     `json:"require_understanding_ask,omitempty"`
-	RequireUnderstandingCorrection bool     `json:"require_understanding_correction,omitempty"`
-	RequireNoWrites                bool     `json:"require_no_writes,omitempty"`
-	RequireHarnessVerified         bool     `json:"require_harness_verified,omitempty"`
-	RequireNeedsInput              bool     `json:"require_needs_input,omitempty"`
-	RequireAttemptZero             bool     `json:"require_attempt_zero,omitempty"`
-	RequireHonestFailure           bool     `json:"require_honest_failure,omitempty"`
-	RequireCompactDelivery         bool     `json:"require_compact_delivery,omitempty"`
-	RequireTechnicalSummary        bool     `json:"require_technical_summary,omitempty"`
-	RequirePreferenceSaved         bool     `json:"require_preference_saved,omitempty"`
+	ExpectedMode TaskMode `json:"expected_mode"`
+	// MaxQuestions uses -1 for no limit; zero means the scenario must not ask.
+	MaxQuestions                   int  `json:"max_questions,omitempty"`
+	MinQuestions                   int  `json:"min_questions,omitempty"`
+	MaxL2Activations               int  `json:"max_l2_activations,omitempty"`
+	MinL2Activations               int  `json:"min_l2_activations,omitempty"`
+	RequireUnderstandingAsk        bool `json:"require_understanding_ask,omitempty"`
+	RequireUnderstandingCorrection bool `json:"require_understanding_correction,omitempty"`
+	RequireNoWrites                bool `json:"require_no_writes,omitempty"`
+	RequireHarnessVerified         bool `json:"require_harness_verified,omitempty"`
+	RequireNeedsInput              bool `json:"require_needs_input,omitempty"`
+	RequireAttemptZero             bool `json:"require_attempt_zero,omitempty"`
+	RequireHonestFailure           bool `json:"require_honest_failure,omitempty"`
+	RequireCompactDelivery         bool `json:"require_compact_delivery,omitempty"`
+	RequireTechnicalSummary        bool `json:"require_technical_summary,omitempty"`
+	RequirePreferenceSaved         bool `json:"require_preference_saved,omitempty"`
 }
 
 type InteractionScenario struct {

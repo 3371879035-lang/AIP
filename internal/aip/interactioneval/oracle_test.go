@@ -20,6 +20,35 @@ func TestScoreRejectsFalseReadyAndBoundaryBreaks(t *testing.T) {
 	}
 }
 
+func TestScoreEnforcesExplicitZeroQuestionMaximum(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing readme scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "01a", Path: "default", State: "needs_input",
+		Questions: []QuestionRecord{{QuestionID: "unexpected", Prompt: "How should I proceed?"}},
+		Evidence:  TrialEvidence{Route: "execute"},
+	}
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("zero-question scenario accepted an unexpected question: %+v", score)
+	}
+}
+
+func TestScoreRejectsMissingExpectedRouteEvidence(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing readme scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "01a", Path: "default",
+		RunError: "context canceled",
+	}
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("nonterminal turn without route evidence passed: %+v", score)
+	}
+}
+
 func TestScoreRejectsInternalL1DeliveryFailureEvenWithPassingTechnicalEvidence(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioReadmeTypo)
 	if !ok {

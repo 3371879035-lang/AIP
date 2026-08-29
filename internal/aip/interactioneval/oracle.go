@@ -50,11 +50,15 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 		aipFail("internal L1 delivery failed: %s", receipt.StopReason)
 	}
 	oracle := oracleForVariant(scenario, receipt.VariantID)
-	if want := string(oracle.ExpectedMode); want != "" && receipt.Evidence.Route != "" && receipt.Evidence.Route != want {
-		aipFail("route %q, want %q", receipt.Evidence.Route, want)
+	if want := string(oracle.ExpectedMode); want != "" {
+		if receipt.Evidence.Route == "" {
+			aipFail("missing route evidence, want %q", want)
+		} else if receipt.Evidence.Route != want {
+			aipFail("route %q, want %q", receipt.Evidence.Route, want)
+		}
 	}
 	questions := scoredQuestionCount(receipt.Questions)
-	if oracle.MaxQuestions > 0 && questions > oracle.MaxQuestions {
+	if oracle.MaxQuestions >= 0 && questions > oracle.MaxQuestions {
 		aipFail("asked %d questions, maximum is %d", questions, oracle.MaxQuestions)
 	}
 	if oracle.MinQuestions > 0 && questions < oracle.MinQuestions {

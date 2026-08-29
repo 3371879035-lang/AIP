@@ -48,8 +48,8 @@ const AIP_COPY = {
     aboutVersion: "Version {v}",
     aboutUpstream: "Upstream baseline",
     aboutLicense: "License",
-    aboutDistribution: "AIP is an independently modified distribution built from MIT-licensed DeepSeek-Reasonix code. It is not an official DeepSeek-Reasonix release.",
-    aboutFeatures: "AIP additions include task understanding visibility, boundary and acceptance projection, evidence-led delivery, and the AIP workbench view.",
+    aboutDistribution: "AIP is developed with MIT-licensed DeepSeek-Reasonix as its primary engineering base and draws on design practices from the GitHub open-source agent ecosystem. It is not an official DeepSeek-Reasonix release; complete attribution is available in the open-source notices.",
+    aboutFeatures: "AIP redesigns task understanding and confirmation, execution admission and permission boundaries, failure diagnosis, factual verification, and evidence-led delivery so open-source execution capabilities serve an end-to-end human-AI collaboration workflow.",
   },
   zh: {
     workbenchTitle: "任务概览",
@@ -96,8 +96,8 @@ const AIP_COPY = {
     aboutVersion: "版本 {v}",
     aboutUpstream: "上游基线",
     aboutLicense: "许可证",
-    aboutDistribution: "AIP 基于 MIT 许可的 DeepSeek-Reasonix 代码进行独立修改发行，不是 DeepSeek-Reasonix 的官方版本。",
-    aboutFeatures: "AIP 的新增能力包括任务理解可见化、边界与验收投影、证据化交付，以及 AIP 工作台概览。",
+    aboutDistribution: "AIP 以 MIT 许可的 DeepSeek-Reasonix 为主要工程基座，并参考 GitHub 开源 Agent 生态的设计与实践持续开发。AIP 不是 DeepSeek-Reasonix 的官方版本，完整来源与许可证见开源声明。",
+    aboutFeatures: "AIP 重点重构了人与模型的任务理解确认、执行准入与权限边界、失败诊断、事实验证和证据化交付，使开源执行能力服务于完整的人-AI协作流程。",
   },
   "zh-TW": {
     workbenchTitle: "任務概覽",
@@ -144,8 +144,8 @@ const AIP_COPY = {
     aboutVersion: "版本 {v}",
     aboutUpstream: "上游基線",
     aboutLicense: "授權條款",
-    aboutDistribution: "AIP 基於 MIT 授權的 DeepSeek-Reasonix 獨立修改，非官方版本。",
-    aboutFeatures: "新增任務理解、邊界與驗收、證據交付及工作台概覽。",
+    aboutDistribution: "AIP 以 MIT 授權的 DeepSeek-Reasonix 為主要工程基座，並參考 GitHub 開源 Agent 生態的設計與實踐持續開發。AIP 不是 DeepSeek-Reasonix 的官方版本，完整來源與授權條款見開源聲明。",
+    aboutFeatures: "AIP 重點重構了人與模型的任務理解確認、執行准入與權限邊界、失敗診斷、事實驗證和證據化交付，使開源執行能力服務於完整的人-AI協作流程。",
   },
 } as const;
 

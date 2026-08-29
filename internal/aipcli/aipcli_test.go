@@ -46,6 +46,11 @@ func TestAIPVersionAndHelpUseIndependentBrand(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, "AIP 人-AI协作编程工具") || !strings.Contains(got, "aip run") || strings.Contains(got, "aip-reasonix run") {
 		t.Fatalf("help output = %q", got)
 	}
+	for _, developerCommand := range []string{"smoke", "semantic-smoke", "corpus-smoke"} {
+		if strings.Contains(out.String(), developerCommand) {
+			t.Fatalf("public AIP help exposed development command %q: %s", developerCommand, out.String())
+		}
+	}
 }
 
 func TestNativeRunBootOptionsForceTheStandardReasonixAIPRoute(t *testing.T) {
@@ -92,27 +97,18 @@ func TestParseRunOptionsSupportsOuterYoloWithoutChangingAIPAuthority(t *testing.
 	}
 }
 
-func TestAIPCommandHomeUsesAIPSessionsForProductionAndArtifactsForSmoke(t *testing.T) {
+func TestAIPCommandHomeUsesProductSessionRoot(t *testing.T) {
 	aipHome := t.TempDir()
 	aipState := t.TempDir()
-	diagnosticHome := t.TempDir()
 	t.Setenv("AIP_HOME", aipHome)
 	t.Setenv("AIP_STATE_HOME", aipState)
-	t.Setenv("AIP_REASONIX_HOME", diagnosticHome)
 
-	production, err := aipCommandHome("run")
+	production, err := aipCommandHome()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := filepath.Join(aipState, "sessions"); filepath.Clean(production) != filepath.Clean(want) {
 		t.Fatalf("production home = %q, want AIP sessions %q", production, want)
-	}
-	diagnostic, err := aipCommandHome("smoke")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := filepath.Clean(diagnosticHome); filepath.Clean(diagnostic) != want {
-		t.Fatalf("diagnostic home = %q, want %q", diagnostic, want)
 	}
 }
 
@@ -138,26 +134,16 @@ func TestOpenSessionAnyLayoutFindsLinkedRunUnderReasonixParentSession(t *testing
 	}
 }
 
-func TestRunAndSmokeResolveFrozenModelIdentityFromReasonixConfig(t *testing.T) {
+func TestRunResolvesFrozenModelIdentityFromAIPConfig(t *testing.T) {
 	cfg := &config.Config{Providers: []config.ProviderEntry{{
 		Name: "deepseek-flash", ChatURL: "https://api.deepseek.example/chat", Model: "deepseek-v4-flash",
 	}}}
-	for name, resolve := range map[string]func(*config.Config, runOptions) (semanticModelIdentity, error){
-		"run":   runModelIdentityFromConfig,
-		"smoke": smokeModelIdentityFromConfig,
-	} {
-		t.Run(name, func(t *testing.T) {
-			identity, err := resolve(cfg, runOptions{worker: "reasonix", model: "deepseek-v4-flash"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example/chat" {
-				t.Fatalf("identity = %#v", identity)
-			}
-		})
+	identity, err := runModelIdentityFromConfig(cfg, runOptions{worker: "reasonix", model: "deepseek-v4-flash"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if mock, err := smokeModelIdentityFromConfig(nil, runOptions{worker: "mock", model: "fixture-model"}); err != nil || mock.Model != "fixture-model" || mock.Provider != "" {
-		t.Fatalf("mock identity = %#v err=%v", mock, err)
+	if identity.Provider != "deepseek-flash" || identity.Model != "deepseek-v4-flash" || identity.Endpoint != "https://api.deepseek.example/chat" {
+		t.Fatalf("identity = %#v", identity)
 	}
 }
 
@@ -355,71 +341,6 @@ func TestRunDispatchesWindowsSandboxHelperInsteadOfNormalCLI(t *testing.T) {
 	}
 }
 
-func TestSmokeMockRunsNativePipelineWithoutWritingSource(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AIP_REASONIX_HOME", home)
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"smoke", "004", "--worker", "mock", "--checker", "mechanical", "--yes", "--sandbox=false"}, "test", IO{In: strings.NewReader(""), Out: &stdout, Err: &stderr})
-	if code != 0 {
-		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
-	}
-	id, err := aipruntime.LatestSessionID(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := aipruntime.OpenSessionStore(home, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if store.Status.State != contract.StateReady || store.Status.PatchSHA256 == "" {
-		t.Fatalf("status = %+v", store.Status)
-	}
-	if _, err := os.Stat(filepath.Join(store.Dir, "graph-state.json")); err != nil {
-		t.Fatalf("smoke did not persist GraphRunner state: %v", err)
-	}
-	if manifest := readModelCallManifest(store.Dir); len(manifest.Calls) == 0 || !manifest.Synthetic {
-		t.Fatalf("smoke model manifest = %+v", manifest)
-	}
-	if _, err := os.Stat(store.Status.ProjectRoot); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stdout.String(), "Source project modified: no") {
-		t.Fatalf("missing safety statement: %s", stdout.String())
-	}
-}
-
-func TestSmokeMockUsesWindowsIsolatedFallbackByDefault(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows isolated workspace fallback is Windows-specific")
-	}
-	configureSandboxPython(t)
-	home := t.TempDir()
-	t.Setenv("AIP_REASONIX_HOME", home)
-	t.Setenv("AIP_WINDOWS_ISOLATED_FALLBACK", "")
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"smoke", "004", "--worker", "mock", "--checker", "mechanical", "--yes"}, "test", IO{
-		In: strings.NewReader(""), Out: &stdout, Err: &stderr,
-	})
-	if code != 0 {
-		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
-	}
-	id, err := aipruntime.LatestSessionID(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := aipruntime.OpenSessionStore(home, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(store.Dir, "windows-isolated-preflight.json"))
-	if err != nil {
-		t.Fatalf("smoke did not use the Windows isolated workspace fallback: %v", err)
-	}
-	if !bytes.Contains(data, []byte(`"mode": "windows-restricted-workspace-fallback"`)) {
-		t.Fatalf("unexpected Windows fallback receipt: %s", data)
-	}
-}
-
 func TestDiscoverToolchainsDirFindsManagedPythonForDevelopmentBuild(t *testing.T) {
 	dir := discoverToolchainsDir()
 	if dir == "" {
@@ -428,58 +349,5 @@ func TestDiscoverToolchainsDirFindsManagedPythonForDevelopmentBuild(t *testing.T
 	python := filepath.Join(dir, "python-3.12-standalone", "python", "python.exe")
 	if _, err := os.Stat(python); err != nil {
 		t.Fatalf("discovered toolchains directory %q lacks managed Python %q: %v", dir, python, err)
-	}
-}
-
-func TestSmokeAcceptAndRollbackWriteOnlyAfterExplicitAcceptance(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AIP_REASONIX_HOME", home)
-	t.Setenv("REASONIX_HOME", t.TempDir())
-	streams := IO{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}
-	if code := Run([]string{"smoke", "004", "--worker", "mock", "--checker", "mechanical", "--yes", "--sandbox=false"}, "test", streams); code != 0 {
-		t.Fatalf("smoke code=%d", code)
-	}
-	id, err := aipruntime.LatestSessionID(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := aipruntime.OpenSessionStore(home, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sourceFile := store.Status.ProjectRoot + "/string_tools.py"
-	before, err := os.ReadFile(sourceFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(before), "import re") {
-		t.Fatal("isolated smoke modified source before acceptance")
-	}
-	if code := Run([]string{"accept", id}, "test", streams); code != 0 {
-		t.Fatalf("accept code=%d", code)
-	}
-	after, err := os.ReadFile(sourceFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(after), "import re") {
-		t.Fatalf("accepted source does not contain delivery: %s", after)
-	}
-	if code := Run([]string{"rollback", id}, "test", streams); code != 0 {
-		t.Fatalf("rollback code=%d", code)
-	}
-	restored, err := os.ReadFile(sourceFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(restored) != string(before) {
-		t.Fatalf("rollback mismatch\nbefore=%q\nafter=%q", before, restored)
-	}
-	store, err = aipruntime.OpenSessionStore(home, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if store.Status.State != contract.StateRolledBack {
-		t.Fatalf("state = %s", store.Status.State)
 	}
 }

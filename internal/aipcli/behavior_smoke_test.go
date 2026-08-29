@@ -1,3 +1,5 @@
+//go:build aipdev
+
 package aipcli
 
 import (

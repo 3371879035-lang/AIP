@@ -1,3 +1,5 @@
+//go:build aipdev
+
 package aipcli
 
 import (
@@ -10,7 +12,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -162,6 +163,7 @@ func runBehaviorSmoke(ctx context.Context, home string, options behaviorSmokeOpt
 	parentSession := filepath.Join(experimentRoot, "diagnostic-parent.jsonl")
 	runErr := coordinator.Run(ctx, control.AIPRunRequest{
 		RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parentSession, Interactive: false,
+		Runtime: newDiagnosticRuntimePort(factory, modelIdentity.Model, parentSession, coordinator.MaxSteps),
 	})
 	status := coordinator.Status()
 	after, snapshotErr := aipruntime.SnapshotProject(sourceRoot, nil)
@@ -246,81 +248,6 @@ func freeLoopbackPort() (int, error) {
 		return 0, errors.New("could not allocate a non-privileged loopback port")
 	}
 	return address.Port, nil
-}
-
-func discoverToolchainsDir() string {
-	if value := strings.TrimSpace(os.Getenv("AIP_TOOLCHAINS_HOME")); value != "" {
-		return value
-	}
-	starts := []string{}
-	if cwd, err := os.Getwd(); err == nil {
-		starts = append(starts, cwd)
-	}
-	if executable, err := os.Executable(); err == nil {
-		starts = append(starts, filepath.Dir(executable))
-	}
-	// Test binaries and packaged Desktop launches can start outside the source
-	// tree. The compiled source location gives development builds a stable
-	// final anchor without permitting a fallback to an arbitrary PATH Python.
-	if _, source, _, ok := runtime.Caller(0); ok {
-		starts = append(starts, filepath.Dir(source))
-	}
-	fallback := ""
-	for _, start := range starts {
-		current := filepath.Clean(start)
-		for depth := 0; depth < 6; depth++ {
-			candidate := filepath.Join(current, ".toolchains")
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				if hasManagedPythonToolchain(candidate) {
-					return candidate
-				}
-				if fallback == "" {
-					fallback = candidate
-				}
-			}
-			parent := filepath.Dir(current)
-			if parent == current {
-				break
-			}
-			current = parent
-		}
-	}
-	return fallback
-}
-
-func hasManagedPythonToolchain(root string) bool {
-	name := "python"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	matches, err := filepath.Glob(filepath.Join(root, "python-*-standalone", "python", name))
-	if err != nil {
-		return false
-	}
-	for _, match := range matches {
-		if info, statErr := os.Stat(match); statErr == nil && !info.IsDir() {
-			return true
-		}
-	}
-	return false
-}
-
-func findSessionDir(root, runID string) string {
-	if strings.TrimSpace(runID) == "" {
-		return ""
-	}
-	var found string
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || found != "" {
-			return err
-		}
-		if entry.IsDir() && entry.Name() == runID {
-			found = path
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	return found
 }
 
 func listEvidenceFiles(root string) []string {

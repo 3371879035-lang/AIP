@@ -1,9 +1,13 @@
+//go:build aipdev
+
 package aipcli
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +21,46 @@ import (
 	"reasonix/internal/config"
 	"reasonix/internal/control"
 )
+
+func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {
+	caseArg := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		caseArg = args[0]
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("aip-smoke smoke", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	model := fs.String("model", "", "configured AIP model")
+	worker := fs.String("worker", "reasonix", "reasonix or mock")
+	checkerName := fs.String("checker", "reasonix", "reasonix or mechanical")
+	yes := fs.Bool("yes", false, "approve scope")
+	budgetCNY := fs.Float64("budget-cny", 0.10, "whole-session budget in CNY")
+	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
+	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(stderr, "usage: aip-smoke smoke <004|005|006> [flags]")
+		return runOptions{}, 2
+	}
+	if caseArg == "" && fs.NArg() == 1 {
+		caseArg = fs.Arg(0)
+	}
+	if caseArg == "" || fs.NArg() > 0 && fs.Arg(0) != caseArg {
+		fmt.Fprintln(stderr, "usage: aip-smoke smoke <004|005|006> [flags]")
+		return runOptions{}, 2
+	}
+	caseID := strings.TrimPrefix(caseArg, "00")
+	if caseID != "4" && caseID != "5" && caseID != "6" {
+		fmt.Fprintln(stderr, "smoke supports only 004, 005, and 006")
+		return runOptions{}, 2
+	}
+	caseID = "00" + caseID
+	if *worker != "reasonix" && *worker != "mock" || *checkerName != "reasonix" && *checkerName != "mechanical" || *budgetCNY <= 0 || *budgetUSD < 0 {
+		fmt.Fprintln(stderr, "invalid worker, checker, or budget")
+		return runOptions{}, 2
+	}
+	limit, legacyUSD := diagnosticBudget(*budgetCNY, *budgetUSD)
+	return runOptions{model: *model, worker: *worker, checker: *checkerName, yes: *yes, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed, smokeCase: caseID}, 0
+}
 
 func smokeModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanticModelIdentity, error) {
 	if options.worker == "mock" {
@@ -93,6 +137,7 @@ func runNativeSmoke(ctx context.Context, home string, options runOptions, stream
 	parentSession := filepath.Join(home, "graph-smoke-"+options.smokeCase+"-"+started.Format("20060102T150405")+".jsonl")
 	runErr := coordinator.Run(ctx, control.AIPRunRequest{
 		RawInput: request, WorkspaceRoot: sourceRoot, SessionPath: parentSession, Interactive: false,
+		Runtime: newDiagnosticRuntimePort(factory, modelIdentity.Model, parentSession, coordinator.MaxSteps),
 	})
 	status := coordinator.Status()
 	after, snapshotErr := aipruntime.SnapshotProject(sourceRoot, nil)

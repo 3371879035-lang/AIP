@@ -19,10 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"reasonix/internal/aip/adapter"
 	"reasonix/internal/aip/checker"
 	"reasonix/internal/aip/contract"
-	"reasonix/internal/aip/native"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/boot"
 	"reasonix/internal/cli"
@@ -72,7 +70,7 @@ func Run(args []string, version string, streams IO) int {
 	if !aipCommandNeedsHome(args[0]) {
 		return cli.Run(args, version)
 	}
-	home, err := aipCommandHome(args[0])
+	home, err := aipCommandHome()
 	if err != nil {
 		fmt.Fprintln(streams.Err, "aip:", err)
 		return 1
@@ -84,30 +82,6 @@ func Run(args []string, version string, streams IO) int {
 			return code
 		}
 		return runAIP(context.Background(), home, options, streams)
-	case "smoke":
-		options, code := parseSmokeOptions(args[1:], streams.Err)
-		if code != 0 {
-			return code
-		}
-		return runNativeSmoke(context.Background(), home, options, streams)
-	case "behavior-smoke":
-		options, code := parseBehaviorSmokeOptions(args[1:], streams.Err)
-		if code != 0 {
-			return code
-		}
-		return runBehaviorSmoke(context.Background(), home, options, streams)
-	case "semantic-smoke":
-		options, code := parseSemanticSmokeOptions(args[1:], streams.Err)
-		if code != 0 {
-			return code
-		}
-		return runSemanticSmoke(context.Background(), home, options, streams)
-	case "corpus-smoke":
-		options, code := parseCorpusSmokeOptions(args[1:], streams.Err)
-		if code != 0 {
-			return code
-		}
-		return runCorpusSmoke(context.Background(), home, options, streams)
 	case "status":
 		return statusCommand(home, args[1:], streams)
 	case "trace":
@@ -127,35 +101,28 @@ func Run(args []string, version string, streams IO) int {
 
 func aipCommandNeedsHome(command string) bool {
 	switch strings.TrimSpace(command) {
-	case "run", "smoke", "behavior-smoke", "semantic-smoke", "corpus-smoke", "status", "trace", "review", "accept", "reject", "rollback":
+	case "run", "status", "trace", "review", "accept", "reject", "rollback":
 		return true
 	default:
 		return false
 	}
 }
 
-// aipCommandHome deliberately gives production programming work the same AIP
-// session root used by ordinary CLI and Desktop turns. Standalone
-// smoke/corpus diagnostics retain their explicitly isolated artifact home so
-// they cannot pollute a user's real conversation history.
-func aipCommandHome(command string) (string, error) {
-	switch strings.TrimSpace(command) {
-	case "smoke", "behavior-smoke", "semantic-smoke", "corpus-smoke":
-		return aipruntime.ConfigureProcessHome()
-	default:
-		home := strings.TrimSpace(config.SessionDir())
-		if home == "" {
-			return "", errors.New("AIP session directory is unavailable")
-		}
-		absolute, err := filepath.Abs(home)
-		if err != nil {
-			return "", err
-		}
-		if err := os.MkdirAll(absolute, 0o700); err != nil {
-			return "", err
-		}
-		return absolute, nil
+// aipCommandHome gives programming and session commands the same AIP session
+// root used by ordinary CLI and Desktop turns.
+func aipCommandHome() (string, error) {
+	home := strings.TrimSpace(config.SessionDir())
+	if home == "" {
+		return "", errors.New("AIP session directory is unavailable")
 	}
+	absolute, err := filepath.Abs(home)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(absolute, 0o700); err != nil {
+		return "", err
+	}
+	return absolute, nil
 }
 
 func runAIP(ctx context.Context, home string, options runOptions, streams IO) int {
@@ -332,25 +299,6 @@ func runModelIdentityFromConfig(cfg *config.Config, options runOptions) (semanti
 	return configuredModelIdentity(cfg, modelRef, "run")
 }
 
-// diagnosticAIPFactory is retained only for deterministic fixture and corpus
-// diagnostics that intentionally construct role-specific controllers. The
-// user-facing `aip run` command above never uses it: production work
-// always enters Reasonix through boot.Build and the parent Controller.
-type diagnosticAIPFactory struct{}
-
-func (diagnosticAIPFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {
-	ctrl, err := boot.Build(ctx, boot.Options{
-		Model: options.Model, MaxSteps: native.RoleMaxSteps(role, options.MaxSteps, 0), RequireKey: true, Sink: sink,
-		WorkspaceRoot: root, SessionDir: options.SessionDir, AIPRole: role, AutoPricingCurrency: "CNY",
-	})
-	if err != nil {
-		return nil, err
-	}
-	ctrl.SetAIPPolicy(policy)
-	ctrl.EnsureSessionPath()
-	return ctrl, nil
-}
-
 func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	fs := flag.NewFlagSet("aip run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -417,46 +365,6 @@ func resolveRunRequest(args []string, promptFile string) (string, error) {
 		return "", fmt.Errorf("prompt file is empty")
 	}
 	return request, nil
-}
-
-func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {
-	caseArg := ""
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		caseArg = args[0]
-		args = args[1:]
-	}
-	fs := flag.NewFlagSet("aip smoke", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	model := fs.String("model", "", "configured AIP model")
-	worker := fs.String("worker", "reasonix", "reasonix or mock")
-	checkerName := fs.String("checker", "reasonix", "reasonix or mechanical")
-	yes := fs.Bool("yes", false, "approve scope")
-	budgetCNY := fs.Float64("budget-cny", 0.10, "whole-session budget in CNY")
-	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
-	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "usage: aip smoke <004|005|006> [flags]")
-		return runOptions{}, 2
-	}
-	if caseArg == "" && fs.NArg() == 1 {
-		caseArg = fs.Arg(0)
-	}
-	if caseArg == "" || fs.NArg() > 0 && fs.Arg(0) != caseArg {
-		fmt.Fprintln(stderr, "usage: aip smoke <004|005|006> [flags]")
-		return runOptions{}, 2
-	}
-	caseID := strings.TrimPrefix(caseArg, "00")
-	if caseID != "4" && caseID != "5" && caseID != "6" {
-		fmt.Fprintln(stderr, "smoke supports only 004, 005, and 006")
-		return runOptions{}, 2
-	}
-	caseID = "00" + caseID
-	if *worker != "reasonix" && *worker != "mock" || *checkerName != "reasonix" && *checkerName != "mechanical" || *budgetCNY <= 0 || *budgetUSD < 0 {
-		fmt.Fprintln(stderr, "invalid worker, checker, or budget")
-		return runOptions{}, 2
-	}
-	limit, legacyUSD := diagnosticBudget(*budgetCNY, *budgetUSD)
-	return runOptions{model: *model, worker: *worker, checker: *checkerName, yes: *yes, budgetUSD: legacyUSD, budget: limit, sandbox: *sandboxed, smokeCase: caseID}, 0
 }
 
 func diagnosticBudget(cny, usd float64) (contract.Money, float64) {
@@ -747,9 +655,6 @@ func usage(out io.Writer) {
 Usage:
   aip
   aip run [--yes|--yolo] [flags] "<request>"
-  aip smoke <004|005|006> [flags]
-  aip semantic-smoke file-advisor --profile expert|guided|foundational
-  aip corpus-smoke <case-id> [developer flags]
   aip status [session]
   aip trace <session>
   aip review <session>

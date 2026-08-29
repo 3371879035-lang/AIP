@@ -1,3 +1,5 @@
+//go:build aipdev
+
 package aipcli
 
 import (
@@ -191,6 +193,7 @@ func runCorpusSmoke(ctx context.Context, home string, options corpusSmokeOptions
 	runErr := coordinator.Run(ctx, control.AIPRunRequest{
 		RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parentSession,
 		Interactive: true, Ask: semanticExperimentAsk,
+		Runtime: newDiagnosticRuntimePort(factory, modelIdentity.Model, parentSession, coordinator.MaxSteps),
 	})
 	status := coordinator.Status()
 	after, snapshotErr := aipruntime.SnapshotProject(sourceRoot, nil)

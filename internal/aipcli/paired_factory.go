@@ -1,11 +1,15 @@
+//go:build aipdev
+
 package aipcli
 
 import (
 	"context"
+	"errors"
 
 	"reasonix/internal/aip/adapter"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
+	"reasonix/internal/tool"
 )
 
 // pairedCorpusFactory fixes the semantic and acceptance support roles while
@@ -14,6 +18,22 @@ import (
 type pairedCorpusFactory struct {
 	semantic adapter.ControllerFactory
 	runtime  adapter.ControllerFactory
+}
+
+func (f pairedCorpusFactory) NewAIPExecutionRegistry(ctx context.Context, root string, policy control.AIPPolicySpec) (*tool.Registry, error) {
+	factory, ok := f.runtime.(adapter.ParentExecutionRegistryFactory)
+	if !ok {
+		return nil, errors.New("paired corpus runtime does not provide an execution registry")
+	}
+	return factory.NewAIPExecutionRegistry(ctx, root, policy)
+}
+
+func (f pairedCorpusFactory) NewAIPParentRegistry(ctx context.Context, root string, role control.AIPRole, policy control.AIPPolicySpec) (*tool.Registry, error) {
+	factory, ok := f.semantic.(adapter.ParentExecutionRegistryFactory)
+	if !ok {
+		return nil, errors.New("paired corpus semantic runtime does not provide a parent registry")
+	}
+	return factory.NewAIPParentRegistry(ctx, root, role, policy)
 }
 
 func (f pairedCorpusFactory) NewAIPController(ctx context.Context, root string, options adapter.ReasonixOptions, role control.AIPRole, policy control.AIPPolicySpec, sink event.Sink) (*control.Controller, error) {

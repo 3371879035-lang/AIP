@@ -1,3 +1,5 @@
+//go:build aipdev
+
 package aipcli
 
 import (
@@ -33,29 +35,8 @@ type semanticSmokeOptions struct {
 	aiderBin string
 }
 
-type semanticModelIdentity struct {
-	Provider string
-	Model    string
-	Endpoint string
-}
-
 func semanticModelIdentityFromConfig(cfg *config.Config, modelRef string) (semanticModelIdentity, error) {
 	return configuredModelIdentity(cfg, modelRef, "semantic-smoke")
-}
-
-func configuredModelIdentity(cfg *config.Config, modelRef, caller string) (semanticModelIdentity, error) {
-	if cfg == nil {
-		return semanticModelIdentity{}, fmt.Errorf("%s model identity requires AIP config", caller)
-	}
-	entry, ok := cfg.ResolveModel(strings.TrimSpace(modelRef))
-	if !ok {
-		return semanticModelIdentity{}, fmt.Errorf("%s model %q is not configured", caller, modelRef)
-	}
-	endpoint := strings.TrimSpace(entry.ChatURL)
-	if endpoint == "" {
-		endpoint = strings.TrimSpace(entry.BaseURL)
-	}
-	return semanticModelIdentity{Provider: entry.Name, Model: entry.Model, Endpoint: endpoint}, nil
 }
 
 type semanticExperimentSummary struct {
@@ -171,6 +152,7 @@ func runSemanticSmoke(ctx context.Context, home string, options semanticSmokeOpt
 	runErr := coordinator.Run(ctx, control.AIPRunRequest{
 		RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parentSession,
 		Interactive: true, Ask: semanticExperimentAsk,
+		Runtime: newDiagnosticRuntimePort(factory, modelIdentity.Model, parentSession, coordinator.MaxSteps),
 	})
 	status := coordinator.Status()
 	after, snapshotErr := aipruntime.SnapshotProject(sourceRoot, nil)

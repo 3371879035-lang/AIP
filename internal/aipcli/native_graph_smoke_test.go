@@ -1,3 +1,5 @@
+//go:build aipdev
+
 package aipcli
 
 import (
@@ -53,6 +55,7 @@ func TestNativeGraphSmoke004005006(t *testing.T) {
 			parent := filepath.Join(runRoot, "p.jsonl")
 			runErr := coordinator.Run(context.Background(), control.AIPRunRequest{
 				RawInput: descriptor.Request, WorkspaceRoot: sourceRoot, SessionPath: parent, Interactive: false,
+				Runtime: newDiagnosticRuntimePort(factory, "deepseek-v4-flash", parent, coordinator.MaxSteps),
 			})
 			if runErr != nil {
 				t.Fatalf("native graph smoke stopped: %v (status=%+v)", runErr, coordinator.Status())

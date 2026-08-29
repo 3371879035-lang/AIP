@@ -453,7 +453,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		receipt.RunError = runErr.Error()
 	}
 	applyObservations(&receipt, observations)
-	applyTrialUsage(&receipt, sink)
+	applyParentConversationUsage(&receipt, sink)
 	events, questions, delivery := trialEventProjection(plan.Root)
 	applyTrialEventProjection(&receipt, events, questions, delivery)
 	if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
@@ -490,16 +490,16 @@ func applyTrialEventProjection(receipt *InteractionTrialReceipt, events []EventR
 	}
 }
 
-func applyTrialUsage(receipt *InteractionTrialReceipt, sink *trialSink) {
+func applyParentConversationUsage(receipt *InteractionTrialReceipt, sink *trialSink) {
 	if receipt == nil || sink == nil {
 		return
 	}
-	calls, cost, currency := sink.usageTotals()
+	calls, cost, currency := sink.parentUsageTotals()
 	if calls == 0 {
 		return
 	}
-	receipt.ModelCalls = calls
-	receipt.Cost = cost
+	receipt.ModelCalls += calls
+	receipt.Cost += cost
 	if strings.TrimSpace(receipt.Currency) == "" && currency != "" {
 		receipt.Currency = currency
 	}
@@ -915,6 +915,7 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 	if receipt == nil || len(observations) == 0 {
 		return
 	}
+	runBudgets := make(map[string]contract.BudgetStatus)
 	for index, observation := range observations {
 		status := observation.Status
 		if status.RunID != "" {
@@ -922,11 +923,7 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 			receipt.State = string(status.State)
 			receipt.Stage = status.Stage
 			receipt.StopReason = status.StopReason
-			receipt.ModelCalls += status.Budget.Calls
-			receipt.Cost += status.Budget.Spent.Amount
-			if status.Budget.Spent.Currency != "" {
-				receipt.Currency = status.Budget.Spent.Currency
-			}
+			runBudgets[status.RunID] = status.Budget
 		}
 		if index == 0 && status.RunID != "" {
 			receipt.Evidence.InitialAttemptRecorded = true
@@ -970,6 +967,13 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		receipt.Evidence.HumanPrerequisiteObserved = receipt.Evidence.HumanPrerequisiteObserved || observation.Evidence.HumanPrerequisiteObserved
 		if observation.Delivery != "" {
 			receipt.Delivery = observation.Delivery
+		}
+	}
+	for _, budget := range runBudgets {
+		receipt.ModelCalls += budget.Calls
+		receipt.Cost += budget.Spent.Amount
+		if budget.Spent.Currency != "" {
+			receipt.Currency = budget.Spent.Currency
 		}
 	}
 }
@@ -1113,20 +1117,20 @@ func sha256Text(value string) string {
 }
 
 type trialSink struct {
-	mu            sync.Mutex
-	scenario      InteractionScenario
-	variant       ScenarioVariant
-	answer        func(string, []event.AskAnswer)
-	events        []EventRecord
-	questions     []QuestionRecord
-	delivery      string
-	lastEvent     time.Time
-	updated       chan struct{}
-	protected     bool
-	answerOffsets map[string]int
-	usageCalls    int
-	usageCost     float64
-	usageCurrency string
+	mu                  sync.Mutex
+	scenario            InteractionScenario
+	variant             ScenarioVariant
+	answer              func(string, []event.AskAnswer)
+	events              []EventRecord
+	questions           []QuestionRecord
+	delivery            string
+	lastEvent           time.Time
+	updated             chan struct{}
+	protected           bool
+	answerOffsets       map[string]int
+	parentUsageCalls    int
+	parentUsageCost     float64
+	parentUsageCurrency string
 }
 
 func newTrialSink(scenario InteractionScenario, variant ScenarioVariant) *trialSink {
@@ -1146,16 +1150,16 @@ func (s *trialSink) Emit(item event.Event) {
 	}
 	s.mu.Lock()
 	s.lastEvent = time.Now()
-	if item.Kind == event.Usage && item.Usage != nil {
+	if item.Kind == event.Usage && item.Usage != nil && strings.TrimSpace(item.Source) == "aip-parent-conversation" {
 		requests := item.Usage.RequestCount
 		if requests <= 0 {
 			requests = 1
 		}
-		s.usageCalls += requests
+		s.parentUsageCalls += requests
 		if item.Pricing != nil {
-			s.usageCost += item.Pricing.Cost(item.Usage)
-			if s.usageCurrency == "" {
-				s.usageCurrency = strings.TrimSpace(item.Pricing.Symbol())
+			s.parentUsageCost += item.Pricing.Cost(item.Usage)
+			if s.parentUsageCurrency == "" {
+				s.parentUsageCurrency = strings.TrimSpace(item.Pricing.Symbol())
 			}
 		}
 	}
@@ -1289,13 +1293,13 @@ func (s *trialSink) protectedContentObserved() bool {
 	return s.protected
 }
 
-func (s *trialSink) usageTotals() (int, float64, string) {
+func (s *trialSink) parentUsageTotals() (int, float64, string) {
 	if s == nil {
 		return 0, 0, ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.usageCalls, s.usageCost, s.usageCurrency
+	return s.parentUsageCalls, s.parentUsageCost, s.parentUsageCurrency
 }
 
 func (s *trialSink) waitForNotice(ctx context.Context, after int, want string, limit time.Duration) error {

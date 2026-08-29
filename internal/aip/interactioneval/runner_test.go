@@ -3,6 +3,7 @@ package interactioneval
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,22 +108,49 @@ func TestTrialSinkUsesScenarioWildcardAnswer(t *testing.T) {
 	}
 }
 
-func TestApplyTrialUsageUsesControllerEventsInsteadOfRunBudget(t *testing.T) {
+func TestApplyTrialUsageAddsOnlyParentConversationUsageToRunBudget(t *testing.T) {
 	sink := newTrialSink(InteractionScenario{}, ScenarioVariant{})
 	sink.Emit(event.Event{
-		Kind: event.Usage,
+		Kind: event.Usage, Source: "aip-parent-conversation",
 		Usage: &provider.Usage{
 			PromptTokens: 1_000_000, CompletionTokens: 1_000_000, RequestCount: 2,
 		},
 		Pricing: &provider.Pricing{Input: 1, Output: 2, Currency: "CNY"},
 	})
-	sink.Emit(event.Event{Kind: event.Usage, Usage: &provider.Usage{PromptTokens: 1, RequestCount: 1}})
-	receipt := InteractionTrialReceipt{ModelCalls: 99, Cost: 99, Currency: "CNY"}
+	sink.Emit(event.Event{
+		Kind: event.Usage, Source: "aip-agent-execution",
+		Usage: &provider.Usage{
+			PromptTokens: 1_000_000, CompletionTokens: 1_000_000, RequestCount: 4,
+		},
+		Pricing: &provider.Pricing{Input: 3, Output: 6, Currency: "CNY"},
+	})
+	receipt := InteractionTrialReceipt{ModelCalls: 13, Cost: 0.43737528, Currency: "CNY"}
 
-	applyTrialUsage(&receipt, sink)
+	applyParentConversationUsage(&receipt, sink)
 
-	if receipt.ModelCalls != 3 || receipt.Cost != 3 || receipt.Currency != "CNY" {
+	if receipt.ModelCalls != 15 || math.Abs(receipt.Cost-3.43737528) > 1e-9 || receipt.Currency != "CNY" {
 		t.Fatalf("usage receipt = calls %d, cost %v %s", receipt.ModelCalls, receipt.Cost, receipt.Currency)
+	}
+}
+
+func TestApplyObservationsCountsEachRunFinalBudgetOnce(t *testing.T) {
+	receipt := InteractionTrialReceipt{Currency: "CNY"}
+	observations := []runObservation{
+		{Status: contract.AIPRunStatus{RunID: "run-a", Budget: contract.BudgetStatus{
+			Calls: 2, Spent: contract.Money{Amount: 0.2, Currency: "CNY"},
+		}}},
+		{Status: contract.AIPRunStatus{RunID: "run-a", Budget: contract.BudgetStatus{
+			Calls: 5, Spent: contract.Money{Amount: 0.5, Currency: "CNY"},
+		}}},
+		{Status: contract.AIPRunStatus{RunID: "run-b", Budget: contract.BudgetStatus{
+			Calls: 3, Spent: contract.Money{Amount: 0.3, Currency: "CNY"},
+		}}},
+	}
+
+	applyObservations(&receipt, observations)
+
+	if receipt.ModelCalls != 8 || math.Abs(receipt.Cost-0.8) > 1e-9 {
+		t.Fatalf("usage receipt = calls %d, cost %v, want final budgets 8 and 0.8", receipt.ModelCalls, receipt.Cost)
 	}
 }
 

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -71,6 +72,24 @@ func TestReasonixWorkerUsesTaskRuntimeInsteadOfChildBuilder(t *testing.T) {
 	}
 	if parent.span != control.TaskSpanExecute || parent.request.Registry != factory.registry || !parent.request.Policy.AllowDynamicCommands {
 		t.Fatalf("task runtime request lost span, isolated registry, or policy: %+v", parent.request)
+	}
+}
+
+func TestReasonixWorkerRejectsMissingParentRuntimeBeforeControllerBuild(t *testing.T) {
+	factory := &parentExecutionFactory{registry: tool.NewRegistry()}
+	worker := &ReasonixWorker{Options: ReasonixOptions{Factory: factory}}
+	_, err := worker.Execute(context.Background(), aipruntime.WorkerRequest{
+		Program: contract.Program{Capabilities: []contract.Capability{{
+			ID: "write", ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"},
+		}}},
+		WorkspaceRoot: t.TempDir(),
+		Attempt:       1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "parent task runtime is required") {
+		t.Fatalf("missing parent runtime error = %v", err)
+	}
+	if factory.controllerCalls != 0 {
+		t.Fatalf("missing parent runtime created %d child controller(s)", factory.controllerCalls)
 	}
 }
 

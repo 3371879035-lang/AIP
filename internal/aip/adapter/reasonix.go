@@ -75,16 +75,6 @@ func (o ReasonixOptions) runAIPMethodWorkTurn(ctx context.Context, ctrl *control
 	return o.runAIPReadOnlyTurnWithTimeout(ctx, ctrl, prompt, defaultAIPMethodWorkCallTimeout)
 }
 
-func (o ReasonixOptions) runAIPBuilderTurn(ctx context.Context, ctrl *control.Controller, prompt string) error {
-	err := o.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
-		return ctrl.RunTurn(callCtx, prompt)
-	})
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		ctrl.Cancel()
-	}
-	return err
-}
-
 func (o ReasonixOptions) runModelCall(ctx context.Context, fallback time.Duration, run func(context.Context) error) error {
 	timeout := o.ModelCallTimeout
 	if timeout <= 0 {
@@ -473,12 +463,14 @@ func (b *BudgetMeter) Status() contract.BudgetStatus {
 }
 
 func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerRequest) (aipruntime.WorkerResult, error) {
+	if w.Options.Runtime == nil {
+		return aipruntime.WorkerResult{}, errors.New("AIP parent task runtime is required; independent Builder sessions are disabled")
+	}
 	if w.Options.Budget != nil {
 		if err := w.Options.Budget.StartError(); err != nil {
 			return aipruntime.WorkerResult{}, fmt.Errorf("AIP cannot start worker call: %w", err)
 		}
 	}
-	sink := &captureSink{}
 	policy, err := workerPolicy(request)
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
@@ -487,32 +479,7 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
-	if w.Options.Runtime != nil {
-		return w.executeWithRuntime(ctx, request, policy, prompt)
-	}
-	ctrl, err := buildController(ctx, request.WorkspaceRoot, w.Options, control.AIPRoleBuilder, policy, sink)
-	if err != nil {
-		return aipruntime.WorkerResult{}, err
-	}
-	defer ctrl.Close()
-	ctrl.SetAIPPolicy(policy)
-	if err := w.Options.Budget.BeginRoleCall("builder", ctrl.SessionPath()); err != nil {
-		return aipruntime.WorkerResult{}, err
-	}
-	defer func() { w.Options.Budget.CompleteCall(ctrl.SessionPath(), sink.JSONL()) }()
-	if err := w.Options.runAIPBuilderTurn(ctx, ctrl, prompt); err != nil {
-		money := sink.Money()
-		_ = w.Options.Budget.AddMoney(money)
-		return aipruntime.WorkerResult{SessionID: ctrl.SessionPath(), CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL()}, err
-	}
-	money := sink.Money()
-	if err := w.Options.Budget.AddMoney(money); err != nil {
-		return aipruntime.WorkerResult{SessionID: ctrl.SessionPath(), CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL()}, err
-	}
-	return aipruntime.WorkerResult{
-		Text: sink.LastMessage(), SessionID: ctrl.SessionPath(), CallID: fmt.Sprintf("worker-attempt-%d", request.Attempt),
-		CostUSD: legacyUSDCost(money), Cost: money, Transcript: sink.JSONL(),
-	}, nil
+	return w.executeWithRuntime(ctx, request, policy, prompt)
 }
 
 // executeWithRuntime keeps L1 and implementation in one continuous AIP

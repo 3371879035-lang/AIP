@@ -336,6 +336,9 @@ func setupProfileWithOverrides(ctx context.Context, modelName string, maxStepsOv
 
 func cliProfileBuildOptions(modelName string, maxStepsOverride int, requireKey bool, sink event.Sink, profile string, overrides cliBuildOverrides) boot.Options {
 	return boot.Options{
+		// This distribution has one product runtime. Interactive, print, resume,
+		// and delegated CLI turns must all enter AIP before reaching the model.
+		ForceNativeAIP:       true,
 		Model:                modelName,
 		MaxSteps:             maxStepsOverride,
 		MaxStepsKey:          "--max-steps",

@@ -1,7 +1,7 @@
 {
-  "version": "aip.v1.alpha7-defect-audit/v1",
-  "audit_date": "2026-08-29",
-  "source_revision": "0c47306e77486032aaa30efed31245e33b38faa7",
+  "version": "aip.v1.alpha8-defect-audit/v1",
+  "audit_date": "2026-08-30",
+  "source_revision": "1d6944ed7347cf7c4baa3216d1b7a1b3c8f2d520",
   "defects": [
     {
       "id": "A7-001",
@@ -39,14 +39,117 @@
     {
       "id": "A8-001",
       "category": "capability-gap",
-      "status": "deferred-alpha8",
-      "summary": "Understanding confirmation still uses task phrase triggers"
+      "status": "fixed",
+      "summary": "Understanding confirmation used task phrase triggers instead of structural facts",
+      "regression_tests": [
+        "TestBuildL1UnderstandingPublicationRequiresConfirmationForComplexGreenfieldWork",
+        "TestBuildL1UnderstandingPublicationKeepsSmallReversibleTaskNonBlocking"
+      ]
     },
     {
       "id": "A8-002",
       "category": "capability-gap",
-      "status": "deferred-alpha8",
-      "summary": "Outcome diagnosis is not yet isolated from prior method narrative and shared memory"
+      "status": "fixed",
+      "summary": "Outcome diagnosis was not isolated from prior method narrative and shared memory",
+      "regression_tests": [
+        "TestFallbackFailureEvidenceAssessmentPrefersCandidateLifecycleOverErrorText",
+        "TestRunNodeExecutorOutcomeInspectionIsReadOnlyAndStopsRepeatedInput"
+      ]
+    },
+    {
+      "id": "A8-003",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "A missing parent runtime could create an independent Builder execution path",
+      "regression_tests": [
+        "TestReasonixWorkerRejectsMissingParentRuntimeBeforeControllerBuild"
+      ]
+    },
+    {
+      "id": "A8-004",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "The old tool boundary could reject execution admission before AIP TurnHost owned the transition",
+      "regression_tests": [
+        "TestCoordinatorNormalTurnExecutesOnlyAfterModelAdmission",
+        "TestCoordinatorReportsExploreWhenExecutionAdmissionIsWithdrawn"
+      ]
+    },
+    {
+      "id": "A8-005",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "Clear reversible tasks could be blocked by complex-task understanding confirmation",
+      "regression_tests": [
+        "TestBuildL1UnderstandingPublicationKeepsSmallReversibleTaskNonBlocking"
+      ]
+    },
+    {
+      "id": "A8-006",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "A confirmed read-only interpretation could be lost before freezing and delivery",
+      "regression_tests": [
+        "TestTaskFreezerReturnsToReadOnlyAfterConfirmedCorrection",
+        "TestTaskFreezerWithdrawsExecutionWhenInitialUnderstandingIsReadOnly"
+      ]
+    },
+    {
+      "id": "A8-007",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "Failure ownership preferred error wording over the actual candidate lifecycle",
+      "regression_tests": [
+        "TestFallbackFailureEvidenceAssessmentPrefersCandidateLifecycleOverErrorText"
+      ]
+    },
+    {
+      "id": "A8-008",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "Host-observed zero-change candidates were rejected before Harness could verify the existing state",
+      "regression_tests": [
+        "TestActivityRunnerSendsHostObservedNoChangeToHarness",
+        "TestExecuteAcceptsHostObservedNoChangeWhenFrozenAcceptanceAlreadyPasses",
+        "TestVerificationReceiptAllowsOnlyHostReadOnlyRuntimeWithoutADiff",
+        "TestRestoreActivityRunnerAllowsHostObservedNoChangeCandidate",
+        "TestGraphExecutorRestoreRunSnapshotRestoresHostObservedNoChangeCandidate"
+      ]
+    },
+    {
+      "id": "E8-001",
+      "category": "evidence-gap",
+      "status": "fixed",
+      "summary": "Incomplete interaction trials could be scored before authoritative turn and usage evidence was available"
+    },
+    {
+      "id": "E8-002",
+      "category": "evidence-gap",
+      "status": "fixed",
+      "summary": "Evaluator usage and question counts were not consistently attributed to the owning AIP authority"
+    },
+    {
+      "id": "E8-003",
+      "category": "evidence-gap",
+      "status": "fixed",
+      "summary": "An Explore route mismatch could be incorrectly blamed on AIP for missing Execute-only L1 delivery",
+      "regression_tests": [
+        "TestScoreDoesNotBlameAIPWhenHonestFailureModelStaysReadOnly"
+      ]
+    },
+    {
+      "id": "MODEL-001",
+      "category": "model",
+      "status": "recorded",
+      "summary": "DeepSeek selected Explore for the final honest-failure trial whose hidden intent expected Execute; AIP contained it to read-only work with zero Attempt and zero false-ready",
+      "code_change": false
+    },
+    {
+      "id": "EVIDENCE-001",
+      "category": "evidence-gap",
+      "status": "open",
+      "summary": "The real model did not trigger the post-fix Host zero-change candidate to Harness path; deterministic and snapshot tests cover it, but real-model end-to-end evidence is still absent",
+      "code_change": false
     }
   ]
 }

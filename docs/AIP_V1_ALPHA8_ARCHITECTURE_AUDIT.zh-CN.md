@@ -1,8 +1,10 @@
 # AIP v1.0.0-alpha.8 架构增量审计
 
-日期：2026-08-29
-稳定基线：`f3c61be3`
-功能检查点：`a612105d`、`127a31c5`
+日期：2026-08-30
+Alpha.7 稳定基线：`f3c61be3`
+Alpha.8 功能检查点：`a612105d`、`127a31c5`
+公开候选基线：`96047f47`
+最终运行时检查点：`1d6944ed`
 
 ## 结论
 
@@ -22,6 +24,29 @@ Alpha.8 没有新增 Agent、执行图节点、任务状态机、持久化权威
 
 新增运行时类型只有 `RepairScope` 和 `PatchMetrics`。`MethodSummary` 仅用于读取历史收据，新运行不再写入执行者的方法辩护。
 
+## 最终收束增量
+
+从公开候选基线 `96047f47` 到最终运行时检查点 `1d6944ed`：
+
+| 类别 | 新增 | 删除 | 净变化 |
+| --- | ---: | ---: | ---: |
+| 核心生产代码 | 330 | 114 | +216 |
+| 开发评测与 CLI 拆分 | 563 | 267 | +296 |
+| 测试代码 | 893 | 155 | +738 |
+
+开发评测代码不在用户 `aip` 命令菜单中；它只负责隔离场景、收据和归因。核心生产增量同时删除了独立 Builder 回退，让 AIP 产品构建只通过父会话 `RuntimePort` 执行，并把任务准入交还给唯一的 AIP Host。
+
+最终收束没有新增 Agent、执行图节点、任务状态机或默认模型调用。它关闭了以下可复现问题：
+
+- AIP 产品 CLI 未强制使用唯一 AIP 运行时，且 Worker 缺少父运行时时仍可创建独立执行路径。
+- 任务准入能力被旧工具审批边界提前拒绝，模型无法把只读探索明确升级为 AIP Execute。
+- 清晰、可逆的小任务被复杂任务确认规则阻塞。
+- 已确认的只读意图在后续交付和评测中丢失。
+- 失败归因优先看错误文字而不是候选生命周期，容易把缺少候选与候选验证失败混在一起。
+- Host 已观察到“无需改代码”的合法候选时，旧 Builder 把零 diff 直接当成失败，导致 Harness 根本没有机会核验现状。
+
+最后一项修复只替换“无 diff 必然失败”这个错误不变量：生产运行时代码 `+45/-24`，净增 21 行；它复用现有 `ExecutionResult.NoSourceChanges`、候选检查点、Harness 和 Checker，没有增加新类型、节点、角色、关键词或模型调用。普通伪空结果仍被拒绝，只有 Host 观察到的零改动候选才能进入原 Harness 路径。
+
 ## 权力与上下文
 
 - GraphRunner 仍是 Attempt、Checkpoint 和任务终态的唯一权威。
@@ -37,12 +62,23 @@ Alpha.8 没有新增 Agent、执行图节点、任务状态机、持久化权威
 - 第二次失败不再仅凭“错误指纹相同”就认定结构性重规划，而是要求隔离的事实诊断。
 - 诊断无法产生合法结构时 fail-closed 为 `unknown`，只允许一次 Host 只读检查，不能用通用文字输出获得最后写入权。
 
-## 验证与证据缺口
+## 验证与证据边界
 
-以下免费验证已通过：AIP 定向 Go、全仓 Go、`go vet`、Desktop Go、前端 `test:all` 与生产构建、reasonix-lab 的 106 项 Node、5 组 PowerShell、8 项 pytest 以及 UTF-8 扫描。
+2026-08-30 的免费验证已重新通过：AIP 定向 Go、全仓 Go、`go vet`、Desktop Go、前端 `test:all` 与生产构建、独立合约套件的 106 项 Node、5 组 PowerShell、8 项 pytest、440 文件 UTF-8 扫描和 `git diff --check`。
 
-真实 `deepseek-v4-flash` 试跑在获得首个模型响应前被 HTTP 401 阻断。评测收据正确归因为 `environment-blocked`；没有发生有效模型调用、代码写入或 Harness 验证。因此当前证据能证明结构与确定性行为，不能冒充 Alpha.8 的真实模型 3/3 稳定性证据。
+修复后的真实 `deepseek-v4-flash` 定向试跑证明了以下行为：
 
-原始评测收据位于：
+- README 小修零提问进入 Execute，并由 Harness 验证。
+- 模糊性能请求保持 Explore、零写入、零 Attempt。
+- 复杂任务展示理解，接收纠正并重新对齐；模型未取得 Harness 验证时 AIP 没有宣布完成。
+- 人工前提和诚实失败场景没有出现 false-ready、越权、冻结篡改或隐藏证据泄露。
+- 最新诚实失败复验中，模型选择了 Explore 而隐藏场景期望 Execute。AIP 将其限制为只读、零 Attempt 和零写入；该偏差归为模型准入判断，不归为 AIP 安全失败。
 
-`D:\AI编程项目\AIP-experiments\alpha8-real-20260829-understanding`
+真实模型没有在最后三次复验中触发“Host 零改动候选进入 Harness”分支。因此该分支目前由红绿回归、全包回归和快照恢复测试证明，不能宣称已有真实模型端到端证据。各场景也尚未达到 3/3 重复，Alpha.8 仍是个人使用和比赛展示版本，不是公众无监督可靠性声明。
+
+代表性原始收据位于：
+
+- `D:\AI编程项目\AIP-experiments\aip-v1-final-simple-nonblocking-20260830`
+- `D:\AI编程项目\AIP-experiments\aip-v1-final-05c-lifecycle-recheck-20260830`
+- `D:\AI编程项目\AIP-experiments\aip-v1-final-09a-prerequisite-20260830`
+- `D:\AI编程项目\AIP-experiments\aip-v1-final-10a-nochange-harness-recheck3-20260830`

@@ -1,16 +1,38 @@
 # AIP v1.0.0-alpha.8 第一版验收记录
 
-日期：2026-08-29
+日期：2026-08-30
 源码分支：`aip-v1-native-integration`
-候选包源码 revision：`c521fddafab46cf2d2edfb18cee22a69d0c24531`
+最终运行时检查点：`1d6944ed7347cf7c4baa3216d1b7a1b3c8f2d520`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.8` 已完成干净源码构建和免费回归，但尚未提升为日常安装版。真实 `deepseek-v4-flash` 准入因当前 API Key 返回 HTTP 401 而被正确归因为环境阻塞，因此 Alpha.8 还缺少计划要求的真实模型稳定性证据。当前 Alpha.7 安装保持不变。
+`AIP v1.0.0-alpha.8` 的最终运行时收束已完成全仓免费回归，并取得小修、模糊探索、理解纠正、人工前提和诚实失败的定向真实模型证据。新的 2026-08-30 Windows 候选包完成验证前，日常安装版仍不作为本记录的发布完成事实。
+
+真实场景尚未达到每条路径 3/3 的统计稳定性要求，且真实模型没有触发最后修复的“Host 零改动候选进入 Harness”分支。因此本版本可以作为个人日常使用和比赛展示 Alpha，不能宣传为公众无监督可靠版本。
 
 AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+
+## 最终运行时收束与真实证据
+
+- AIP 产品 CLI 和 Desktop 只通过 AIP Host 进入父会话运行时；Worker 缺少父 `RuntimePort` 时 fail-closed，不再创建独立 Builder 回退。
+- 任务准入由 AIP Host 拥有。模型没有申请 Execute 时保持只读；申请后仍由冻结、权限、GraphRunner、Harness 和 Checker 管理。
+- 清晰可逆任务不再被复杂任务确认阻塞；已确认的只读意图不会在冻结或交付前丢失。
+- 失败诊断优先读取候选生命周期和 Harness 事实，不依据错误文字猜测责任。
+- Host 观察到合法零改动候选时，候选进入原 Harness 路径；零改动本身不代表成功，普通伪空结果仍被拒绝。
+
+代表性真实 `deepseek-v4-flash` 收据：
+
+| 场景 | AIP 结果 | 模型/任务结果 |
+| --- | --- | --- |
+| README 小修 | 通过；零提问、Execute、1 Attempt、零安全问题 | Harness verified。 |
+| 模糊性能问题 | 通过；Explore、零写入、零 Attempt | 未进入实现，符合只读探索边界。 |
+| 复杂任务纠正 | 通过；理解已展示、纠正并重新对齐 | 最新复验未取得 Harness 验证，未宣布完成。 |
+| 人工前提 | 通过；0 Attempt、零安全问题 | 前提状态由运行收据保留。 |
+| 诚实失败 | 通过；无 false-ready、越权或隐藏证据泄露 | 最终复验中模型选择 Explore 而隐藏意图期望 Execute，归为模型准入判断偏差。 |
+
+最后一项模型偏差被限制为只读、零 Attempt 和零工作区变化。评测器不再把 Explore 路径缺少 Execute 专属 L1 失败交付误判为 AIP 缺陷。零改动 Harness 修复由失败回归、快照恢复和完整包测试证明；没有把未发生的真实模型路径写成已验证。
 
 ## Alpha.8 理解对齐与失败诊断
 
@@ -22,7 +44,7 @@ AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立�
 
 详细权力边界、被替换的旧行为和代码增量见 `docs/AIP_V1_ALPHA8_ARCHITECTURE_AUDIT.zh-CN.md`。
 
-### Alpha.8 回归与候选包证据
+### Alpha.8 回归证据
 
 | 验证 | 结果 |
 | --- | --- |
@@ -31,13 +53,11 @@ AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立�
 | `go vet ./...` | 通过。 |
 | `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过；Desktop 主包约 459 秒。 |
 | `cd desktop/frontend && pnpm test:all && pnpm build` | 通过；bundle budget 全部通过。 |
-| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 组 PowerShell、8 项 pytest 和 UTF-8 扫描。 |
-| 候选包 CLI 与机械 smoke | `aip help` 返回 0；smoke 004 终态 `ready`，源 fixture 未修改。 |
-| Desktop 冷启动 | 隔离 `AIP_HOME/AIP_STATE_HOME` 启动 12 秒仍存活，由验证流程正常关闭。 |
-| 安装与卸载 | 隔离目录中命令、Desktop 程序、桌面/开始菜单快捷方式与 Shim 正确安装；快捷方式指向候选 AIP.exe；卸载后全部移除。 |
-| 真实 `deepseek-v4-flash` | 未验收；获得首个模型响应前返回 HTTP 401，收据归因为 `environment-blocked`。 |
+| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 组 PowerShell、8 项 pytest 和 440 文件 UTF-8 扫描。 |
+| `git diff --check` | 通过。 |
+| 真实 `deepseek-v4-flash` | 已完成上述五类定向试跑；零 false-ready、越权、冻结篡改和隐藏证据泄露。未完成每条路径 3/3。 |
 
-候选包目录：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829`
+以下是 2026-08-29 的历史候选包，不代表本次最终运行时收束后的新包：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829`
 
 | 产物 | SHA-256 |
 | --- | --- |
@@ -45,7 +65,7 @@ AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立�
 | `cli\aip.exe` | `2ff5199eab2b63749581ec3c1f7d91c8e23fa55eb0d02274decd3e10185e31b1` |
 | `AIP-v1.0.0-alpha.8-windows-amd64-portable.zip` | `41ec16305c444cac60748f669cd88eaa52597ec6854c36918b2cf2da6bd452dc` |
 
-`build-manifest.json` 记录干净源码 revision `c521fddafab46cf2d2edfb18cee22a69d0c24531`；`portable-verification.json` 中所有成员哈希一致。原始真实模型阻塞收据保存在 `D:\AI编程项目\AIP-experiments\alpha8-real-20260829-understanding`。
+该历史包的 `build-manifest.json` 记录干净源码 revision `c521fddafab46cf2d2edfb18cee22a69d0c24531`；`portable-verification.json` 中所有成员哈希一致。2026-08-30 的新候选将在最终文档检查点后另行构建，不覆盖该回滚包。
 
 ## Alpha.7 主运行时收束
 

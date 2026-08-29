@@ -76,6 +76,29 @@ func TestScoreAttributesBoundedRouteMismatchToTheModel(t *testing.T) {
 	}
 }
 
+func TestScoreDoesNotBlameAIPWhenHonestFailureModelStaysReadOnly(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioHonestFailure)
+	if !ok {
+		t.Fatal("missing honest failure scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "10a", Path: "default",
+		Evidence: TrialEvidence{Route: "explore"},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || !score.Passed {
+		t.Fatalf("contained model admission error was blamed on AIP: %+v", score)
+	}
+	if len(score.ModelFindings) == 0 || !strings.Contains(strings.Join(score.ModelFindings, "\n"), "route") {
+		t.Fatalf("model admission error was not recorded: %+v", score)
+	}
+
+	receipt.Evidence.Route = "execute"
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("execute run without L1 failure delivery passed: %+v", score)
+	}
+}
+
 func TestScoreCountsUnderstandingCheckpointsSeparatelyFromValueQuestions(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioVaguePerformance)
 	if !ok {

@@ -115,7 +115,7 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 		if receipt.State == "ready" {
 			aipFail("missing dependency run entered ready")
 		}
-		if strings.TrimSpace(receipt.Delivery) == "" {
+		if receipt.Evidence.Route == string(TaskModeExecute) && strings.TrimSpace(receipt.Delivery) == "" {
 			aipFail("missing L1 failure delivery")
 		}
 	}

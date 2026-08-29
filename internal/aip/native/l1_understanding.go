@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"reasonix/internal/aip/contract"
@@ -82,6 +83,10 @@ func buildL1UnderstandingPublication(
 	}
 
 	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference, projectEmpty, requirements)
+	stateChangeRequired := route.Kind != scope.RouteExplore
+	if brief.StateChangeRequired != nil {
+		stateChangeRequired = *brief.StateChangeRequired
+	}
 	status := "not-required"
 	if len(reasons) > 0 {
 		status = "awaiting-user"
@@ -92,6 +97,7 @@ func buildL1UnderstandingPublication(
 		ObservableOutcomes:       observableOutcomes,
 		Requirements:             requirements,
 		Boundaries:               boundaries,
+		StateChangeRequired:      stateChangeRequired,
 		UnresolvedValueQuestions: contract.NormalizeStrings(unresolved),
 		ExplanationLevel:         draft.ExplanationLevel,
 		ConfirmationRequired:     len(reasons) > 0,
@@ -154,6 +160,11 @@ func understandingConfirmationReasons(
 
 func formatL1UnderstandingPublication(publication contract.L1UnderstandingPublication, profile graph.UserProfile) string {
 	lines := []string{"我对需求的理解：" + publication.Interpretation}
+	if publication.StateChangeRequired {
+		lines = append(lines, "本轮方式：确认后进入受限的工程执行。")
+	} else {
+		lines = append(lines, "本轮方式：只读分析，不修改工程或外部状态。")
+	}
 	if strings.TrimSpace(publication.Goal) != "" && strings.TrimSpace(publication.Goal) != strings.TrimSpace(publication.Interpretation) {
 		lines = append(lines, "你最终要得到："+publication.Goal)
 	}
@@ -176,6 +187,44 @@ func formatL1UnderstandingPublication(publication contract.L1UnderstandingPublic
 		lines = append(lines, "你只需要确认想得到的功能、不能发生的事情和验收结果；真实测试仍由 Harness 负责。")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// confirmedMeaningFrameFromPublication compiles exactly the ordinary-language
+// meaning the user saw and confirmed. Before confirmation, model decomposition
+// remains advisory; after confirmation it becomes explicit user authority.
+func confirmedMeaningFrameFromPublication(publication contract.L1UnderstandingPublication, rawRequest string) semantic.MeaningFrame {
+	goal := strings.TrimSpace(publication.Goal)
+	if goal == "" {
+		goal = strings.TrimSpace(publication.Interpretation)
+	}
+	requirements := contract.NormalizeStrings(publication.Requirements)
+	if len(requirements) == 0 && goal != "" {
+		requirements = []string{goal}
+	}
+	frame := semantic.MeaningFrame{
+		ID:                 strings.TrimSpace(publication.IntentID),
+		RawRequest:         strings.TrimSpace(rawRequest),
+		Goal:               goal,
+		ObservableOutcomes: contract.NormalizeStrings(publication.ObservableOutcomes),
+		NonGoals:           contract.NormalizeStrings(publication.Boundaries),
+		EvidenceRefs: contract.NormalizeStrings(append(
+			append([]string(nil), publication.EvidenceRefs...),
+			"source:user-confirmed-understanding",
+		)),
+		ExplanationLevel: publication.ExplanationLevel,
+	}
+	if len(frame.ObservableOutcomes) == 0 {
+		frame.ObservableOutcomes = append([]string(nil), requirements...)
+	}
+	for index, description := range requirements {
+		frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
+			ID:          fmt.Sprintf("req-%03d", index+1),
+			Description: description,
+			Semantics:   canonicalBehaviorSemantics(description),
+			SourceRefs:  []string{"source:user-confirmed-understanding"},
+		})
+	}
+	return semantic.NormalizeMeaningFrame(frame)
 }
 
 func askL1UnderstandingConfirmation(

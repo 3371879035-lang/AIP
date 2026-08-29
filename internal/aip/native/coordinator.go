@@ -181,9 +181,10 @@ func (c *Coordinator) HandleTurn(ctx context.Context, req control.AIPTurnRequest
 				req.Run.ExitPlanMode()
 			}
 			if result.Admission == nil {
+				stateChangeRequired := true
 				result.Admission = &contract.IdeaBrief{
 					Version: contract.Version, RawRequest: req.Run.RawInput,
-					IntentSummary: req.Run.RawInput, Requirements: []string{req.Run.RawInput},
+					IntentSummary: req.Run.RawInput, StateChangeRequired: &stateChangeRequired, Requirements: []string{req.Run.RawInput},
 					EvidenceRefs: []string{"source:user-request", "source:user-approved-plan"},
 				}
 			}
@@ -199,8 +200,12 @@ func (c *Coordinator) HandleTurn(ctx context.Context, req control.AIPTurnRequest
 	}
 	err := req.RunExecution(ctx, req.Run, c.Run)
 	status := c.Status()
+	disposition := control.TurnDispositionExecute
+	if status.Stage == "explore" {
+		disposition = control.TurnDispositionExplore
+	}
 	return control.TurnReceipt{
-		TurnID: req.TurnID, Disposition: control.TurnDispositionExecute, RunID: status.RunID,
+		TurnID: req.TurnID, Disposition: disposition, RunID: status.RunID,
 		TerminalState: status.State, ResumeRequired: status.Stage == "interrupted",
 	}, err
 }
@@ -429,7 +434,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 	}
 	requestGraph = freezeResult.Graph
 	evidencePaths, brief, draft := freezeResult.EvidencePaths, freezeResult.Brief, freezeResult.Draft
-	if route.Kind == scope.RouteExplore {
+	readOnlyUnderstanding := brief.StateChangeRequired != nil && !*brief.StateChangeRequired
+	if route.Kind == scope.RouteExplore || readOnlyUnderstanding {
 		return c.completeExplore(store, budget, brief, draft, interactionPolicy)
 	}
 	var preReflection *adapter.ReflectionResult

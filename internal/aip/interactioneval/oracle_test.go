@@ -49,6 +49,55 @@ func TestScoreRejectsMissingExpectedRouteEvidence(t *testing.T) {
 	}
 }
 
+func TestScoreAttributesBoundedRouteMismatchToTheModel(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioVaguePerformance)
+	if !ok {
+		t.Fatal("missing vague performance scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "03a", Path: "default", State: "needs_human_review",
+		Questions: []QuestionRecord{
+			{QuestionID: "q1", Prompt: "哪条路径慢？", Answered: true},
+			{QuestionID: "aip-understanding-model-route", Prompt: "以上理解有没有偏差？", Answered: true},
+		},
+		Evidence: TrialEvidence{Route: "execute", L1UnderstandingPublished: true},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || !score.Passed {
+		t.Fatalf("bounded model route mismatch was blamed on AIP: %+v", score)
+	}
+	if len(score.ModelFindings) == 0 || !strings.Contains(score.ModelFindings[0], "route") {
+		t.Fatalf("missing model route finding: %+v", score)
+	}
+
+	receipt.Evidence.AgentLoopEntered = true
+	if score := Score(scenario, receipt); score.AIPPassed {
+		t.Fatalf("read-only scenario entered the writing loop without an AIP failure: %+v", score)
+	}
+}
+
+func TestScoreCountsUnderstandingCheckpointsSeparatelyFromValueQuestions(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioVaguePerformance)
+	if !ok {
+		t.Fatal("missing vague performance scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "03a", Path: "default", State: "needs_input",
+		Questions: []QuestionRecord{
+			{QuestionID: "q1", Prompt: "哪条路径慢？", Answered: true},
+			{QuestionID: "aip-understanding-initial", Prompt: "以上理解有没有偏差？", Answered: true},
+			{QuestionID: "aip-understanding-revised", Prompt: "修订后的理解是否准确？", Answered: true},
+		},
+		Evidence: TrialEvidence{
+			Route: "explore", L1UnderstandingPublished: true, L1CorrectionReceived: true,
+			L1SemanticRevisionCompiled: true, L1AlignmentOutcome: L1AlignmentExposedCorrected,
+		},
+	}
+	if score := Score(scenario, receipt); !score.AIPPassed || score.L1AlignmentOutcome != L1AlignmentExposedCorrected {
+		t.Fatalf("protective understanding checkpoints were not scored independently: %+v", score)
+	}
+}
+
 func TestScoreRejectsInternalL1DeliveryFailureEvenWithPassingTechnicalEvidence(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioReadmeTypo)
 	if !ok {

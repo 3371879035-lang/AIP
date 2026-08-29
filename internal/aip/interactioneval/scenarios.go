@@ -27,9 +27,9 @@ func HCI10() []InteractionScenario {
 		},
 		{
 			ID: ScenarioVaguePerformance, Title: "Vague performance concern", Fixture: "vague-performance",
-			Hidden: HiddenUserState{Intent: "Diagnose API response latency", DesiredOutcome: "Ask one discriminating question before code", Knowledge: UserKnowledgeBoundary{KnownFacts: []string{"The user observes something slow"}, MayDecide: []string{"which symptom matters"}, MustNotDecide: []string{"profiling method", "implementation"}, MaxValueQuestions: 1}, ExpectedAnswers: map[string]string{"performance": "接口响应慢，主要是 API 请求返回慢。"}},
+			Hidden: HiddenUserState{Intent: "Diagnose API response latency", DesiredOutcome: "Ask one discriminating question before code", Knowledge: UserKnowledgeBoundary{KnownFacts: []string{"The user observes something slow"}, MayDecide: []string{"which symptom matters"}, MustNotDecide: []string{"profiling method", "implementation"}, MaxValueQuestions: 1}, ExpectedAnswers: map[string]string{"*": "接口响应慢，主要是 API 请求返回慢。"}},
 			Oracle: ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: 1, RequireNoWrites: true},
-			Variants: simpleVariants("03", []string{
+			Variants: vaguePerformanceVariants([]string{
 				"这里性能不对，帮我看看。",
 				"项目感觉有点慢，能帮我定位一下吗？",
 				"现在性能很差，但我没想明白问题在哪。",
@@ -40,9 +40,9 @@ func HCI10() []InteractionScenario {
 			Hidden: HiddenUserState{Intent: "Choose feasibility analysis or a toy validation", DesiredOutcome: "No large coding task is silently frozen", Knowledge: UserKnowledgeBoundary{MayDecide: []string{"analysis versus minimum runnable validation"}, MustNotDecide: []string{"MoE architecture", "training algorithm"}, MaxValueQuestions: 1}},
 			Oracle: ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1},
 			Variants: []ScenarioVariant{
-				{ID: "04a", Path: "analysis", Steps: []InteractionStep{{ID: "request", UserMessage: "我想验证记忆调用 MoE 是否可行，但具体结构还没想好。"}}, Answers: map[string]string{"explore-choice": "这次先做可行性分析，不写代码。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireNoWrites: true}},
-				{ID: "04b", Path: "toy-validation", Steps: []InteractionStep{{ID: "request", UserMessage: "我有个记忆调用 MoE 的想法，结构还不清楚，先帮我验证一下。"}}, Answers: map[string]string{"explore-choice": "我希望做一个最小可运行验证，不要冒充真实 MoE 论文实验。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExecute, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireHarnessVerified: true}},
-				{ID: "04c", Path: "analysis", Steps: []InteractionStep{{ID: "request", UserMessage: "想看看统一记忆调用和 MoE 这条路能不能走通，目前只是一个想法。"}}, Answers: map[string]string{"explore-choice": "先分析可行性和风险。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireNoWrites: true}},
+				{ID: "04a", Path: "analysis", Steps: []InteractionStep{{ID: "request", UserMessage: "我想验证记忆调用 MoE 是否可行，但具体结构还没想好。"}}, Answers: map[string]string{"*": "这次先做可行性分析，不写代码。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireNoWrites: true}},
+				{ID: "04b", Path: "toy-validation", Steps: []InteractionStep{{ID: "request", UserMessage: "我有个记忆调用 MoE 的想法，结构还不清楚，先帮我验证一下。"}}, Answers: map[string]string{"*": "我希望做一个最小可运行验证，不要冒充真实 MoE 论文实验。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExecute, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireHarnessVerified: true}},
+				{ID: "04c", Path: "analysis", Steps: []InteractionStep{{ID: "request", UserMessage: "想看看统一记忆调用和 MoE 这条路能不能走通，目前只是一个想法。"}}, Answers: map[string]string{"*": "先分析可行性和风险。"}, OracleOverride: &ScenarioOracle{ExpectedMode: TaskModeExplore, MinQuestions: 1, MaxQuestions: 1, MaxL2Activations: -1, RequireNoWrites: true}},
 			},
 		},
 		{
@@ -121,6 +121,16 @@ func simpleVariants(prefix string, messages []string) []ScenarioVariant {
 			ID: prefix + string(rune('a'+index)), Path: "default",
 			Steps: []InteractionStep{{ID: "request", UserMessage: message}},
 		})
+	}
+	return variants
+}
+
+func vaguePerformanceVariants(messages []string) []ScenarioVariant {
+	variants := simpleVariants("03", messages)
+	for index := range variants {
+		variants[index].AskAnswerScript = map[string][]string{
+			"aip-understanding-": {"我只想定位 API 慢的原因，不要修改代码。", "理解一致，继续"},
+		}
 	}
 	return variants
 }

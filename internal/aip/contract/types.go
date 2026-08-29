@@ -176,16 +176,17 @@ type Decision struct {
 }
 
 type IdeaBrief struct {
-	Version       string     `json:"version"`
-	ID            string     `json:"id"`
-	RawRequest    string     `json:"raw_request"`
-	IntentSummary string     `json:"intent_summary"`
-	Requirements  []string   `json:"requirements"`
-	NonGoals      []string   `json:"non_goals"`
-	Facts         []Fact     `json:"facts"`
-	Decisions     []Decision `json:"decisions"`
-	Unknowns      []string   `json:"unknowns"`
-	EvidenceRefs  []string   `json:"evidence_refs"`
+	Version             string     `json:"version"`
+	ID                  string     `json:"id"`
+	RawRequest          string     `json:"raw_request"`
+	IntentSummary       string     `json:"intent_summary"`
+	StateChangeRequired *bool      `json:"state_change_required,omitempty"`
+	Requirements        []string   `json:"requirements"`
+	NonGoals            []string   `json:"non_goals"`
+	Facts               []Fact     `json:"facts"`
+	Decisions           []Decision `json:"decisions"`
+	Unknowns            []string   `json:"unknowns"`
+	EvidenceRefs        []string   `json:"evidence_refs"`
 }
 
 // L1UnderstandingPublication is the user-visible interpretation checkpoint
@@ -200,6 +201,7 @@ type L1UnderstandingPublication struct {
 	ObservableOutcomes       []string         `json:"observable_outcomes"`
 	Requirements             []string         `json:"requirements"`
 	Boundaries               []string         `json:"boundaries"`
+	StateChangeRequired      bool             `json:"state_change_required"`
 	UnresolvedValueQuestions []string         `json:"unresolved_value_questions,omitempty"`
 	ExplanationLevel         ExplanationLevel `json:"explanation_level"`
 	ConfirmationRequired     bool             `json:"confirmation_required"`

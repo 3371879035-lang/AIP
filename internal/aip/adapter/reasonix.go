@@ -1215,8 +1215,9 @@ func alignmentPrompt(request string, evidencePaths []string, advisory *reflectio
 Understand the user's desired outcome without choosing frameworks or starting implementation.
 Separate facts, requirements, non-goals, and unknowns. Do not widen file scope.
 The pre-work reflection is advisory evidence about feasibility, tradeoffs, research, and uncertainty. Use it to notice issues, but do not silently convert an option, approximation, external claim, or model forecast into a confirmed user requirement.
-Return one JSON object only. requirements, non_goals, unknowns, and evidence_refs MUST each be JSON arrays of strings. Do not group requirements by headings and do not emit evidence reference objects.
-Exact schema: {"intent_summary":"string","requirements":["string"],"non_goals":["string"],"unknowns":["string"],"evidence_refs":["source:user-request or an available evidence path"]}.
+Return one JSON object only. requirements, non_goals, unknowns, and evidence_refs MUST each be JSON arrays of strings. facts MUST be an array of evidence-backed fact objects. Do not group requirements by headings and do not emit evidence reference objects.
+Set state_change_required to true only when satisfying the request requires creating, modifying, deleting, executing, publishing, or otherwise changing observable state. Set it to false for a read-only explanation, diagnosis, comparison, or analysis.
+Exact schema: {"intent_summary":"string","state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"an available evidence path"}],"unknowns":["string"],"evidence_refs":["source:user-request or an available evidence path"]}.
 
 User request:
 %s
@@ -1246,7 +1247,7 @@ func alignmentFormatRepairPrompt(request string, evidencePaths []string, invalid
 Do not call tools. Preserve only user-supported intent from authoritative_user_request. Do not invent file scope, commands, frameworks, acceptance criteria, or facts.
 The previous response was rejected because it did not satisfy the exact JSON contract. Flatten any grouped requirements into a single string array, and convert any evidence objects into only their exact allowed path label when possible; otherwise omit the evidence reference.
 Return one JSON object only with this exact schema:
-{"intent_summary":"string","requirements":["string"],"non_goals":["string"],"unknowns":["string"],"evidence_refs":["source:user-request or exact allowed path"]}
+{"intent_summary":"string","state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"exact allowed path"}],"unknowns":["string"],"evidence_refs":["source:user-request or exact allowed path"]}
 Allowed evidence path labels: %s
 Repair input: %s`, string(paths), string(payload)), nil
 }
@@ -1267,7 +1268,7 @@ The independent Specification Checker found transfer defects between the user's 
 Repair only those omissions, inventions, or drift. This is not a request for a new user value decision.
 Every retained or added requirement must be directly supported by the user request or an already recorded decision. Preserve correct constraints and remove inventions.
 Do not choose frameworks, algorithms, file scope, acceptance criteria, or implementation details. Do not declare success.
-Return JSON only with keys: intent_summary, requirements, non_goals, unknowns, evidence_refs.
+Return JSON only with keys: intent_summary, state_change_required, requirements, non_goals, facts, unknowns, evidence_refs.
 
 Authoritative user request:
 %s
@@ -2500,11 +2501,13 @@ func (requirements *ideaBriefRequirements) UnmarshalJSON(data []byte) error {
 
 func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	var value struct {
-		IntentSummary string                `json:"intent_summary"`
-		Requirements  ideaBriefRequirements `json:"requirements"`
-		NonGoals      []string              `json:"non_goals"`
-		Unknowns      []string              `json:"unknowns"`
-		EvidenceRefs  []string              `json:"evidence_refs"`
+		IntentSummary       string                `json:"intent_summary"`
+		StateChangeRequired *bool                 `json:"state_change_required"`
+		Requirements        ideaBriefRequirements `json:"requirements"`
+		NonGoals            []string              `json:"non_goals"`
+		Facts               []contract.Fact       `json:"facts"`
+		Unknowns            []string              `json:"unknowns"`
+		EvidenceRefs        []string              `json:"evidence_refs"`
 	}
 	if err := decodeModelJSON(text, &value); err != nil {
 		return contract.IdeaBrief{}, fmt.Errorf("%w: invalid Idea Brief candidate: %v", ErrIdeaBriefFormat, err)
@@ -2515,10 +2518,18 @@ func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	if len(value.Requirements) == 0 {
 		return contract.IdeaBrief{}, fmt.Errorf("%w: requirements is empty", ErrIdeaBriefFormat)
 	}
+	if value.StateChangeRequired == nil {
+		// Compatibility for Alpha.7 receipts and deterministic test providers.
+		// New alignment prompts always emit the field; old task-only outputs were
+		// produced after an explicit Execute admission and therefore mean true.
+		stateChangeRequired := true
+		value.StateChangeRequired = &stateChangeRequired
+	}
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-candidate", RawRequest: rawRequest,
-		IntentSummary: value.IntentSummary, Requirements: []string(value.Requirements),
-		NonGoals: value.NonGoals, Unknowns: value.Unknowns, EvidenceRefs: value.EvidenceRefs,
+		IntentSummary: value.IntentSummary, StateChangeRequired: value.StateChangeRequired,
+		Requirements: []string(value.Requirements), NonGoals: value.NonGoals, Facts: value.Facts,
+		Unknowns: value.Unknowns, EvidenceRefs: value.EvidenceRefs,
 	}), nil
 }
 

@@ -60,9 +60,10 @@ func (t *aipTaskAdmissionTool) Execute(_ context.Context, args json.RawMessage) 
 	if len(contract.NormalizeStrings(input.Requirements)) == 0 {
 		return "", errors.New("AIP task admission requires at least one observable requirement")
 	}
+	stateChangeRequired := true
 	brief := contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, RawRequest: t.rawRequest,
-		IntentSummary: input.IntentSummary, Requirements: input.Requirements,
+		IntentSummary: input.IntentSummary, StateChangeRequired: &stateChangeRequired, Requirements: input.Requirements,
 		NonGoals: input.NonGoals, Unknowns: input.Unknowns, EvidenceRefs: input.EvidenceRefs,
 	})
 	t.mu.Lock()

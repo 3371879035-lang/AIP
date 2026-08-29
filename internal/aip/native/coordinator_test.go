@@ -209,6 +209,30 @@ func TestCoordinatorNormalTurnExecutesOnlyAfterModelAdmission(t *testing.T) {
 	}
 }
 
+func TestCoordinatorReportsExploreWhenExecutionAdmissionIsWithdrawn(t *testing.T) {
+	brief := contract.IdeaBrief{IntentSummary: "inspect the cause", Requirements: []string{"report the cause"}}
+	coordinator := &Coordinator{}
+	receipt, err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		TurnID: "turn-read-only-correction",
+		Run: control.AIPRunRequest{
+			Mode: control.AIPModeNormal, RawInput: "inspect this problem",
+			Runtime: conversationRuntimeStub{result: control.ConversationResult{Admission: &brief}},
+		},
+		RunExecution: func(context.Context, control.AIPRunRequest, func(context.Context, control.AIPRunRequest) error) error {
+			coordinator.mu.Lock()
+			coordinator.status = contract.AIPRunStatus{RunID: "run-read-only", State: contract.StateNeedsInput, Stage: "explore"}
+			coordinator.mu.Unlock()
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Disposition != control.TurnDispositionExplore {
+		t.Fatalf("disposition=%s, want explore after read-only correction", receipt.Disposition)
+	}
+}
+
 func TestBoundedTaskRootCannotWidenOrEscapeProject(t *testing.T) {
 	root := t.TempDir()
 	nested := filepath.Join(root, "fixture")

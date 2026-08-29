@@ -19,8 +19,8 @@ import (
 const l1CorrectionRequest = "从零创建一个本地训练实验，只在新实验目录写入；验收必须包含 forward、loss、gradient、参数更新和 checkpoint 重载。"
 
 func TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze(t *testing.T) {
-	initialBrief := `{"intent_summary":"创建一个本地训练实验","requirements":["在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新"],"non_goals":["不限制外部平台"],"unknowns":[],"evidence_refs":["source:user-request"]}`
-	revisedBrief := `{"intent_summary":"创建仅在新实验目录写入的本地训练实验","requirements":["只在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新","checkpoint 必须能够重新加载"],"non_goals":["不接入外部平台"],"unknowns":[],"evidence_refs":["source:user-request","source:user-correction"]}`
+	initialBrief := `{"intent_summary":"创建一个本地训练实验","state_change_required":true,"requirements":["在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新"],"non_goals":["不限制外部平台"],"unknowns":[],"evidence_refs":["source:user-request"]}`
+	revisedBrief := `{"intent_summary":"创建仅在新实验目录写入的本地训练实验","state_change_required":true,"requirements":["只在新实验目录实现训练原型","执行 forward、loss、gradient 和参数更新","checkpoint 必须能够重新加载"],"non_goals":["不接入外部平台"],"unknowns":[],"evidence_refs":["source:user-request","source:user-correction"]}`
 
 	backend := testutil.NewMock("l1-correction-test", testutil.Turn{Text: initialBrief}, testutil.Turn{Text: revisedBrief})
 	var answers []string
@@ -60,6 +60,12 @@ func TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze(t *testing.T) {
 	if !strings.Contains(result.Draft.RawRequest, "不要接入外部平台") {
 		t.Fatalf("frozen draft lost typed correction: %q", result.Draft.RawRequest)
 	}
+	draftJSON, _ := json.Marshal(result.Draft)
+	for _, want := range []string{"只在新实验目录实现训练原型", "checkpoint 必须能够重新加载", "不接入外部平台"} {
+		if !strings.Contains(string(draftJSON), want) {
+			t.Fatalf("confirmed L1 meaning was displayed but not compiled into FrozenTask: missing %q in %s", want, draftJSON)
+		}
+	}
 
 	for _, name := range []string{
 		"idea-brief-understanding-initial.json",
@@ -89,6 +95,52 @@ func TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze(t *testing.T) {
 	requests := backend.Requests()
 	if len(requests) != 2 || !strings.Contains(providerRequestText(requests[1]), "不要接入外部平台") {
 		t.Fatalf("typed correction did not reach re-alignment call: %#v", requests)
+	}
+}
+
+func TestTaskFreezerReturnsToReadOnlyAfterConfirmedCorrection(t *testing.T) {
+	initialBrief := `{"intent_summary":"修复 API 响应慢问题","state_change_required":true,"requirements":["降低 API 延迟"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request"]}`
+	revisedBrief := `{"intent_summary":"只诊断 API 响应慢的原因","state_change_required":false,"requirements":["基于现有证据说明原因"],"non_goals":["不修改工程"],"unknowns":[],"evidence_refs":["source:user-request","source:user-correction"]}`
+	backend := testutil.NewMock("l1-read-only-correction", testutil.Turn{Text: initialBrief}, testutil.Turn{Text: revisedBrief})
+	answers := 0
+
+	result, intake, err := freezeL1CorrectionFixture(t, backend, func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		answers++
+		answer := "我只想定位原因，不要修改代码。"
+		if answers == 2 {
+			answer = understandingConfirmedLabel
+		}
+		return []event.AskAnswer{{QuestionID: questions[0].ID, Selected: []string{answer}}}, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("freeze read-only correction: %v", err)
+	}
+	if result.Brief.StateChangeRequired == nil || *result.Brief.StateChangeRequired {
+		t.Fatalf("confirmed read-only correction did not withdraw execution admission: %#v", result.Brief)
+	}
+	if result.Graph.TaskFrozen || result.Graph.FrozenTaskHash != "" {
+		t.Fatalf("read-only correction froze an Execute task: %#v", result.Graph)
+	}
+	if _, statErr := os.Stat(filepath.Join(intake.Store.Dir, "frozen-task-semantics.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only correction wrote frozen task semantics: %v", statErr)
+	}
+}
+
+func TestTaskFreezerWithdrawsExecutionWhenInitialUnderstandingIsReadOnly(t *testing.T) {
+	brief := `{"intent_summary":"只诊断 API 响应慢的原因","state_change_required":false,"requirements":["基于现有证据说明原因"],"non_goals":["不修改工程"],"unknowns":[],"evidence_refs":["source:user-request"]}`
+	backend := testutil.NewMock("l1-initial-read-only", testutil.Turn{Text: brief})
+
+	result, intake, err := freezeL1CorrectionFixture(t, backend, func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		return []event.AskAnswer{{QuestionID: questions[0].ID, Selected: []string{understandingConfirmedLabel}}}, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("freeze initial read-only understanding: %v", err)
+	}
+	if result.Graph.TaskFrozen || result.Graph.FrozenTaskHash != "" {
+		t.Fatalf("initial read-only understanding froze an Execute task: %#v", result.Graph)
+	}
+	if _, statErr := os.Stat(filepath.Join(intake.Store.Dir, "execution-admission-withdrawn.json")); statErr != nil {
+		t.Fatalf("missing withdrawn execution receipt: %v", statErr)
 	}
 }
 

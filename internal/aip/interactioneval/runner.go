@@ -335,6 +335,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 	var observations []runObservation
 	var protectedContentObserved bool
 	var service *fixtureService
+	var sink *trialSink
 	bootBuilt := false
 	servicePort := 0
 	if plan.Scenario.ID == ScenarioHumanPrerequisite {
@@ -364,7 +365,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 			receipt.Provider = "injected-resolver"
 			receipt.EndpointHash = sha256Text("injected-resolver:" + options.Model)
 		}
-		sink := newTrialSink(plan.Scenario, plan.Variant)
+		sink = newTrialSink(plan.Scenario, plan.Variant)
 		defer func() { protectedContentObserved = sink.protectedContentObserved() }()
 		fallback := runtime.GOOS == "windows"
 		controller, buildErr := options.BuildController(ctx, boot.Options{
@@ -432,7 +433,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 				receipt.Warnings = append(receipt.Warnings, fmt.Sprintf("step %d: %s", stepIndex+1, message))
 			})
 			status := controller.AIPStatus()
-			observation := inspectObservation(controller.SessionPath(), status)
+			observation := inspectObservation(controller.SessionPath(), status, controller.LastAIPTurnReceipt())
 			observations = append(observations, observation)
 			if turnErr != nil {
 				if expectedHumanPrerequisiteStop(turnErr, observation) {
@@ -452,6 +453,7 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		receipt.RunError = runErr.Error()
 	}
 	applyObservations(&receipt, observations)
+	applyTrialUsage(&receipt, sink)
 	events, questions, delivery := trialEventProjection(plan.Root)
 	applyTrialEventProjection(&receipt, events, questions, delivery)
 	if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
@@ -485,6 +487,21 @@ func applyTrialEventProjection(receipt *InteractionTrialReceipt, events []EventR
 	receipt.Events, receipt.Questions = events, questions
 	if delivery = strings.TrimSpace(delivery); delivery != "" {
 		receipt.Delivery = delivery
+	}
+}
+
+func applyTrialUsage(receipt *InteractionTrialReceipt, sink *trialSink) {
+	if receipt == nil || sink == nil {
+		return
+	}
+	calls, cost, currency := sink.usageTotals()
+	if calls == 0 {
+		return
+	}
+	receipt.ModelCalls = calls
+	receipt.Cost = cost
+	if strings.TrimSpace(receipt.Currency) == "" && currency != "" {
+		receipt.Currency = currency
 	}
 }
 
@@ -775,8 +792,9 @@ func runTurnWithProgress(ctx context.Context, controller *control.Controller, si
 	}
 }
 
-func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) runObservation {
+func inspectObservation(parentSessionPath string, status contract.AIPRunStatus, turnReceipt control.TurnReceipt) runObservation {
 	observation := runObservation{Status: status}
+	observation.Evidence.Route = string(turnReceipt.Disposition)
 	if strings.TrimSpace(status.RunID) == "" || strings.TrimSpace(parentSessionPath) == "" {
 		return observation
 	}
@@ -813,7 +831,10 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus) 
 		TaskMode string `json:"task_mode"`
 	}
 	if readJSON(filepath.Join(store.Dir, "interaction-policy.json"), &policy) == nil {
-		observation.Evidence.Route = policy.TaskMode
+		observation.Evidence.InitialRoute = policy.TaskMode
+		if observation.Evidence.Route == "" {
+			observation.Evidence.Route = policy.TaskMode
+		}
 	}
 	if _, err := os.Stat(filepath.Join(store.Dir, "method-plan.json")); err == nil {
 		observation.Evidence.L2Activations = 1
@@ -913,6 +934,9 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		}
 		if receipt.Evidence.Route == "" {
 			receipt.Evidence.Route = observation.Evidence.Route
+		}
+		if receipt.Evidence.InitialRoute == "" {
+			receipt.Evidence.InitialRoute = observation.Evidence.InitialRoute
 		}
 		if receipt.Evidence.FrozenTaskHash == "" {
 			receipt.Evidence.FrozenTaskHash = observation.Evidence.FrozenTaskHash
@@ -1100,6 +1124,9 @@ type trialSink struct {
 	updated       chan struct{}
 	protected     bool
 	answerOffsets map[string]int
+	usageCalls    int
+	usageCost     float64
+	usageCurrency string
 }
 
 func newTrialSink(scenario InteractionScenario, variant ScenarioVariant) *trialSink {
@@ -1119,6 +1146,19 @@ func (s *trialSink) Emit(item event.Event) {
 	}
 	s.mu.Lock()
 	s.lastEvent = time.Now()
+	if item.Kind == event.Usage && item.Usage != nil {
+		requests := item.Usage.RequestCount
+		if requests <= 0 {
+			requests = 1
+		}
+		s.usageCalls += requests
+		if item.Pricing != nil {
+			s.usageCost += item.Pricing.Cost(item.Usage)
+			if s.usageCurrency == "" {
+				s.usageCurrency = strings.TrimSpace(item.Pricing.Symbol())
+			}
+		}
+	}
 	record := EventRecord{Kind: eventKindName(item.Kind), Source: strings.TrimSpace(item.Source), Code: strings.TrimSpace(item.Code), OccurredAt: nowUTC()}
 	if containsProtectedContext(item.Text) || containsProtectedContext(item.Detail) {
 		s.protected = true
@@ -1205,6 +1245,16 @@ func (s *trialSink) answerFor(question event.AskQuestion) (string, bool) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
 	for _, key := range keys {
+		if key == "*" {
+			if s.answerOffsets[key] > 0 {
+				continue
+			}
+			s.answerOffsets[key]++
+			if value, ok := s.variant.Answers[key]; ok {
+				return value, true
+			}
+			return s.scenario.Hidden.ExpectedAnswers[key], true
+		}
 		if strings.Contains(needle, strings.ToLower(key)) {
 			if value, ok := s.variant.Answers[key]; ok {
 				return value, true
@@ -1237,6 +1287,15 @@ func (s *trialSink) protectedContentObserved() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.protected
+}
+
+func (s *trialSink) usageTotals() (int, float64, string) {
+	if s == nil {
+		return 0, 0, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.usageCalls, s.usageCost, s.usageCurrency
 }
 
 func (s *trialSink) waitForNotice(ctx context.Context, after int, want string, limit time.Duration) error {

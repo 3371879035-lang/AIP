@@ -216,11 +216,12 @@ type Controller struct {
 	mu sync.Mutex
 	// aipTurnClaim is the sole product-turn ownership token. GraphRunner owns
 	// task state; this claim only closes transport and recovery bypasses.
-	aipTurnClaim *AIPTurnClaim
-	cancel       context.CancelFunc
-	running      bool
-	finishing    bool // TurnDone is still being delivered; park a replacement turn
-	canceling    bool
+	aipTurnClaim       *AIPTurnClaim
+	lastAIPTurnReceipt TurnReceipt
+	cancel             context.CancelFunc
+	running            bool
+	finishing          bool // TurnDone is still being delivered; park a replacement turn
+	canceling          bool
 	// closed marks the controller as terminally torn down (close() ran). It
 	// seals turn admission: without it, a submit arriving AFTER close cleared
 	// the parked queue — but while a still-running turn's TurnDone delivery

@@ -12,6 +12,7 @@ import (
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
+	"reasonix/internal/control"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
 )
@@ -65,10 +66,10 @@ func TestTrialSinkAnswersOnlyBoundedUserDecisions(t *testing.T) {
 	sink := newTrialSink(scenario, variant)
 	replies := make(chan []event.AskAnswer, 1)
 	sink.bindAnswer(func(_ string, answers []event.AskAnswer) { replies <- answers })
-	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{ID: "ask-1", Questions: []event.AskQuestion{{ID: "explore-choice", Prompt: "分析还是最小验证？"}}}})
+	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{ID: "ask-1", Questions: []event.AskQuestion{{ID: "q1", Prompt: "分析还是最小验证？"}}}})
 	select {
 	case answers := <-replies:
-		if len(answers) != 1 || answers[0].Selected[0] != variant.Answers["explore-choice"] {
+		if len(answers) != 1 || answers[0].Selected[0] != variant.Answers["*"] {
 			t.Fatalf("answers = %+v", answers)
 		}
 	case <-time.After(time.Second):
@@ -85,6 +86,73 @@ func TestTrialSinkAnswersOnlyBoundedUserDecisions(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("unknown question was not bounded")
+	}
+}
+
+func TestTrialSinkUsesScenarioWildcardAnswer(t *testing.T) {
+	scenario := InteractionScenario{
+		Hidden: HiddenUserState{ExpectedAnswers: map[string]string{
+			"*": "接口响应慢，主要是 API 请求返回慢。",
+		}},
+	}
+	sink := newTrialSink(scenario, ScenarioVariant{})
+
+	got, answered := sink.answerFor(event.AskQuestion{
+		ID:     "q1",
+		Header: "问题位置",
+		Prompt: "你所说的性能不对具体指哪条路径？",
+	})
+	if !answered || got != "接口响应慢，主要是 API 请求返回慢。" {
+		t.Fatalf("answer = %q, answered=%v", got, answered)
+	}
+}
+
+func TestApplyTrialUsageUsesControllerEventsInsteadOfRunBudget(t *testing.T) {
+	sink := newTrialSink(InteractionScenario{}, ScenarioVariant{})
+	sink.Emit(event.Event{
+		Kind: event.Usage,
+		Usage: &provider.Usage{
+			PromptTokens: 1_000_000, CompletionTokens: 1_000_000, RequestCount: 2,
+		},
+		Pricing: &provider.Pricing{Input: 1, Output: 2, Currency: "CNY"},
+	})
+	sink.Emit(event.Event{Kind: event.Usage, Usage: &provider.Usage{PromptTokens: 1, RequestCount: 1}})
+	receipt := InteractionTrialReceipt{ModelCalls: 99, Cost: 99, Currency: "CNY"}
+
+	applyTrialUsage(&receipt, sink)
+
+	if receipt.ModelCalls != 3 || receipt.Cost != 3 || receipt.Currency != "CNY" {
+		t.Fatalf("usage receipt = calls %d, cost %v %s", receipt.ModelCalls, receipt.Cost, receipt.Currency)
+	}
+}
+
+func TestInspectObservationUsesCompletedTurnReceiptWithoutTaskRun(t *testing.T) {
+	observation := inspectObservation("", contract.AIPRunStatus{}, control.TurnReceipt{
+		TurnID: "turn-read-only", Disposition: control.TurnDispositionExplore,
+	})
+	if observation.Evidence.Route != string(control.TurnDispositionExplore) {
+		t.Fatalf("route=%q, want completed Explore turn receipt", observation.Evidence.Route)
+	}
+}
+
+func TestInspectObservationDoesNotReplaceCompletedDispositionWithInitialTaskMode(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "sessions", "parent.jsonl")
+	store, err := aipruntime.NewLinkedSessionStore(parent, "inspect the API latency", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.WriteJSON("interaction-policy.json", map[string]string{"task_mode": "execute"}); err != nil {
+		t.Fatal(err)
+	}
+
+	observation := inspectObservation(parent, contract.AIPRunStatus{RunID: store.Status.SessionID}, control.TurnReceipt{
+		TurnID: "turn-read-only", Disposition: control.TurnDispositionExplore, RunID: store.Status.SessionID,
+	})
+	if observation.Evidence.Route != string(control.TurnDispositionExplore) {
+		t.Fatalf("route=%q, want completed Explore disposition instead of initial task mode", observation.Evidence.Route)
+	}
+	if observation.Evidence.InitialRoute != string(control.TurnDispositionExecute) {
+		t.Fatalf("initial route=%q, want recorded Execute admission", observation.Evidence.InitialRoute)
 	}
 }
 

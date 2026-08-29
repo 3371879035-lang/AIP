@@ -14,9 +14,10 @@ import (
 )
 
 func fallbackBrief(request string, evidence []string, alignErr error) contract.IdeaBrief {
+	stateChangeRequired := true
 	brief := contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-" + shortID(request), RawRequest: request,
-		IntentSummary: strings.TrimSpace(request), Requirements: []string{strings.TrimSpace(request)},
+		IntentSummary: strings.TrimSpace(request), StateChangeRequired: &stateChangeRequired, Requirements: []string{strings.TrimSpace(request)},
 		NonGoals:     []string{"do not modify files outside approved scope", "do not install dependencies"},
 		EvidenceRefs: evidence,
 	}

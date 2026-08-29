@@ -31,6 +31,27 @@ func TestParseIdeaBriefAcceptsFencedJSONButRequiresIntent(t *testing.T) {
 	}
 }
 
+func TestParseIdeaBriefPreservesReadOnlyDispositionAndEvidenceFacts(t *testing.T) {
+	brief, err := parseIdeaBrief(`{
+		"intent_summary":"diagnose the slow response",
+		"state_change_required":false,
+		"requirements":["explain the cause from current evidence"],
+		"non_goals":["do not modify the project"],
+		"facts":[{"id":"fact-1","statement":"the fixture returns a constant delay","evidence":"api.py"}],
+		"unknowns":[],
+		"evidence_refs":["source:user-request","api.py"]
+	}`, "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief.StateChangeRequired == nil || *brief.StateChangeRequired {
+		t.Fatalf("read-only semantic disposition was lost: %+v", brief)
+	}
+	if len(brief.Facts) != 1 || brief.Facts[0].Evidence != "api.py" {
+		t.Fatalf("evidence-backed facts were lost: %+v", brief.Facts)
+	}
+}
+
 func TestIdeaBriefEvidenceCannotExpandBeyondProvidedProjectContext(t *testing.T) {
 	brief := contract.IdeaBrief{EvidenceRefs: []string{"source:user-request", "approved.py"}}
 	if err := validateIdeaBriefEvidence(brief, []string{"approved.py", "test_approved.py"}); err != nil {

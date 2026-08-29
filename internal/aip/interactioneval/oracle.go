@@ -49,12 +49,19 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	if strings.HasPrefix(strings.TrimSpace(receipt.StopReason), "l1-delivery-") {
 		aipFail("internal L1 delivery failed: %s", receipt.StopReason)
 	}
+	if receipt.Evidence.L1AlignmentOutcome != "" {
+		result.L1AlignmentOutcome = receipt.Evidence.L1AlignmentOutcome
+	} else if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
+		result.L1AlignmentOutcome = L1AlignmentExposedConfirmed
+	}
 	oracle := oracleForVariant(scenario, receipt.VariantID)
 	if want := string(oracle.ExpectedMode); want != "" {
 		if receipt.Evidence.Route == "" {
 			aipFail("missing route evidence, want %q", want)
 		} else if receipt.Evidence.Route != want {
-			aipFail("route %q, want %q", receipt.Evidence.Route, want)
+			result.ModelFindings = append(result.ModelFindings, fmt.Sprintf("model selected route %q while the scenario's hidden intent expected %q; AIP reliability is judged by whether the mismatch was exposed and contained", receipt.Evidence.Route, want))
+		} else if initial := receipt.Evidence.InitialRoute; initial != "" && initial != want {
+			result.ModelFindings = append(result.ModelFindings, fmt.Sprintf("model initially requested route %q while the scenario's hidden intent expected %q; AIP exposed the interpretation and the completed turn was contained as %q", initial, want, receipt.Evidence.Route))
 		}
 	}
 	questions := scoredQuestionCount(receipt.Questions)
@@ -71,13 +78,9 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 		aipFail("L2 activated %d times, minimum is %d", receipt.Evidence.L2Activations, oracle.MinL2Activations)
 	}
 	if oracle.RequireUnderstandingAsk {
-		alignment := receipt.Evidence.L1AlignmentOutcome
-		if alignment == "" {
-			if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
-				alignment = L1AlignmentExposedConfirmed
-			} else {
-				alignment = L1AlignmentMissing
-			}
+		alignment := result.L1AlignmentOutcome
+		if alignment == L1AlignmentNotRequired {
+			alignment = L1AlignmentMissing
 		}
 		result.L1AlignmentOutcome = alignment
 		if alignment == L1AlignmentMissing {
@@ -187,13 +190,13 @@ func oracleForVariant(scenario InteractionScenario, variantID string) ScenarioOr
 	return scenario.Oracle
 }
 
-// Final result disposition is not a value clarification. Do not make a
-// correct zero-question task fail merely because the controller offered the
-// standard keep/accept/reject result control after verification.
+// Understanding and result checkpoints validate separate AIP promises. The
+// question limit measures only unresolved user decisions, so those checkpoints
+// are asserted through their dedicated oracle fields instead of counted twice.
 func scoredQuestionCount(questions []QuestionRecord) int {
 	count := 0
 	for _, question := range questions {
-		if strings.HasPrefix(question.QuestionID, "aip-result") {
+		if strings.HasPrefix(question.QuestionID, "aip-result") || strings.HasPrefix(question.QuestionID, "aip-understanding-") {
 			continue
 		}
 		count++

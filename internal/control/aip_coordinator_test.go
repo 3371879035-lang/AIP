@@ -73,6 +73,19 @@ func (c *aipTestCoordinator) Status() contract.AIPRunStatus { return c.status }
 
 func (c *aipTestCoordinator) Workbench() contract.AIPWorkbenchView { return c.workbench }
 
+func TestControllerRetainsCompletedAIPTurnReceiptForAudit(t *testing.T) {
+	controller := &Controller{}
+	claim, err := controller.beginAIPTurnClaim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TurnReceipt{TurnID: claim.TurnID, Disposition: TurnDispositionExplore}
+	controller.endAIPTurnClaim(claim.TurnID, want)
+	if got := controller.LastAIPTurnReceipt(); got != want {
+		t.Fatalf("last AIP turn receipt = %+v, want %+v", got, want)
+	}
+}
+
 func TestProductGoalIsInteractionIntentNotLegacyExecutionAuthority(t *testing.T) {
 	c := New(Options{AIPHost: &aipTestCoordinator{}})
 	c.SetGoal("continue the research task")

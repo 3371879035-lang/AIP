@@ -129,6 +129,7 @@ type EventRecord struct {
 type TrialEvidence struct {
 	FrozenTaskHash             string             `json:"frozen_task_hash,omitempty"`
 	GraphHash                  string             `json:"graph_hash,omitempty"`
+	InitialRoute               string             `json:"initial_route,omitempty"`
 	Route                      string             `json:"route,omitempty"`
 	HarnessExecuted            bool               `json:"harness_executed"`
 	HarnessVerified            bool               `json:"harness_verified"`

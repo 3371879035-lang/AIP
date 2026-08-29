@@ -260,6 +260,17 @@ func (c *Controller) activeAIPTurnClaim() AIPTurnClaim {
 	return *c.aipTurnClaim
 }
 
+// LastAIPTurnReceipt returns the completed product-turn outcome for audit and
+// UI projection. GraphRunner remains the authority for Execute task state.
+func (c *Controller) LastAIPTurnReceipt() TurnReceipt {
+	if c == nil {
+		return TurnReceipt{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastAIPTurnReceipt
+}
+
 func (c *Controller) endAIPTurnClaim(turnID string, receipt TurnReceipt) {
 	if c == nil {
 		return
@@ -272,6 +283,7 @@ func (c *Controller) endAIPTurnClaim(turnID string, receipt TurnReceipt) {
 	c.aipTurnClaim.RunID = receipt.RunID
 	c.aipTurnClaim.Disposition = receipt.Disposition
 	c.aipTurnClaim.Active = false
+	c.lastAIPTurnReceipt = receipt
 	c.aipTurnClaim = nil
 }
 
@@ -380,6 +392,8 @@ func (c *Controller) ResumeAIP() bool {
 			Requirements: requirements, NonGoals: append([]string(nil), view.Task.NonGoals...),
 			EvidenceRefs: []string{"source:paused-aip-run", "source:public-workbench"},
 		})
+		stateChangeRequired := true
+		brief.StateChangeRequired = &stateChangeRequired
 		if err := agent.ClearSessionInFlightTurn(c.SessionPath()); err != nil {
 			return fmt.Errorf("clear paused AIP turn: %w", err)
 		}

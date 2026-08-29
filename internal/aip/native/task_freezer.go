@@ -520,6 +520,27 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Running, StopReason: "understanding-correction-received", Artifacts: []string{"l1-understanding-initial.json", "l1-understanding-correction-01.json"}}, nil
 				}
 				understanding.ConfirmationStatus = "confirmed"
+				meaningFrame = confirmedMeaningFrameFromPublication(understanding, semanticSource)
+				if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "understanding", validateErr.Error(), false, validateErr)
+				}
+				confirmedSpecCheck, confirmedErr := directSpecCheck(meaningFrame)
+				if confirmedErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "understanding", confirmedErr.Error(), false, confirmedErr)
+				}
+				draft, confirmedErr = semantic.CompileIntent(meaningFrame, confirmedSpecCheck)
+				if confirmedErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "understanding", confirmedErr.Error(), false, confirmedErr)
+				}
+				for name, value := range map[string]any{
+					"meaning-frame.json":     meaningFrame,
+					"spec-check-result.json": confirmedSpecCheck,
+					"intent-draft.json":      draft,
+				} {
+					if _, writeErr := input.Store.WriteJSON(name, value); writeErr != nil {
+						return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
+					}
+				}
 			}
 		}
 		if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
@@ -537,6 +558,16 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			stopReason = graphErr.Error()
 		}
 		return taskFreezeResult{}, c.stop(input.Store, input.Budget, stopState, stopStage, stopReason, needsInput)
+	}
+	if brief.StateChangeRequired != nil && !*brief.StateChangeRequired {
+		if _, writeErr := input.Store.WriteJSON("execution-admission-withdrawn.json", struct {
+			Reason string `json:"reason"`
+		}{Reason: "user-confirmed-read-only-understanding"}); writeErr != nil {
+			return taskFreezeResult{}, writeErr
+		}
+		return taskFreezeResult{
+			Graph: requestGraph, EvidencePaths: evidencePaths, Brief: brief, Draft: draft,
+		}, nil
 	}
 
 	requestGraph, graphErr = graph.FreezeTask(requestGraph, frozenTaskSemantics(draft))

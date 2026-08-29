@@ -51,16 +51,7 @@ func requiresStructuredL1(request string, route scope.RouteDecision, preference 
 	if irreversible > 0 || external > 0 || len(sensitive) > 0 {
 		return true
 	}
-	lower := strings.ToLower(request)
-	for _, marker := range []string{
-		"from zero", "from scratch", "new project", "detailed plan", "plan first", "research first",
-		"从零", "从头", "新项目", "完整方案", "详细规划", "先规划", "先调研",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return len([]rune(strings.TrimSpace(request))) > 700 || strings.Count(request, "\n") >= 8
+	return false
 }
 
 func directSpecCheck(frame semantic.MeaningFrame) (semantic.SpecCheckResult, error) {

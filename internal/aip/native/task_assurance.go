@@ -294,7 +294,7 @@ func requestRiskSignals(rawInput string) (irreversibility, externalDependency in
 	}
 	for _, phrase := range []string{
 		"安装", "新增依赖", "添加依赖", "npm install", "pip install", "go get", "mcp", "第三方服务",
-		"外部服务", "外部 api", "external api", "third-party", "install dependency", "add dependency",
+		"外部服务", "外部 api", "远程仓库", "公开发布", "external api", "external repository", "publish externally", "third-party", "install dependency", "add dependency",
 	} {
 		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
 			externalDependency = 2

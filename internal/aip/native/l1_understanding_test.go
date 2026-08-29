@@ -37,9 +37,10 @@ func TestBuildL1UnderstandingPublicationRequiresConfirmationForComplexGreenfield
 		contract.IntentDraft{ID: "idea-1", RawRequest: raw, Goal: raw, ExplanationLevel: contract.ExplanationGuided},
 		scope.RouteDecision{Kind: scope.RouteProgramming},
 		userAssurancePreference{},
+		true,
 	)
 
-	if !publication.ConfirmationRequired || !strings.Contains(publication.ConfirmationReason, "from-zero") {
+	if !publication.ConfirmationRequired || !strings.Contains(publication.ConfirmationReason, "empty-project") {
 		t.Fatalf("confirmation policy = %+v", publication)
 	}
 	if publication.Interpretation != "创建一个可运行的统一记忆调用实验" {
@@ -58,6 +59,7 @@ func TestBuildL1UnderstandingPublicationKeepsSmallReversibleTaskNonBlocking(t *t
 		contract.IntentDraft{ID: "idea-2", RawRequest: raw, Goal: raw, ExplanationLevel: contract.ExplanationConcise},
 		scope.RouteDecision{Kind: scope.RouteProgramming},
 		userAssurancePreference{},
+		false,
 	)
 	if publication.ConfirmationRequired {
 		t.Fatalf("small task unexpectedly blocks: %+v", publication)
@@ -87,6 +89,7 @@ func TestBuildL1UnderstandingPublicationDoesNotEchoMultipartRequestAsOneRequirem
 		contract.IntentDraft{ID: "idea-multipart", RawRequest: raw, Goal: raw},
 		scope.RouteDecision{Kind: scope.RouteProgramming},
 		userAssurancePreference{},
+		false,
 	)
 
 	if publication.Goal != publication.Interpretation {

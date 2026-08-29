@@ -79,7 +79,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	prealignedAdmission := input.Request.AdmissionBrief != nil
 	if prealignedAdmission {
 		brief := contract.NormalizeBrief(*input.Request.AdmissionBrief)
-		structuredL1 = admissionRequiresStructuredL1(brief, input.Inspection, input.Assurance)
+		structuredL1 = structuredL1 || admissionRequiresStructuredL1(brief, input.Inspection, input.Assurance, input.Request.RawInput)
 	}
 	if input.ExploreClarification != nil && input.ExploreClarification.ConfirmsTaskIntent {
 		// The one explicit L1 clarification already resolved the value choice
@@ -217,7 +217,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 				return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
 			}
 			profile := c.profileForIntent(draft)
-			understanding := buildL1UnderstandingPublication(brief, meaningFrame, draft, input.Route, input.Assurance)
+			understanding := buildL1UnderstandingPublication(brief, meaningFrame, draft, input.Route, input.Assurance, len(input.Inspection.Snapshot.Files) == 0)
 			if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
 			}
@@ -447,7 +447,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		if _, writeErr := input.Store.WriteJSON("interaction-policy.json", input.Interaction); writeErr != nil {
 			return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
 		}
-		understanding := buildL1UnderstandingPublication(brief, meaningFrame, draft, input.Route, input.Assurance)
+		understanding := buildL1UnderstandingPublication(brief, meaningFrame, draft, input.Route, input.Assurance, len(input.Inspection.Snapshot.Files) == 0)
 		if _, writeErr := input.Store.WriteJSON("l1-understanding.json", understanding); writeErr != nil {
 			return fail(node, contract.StateNeedsHumanReview, "understanding", writeErr.Error(), false, writeErr)
 		}
@@ -562,11 +562,15 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	return taskFreezeResult{Graph: requestGraph, EvidencePaths: evidencePaths, Brief: brief, Draft: draft}, nil
 }
 
-func admissionRequiresStructuredL1(brief contract.IdeaBrief, inspection aipruntime.ProjectInspection, preference userAssurancePreference) bool {
+func admissionRequiresStructuredL1(brief contract.IdeaBrief, inspection aipruntime.ProjectInspection, preference userAssurancePreference, rawRequest string) bool {
 	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
 		return true
 	}
-	if len(brief.Unknowns) > 0 || len(brief.Requirements) > 3 {
+	if len(brief.Unknowns) > 0 || len(brief.NonGoals) > 0 || len(brief.Requirements) >= 3 {
+		return true
+	}
+	irreversible, external, sensitive := requestRiskSignals(rawRequest)
+	if irreversible > 0 || external > 0 || len(sensitive) > 0 {
 		return true
 	}
 	// An empty visible project is a structural greenfield fact. Confirm the

@@ -3,7 +3,9 @@ package native
 import (
 	"testing"
 
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
 )
@@ -24,12 +26,37 @@ func TestThinL1UsesUserRequestDirectlyForClearExecution(t *testing.T) {
 	}
 }
 
-func TestThinL1EscalatesFromZeroAndExplicitPlanning(t *testing.T) {
-	if !requiresStructuredL1("从零创建一个记忆调用 MoE 训练实验", scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
-		t.Fatal("from-zero engineering needs a visible L1 understanding checkpoint")
+func TestThinL1DoesNotUseTaskPhrasesAndStillHonorsExplicitAssurance(t *testing.T) {
+	if requiresStructuredL1("从零创建一个记忆调用 MoE 训练实验", scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
+		t.Fatal("task vocabulary alone must not trigger structured L1")
 	}
 	if !requiresStructuredL1("修复 retry.go", scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{Explicit: true, Requested: graph.AssuranceA2}) {
 		t.Fatal("explicit planned mode should request structured L1")
+	}
+}
+
+func TestAdmissionStructuredL1UsesObservableStructureInsteadOfWording(t *testing.T) {
+	existingProject := aipruntime.ProjectInspection{Snapshot: aipruntime.ProjectSnapshot{Files: []aipruntime.FileSnapshot{{Path: "README.md"}}}}
+	tests := []struct {
+		name       string
+		brief      contract.IdeaBrief
+		inspection aipruntime.ProjectInspection
+		raw        string
+		want       bool
+	}{
+		{name: "simple local change", brief: contract.IdeaBrief{Requirements: []string{"correct one spelling error"}}, inspection: existingProject, raw: "make this small correction", want: false},
+		{name: "three observable requirements", brief: contract.IdeaBrief{Requirements: []string{"produce a runnable result", "record the measured output", "reload the saved state"}}, inspection: existingProject, raw: "prepare the work", want: true},
+		{name: "unresolved decision", brief: contract.IdeaBrief{Requirements: []string{"prepare the result"}, Unknowns: []string{"whether analysis or execution is wanted"}}, inspection: existingProject, raw: "help with this idea", want: true},
+		{name: "unacceptable outcome", brief: contract.IdeaBrief{Requirements: []string{"integrate the components"}, NonGoals: []string{"the old product must not remain the top-level experience"}}, inspection: existingProject, raw: "combine these into one product", want: true},
+		{name: "empty project", brief: contract.IdeaBrief{Requirements: []string{"produce a working utility"}}, inspection: aipruntime.ProjectInspection{}, raw: "make the utility", want: true},
+		{name: "external write risk", brief: contract.IdeaBrief{Requirements: []string{"publish the release"}}, inspection: existingProject, raw: "publish the release to the external repository", want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := admissionRequiresStructuredL1(test.brief, test.inspection, userAssurancePreference{}, test.raw); got != test.want {
+				t.Fatalf("structured L1 = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 

@@ -180,6 +180,10 @@ func freezeL1CorrectionFixture(
 	if err != nil {
 		t.Fatalf("intake: %v", err)
 	}
+	// This fixture exercises the bounded correction protocol itself. Explicit
+	// A2 assurance makes that checkpoint structural without relying on words
+	// such as "from zero" or "training" in the request.
+	intake.Assurance = userAssurancePreference{Explicit: true, Requested: graph.AssuranceA2}
 	prepared, err := advancePreparedGraphNodePersisted(context.Background(), intake.Graph, "inspect", graph.Passed, "fixture-inspection-complete", nil, nil, intake.Journal, "project-inspection.json")
 	if err != nil {
 		t.Fatalf("prepare inspect node: %v", err)

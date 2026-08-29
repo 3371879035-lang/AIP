@@ -35,6 +35,7 @@ func buildL1UnderstandingPublication(
 	draft contract.IntentDraft,
 	route scope.RouteDecision,
 	preference userAssurancePreference,
+	projectEmpty bool,
 ) contract.L1UnderstandingPublication {
 	brief = contract.NormalizeBrief(brief)
 	frame = semantic.NormalizeMeaningFrame(frame)
@@ -80,7 +81,7 @@ func buildL1UnderstandingPublication(
 		}
 	}
 
-	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference)
+	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference, projectEmpty)
 	status := "not-required"
 	if len(reasons) > 0 {
 		status = "awaiting-user"
@@ -109,6 +110,7 @@ func understandingConfirmationReasons(
 	draft contract.IntentDraft,
 	route scope.RouteDecision,
 	preference userAssurancePreference,
+	projectEmpty bool,
 ) []string {
 	reasons := make([]string, 0, 6)
 	if route.Kind == scope.RouteAmbiguousProgramming {
@@ -117,25 +119,29 @@ func understandingConfirmationReasons(
 	if len(frame.Decisions) > 0 || len(draft.Decisions) > 0 {
 		reasons = append(reasons, "confirmed-value-decisions")
 	}
-	irreversible, external, _ := requestRiskSignals(frame.RawRequest)
-	if irreversible > 0 {
+	if len(brief.Unknowns) > 0 || len(frame.Unknowns) > 0 {
+		reasons = append(reasons, "unresolved-user-decision")
+	}
+	irreversible, external, sensitive := requestRiskSignals(frame.RawRequest)
+	if irreversible > 0 || len(sensitive) > 0 {
 		reasons = append(reasons, "irreversible-or-sensitive-work")
 	}
 	if external > 0 {
 		reasons = append(reasons, "external-capability-or-dependency")
 	}
-	lower := strings.ToLower(frame.RawRequest)
-	for _, marker := range []string{
-		"from zero", "from scratch", "new project", "new experiment", "training platform",
-		"从零", "从头", "新项目", "新实验", "训练平台",
-	} {
-		if strings.Contains(lower, marker) {
-			reasons = append(reasons, "from-zero-or-experimental-work")
-			break
-		}
+	boundaries := contract.NormalizeStrings(append(append([]string{}, brief.NonGoals...), append(frame.NonGoals, draft.NonGoals...)...))
+	if len(boundaries) > 0 {
+		reasons = append(reasons, "meaningful-unacceptable-result")
 	}
-	if len(brief.Requirements) > 3 || len([]rune(frame.RawRequest)) > 600 || strings.Count(frame.RawRequest, "\n") >= 8 {
-		reasons = append(reasons, "broad-or-multipart-request")
+	requirements := append([]string{}, brief.Requirements...)
+	for _, requirement := range frame.Requirements {
+		requirements = append(requirements, requirement.Description)
+	}
+	if len(contract.NormalizeStrings(requirements)) >= 3 {
+		reasons = append(reasons, "multipart-observable-requirements")
+	}
+	if projectEmpty {
+		reasons = append(reasons, "empty-project")
 	}
 	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
 		reasons = append(reasons, "user-requested-planned-or-full-mode")

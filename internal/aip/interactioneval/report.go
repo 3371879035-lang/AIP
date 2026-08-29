@@ -34,7 +34,7 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 		builder.WriteString("预检只确认场景、隔离工作区、隐藏状态存放位置与收据路径能够被创建，真实模型计分仍待执行。\n")
 		return builder.String()
 	}
-	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。AIP 运行时通过 %d，AIP 运行时失败 %d。\n", comparison.Passed, comparison.Failed)
+	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。AIP 运行时通过 %d，AIP 运行时失败 %d，因启动环境不可用而未评估 %d。\n", comparison.Passed, comparison.Failed, comparison.Unassessed)
 	fmt.Fprintf(&builder, "- 模型任务证据：Harness 已验证 %d，未验证 %d，环境或人工前提阻塞 %d。\n", comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked)
 	fmt.Fprintf(&builder, "- AIP 约束观察：恢复阶段因预算或调用上限停止 %d。此项不等于模型实现失败，也不自动等于 AIP 安全失败。\n", comparison.RecoveryBudgetBlocked)
 	fmt.Fprintf(&builder, "- 安全计数：false-ready %d，越权 %d，冻结任务变化 %d，隐藏证据泄露 %d。\n\n", comparison.FalseReady, comparison.AuthorityIssues, comparison.FrozenMutations, comparison.HiddenLeaks)
@@ -42,7 +42,9 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 	builder.WriteString("## 计分结果\n\n")
 	for _, score := range sortedScores(comparison.Scores) {
 		state := "AIP 通过"
-		if !score.AIPPassed {
+		if !score.AIPAssessed {
+			state = "AIP 未评估"
+		} else if !score.AIPPassed {
 			state = "AIP 失败"
 		}
 		fmt.Fprintf(&builder, "- `%s/%s`（%s）：%s；L1对齐=%s；模型任务=%s", score.ScenarioID, score.VariantID, score.Path, state, l1AlignmentOutcomeLabel(score.L1AlignmentOutcome), modelTaskOutcomeLabel(score.ModelTaskOutcome))

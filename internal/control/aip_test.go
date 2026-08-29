@@ -99,6 +99,25 @@ func TestAIPResearchGateAllowsOnlyReadOnlyWebTools(t *testing.T) {
 	}
 }
 
+func TestAIPQuestionCapabilityIsLimitedToExplicitParentPolicy(t *testing.T) {
+	root := t.TempDir()
+	for _, test := range []struct {
+		name string
+		spec AIPPolicySpec
+		want bool
+	}{
+		{name: "ordinary role", spec: AIPPolicySpec{ReadOnly: true}, want: false},
+		{name: "user-facing parent", spec: AIPPolicySpec{ReadOnly: true, AllowUserQuestions: true}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allow, _, err := newAIPPermissionGate(root, test.spec).Check(context.Background(), "ask", json.RawMessage(`{"questions":[]}`), true)
+			if err != nil || allow != test.want {
+				t.Fatalf("ask allow=%t err=%v, want %t", allow, err, test.want)
+			}
+		})
+	}
+}
+
 func TestAIPNoToolsGateBlocksEvenReadOnlyTools(t *testing.T) {
 	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{ReadPaths: []string{"source.go"}, ReadOnly: true, NoTools: true})
 	allow, reason, err := gate.Check(context.Background(), "read_file", json.RawMessage(`{"path":"source.go"}`), true)

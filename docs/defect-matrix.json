@@ -1,0 +1,52 @@
+{
+  "version": "aip.v1.alpha7-defect-audit/v1",
+  "audit_date": "2026-08-29",
+  "source_revision": "0c47306e77486032aaa30efed31245e33b38faa7",
+  "defects": [
+    {
+      "id": "A7-001",
+      "category": "aip-defect",
+      "status": "fixed",
+      "summary": "AIP parent ask was denied and the one-question promise was not enforced at runtime",
+      "regression_tests": [
+        "TestAIPParentConversationAsksAtMostOneUserQuestion",
+        "TestAIPQuestionCapabilityIsLimitedToExplicitParentPolicy"
+      ]
+    },
+    {
+      "id": "E7-001",
+      "category": "evidence-gap",
+      "status": "fixed",
+      "summary": "Provider authentication failure before any model call could be reported as an AIP pass",
+      "regression_tests": [
+        "TestScoreLeavesAIPUnassessedWhenProviderAuthenticationFailsBeforeAnyModelCall"
+      ]
+    },
+    {
+      "id": "ENV-001",
+      "category": "environment",
+      "status": "blocked",
+      "summary": "Configured DeepSeek credential returned HTTP 401 in all ten live audit paths",
+      "code_change": false
+    },
+    {
+      "id": "ENV-002",
+      "category": "environment",
+      "status": "recorded",
+      "summary": "Isolated smoke had no managed Python runtime",
+      "code_change": false
+    },
+    {
+      "id": "A8-001",
+      "category": "capability-gap",
+      "status": "deferred-alpha8",
+      "summary": "Understanding confirmation still uses task phrase triggers"
+    },
+    {
+      "id": "A8-002",
+      "category": "capability-gap",
+      "status": "deferred-alpha8",
+      "summary": "Outcome diagnosis is not yet isolated from prior method narrative and shared memory"
+    }
+  ]
+}

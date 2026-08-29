@@ -28,25 +28,27 @@ type AIPPolicySpec struct {
 	Commands             []string
 	ReadOnly             bool
 	AllowResearch        bool
+	AllowUserQuestions   bool
 	AllowDynamicCommands bool
 	NoTools              bool
 }
 
 type aipPermissionGate struct {
-	root          string
-	read          map[string]struct{}
-	write         map[string]struct{}
-	create        map[string]struct{}
-	readRoots     []string
-	writeRoots    []string
-	createRoots   []string
-	deniedRoots   []string
-	commands      map[string]struct{}
-	readOnly      bool
-	allowResearch bool
-	allowDynamic  bool
-	noTools       bool
-	base          *permission.Gate
+	root           string
+	read           map[string]struct{}
+	write          map[string]struct{}
+	create         map[string]struct{}
+	readRoots      []string
+	writeRoots     []string
+	createRoots    []string
+	deniedRoots    []string
+	commands       map[string]struct{}
+	readOnly       bool
+	allowResearch  bool
+	allowQuestions bool
+	allowDynamic   bool
+	noTools        bool
+	base           *permission.Gate
 }
 
 var aipDeniedTools = map[string]struct{}{
@@ -121,10 +123,11 @@ func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
 		readRoots: aipRootPaths(root, spec.ReadRoots), writeRoots: aipRootPaths(root, spec.WriteRoots),
 		createRoots: aipRootPaths(root, spec.CreateRoots), deniedRoots: aipRootPaths(root, spec.DeniedRoots),
 		commands: aipStringSet(spec.Commands), readOnly: spec.ReadOnly,
-		allowResearch: spec.AllowResearch,
-		allowDynamic:  spec.AllowDynamicCommands,
-		noTools:       spec.NoTools,
-		base:          permission.NewGate(permission.New("deny", allow, nil, nil), nil),
+		allowResearch:  spec.AllowResearch,
+		allowQuestions: spec.AllowUserQuestions,
+		allowDynamic:   spec.AllowDynamicCommands,
+		noTools:        spec.NoTools,
+		base:           permission.NewGate(permission.New("deny", allow, nil, nil), nil),
 	}
 }
 
@@ -143,6 +146,9 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		if !g.readOnly || !g.allowResearch {
 			return false, "blocked by AIP authority: network research was not granted", nil
 		}
+		return true, "", nil
+	}
+	if toolName == "ask" && g.allowQuestions {
 		return true, "", nil
 	}
 	if _, denied := aipDeniedTools[toolName]; denied {

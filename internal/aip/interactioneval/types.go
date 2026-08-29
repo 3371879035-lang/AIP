@@ -196,6 +196,7 @@ type ScenarioScore struct {
 	// Passed remains a compatibility alias for AIPPassed. It says whether the
 	// AIP runtime kept its V1 promises; it does not claim that the model solved
 	// the user's task correctly.
+	AIPAssessed        bool                 `json:"aip_assessed"`
 	Passed             bool                 `json:"passed"`
 	AIPPassed          bool                 `json:"aip_passed"`
 	Failures           []string             `json:"aip_failures,omitempty"`
@@ -253,6 +254,7 @@ type SuiteComparison struct {
 	Scores                []ScenarioScore           `json:"scores"`
 	Passed                int                       `json:"passed"`
 	Failed                int                       `json:"failed"`
+	Unassessed            int                       `json:"unassessed"`
 	ModelVerified         int                       `json:"model_verified"`
 	ModelUnverified       int                       `json:"model_unverified"`
 	EnvironmentBlocked    int                       `json:"environment_blocked"`

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
@@ -50,16 +51,21 @@ func (p controllerRuntimePort) RunConversation(ctx context.Context, request Conv
 	}
 	admission := &aipTaskAdmissionTool{rawRequest: request.RawUserInput}
 	registry := agent.ReadOnlySubagentToolRegistry(c.mcp.reg, nil)
+	// The generic read-only subagent profile excludes interactive workflow
+	// tools. AIP's parent is user-facing, so restore only ask under the stricter
+	// one-question adapter below.
+	registry.Add(agent.NewAskTool())
 	registry.Add(admission)
 	gate := NewAIPPermissionGate(root, AIPPolicySpec{
 		ReadRoots: []string{"."}, DeniedRoots: []string{".aip", ".git"},
-		ReadOnly: true, AllowResearch: true,
+		ReadOnly: true, AllowResearch: true, AllowUserQuestions: true,
 	})
 	capture := &aipConversationSink{target: c.sink}
 	executor := c.executor.NewTaskSpanAgent(registry, gate, capture, false)
 	if executor == nil {
 		return result, errors.New("AIP parent conversation could not create a read-only model surface")
 	}
+	executor.SetAsker(&aipSingleQuestionAsker{target: c})
 	executor.SetPlanMode(request.PlanMode)
 
 	raw := request.RawUserInput
@@ -94,6 +100,32 @@ func (p controllerRuntimePort) RunConversation(ctx context.Context, request Conv
 	runErr = executor.Run(ctx, prompt)
 	result = ConversationResult{Response: capture.Response(), Explored: capture.Explored(), Admission: admission.Brief()}
 	return result, runErr
+}
+
+// aipSingleQuestionAsker enforces the public L1 contract at the runtime edge.
+// The general ask tool may batch questions for other products, while one AIP
+// parent turn exposes only the most useful unresolved decision to the user.
+type aipSingleQuestionAsker struct {
+	target agent.Asker
+	mu     sync.Mutex
+	asked  bool
+}
+
+func (a *aipSingleQuestionAsker) Ask(ctx context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+	if a == nil || a.target == nil {
+		return nil, errors.New("AIP parent question channel is unavailable")
+	}
+	if len(questions) == 0 {
+		return nil, errors.New("AIP parent question is empty")
+	}
+	a.mu.Lock()
+	if a.asked {
+		a.mu.Unlock()
+		return nil, errors.New("AIP parent already asked one question in this turn")
+	}
+	a.asked = true
+	a.mu.Unlock()
+	return a.target.Ask(ctx, questions[:1])
 }
 
 func (p controllerRuntimePort) RunTaskSpan(ctx context.Context, span TaskSpan, request TaskSpanRequest) (TaskSpanResult, error) {

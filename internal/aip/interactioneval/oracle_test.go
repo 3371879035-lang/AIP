@@ -161,6 +161,28 @@ func TestScoreSeparatesHumanPrerequisiteFromAIPFailure(t *testing.T) {
 	}
 }
 
+func TestScoreLeavesAIPUnassessedWhenProviderAuthenticationFailsBeforeAnyModelCall(t *testing.T) {
+	scenario, ok := FindScenario(ScenarioReadmeTypo)
+	if !ok {
+		t.Fatal("missing readme scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "01a", Path: "default", ModelCalls: 0,
+		RunError: `authentication failed for provider "deepseek-flash" (HTTP 401): API key is invalid or expired`,
+	}
+	score := Score(scenario, receipt)
+	if score.AIPAssessed || score.AIPPassed || score.Passed {
+		t.Fatalf("authentication outage was scored as an AIP result: %+v", score)
+	}
+	if score.ModelTaskOutcome != ModelTaskEnvironmentBlocked || len(score.EnvironmentNotes) == 0 {
+		t.Fatalf("authentication outage attribution = %+v", score)
+	}
+	comparison := BuildComparison("revision", []InteractionTrialReceipt{receipt}, map[ScenarioID]InteractionScenario{scenario.ID: scenario})
+	if comparison.Passed != 0 || comparison.Failed != 0 || comparison.Unassessed != 1 || comparison.EnvironmentBlocked != 1 {
+		t.Fatalf("comparison = %+v", comparison)
+	}
+}
+
 func TestScoreRejectsPrerequisiteContinuationThatStopsForAnotherReason(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioHumanPrerequisite)
 	if !ok {

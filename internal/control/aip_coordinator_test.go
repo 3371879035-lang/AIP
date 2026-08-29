@@ -222,6 +222,62 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	}
 }
 
+func TestAIPParentConversationAsksAtMostOneUserQuestion(t *testing.T) {
+	prov := &scriptedTurns{turns: [][]provider.Chunk{
+		toolCallTurn("ask-1", "ask", `{"questions":[{"header":"Goal","question":"Which result matters most?","options":[{"label":"Working prototype"},{"label":"Research note"}]},{"header":"Scope","question":"How broad should it be?","options":[{"label":"Minimal"},{"label":"Complete"}]},{"header":"Format","question":"Which format?","options":[{"label":"Code"},{"label":"Document"}]}]}`),
+		toolCallTurn("ask-2", "ask", `{"questions":[{"header":"Scope","question":"How broad should it be?","options":[{"label":"Minimal"},{"label":"Complete"}]}]}`),
+		textTurn("I will prepare the working prototype."),
+	}}
+	registry := tool.NewRegistry()
+	registry.Add(agent.NewAskTool())
+	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
+	askRequests := make(chan event.Ask, 1)
+	dir := t.TempDir()
+	c := New(Options{
+		Runner: executor, Executor: executor, Registry: registry,
+		Sink: event.FuncSink(func(value event.Event) {
+			if value.Kind == event.AskRequest {
+				askRequests <- value.Ask
+			}
+		}),
+		WorkspaceRoot: dir, SessionDir: dir, SessionPath: filepath.Join(dir, "parent.jsonl"),
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := (controllerRuntimePort{controller: c}).RunConversation(context.Background(), ConversationRequest{
+			Prompt: "help me decide what to build", RawUserInput: "help me decide what to build", WorkspaceRoot: dir,
+		})
+		done <- err
+	}()
+
+	var request event.Ask
+	select {
+	case request = <-askRequests:
+	case err := <-done:
+		t.Fatalf("AIP parent completed without asking the user: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("AIP parent did not publish its question")
+	}
+	if len(request.Questions) != 1 || request.Questions[0].Prompt != "Which result matters most?" {
+		t.Fatalf("AIP parent questions = %#v, want only the first unresolved decision", request.Questions)
+	}
+	c.AnswerQuestion(request.ID, []event.AskAnswer{{QuestionID: request.Questions[0].ID, Selected: []string{"Working prototype"}}})
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AIP parent did not continue after the answer")
+	}
+	select {
+	case extra := <-askRequests:
+		t.Fatalf("AIP parent asked a second question in one turn: %#v", extra.Questions)
+	default:
+	}
+}
+
 func TestTaskRuntimeRejectsWorkAfterAIPOwnershipEnds(t *testing.T) {
 	coord := &aipTestCoordinator{}
 	executor := agent.New(nil, tool.NewRegistry(), agent.NewSession("system"), agent.Options{}, event.Discard)

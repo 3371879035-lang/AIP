@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/semantic"
 )
 
@@ -116,6 +117,22 @@ func TestVerificationReceiptAllowsOnlyHostReadOnlyRuntimeWithoutADiff(t *testing
 	})
 	if ordinary.HarnessVerified {
 		t.Fatalf("ordinary empty candidate bypassed the diff gate: %+v", ordinary)
+	}
+
+	checkpoint := &graph.CandidateCheckpoint{
+		Version: graph.ExecutionStateVersion, Attempt: 1, PatchArtifact: "attempt-1.patch",
+		CumulativePatchSHA256: noSourceChangesSHA256, VerificationStatus: "pending",
+	}
+	hostObserved := BuildVerificationReceipt(request, ExecutionResult{
+		State: contract.StateReady, StopReason: "verified", NoSourceChanges: true,
+		Attempts: []AttemptResult{{
+			Attempt: 1, WorkerSession: "worker-session", WorkerCall: "worker-call",
+			ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "probe", ExitCode: 0}},
+			CandidateCheckpoint: checkpoint,
+		}},
+	})
+	if !hostObserved.HarnessVerified {
+		t.Fatalf("Host-observed no-change candidate was rejected after mechanical verification: %+v", hostObserved)
 	}
 }
 

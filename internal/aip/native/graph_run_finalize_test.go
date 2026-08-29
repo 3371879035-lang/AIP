@@ -221,16 +221,16 @@ func TestVerifiedNoSourceRuntimeRequiresVerifiedNoChangeEvidence(t *testing.T) {
 		NoSourceChanges: true,
 		Receipt:         aipruntime.VerificationReceipt{HarnessVerified: true},
 	}
-	if !verifiedNoSourceRuntime(result) {
+	if !verifiedNoSourceResult(result) {
 		t.Fatalf("verified Host no-source runtime was not recognized: %#v", result)
 	}
 	result.FinalSHA256 = "unexpected-patch"
-	if verifiedNoSourceRuntime(result) {
+	if verifiedNoSourceResult(result) {
 		t.Fatalf("result with a patch hash was treated as no-source: %#v", result)
 	}
 	result.FinalSHA256 = ""
 	result.Receipt.HarnessVerified = false
-	if verifiedNoSourceRuntime(result) {
+	if verifiedNoSourceResult(result) {
 		t.Fatalf("unverified runtime was treated as delivered: %#v", result)
 	}
 }

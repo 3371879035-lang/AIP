@@ -173,26 +173,32 @@ func completeBuilderCandidate(input builderCandidateInput) (state BuilderActivit
 		state.Attempt, state.HardStop = attemptResult, true
 		return state, nil
 	}
-	diff, diffHash, err := request.Workspace.CanonicalDiff()
-	if err != nil {
-		setNode(&result, "patch", "failed", attempt)
-		attemptResult.ScopeFindings = []string{err.Error()}
-		result.Attempts = append(result.Attempts, attemptResult)
-		feedback := failureEvidence("no-valid-change", nil, attemptResult.ScopeFindings)
-		result.State = contract.StateNeedsHumanReview
-		result.StopReason = "no-valid-change"
-		if repeated(input.LastFingerprint, feedback.Fingerprint) {
-			result.StopReason = "repeated-failure"
-			state.HardStop = true
+	noSourceChanges := len(changes) == 0
+	diff, diffHash, checkpointHash := []byte(nil), "", noSourceChangesSHA256
+	if !noSourceChanges {
+		diff, diffHash, err = request.Workspace.CanonicalDiff()
+		if err != nil {
+			setNode(&result, "patch", "failed", attempt)
+			attemptResult.ScopeFindings = []string{err.Error()}
+			result.Attempts = append(result.Attempts, attemptResult)
+			feedback := failureEvidence("no-valid-change", nil, attemptResult.ScopeFindings)
+			result.State = contract.StateNeedsHumanReview
+			result.StopReason = "no-valid-change"
+			if repeated(input.LastFingerprint, feedback.Fingerprint) {
+				result.StopReason = "repeated-failure"
+				state.HardStop = true
+			}
+			state.Attempt, state.NextFeedback = attemptResult, feedback
+			state.Outcome = PhaseOutcome{Phase: PhaseBuilder, Attempt: attempt, NeedsRepair: true, StopReason: result.StopReason, Evidence: publishAttemptEvidence(attemptResult, feedback)}
+			return state, nil
 		}
-		state.Attempt, state.NextFeedback = attemptResult, feedback
-		state.Outcome = PhaseOutcome{Phase: PhaseBuilder, Attempt: attempt, NeedsRepair: true, StopReason: result.StopReason, Evidence: publishAttemptEvidence(attemptResult, feedback)}
-		return state, nil
+		checkpointHash = diffHash
 	}
+	result.NoSourceChanges = noSourceChanges
 	attemptResult.PatchSHA256 = diffHash
 	checkpoint := graph.CandidateCheckpoint{
 		Version: graph.ExecutionStateVersion, Attempt: attempt, BaselineCommit: request.Workspace.BaselineCommit,
-		BaselineSnapshotHash: request.Workspace.SourceSnapshot.SHA256, CumulativePatchSHA256: diffHash,
+		BaselineSnapshotHash: request.Workspace.SourceSnapshot.SHA256, CumulativePatchSHA256: checkpointHash,
 		ChangedPaths: append([]string(nil), paths...), TargetLifecycle: append([]graph.TargetLifecycle(nil), attemptResult.TargetLifecycle...),
 		VerificationStatus: "pending", CumulativePatch: append([]byte(nil), diff...),
 	}

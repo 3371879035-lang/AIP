@@ -240,6 +240,12 @@ type editingWorker struct {
 	content string
 }
 
+type noChangeWorker struct{}
+
+func (noChangeWorker) Execute(_ context.Context, _ WorkerRequest) (WorkerResult, error) {
+	return WorkerResult{SessionID: "worker-no-change", CallID: "call-no-change"}, nil
+}
+
 type runtimeArtifactWorker struct {
 	editingWorker
 }
@@ -861,6 +867,94 @@ func TestExecuteAcceptsFrozenExistingFailureAfterWorkerFixesIt(t *testing.T) {
 	}
 	if result.State != contract.StateReady || result.StopReason != "verified" {
 		t.Fatalf("existing failure did not become verified after a real red-to-green transition: %+v", result)
+	}
+}
+
+func TestActivityRunnerSendsHostObservedNoChangeToHarness(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	commands := []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}}
+	baseline, err := RunCommands(context.Background(), workspace.Root, commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineFingerprint, err := contract.SHA256(commandEvidence(baseline))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := contract.AcceptancePlan{
+		IntentID: "intent-1", Mode: contract.VerificationExistingFailure,
+		CommandID: "test", BaselineFingerprint: baselineFingerprint, Frozen: true,
+		Cases: []contract.BehaviorCase{{
+			ID: "existing-failure", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive,
+			Given: "the existing failing behavior", When: "the trusted command runs", Then: "the failure is fixed",
+		}},
+	}
+	session := NewActivityRunner(ExecutionRequest{
+		Program: frozenTestProgram(), Scope: scope, Workspace: workspace, Commands: commands,
+		Worker: noChangeWorker{}, AcceptancePlan: &plan, CheckerMode: CheckerModeMechanicalSkip,
+		FrozenBaseline: baseline,
+	})
+	defer session.Close()
+
+	if outcome, err := session.RunPrecheck(context.Background()); err != nil || !outcome.Passed {
+		t.Fatalf("precheck outcome=%+v err=%v", outcome, err)
+	}
+	build, err := session.RunBuilderAttempt(context.Background())
+	if err != nil || !build.Passed || build.NeedsRepair {
+		t.Fatalf("Host-observed no-change candidate bypassed Harness: outcome=%+v err=%v", build, err)
+	}
+	if !session.result.NoSourceChanges || session.builder.Attempt.CandidateCheckpoint == nil || len(session.builder.Attempt.ChangedPaths) != 0 {
+		t.Fatalf("no-change candidate was not recorded as a Host fact: result=%+v attempt=%+v", session.result, session.builder.Attempt)
+	}
+	verified, err := session.VerifyAttempt(context.Background())
+	if err != nil || !verified.NeedsRepair || verified.Evidence == nil || len(verified.Evidence.Commands) == 0 {
+		t.Fatalf("Harness did not mechanically evaluate the unchanged candidate: outcome=%+v err=%v", verified, err)
+	}
+}
+
+func TestExecuteAcceptsHostObservedNoChangeWhenFrozenAcceptanceAlreadyPasses(t *testing.T) {
+	source := makeSourceRepo(t)
+	if err := os.WriteFile(filepath.Join(source, "app.txt"), []byte("good\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, source, "add", "app.txt")
+	gitTest(t, source, "commit", "-qm", "already-satisfied")
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contract.ScopeProposal{
+		Version: contract.Version, ID: "scope", ProjectRoot: workspace.Root,
+		SnapshotSHA256: workspace.SourceSnapshot.SHA256,
+		WritePaths:     []string{"app.txt"}, CommandIDs: []string{"test"}, Risk: contract.ScopeLow,
+	}
+	plan := contract.AcceptancePlan{
+		IntentID: "intent-1", Mode: contract.VerificationRegressionOnly,
+		CommandID: "test", Frozen: true,
+		Cases: []contract.BehaviorCase{{
+			ID: "already-satisfied", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive,
+			Given: "the accepted project state", When: "the trusted command runs", Then: "the requirement remains satisfied",
+		}},
+	}
+	result, err := Execute(context.Background(), ExecutionRequest{
+		Program: frozenTestProgram(), Scope: scope, Workspace: workspace,
+		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
+		Worker:   noChangeWorker{}, AcceptancePlan: &plan, CheckerMode: CheckerModeMechanicalSkip,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != contract.StateReady || !result.NoSourceChanges || !result.Receipt.HarnessVerified || len(result.FinalDiff) != 0 {
+		t.Fatalf("verified no-change task was not delivered from mechanical evidence: %+v", result)
 	}
 }
 

@@ -6,9 +6,12 @@ import (
 	"strings"
 
 	"reasonix/internal/aip/contract"
+	"reasonix/internal/aip/graph"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/semantic"
 )
+
+const noSourceChangesSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 type WorkerTaskView struct {
 	Version                   string                     `json:"version"`
@@ -255,7 +258,7 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 		receipt.HiddenVerification = last.HiddenVerification
 		hiddenVerified := !requiresHiddenVerification(request.HiddenOverlay) || last.HiddenVerification == HiddenVerificationPassed
 		observationVerified := len(request.TaskView.ObservationPlans) == 0 || observationsPass(last.Observations)
-		candidateVerified := result.FinalSHA256 != "" || isVerifiedHostReadOnlyRuntime(result, last)
+		candidateVerified := result.FinalSHA256 != "" || isVerifiedHostReadOnlyRuntime(result, last) || isHostObservedNoSourceCandidate(result, last)
 		receipt.HarnessVerified = result.State == contract.StateReady && candidateVerified && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
 	}
 	if receipt.HiddenVerification == "" {
@@ -274,9 +277,21 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 	return receipt
 }
 
+func isHostObservedNoSourceCandidate(result ExecutionResult, attempt AttemptResult) bool {
+	if !result.NoSourceChanges || len(result.FinalDiff) != 0 || result.FinalSHA256 != "" || attempt.Attempt <= 0 ||
+		strings.TrimSpace(attempt.WorkerSession) == "" || strings.TrimSpace(attempt.WorkerCall) == "" ||
+		attempt.PatchSHA256 != "" || !attempt.ScopeValid || len(attempt.ChangedPaths) != 0 ||
+		len(attempt.AcceptancePaths) != 0 || len(attempt.DeliveryPaths) != 0 || attempt.CandidateCheckpoint == nil {
+		return false
+	}
+	checkpoint := attempt.CandidateCheckpoint.Normalize()
+	return checkpoint.Version == graph.ExecutionStateVersion && checkpoint.Attempt == attempt.Attempt &&
+		checkpoint.CumulativePatchSHA256 == noSourceChangesSHA256 && len(checkpoint.ChangedPaths) == 0 &&
+		len(checkpoint.CumulativePatch) == 0
+}
+
 // isVerifiedHostReadOnlyRuntime recognizes the one legitimate no-diff success
-// case: a Host-owned read-only runtime probe. A Worker cannot create this
-// identity, and ordinary empty candidates still require a patch hash.
+// case that does not enter Builder: a Host-owned read-only runtime probe.
 func isVerifiedHostReadOnlyRuntime(result ExecutionResult, attempt AttemptResult) bool {
 	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" &&
 		attempt.Attempt == 0 && attempt.WorkerSession == "host-read-only-runtime" && attempt.WorkerCall == "read-only-runtime"

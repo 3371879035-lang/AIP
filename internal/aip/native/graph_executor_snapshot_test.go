@@ -55,6 +55,51 @@ func TestGraphExecutorRestoreRunSnapshotRestoresCandidateAndLedger(t *testing.T)
 	}
 }
 
+func TestGraphExecutorRestoreRunSnapshotRestoresHostObservedNoChangeCandidate(t *testing.T) {
+	artifacts := t.TempDir()
+	name := "attempt-1.patch"
+	if err := os.WriteFile(filepath.Join(artifacts, name), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	hash := hex.EncodeToString(sum[:])
+	ledger := graph.BuilderAttemptLedgerSnapshot{
+		Version: graph.ExecutionStateVersion, Limit: 3,
+		Reservations: []graph.BuilderAttemptReservation{{Attempt: 1, Reason: "graph-node:builder"}},
+	}
+	checkpoint := &graph.CandidateCheckpoint{
+		Version: graph.ExecutionStateVersion, Attempt: 1, PatchArtifact: name,
+		CumulativePatchSHA256: hash, VerificationStatus: "pending",
+	}
+	activity := aipruntime.ActivityRunnerSnapshot{
+		Version: aipruntime.ActivityRunnerSnapshotVersion,
+		Result:  aipruntime.ExecutionResult{NoSourceChanges: true},
+		BuilderAttempt: aipruntime.AttemptResult{
+			Attempt: 1, WorkerSession: "worker-no-change", WorkerCall: "call-no-change",
+			ScopeValid: true, CandidateCheckpoint: checkpoint,
+		},
+		BuilderWorkerSession: "worker-no-change", BuilderWorkerCall: "call-no-change",
+		Prechecked: true, Built: true,
+	}
+	state, err := json.Marshal(runNodeExecutorSnapshot{Version: runNodeExecutorSnapshotVersion, Activity: &activity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	executor := newRunNodeExecutor(aipruntime.ExecutionRequest{ArtifactsDir: artifacts})
+	defer executor.Close()
+	if err := executor.RestoreRunSnapshot(graph.RunSnapshot{
+		Graph: graph.GraphInstance{}, AttemptLedger: ledger,
+		CandidateCheckpoint: checkpoint, ActivityState: state,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restored, ok := executor.request.CandidateStore.Current()
+	if !ok || restored.CumulativePatchSHA256 != hash || len(restored.CumulativePatch) != 0 {
+		t.Fatalf("no-change checkpoint was not restored: ok=%v checkpoint=%#v", ok, restored)
+	}
+}
+
 func TestGraphExecutorRestoreRunSnapshotRejectsUnsafeCandidateArtifacts(t *testing.T) {
 	artifacts := t.TempDir()
 	patch := []byte("candidate")

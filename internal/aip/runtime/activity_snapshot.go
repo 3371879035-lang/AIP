@@ -94,7 +94,7 @@ func RestoreActivityRunner(request ExecutionRequest, snapshot ActivityRunnerSnap
 	if snapshot.Postchecked && !snapshot.Verified {
 		return nil, errors.New("activity snapshot has Checker state without verification state")
 	}
-	if snapshot.Built && !snapshot.ReadOnlyRuntime && len(candidatePatch) == 0 {
+	if snapshot.Built && !snapshot.ReadOnlyRuntime && len(candidatePatch) == 0 && !isHostObservedNoSourceCandidate(snapshot.Result, snapshot.BuilderAttempt) {
 		return nil, errors.New("activity snapshot is missing the committed candidate patch")
 	}
 	if snapshot.ReadOnlyRuntime && !snapshot.Built {

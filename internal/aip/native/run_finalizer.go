@@ -41,7 +41,7 @@ type RunFinalizer struct {
 	Coordinator *Coordinator
 }
 
-func verifiedNoSourceRuntime(result aipruntime.ExecutionResult) bool {
+func verifiedNoSourceResult(result aipruntime.ExecutionResult) bool {
 	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" && result.Receipt.HarnessVerified
 }
 
@@ -133,8 +133,8 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 			return err
 		}
 	}
-	if verifiedNoSourceRuntime(result) {
-		c.setStatus(contract.StateReady, "ready", "verified read-only runtime; source project unchanged", false, input.Budget)
+	if verifiedNoSourceResult(result) {
+		c.setStatus(contract.StateReady, "ready", "verified task; source project unchanged", false, input.Budget)
 		c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
 	}

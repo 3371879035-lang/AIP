@@ -62,6 +62,30 @@ func TestRestoreActivityRunnerRequiresCandidateForBuiltState(t *testing.T) {
 	}
 }
 
+func TestRestoreActivityRunnerAllowsHostObservedNoChangeCandidate(t *testing.T) {
+	checkpoint := &graph.CandidateCheckpoint{
+		Version: graph.ExecutionStateVersion, Attempt: 1, PatchArtifact: "attempt-1.patch",
+		CumulativePatchSHA256: noSourceChangesSHA256, VerificationStatus: "pending",
+	}
+	snapshot := ActivityRunnerSnapshot{
+		Version: ActivityRunnerSnapshotVersion,
+		Result:  ExecutionResult{NoSourceChanges: true},
+		BuilderAttempt: AttemptResult{
+			Attempt: 1, WorkerSession: "worker-no-change", WorkerCall: "call-no-change",
+			ScopeValid: true, CandidateCheckpoint: checkpoint,
+		},
+		BuilderWorkerSession: "worker-no-change", BuilderWorkerCall: "call-no-change",
+		Prechecked: true, Built: true,
+	}
+	restored, err := RestoreActivityRunner(ExecutionRequest{}, snapshot, nil)
+	if err != nil {
+		t.Fatalf("restore Host-observed no-change candidate: %v", err)
+	}
+	if !restored.built || !restored.result.NoSourceChanges || restored.builder.Attempt.CandidateCheckpoint == nil {
+		t.Fatalf("restored no-change candidate = %+v", restored.builder)
+	}
+}
+
 func TestActivityRunnerReadOnlyRuntimeDoesNotReserveBuilderAttempt(t *testing.T) {
 	ledger := graph.NewBuilderAttemptLedger(3)
 	scope := contract.ScopeProposal{ReadPaths: []string{"probe.py"}, CommandIDs: []string{"local-probe"}}

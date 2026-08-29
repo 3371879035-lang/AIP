@@ -7456,10 +7456,11 @@ url = %q
 	sharedHost := plugin.NewHost()
 	defer sharedHost.Close()
 	ctrl, err := boot.Build(ctx, boot.Options{
-		WorkspaceRoot: dir,
-		SessionDir:    filepath.Join(dir, "sessions"),
-		SharedHost:    sharedHost,
-		Stderr:        io.Discard,
+		ForceNativeAIP: true,
+		WorkspaceRoot:  dir,
+		SessionDir:     filepath.Join(dir, "sessions"),
+		SharedHost:     sharedHost,
+		Stderr:         io.Discard,
 	})
 	if err != nil {
 		t.Fatalf("boot.Build: %v", err)

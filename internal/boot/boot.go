@@ -148,23 +148,6 @@ func nativeAIPWindowsIsolatedFallback() bool {
 	}
 }
 
-// nativeAIPUserRole marks ordinary user-facing frontends for AIP's single turn
-// host. That host explicitly owns chat, exploration, and execution; internal
-// roles always pass an explicit non-zero role and cannot recursively re-enter.
-func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
-	if nativeAIPUserRoleEnabled(explicit) {
-		return control.AIPRoleUser
-	}
-	return explicit
-}
-
-func nativeAIPUserRoleEnabled(explicit control.AIPRole) bool {
-	// AIP owns every top-level user turn. Only explicit internal roles bypass
-	// the host to prevent recursive orchestration; an environment switch must
-	// not silently restore a separate upstream product flow.
-	return explicit == control.AIPRoleUser
-}
-
 func shouldAttachNativeAIP(enabled bool, role control.AIPRole) bool {
 	return enabled && role == control.AIPRoleUser
 }
@@ -305,9 +288,12 @@ func recoveryHeadlessMode(opts Options) bool {
 // returned controller owns plugin subprocesses; call Close (via Controller.Close)
 // to release them.
 func Build(ctx context.Context, opts Options) (*control.Controller, error) {
-	nativeAIPEnabled := opts.ForceNativeAIP || nativeAIPUserRoleEnabled(opts.AIPRole)
+	// Product composition roots opt into AIP explicitly. Plain Build calls are
+	// the internal runtime component and must not infer product ownership from
+	// AIPRoleUser's zero value.
+	nativeAIPEnabled := opts.ForceNativeAIP
 	aipRole := opts.AIPRole
-	if nativeAIPEnabled && aipRole == control.AIPRoleUser {
+	if nativeAIPEnabled && aipRole == "" {
 		aipRole = control.AIPRoleUser
 	}
 	stderr := opts.Stderr

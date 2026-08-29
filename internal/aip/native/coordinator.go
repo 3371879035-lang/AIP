@@ -143,23 +143,66 @@ func applyAcceptanceCriticPreparation(prepared *aipruntime.AcceptancePreparation
 
 var _ control.AIPTurnHost = (*Coordinator)(nil)
 
-// HandleTurn is the one top-level AIP admission point. A chat decision is an
-// explicit AIP mode, not a controller fallback caused by a missed phrase.
-func (c *Coordinator) HandleTurn(ctx context.Context, req control.AIPTurnRequest) error {
-	route, err := routeForRequest(req.Run.RawInput)
-	if err != nil {
-		return err
-	}
-	if route.Kind == scope.RouteChat {
-		if req.RunConversation == nil {
-			return errors.New("AIP chat turn has no conversation runtime")
+// HandleTurn is the one top-level AIP admission point. Normal mode begins with
+// one read-only parent-model turn. Chat and exploration are therefore observed
+// outcomes; Execute begins only when the model explicitly requests admission.
+func (c *Coordinator) HandleTurn(ctx context.Context, req control.AIPTurnRequest) (control.TurnReceipt, error) {
+	receipt := control.TurnReceipt{TurnID: req.TurnID}
+	if req.Run.Mode == control.AIPModeNormal || req.Run.Mode == control.AIPModePlan {
+		if req.Run.Runtime == nil {
+			return receipt, errors.New("AIP turn has no parent conversation runtime")
 		}
-		return req.RunConversation(ctx)
+		result, err := req.Run.Runtime.RunConversation(ctx, control.ConversationRequest{
+			Prompt: req.Run.Input, RawUserInput: req.Run.RawInput,
+			Display: req.Run.Display, WorkspaceRoot: req.Run.WorkspaceRoot,
+			PlanMode: req.Run.Mode == control.AIPModePlan,
+		})
+		if result.Explored {
+			receipt.Disposition = control.TurnDispositionExplore
+		} else {
+			receipt.Disposition = control.TurnDispositionChat
+		}
+		if err != nil {
+			return receipt, err
+		}
+		if req.Run.Mode == control.AIPModePlan {
+			receipt.Disposition = control.TurnDispositionExplore
+			if strings.TrimSpace(result.Response) == "" {
+				return receipt, nil
+			}
+			if req.Run.RequestPlanApproval == nil {
+				return receipt, errors.New("AIP plan turn has no approval boundary")
+			}
+			approved, approvalErr := req.Run.RequestPlanApproval(ctx, result.Response)
+			if approvalErr != nil || !approved {
+				return receipt, approvalErr
+			}
+			if req.Run.ExitPlanMode != nil {
+				req.Run.ExitPlanMode()
+			}
+			if result.Admission == nil {
+				result.Admission = &contract.IdeaBrief{
+					Version: contract.Version, RawRequest: req.Run.RawInput,
+					IntentSummary: req.Run.RawInput, Requirements: []string{req.Run.RawInput},
+					EvidenceRefs: []string{"source:user-request", "source:user-approved-plan"},
+				}
+			}
+		} else if result.Admission == nil {
+			return receipt, nil
+		}
+		req.Run.UserRecorded = true
+		brief := contract.NormalizeBrief(*result.Admission)
+		req.Run.AdmissionBrief = &brief
 	}
 	if req.RunExecution == nil {
-		return errors.New("AIP task turn has no execution runtime")
+		return receipt, errors.New("AIP task turn has no execution runtime")
 	}
-	return req.RunExecution(ctx, c.Run)
+	err := req.RunExecution(ctx, req.Run, c.Run)
+	status := c.Status()
+	return control.TurnReceipt{
+		TurnID: req.TurnID, Disposition: control.TurnDispositionExecute, RunID: status.RunID,
+		TerminalState: status.State, ResumeRequired: status.Stage == "interrupted",
+	}, err
 }
 
 // routeForRequest keeps admission and execution on the same route decision.
@@ -167,11 +210,11 @@ func (c *Coordinator) HandleTurn(ctx context.Context, req control.AIPTurnRequest
 // implementation-path annotation. Technical scope is established later by L2
 // inside the user-approved AuthorityEnvelope.
 func routeForRequest(input string) (scope.RouteDecision, error) {
-	taskInput, _, splitErr := splitUserAssurancePreference(input)
+	_, _, splitErr := splitUserAssurancePreference(input)
 	if splitErr != nil {
 		return scope.RouteDecision{}, splitErr
 	}
-	return scope.ClassifyRoute(taskInput), nil
+	return scope.RouteDecision{Kind: scope.RouteExecute, Reason: "explicit-aip-run-command"}, nil
 }
 
 // methodSupportRequired is a narrow activation gate for L2. The default
@@ -309,17 +352,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				inspection.Commands[i].EnforceSandbox = false
 			}
 		}
-		inspection.Commands, pythonToolchains, inspectErr = aipruntime.PinManagedPythonCommands(inspection.Commands, c.managedToolchainsDir(root))
-		if inspectErr != nil {
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-		}
 		if _, inspectErr = store.WriteJSON("project-inspection.json", inspection); inspectErr != nil {
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-		}
-		if len(pythonToolchains) > 0 {
-			if _, inspectErr = store.WriteJSON("python-toolchain-preflight.json", pythonToolchains); inspectErr != nil {
-				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: inspectErr.Error()}, inspectErr
-			}
 		}
 		repositoryIndex, inspectErr = aipruntime.BuildRepositoryIndexForPaths(authorityMetadata)
 		if inspectErr != nil {
@@ -371,14 +405,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: preflightErr.Error()}, preflightErr
 			}
 		}
-		artifacts := []string{"authority-envelope.json", "project-inspection.json", "repository-index.json", "preflight-deferred.json"}
-		if len(pythonToolchains) > 0 {
-			artifacts = append(artifacts, "python-toolchain-preflight.json")
-		}
 		return graph.NodeReceipt{
 			NodeID: node.ID, Role: node.Role, Status: graph.Passed,
 			StopReason: "project-and-runtime-preflight-passed",
-			Artifacts:  artifacts,
+			Artifacts:  []string{"authority-envelope.json", "project-inspection.json", "repository-index.json", "preflight-deferred.json"},
 		}, nil
 	}, recordPreparationReceipt, persistPreparationState, runJournal)
 	if graphErr != nil {

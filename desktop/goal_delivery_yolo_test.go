@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -18,6 +19,14 @@ import (
 	"reasonix/internal/evidence"
 	"reasonix/internal/store"
 )
+
+type goalProfileAIPHost struct{}
+
+func (goalProfileAIPHost) HandleTurn(context.Context, control.AIPTurnRequest) (control.TurnReceipt, error) {
+	return control.TurnReceipt{Disposition: control.TurnDispositionChat}, nil
+}
+
+func (goalProfileAIPHost) Status() contract.AIPRunStatus { return contract.AIPRunStatus{} }
 
 func newGoalDeliveryYoloTestApp(t *testing.T, goalStatus string) (*App, *WorkspaceTab, control.SessionAPI, string) {
 	t.Helper()
@@ -72,7 +81,7 @@ func newGoalDeliveryYoloTestApp(t *testing.T, goalStatus string) (*App, *Workspa
 		t.Fatalf("load session: %v", err)
 	}
 	exec := agent.New(nil, nil, loaded, agent.Options{}, event.Discard)
-	oldCtrl := control.New(control.Options{Executor: exec, SessionDir: dir, SessionPath: path, Label: "test/model", Sink: event.Discard})
+	oldCtrl := control.New(control.Options{Executor: exec, SessionDir: dir, SessionPath: path, Label: "test/model", Sink: event.Discard, AIPHost: goalProfileAIPHost{}})
 	oldCtrl.Resume(loaded, path)
 	oldCtrl.SetToolApprovalMode(control.ToolApprovalYolo)
 
@@ -106,7 +115,7 @@ func newGoalDeliveryYoloTestApp(t *testing.T, goalStatus string) (*App, *Workspa
 	return app, tab, oldCtrl, path
 }
 
-func TestGoalDeliveryYoloTokenSwitchPreservesBlockedGoalCheckpoint(t *testing.T) {
+func TestLegacyBlockedGoalDoesNotRegainAuthorityAfterTokenSwitch(t *testing.T) {
 	app, tab, oldCtrl, path := newGoalDeliveryYoloTestApp(t, control.GoalStatusBlocked)
 	if err := app.SetTokenModeForTab(tab.ID, boot.TokenModeDelivery); err != nil {
 		t.Fatalf("SetTokenModeForTab: %v", err)
@@ -115,8 +124,8 @@ func TestGoalDeliveryYoloTokenSwitchPreservesBlockedGoalCheckpoint(t *testing.T)
 	if ctrl == nil || ctrl == oldCtrl {
 		t.Fatal("token-mode switch did not install a replacement controller")
 	}
-	if ctrl.GoalStatus() != control.GoalStatusBlocked || ctrl.Goal() != "ship the combined mode" {
-		t.Fatalf("rebuilt Goal = (%q, %q), want blocked Goal", ctrl.Goal(), ctrl.GoalStatus())
+	if ctrl.GoalStatus() != control.GoalStatusRunning || strings.TrimSpace(ctrl.Goal()) != "stale tab goal" {
+		t.Fatalf("Goal intent profile was not preserved: goal=%q status=%q", ctrl.Goal(), ctrl.GoalStatus())
 	}
 	if ctrl.ToolApprovalMode() != control.ToolApprovalYolo {
 		t.Fatalf("tool approval = %q, want yolo", ctrl.ToolApprovalMode())
@@ -144,8 +153,8 @@ func TestGoalDeliveryYoloTokenSwitchPreservesBlockedGoalCheckpoint(t *testing.T)
 	if persisted.DeliveryCheckpoint.ScopeID != "goal-test-scope" || !persisted.DeliveryCheckpoint.PendingMutation {
 		t.Fatalf("persisted checkpoint = %+v", persisted.DeliveryCheckpoint)
 	}
-	if !app.ResumeGoalForTab(tab.ID) || ctrl.GoalStatus() != control.GoalStatusRunning {
-		t.Fatal("blocked Goal did not resume after controller rebuild")
+	if app.ResumeGoalForTab(tab.ID) {
+		t.Fatal("legacy Goal resumed without a paused AIP run")
 	}
 }
 
@@ -154,12 +163,8 @@ func TestGoalDeliveryYoloTokenSwitchDoesNotReviveCompletedGoal(t *testing.T) {
 	if err := app.SetTokenModeForTab(tab.ID, boot.TokenModeDelivery); err != nil {
 		t.Fatalf("SetTokenModeForTab: %v", err)
 	}
-	ctrl := app.controllerForTab(tab)
-	if ctrl.GoalStatus() == control.GoalStatusRunning {
-		t.Fatalf("completed Goal was revived: goal=%q status=%q", ctrl.Goal(), ctrl.GoalStatus())
-	}
 	if app.ResumeGoalForTab(tab.ID) {
-		t.Fatal("completed Goal should not be resumable")
+		t.Fatal("Goal intent should not resume without a paused AIP run")
 	}
 }
 
@@ -184,16 +189,16 @@ func TestPlanYoloDeliveryRebuildUsesLiveControllerAxes(t *testing.T) {
 	if !ctrl.PlanMode() || ctrl.ToolApprovalMode() != control.ToolApprovalYolo {
 		t.Fatalf("rebuilt axes plan=%v approval=%q, want true/yolo", ctrl.PlanMode(), ctrl.ToolApprovalMode())
 	}
-	if ctrl.GoalStatus() != control.GoalStatusBlocked {
-		t.Fatalf("blocked Goal status = %q, want preserved while Plan is active", ctrl.GoalStatus())
+	if ctrl.GoalStatus() == control.GoalStatusRunning || strings.TrimSpace(ctrl.Goal()) != "" {
+		t.Fatalf("legacy Goal survived Plan rebuild: goal=%q status=%q", ctrl.Goal(), ctrl.GoalStatus())
 	}
 	if currentTabTokenMode(tab) != boot.TokenModeDelivery {
 		t.Fatalf("token mode = %q, want delivery", currentTabTokenMode(tab))
 	}
 }
 
-func TestPlanWinsRunningGoalConflictDuringDeliveryRebuild(t *testing.T) {
-	app, tab, oldCtrl, path := newGoalDeliveryYoloTestApp(t, control.GoalStatusRunning)
+func TestPlanDoesNotRestoreLegacyGoalDuringDeliveryRebuild(t *testing.T) {
+	app, tab, oldCtrl, _ := newGoalDeliveryYoloTestApp(t, control.GoalStatusRunning)
 	oldCtrl.SetPlanMode(true)
 	oldCtrl.SetToolApprovalMode(control.ToolApprovalYolo)
 	app.mu.Lock()
@@ -211,30 +216,22 @@ func TestPlanWinsRunningGoalConflictDuringDeliveryRebuild(t *testing.T) {
 	if ctrl.GoalStatus() == control.GoalStatusRunning || strings.TrimSpace(ctrl.Goal()) != "" {
 		t.Fatalf("Plan/Goal conflict survived rebuild: goal=%q status=%q", ctrl.Goal(), ctrl.GoalStatus())
 	}
-	var persisted struct {
-		Goal   string `json:"goal"`
-		Status string `json:"status"`
-	}
-	data, err := os.ReadFile(store.SessionGoalState(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &persisted); err != nil {
-		t.Fatal(err)
-	}
-	if persisted.Status == control.GoalStatusRunning || strings.TrimSpace(persisted.Goal) != "" {
-		t.Fatalf("conflicting Goal sidecar = %+v, want cleared", persisted)
-	}
 }
 
-func TestRunningGoalDeliveryYoloRebuildKeepsScopeAndAutoResearch(t *testing.T) {
+func TestRunningLegacyGoalBecomesHistoricalAfterRebuild(t *testing.T) {
 	app, tab, oldCtrl, path := newGoalDeliveryYoloTestApp(t, control.GoalStatusRunning)
 	if err := app.SetTokenModeForTab(tab.ID, boot.TokenModeDelivery); err != nil {
 		t.Fatalf("SetTokenModeForTab: %v", err)
 	}
 	ctrl := app.controllerForTab(tab)
-	if ctrl == nil || ctrl == oldCtrl || ctrl.GoalStatus() != control.GoalStatusRunning {
-		t.Fatalf("running Goal was not restored: ctrl=%T goal=%q status=%q", ctrl, ctrl.Goal(), ctrl.GoalStatus())
+	if ctrl == nil || ctrl == oldCtrl {
+		t.Fatal("token-mode switch did not install a replacement controller")
+	}
+	if strings.TrimSpace(ctrl.Goal()) != "stale tab goal" {
+		t.Fatalf("Goal intent profile = %q, want tab profile", ctrl.Goal())
+	}
+	if app.ResumeGoalForTab(tab.ID) {
+		t.Fatal("historical Goal sidecar became resumable AIP work")
 	}
 	if ctrl.ToolApprovalMode() != control.ToolApprovalYolo {
 		t.Fatalf("tool approval = %q, want yolo", ctrl.ToolApprovalMode())
@@ -317,8 +314,11 @@ func TestGoalDeliveryYoloSurvivesEveryControllerRebuildPath(t *testing.T) {
 			if ctrl == nil || ctrl == oldCtrl {
 				t.Fatal("rebuild did not install a replacement controller")
 			}
-			if ctrl.PlanMode() || ctrl.GoalStatus() != control.GoalStatusRunning || ctrl.Goal() != "ship the combined mode" {
-				t.Fatalf("collaboration state plan=%v goal=%q status=%q, want running Goal", ctrl.PlanMode(), ctrl.Goal(), ctrl.GoalStatus())
+			if strings.TrimSpace(tab.goal) != "stale tab goal" {
+				t.Fatalf("tab-level Goal intent = %q, want preserved profile intent", tab.goal)
+			}
+			if ctrl.PlanMode() || strings.TrimSpace(ctrl.Goal()) != strings.TrimSpace(tab.goal) || app.ResumeGoalForTab(tab.ID) {
+				t.Fatalf("Goal profile regained execution authority: plan=%v goal=%q resumable=true", ctrl.PlanMode(), ctrl.Goal())
 			}
 			if ctrl.ToolApprovalMode() != control.ToolApprovalYolo || currentTabTokenMode(tab) != boot.TokenModeDelivery {
 				t.Fatalf("runtime axes approval=%q token=%q, want yolo/delivery", ctrl.ToolApprovalMode(), currentTabTokenMode(tab))
@@ -431,9 +431,11 @@ func TestEveryCollaborationAndTokenModeCombinationConvergesInBothOrders(t *testi
 					}
 					switch collaborationMode {
 					case "goal":
-						if ctrl.PlanMode() || ctrl.GoalStatus() != control.GoalStatusRunning ||
-							ctrl.Goal() != "exercise all runtime axes" {
-							t.Fatalf("Goal axes plan=%v goal=%q status=%q", ctrl.PlanMode(), ctrl.Goal(), ctrl.GoalStatus())
+						if strings.TrimSpace(tab.goal) != "exercise all runtime axes" || currentTabCollaborationMode(tab) != "goal" {
+							t.Fatalf("Goal intent profile = %q mode=%q", tab.goal, currentTabCollaborationMode(tab))
+						}
+						if strings.TrimSpace(ctrl.Goal()) != strings.TrimSpace(tab.goal) || app.ResumeGoalForTab(tab.ID) {
+							t.Fatalf("Goal intent became resumable execution state: goal=%q", ctrl.Goal())
 						}
 					case "plan":
 						if !ctrl.PlanMode() || ctrl.GoalStatus() == control.GoalStatusRunning {

@@ -124,6 +124,7 @@ func (f *acpFactory) NewSession(ctx context.Context, p acp.SessionParams) (*cont
 		bashOverride = "enforce"
 	}
 	return boot.Build(ctx, boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    firstNonEmpty(p.Model, f.model),
 		TokenMode:                firstNonEmpty(p.RuntimeProfile, f.profile),
 		RequireKey:               true,

@@ -38,6 +38,10 @@ type parentExecutionPort struct {
 
 func (p *parentExecutionPort) SessionID() string { return "parent-session" }
 
+func (p *parentExecutionPort) RunConversation(context.Context, control.ConversationRequest) (control.ConversationResult, error) {
+	return control.ConversationResult{}, errors.New("execution adapter test must not run a conversation turn")
+}
+
 func (p *parentExecutionPort) RunTaskSpan(_ context.Context, span control.TaskSpan, request control.TaskSpanRequest) (control.TaskSpanResult, error) {
 	p.calls++
 	p.request = request
@@ -77,6 +81,10 @@ type parentL1Port struct {
 }
 
 func (p *parentL1Port) SessionID() string { return "parent-l1-session" }
+
+func (p *parentL1Port) RunConversation(context.Context, control.ConversationRequest) (control.ConversationResult, error) {
+	return control.ConversationResult{}, errors.New("L1 adapter test must not run a conversation turn")
+}
 
 func (p *parentL1Port) RunTaskSpan(_ context.Context, span control.TaskSpan, request control.TaskSpanRequest) (control.TaskSpanResult, error) {
 	p.lastRequest = request

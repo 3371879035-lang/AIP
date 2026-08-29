@@ -1,16 +1,59 @@
-# AIP v1.0.0-alpha.4 第一版验收记录
+# AIP v1.0.0-alpha.7 第一版验收记录
 
-日期：2026-08-28
+日期：2026-08-29
 源码分支：`aip-v1-native-integration`
-比赛包源码 revision：`a1212bbbb76b73bfad7b0caeb9fa8773f0fb6323`
+候选包源码 revision：`0cf7a927243667a8a059cedc2b0186cd83a943c1+dirty`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.4` 是当前个人使用与比赛展示的 Alpha 构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+`AIP v1.0.0-alpha.7` 是当前个人使用与比赛展示的 Alpha 候选构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
 
-## Alpha.4 比赛发行
+## Alpha.7 主运行时收束
+
+Alpha.7 将 AIP 从可选上层入口收束为 Desktop、CLI 和 ACP 产品输入的唯一顶层控制者：
+
+- 每个顶层输入只由 `AIPTurnHost` 接收一次，并生成带 Turn ID、Run ID、实际行动分类和终态的 `TurnReceipt`。
+- 普通对话与只读探索都是 AIP，默认没有写入权。只有模型通过通用的任务准入契约表达已知目标、可观察结果、非目标、未知项和证据后，才进入 Execute。
+- 删除中英文任务关键词路由、Plan 的 `todo_write/complete_step` 固定仪式和产品路径中的旧 Goal 执行状态权威。常规、计划和目标现在只是 AIP 交互方式。
+- 执行仍只由 GraphRunner 管理 Attempt、Checkpoint 和终态，Harness 独占 `verified`，Checker 继续隔离执行 transcript。
+- Execute 崩溃或断电后持久化为暂停，不自动恢复权限；用户点击“继续”后创建新的 AIP Turn。旧会话只继承可见历史，不恢复旧工具、执行节点或权限。
+- 已删除项目开始时的全局 Python 检查。只有当具体验证命令已选定且即将建立机械基线时，才检查该命令所需的可执行程序。
+- AIP 独立发行版始终使用 AIP 身份并禁用上游更新服务，不再依赖“比赛构建”开关。
+
+### Alpha.7 回归与发行证据
+
+| 验证 | 结果 |
+| --- | --- |
+| `go test ./... -p 2 -count=1 -timeout 20m` | 通过。 |
+| `go vet ./...` | 通过。 |
+| `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过；Desktop 主包 `536.249s`。 |
+| `cd desktop/frontend && pnpm test:all` | 通过。 |
+| `cd desktop/frontend && pnpm build` | 通过；全部 bundle budget 通过。 |
+| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 份 PowerShell 合约、8 项 pytest 与 UTF-8 扫描均通过。 |
+| `1366×768`、`1920×1080`、`1440×900 @ 2x` 视觉回归 | 使用本机 Edge/Playwright 渲染并人工查看；无页面错误、横向溢出或主要控件重叠。 |
+| 隔离启动与安装/卸载 | CLI 帮助返回 0；Desktop 冷启动 12 秒仍存活；隔离 CLI、Desktop、Shim 和快捷方式均能安装并完整卸载。 |
+
+包目录：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.7-20260829`
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `AIP.exe` | `293188220d604a03c8cce087f57d988012e00c11e47dae0f09d33388e7f3287e` |
+| `cli\aip.exe` | `3e744318faa761d984120ddb9e516f8f92a03db9cc8d149c565f78f0a6f3c715` |
+| `AIP-v1.0.0-alpha.7-windows-amd64-portable.zip` | `97905a86a9283a5ef46c5652c07a75572daa09d6bb0439307c5eceb9fc676eda` |
+
+`build-manifest.json`、`portable-verification.json` 和 `SHA256SUMS.txt` 与上述候选包一致；未跟踪的实验产物、缓存和历史状态没有进入发行包。三张视觉回归图保存在 `output/playwright/aip-alpha7-*.png`，仅用于开发审计。
+
+### Alpha.7 架构增量审计
+
+- 生产代码约 `+948/-694`，净增 254 行；测试代码 `+343/-480`，净删 137 行。统计包含未跟踪的新 `aip_admission.go`，不包含文档和实验产物。
+- 新增的核心边界是 `AIPTurnHost`、`RuntimePort`、`TurnDisposition`、`TurnReceipt`、Controller 内的唯一 `AIPTurnClaim` 和轻量交互方式。没有新增 Agent、执行图、第二份会话状态或第二份任务终态。
+- 普通对话和只读探索仍只使用同一次父会话模型调用；通用任务准入是同一调用内的能力，不是额外路由模型。
+- 被删除或停用的生产路径包括：中英文任务关键词路由、`ShouldHandle/runAIPOr` 旧选择入口、Plan 自动 `todo_write/complete_step` 种子、`planAutoApprove` 临时权限分支、产品 Goal FSM 的恢复/成功/工具授权以及项目开始时的全局 Python 固定。
+- 状态权威数量不变：父会话保存对话历史，GraphRunner 是 Execute 唯一状态权威，Harness 是唯一环境事实与 `verified` 权威。
+
+## 历史：Alpha.4 比赛发行
 
 Alpha.4 没有新增模型角色、默认模型调用、执行图或第二份状态机。它只将已有 AIP 运行时的公开事实投影到既有工作台，并完成独立品牌与可复现发行包：
 
@@ -86,7 +129,7 @@ Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录�
 
 ### L1、理解对齐与交互
 
-- `chat` 保持普通对话；`explore` 进行只读的软件想法或可行性探索；创建或修改软件工程走 `execute` 的 AIP 原生运行时。
+- 普通对话、只读探索和任务执行全部经过 AIP TurnHost；`chat | explore | execute` 是行动后的事实分类，不是关键词预测。
 - L1 是始终存在的对人责任，不等于每次额外调用一个模型。清晰、低风险任务可以直接形成任务契约并开始工作。
 - 从零工程、复杂/高风险任务、真实语义歧义、权限扩大或不可逆行为会先以用户能理解的语言复述目标、边界、成功证据与不做什么；只有价值、范围、权限、验收或人工前提缺失时才提问，每轮最多一个问题。
 - 用户对 L1 复述输入文字纠正后，Host 会在冻结前保留初始解释、将纠正作为同一任务的语义输入、运行一次独立的重新对齐，并再次请求确认。第二次仍有偏差时会诚实停止，不会冻结或开始写代码。
@@ -96,7 +139,7 @@ Alpha.3 保留 Alpha.2 的薄 L1、按需 L2、连续原生 Agent Loop、目录�
 ### 模型自主、L2 与权限
 
 - `FrozenTask` 固定用户的目标、可观察结果、非目标、授权根和验收，不固定文件、命令、算法或实现方案。
-- 父 Reasonix 会话承担连续 `AgentExecutionLoop`：模型在批准的项目根内自行读写、运行命令、观察结果和修正。旧 L3/Builder 字段仅用于读取历史收据，不再代表生产中的独立执行人格。
+- 父 AIP 会话承担连续 `AgentExecutionLoop`：模型在批准的项目根内自行读写、运行命令、观察结果和修正。旧 L3/Builder 字段仅用于读取历史收据，不再代表生产中的独立执行人格。
 - L2 不是默认流水线。它仅在用户要求规划/调研、模型请求方法支持、高复杂度/高风险、明确能力缺口或重复且有意义的失败后启用。L2 使用同一模型配置但独立 Session、transcript 和 `ContextView`，只能调研、比较方案和发布只读方法建议。
 - `AuthorityEnvelope` 授予目录根级权限；Host 继续拒绝禁止目录、全局安装、危险命令、未经批准的外部写入和隐藏验收读取。YOLO 只取消普通审批，不能绕过 AIP 的冻结目录、沙箱与危险操作边界。
 - 候选代码最多连续保留三份。候选、方法和证据均未实质变化时，重复尝试会被拒绝。Docker、gamecore、网络或用户必须亲自启动的服务会标记为 `human-prerequisite`，不消耗实现 Attempt。

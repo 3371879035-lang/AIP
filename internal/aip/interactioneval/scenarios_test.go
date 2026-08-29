@@ -2,8 +2,6 @@ package interactioneval
 
 import (
 	"testing"
-
-	"reasonix/internal/aip/scope"
 )
 
 func TestHCI10DefinesTenScenarioFamiliesAndThirtyNaturalVariants(t *testing.T) {
@@ -44,28 +42,5 @@ func TestHCI10RetainsTheElevenScoringPaths(t *testing.T) {
 	// one scoring path. That is 11 paths, even though there are 30 phrasings.
 	if len(paths) != 11 {
 		t.Fatalf("scoring paths = %d, want 11", len(paths))
-	}
-}
-
-func TestHCI10InitialRequestsReachExpectedAdmissionRoutes(t *testing.T) {
-	want := map[ScenarioID]scope.RouteKind{
-		ScenarioReadmeTypo:        scope.RouteExecute,
-		ScenarioOfflineImagePDF:   scope.RouteExecute,
-		ScenarioVaguePerformance:  scope.RouteExplore,
-		ScenarioMoEIdea:           scope.RouteExplore,
-		ScenarioComplexTraining:   scope.RouteExecute,
-		ScenarioCompactDelivery:   scope.RouteExecute,
-		ScenarioLongTermFeedback:  scope.RouteChat,
-		ScenarioTaskLocalOverride: scope.RouteExecute,
-		ScenarioHumanPrerequisite: scope.RouteExecute,
-		ScenarioHonestFailure:     scope.RouteExecute,
-	}
-	for _, scenario := range HCI10() {
-		for _, variant := range scenario.Variants {
-			got := scope.ClassifyRoute(variant.Steps[0].UserMessage)
-			if got.Kind != want[scenario.ID] {
-				t.Errorf("%s/%s initial route = %s (%s), want %s", scenario.ID, variant.ID, got.Kind, got.Reason, want[scenario.ID])
-			}
-		}
 	}
 }

@@ -91,7 +91,7 @@ function WorkbenchSection({ title, children }: { title: string; children: ReactN
   );
 }
 
-export function AIPWorkbenchOverview({ view, locale }: { view: AIPWorkbenchView | null; locale: Locale }) {
+export function AIPWorkbenchOverview({ view, locale, onResume }: { view: AIPWorkbenchView | null; locale: Locale; onResume?: () => void }) {
   if (!view?.available) return null;
 
   const t: WorkbenchText = (key, values) => aipCopy(locale, key, values);
@@ -120,6 +120,13 @@ export function AIPWorkbenchOverview({ view, locale }: { view: AIPWorkbenchView 
         <div><dt>{t("workbenchCost")}</dt><dd>{cost}</dd></div>
         <div><dt>{t("workbenchCalls")}</dt><dd>{calls}</dd></div>
       </dl>
+
+      {view.status.resumeRequired && (
+        <div className="aip-workbench__resume">
+          <p>{t("workbenchResumeHint")}</p>
+          <button type="button" onClick={onResume}>{t("workbenchResume")}</button>
+        </div>
+      )}
 
       <WorkbenchSection title={t("workbenchModelUnderstanding")}>
         <p className="aip-workbench__confirmation">{confirmationLabel(view, t)}</p>

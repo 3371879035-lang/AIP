@@ -81,30 +81,9 @@ func TestNativeAIPWindowsIsolatedFallbackDefaultsOnForWindows(t *testing.T) {
 	}
 }
 
-func TestNativeAIPUserRoleIsEnabledByDefault(t *testing.T) {
-	t.Setenv("AIP_NATIVE_USER_ROLE", "")
-	if !nativeAIPUserRoleEnabled("") {
-		t.Fatal("native AIP was not enabled for the ordinary user session")
-	}
-	if got := nativeAIPUserRole(""); got != control.AIPRoleUser {
-		t.Fatalf("role = %q, want native AIP user", got)
-	}
-}
-
-func TestNativeAIPUserRoleCannotBeDisabledByEnvironment(t *testing.T) {
-	t.Setenv("AIP_NATIVE_USER_ROLE", "false")
-	if !nativeAIPUserRoleEnabled("") {
-		t.Fatal("environment variable disabled the top-level AIP host")
-	}
+func TestNativeAIPProductEntrypointAttachesExplicitly(t *testing.T) {
 	if !shouldAttachNativeAIP(true, control.AIPRoleUser) {
 		t.Fatal("top-level AIP host did not attach")
-	}
-}
-
-func TestNativeAIPUserRolePreservesInternalRole(t *testing.T) {
-	t.Setenv("AIP_NATIVE_USER_ROLE", "true")
-	if got := nativeAIPUserRole(control.AIPRoleBuilder); got != control.AIPRoleBuilder {
-		t.Fatalf("role = %q, want explicit internal role %q", got, control.AIPRoleBuilder)
 	}
 }
 

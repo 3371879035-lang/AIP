@@ -21,16 +21,17 @@ type AIPWorkbenchView struct {
 }
 
 type AIPWorkbenchStatus struct {
-	RunID      string `json:"runId,omitempty"`
-	State      string `json:"state,omitempty"`
-	Stage      string `json:"stage,omitempty"`
-	StopReason string `json:"stopReason,omitempty"`
-	NeedsInput bool   `json:"needsInput,omitempty"`
-	Attempt    int    `json:"attempt,omitempty"`
-	ModelCalls int    `json:"modelCalls,omitempty"`
-	MaxCalls   int    `json:"maxCalls,omitempty"`
-	Cost       Money  `json:"cost"`
-	CostKnown  bool   `json:"costKnown,omitempty"`
+	RunID          string `json:"runId,omitempty"`
+	State          string `json:"state,omitempty"`
+	Stage          string `json:"stage,omitempty"`
+	StopReason     string `json:"stopReason,omitempty"`
+	NeedsInput     bool   `json:"needsInput,omitempty"`
+	ResumeRequired bool   `json:"resumeRequired,omitempty"`
+	Attempt        int    `json:"attempt,omitempty"`
+	ModelCalls     int    `json:"modelCalls,omitempty"`
+	MaxCalls       int    `json:"maxCalls,omitempty"`
+	Cost           Money  `json:"cost"`
+	CostKnown      bool   `json:"costKnown,omitempty"`
 }
 
 type AIPWorkbenchUnderstanding struct {

@@ -353,6 +353,13 @@ export function ContextPanel({
     }
   }, [tabId]);
 
+  const resumeAIP = useCallback(async () => {
+	if (!tabId) return;
+	if (await app.ResumeAIPForTab(tabId)) {
+		void refresh();
+	}
+  }, [refresh, tabId]);
+
   useEffect(() => {
     refreshSeq.current += 1;
     setInfo(null);
@@ -515,7 +522,7 @@ export function ContextPanel({
         <section className={`context-panel__overview${workbench?.available ? " context-panel__overview--aip" : ""}`}>
           {workbench?.available && (
             <Suspense fallback={null}>
-              <AIPWorkbenchOverview view={workbench} locale={locale} />
+              <AIPWorkbenchOverview view={workbench} locale={locale} onResume={() => void resumeAIP()} />
             </Suspense>
           )}
           <details className="context-panel__resources" open={resourcesOpen} onToggle={(event) => setResourcesOpen(event.currentTarget.open)}>

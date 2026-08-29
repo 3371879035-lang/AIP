@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/checkpoint"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -968,6 +969,74 @@ func TestRecoverInterruptedTurnPreservesGenuineCrashDisplay(t *testing.T) {
 	}
 	if meta.InFlightTurn != nil {
 		t.Fatal("in-flight marker not cleared after crash recovery")
+	}
+}
+
+func TestRecoverInterruptedAIPExecutePausesForExplicitContinue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "aip-execute-crash.jsonl")
+	orig := agent.NewSession("sys")
+	orig.Add(provider.Message{Role: provider.RoleUser, Content: "build the artifact"})
+	orig.Add(provider.Message{Role: provider.RoleAssistant, Content: "partial"})
+	if err := orig.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.SetSessionInFlightTurn(path, agent.InFlightTurnMeta{
+		StartMessageIndex: 1, PreserveUser: true, StartedAt: time.Now().UTC(),
+		Owner: "aip", TurnID: "turn-1", RunID: "run-1", Disposition: string(TurnDispositionExecute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := agent.LoadSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := agent.New(nil, nil, loaded, agent.Options{}, event.Discard)
+	coord := &aipTestCoordinator{workbench: contract.AIPWorkbenchView{
+		Available: true,
+		Task: contract.AIPWorkbenchTask{
+			Available: true, Goal: "build the artifact", Outcomes: []string{"the artifact is built"}, NonGoals: []string{"do not publish it"},
+		},
+	}}
+	c := New(Options{Executor: exec, AIPHost: coord, SessionDir: dir, SessionPath: path, Label: "test", WorkspaceRoot: dir})
+	c.recoverInterruptedTurn(path)
+	meta, ok, err := agent.LoadBranchMeta(path)
+	if err != nil || !ok || meta.InFlightTurn == nil {
+		t.Fatalf("paused marker missing: ok=%v err=%v meta=%+v", ok, err, meta)
+	}
+	if !meta.InFlightTurn.ResumeRequired || meta.InFlightTurn.TurnID != "turn-1" {
+		t.Fatalf("paused marker = %+v", meta.InFlightTurn)
+	}
+	before := exec.Session().Len()
+	c.recoverInterruptedTurn(path)
+	if exec.Session().Len() != before {
+		t.Fatal("reopening a paused AIP Execute turn modified the transcript again")
+	}
+	if err := c.RunTurn(context.Background(), "also change something else"); err == nil || !strings.Contains(err.Error(), "explicit continue") {
+		t.Fatalf("ordinary input during crash pause error = %v", err)
+	}
+	if got := coord.calls.Load(); got != 0 {
+		t.Fatalf("paused ordinary input entered AIP host %d times", got)
+	}
+	view := c.AIPWorkbench()
+	if !view.Status.ResumeRequired || !view.Status.NeedsInput || view.Status.State != "paused" {
+		t.Fatalf("paused workbench status = %+v", view.Status)
+	}
+	if !c.ResumeAIP() {
+		t.Fatal("explicit AIP resume was not admitted")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for coord.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := coord.calls.Load(); got != 1 {
+		t.Fatalf("fresh resume host calls = %d, want 1", got)
+	}
+	if coord.request.Mode != AIPModeGoal || coord.request.AdmissionBrief == nil || coord.request.AdmissionBrief.IntentSummary != "build the artifact" {
+		t.Fatalf("fresh resume request = %+v", coord.request)
+	}
+	if c.AIPResumeRequired() {
+		t.Fatal("fresh resume retained the dead turn's execution authority marker")
 	}
 }
 

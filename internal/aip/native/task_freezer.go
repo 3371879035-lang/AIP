@@ -76,6 +76,11 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	evidencePaths := alignmentEvidence(input.Inspection, input.Request.RawInput)
 	semanticSource := input.Request.RawInput
 	structuredL1 := requiresStructuredL1(input.Request.RawInput, input.Route, input.Assurance)
+	prealignedAdmission := input.Request.AdmissionBrief != nil
+	if prealignedAdmission {
+		brief := contract.NormalizeBrief(*input.Request.AdmissionBrief)
+		structuredL1 = admissionRequiresStructuredL1(brief, input.Inspection, input.Assurance)
+	}
 	if input.ExploreClarification != nil && input.ExploreClarification.ConfirmsTaskIntent {
 		// The one explicit L1 clarification already resolved the value choice
 		// which made this exploration ambiguous. Do not spend a model call or
@@ -102,6 +107,27 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 
 	var graphErr error
 	requestGraph, graphErr = executePreparationGraphNodePersisted(ctx, requestGraph, "understand", func(ctx context.Context, node graph.NodeTemplate) (graph.NodeReceipt, error) {
+		if prealignedAdmission {
+			brief = contract.NormalizeBrief(*input.Request.AdmissionBrief)
+			brief.Version = contract.Version
+			brief.ID = "idea-" + shortID(semanticSource)
+			brief.RawRequest = semanticSource
+			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
+			var technical []semantic.MeaningRequirement
+			meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
+			if len(technical) > 0 {
+				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", technical); writeErr != nil {
+					return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
+				}
+			}
+			if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
+			}
+			if _, writeErr := input.Store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
+				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
+			}
+			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed, StopReason: "parent-model-task-admission", Artifacts: []string{"idea-brief.json", "meaning-frame.json"}}, nil
+		}
 		if !structuredL1 {
 			brief = directIdeaBrief(input.Request.RawInput, evidencePaths)
 			if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
@@ -534,4 +560,16 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		return taskFreezeResult{}, err
 	}
 	return taskFreezeResult{Graph: requestGraph, EvidencePaths: evidencePaths, Brief: brief, Draft: draft}, nil
+}
+
+func admissionRequiresStructuredL1(brief contract.IdeaBrief, inspection aipruntime.ProjectInspection, preference userAssurancePreference) bool {
+	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
+		return true
+	}
+	if len(brief.Unknowns) > 0 || len(brief.Requirements) > 3 {
+		return true
+	}
+	// An empty visible project is a structural greenfield fact. Confirm the
+	// model's understanding before it creates a new project shape.
+	return len(inspection.Snapshot.Files) == 0
 }

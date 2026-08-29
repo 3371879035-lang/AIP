@@ -332,16 +332,10 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 		return nil
 	}
 	c.SetPlanMode(false)
-	todoArgs := c.seedPlanTodos(proposal)
-	execStart := c.sessionMessageCount()
+	execStart := c.messageCount()
 	// Starting plan execution is a real Recovery Episode boundary even though
 	// the follow-up turn is synthetic.
 	c.beginRecoveryEpisode()
-	// The plan is the go-ahead: don't re-prompt for each write of the approved
-	// work. Auto-approve writers for the duration of this execution turn only; a
-	// later turn (even "continue") falls back to the normal per-tool approval.
-	c.approval.setPlanAutoApprove(true)
-	defer c.approval.setPlanAutoApprove(false)
 	err = func() error {
 		c.markInFlightTurn(execStart, false)
 		defer c.clearInFlightTurn()
@@ -352,9 +346,6 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 			c.stripInterruptedSyntheticTurnMessagesAfter(execStart)
 		}
 		return err
-	}
-	if todoArgs != "" && !c.hasTodoUpdateSince(execStart) {
-		c.completePlanTodos(todoArgs)
 	}
 	return nil
 }

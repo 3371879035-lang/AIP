@@ -1310,7 +1310,7 @@ func (a *App) submitInitialGoalToLocalTab(
 
 	ctrl.SetPlanMode(false)
 	drained := applyTabToolApprovalModeToController(ctrl, toolApprovalMode)
-	syncTabGoalToController(ctrl, goal)
+	ctrl.SetGoal(goal)
 	a.ensureTabTopicIndexedForUserTurn(tab)
 	if len(invocations) > 0 {
 		ctrl.SubmitInvocationDisplay(display, input, controlInvocationRequests(invocations))
@@ -2055,9 +2055,9 @@ func (a *App) SetComposerProfileForTab(tabID, collaborationMode, toolApprovalMod
 
 	if ctrl != nil {
 		ctrl.SetPlanMode(tabModeHasPlan(mode))
+		ctrl.SetGoal(goal)
 	}
 	drained := applyTabToolApprovalModeToController(ctrl, toolApprovalMode)
-	syncTabGoalToController(ctrl, goal)
 
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -2105,7 +2105,7 @@ func (a *App) SetCollaborationModeForTab(tabID, mode string) {
 	a.mu.Unlock()
 	if ctrl != nil {
 		ctrl.SetPlanMode(plan)
-		syncTabGoalToController(ctrl, goal)
+		ctrl.SetGoal(goal)
 	}
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -2277,9 +2277,8 @@ func (a *App) NewSessionForTab(tabID string) error {
 	// telemetry keeps the previous session's totals and the status bar 会话费用
 	// silently turns into an all-sessions running total (#5850).
 	tab.resetTelemetry(ctrl.SessionPath())
-	// Mirror the controller: NewSession cleared the active goal, and the tab's
-	// persisted copy must follow — otherwise the next rebuild/restart would
-	// re-seed the old goal into the fresh session via SetGoal(tab.goal).
+	// A new conversation also clears its tab-level sustained-task intent. AIP
+	// execution state already belongs to the discarded run and is never revived.
 	a.clearTabGoal(tab)
 	a.assignFreshSessionTopic(tab)
 	a.persistTabSessionPath(tab, ctrl.SessionPath())
@@ -2469,6 +2468,7 @@ func (a *App) clearActiveSessionRuntime(tab *WorkspaceTab, oldCtrl control.Sessi
 	newSink := &tabEventSink{tabID: tab.ID, app: a, ctx: a.ctx}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    snap.model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -4502,6 +4502,7 @@ func (a *App) buildSessionRebindCandidate(
 		ownsSharedHostRef = true
 	}
 	ctrl, err := boot.Build(a.bootContext(), boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -7140,7 +7141,7 @@ func (a *App) SetGoalForTab(tabID, goal string) error {
 	a.mu.Unlock()
 	if ctrl != nil {
 		ctrl.SetPlanMode(plan)
-		syncTabGoalToController(ctrl, goal)
+		ctrl.SetGoal(goal)
 	}
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -7148,21 +7149,6 @@ func (a *App) SetGoalForTab(tabID, goal string) error {
 	}
 	a.mu.Unlock()
 	return nil
-}
-
-// The composer re-syncs collaboration mode and Goal immediately before every
-// send. Keep those acknowledgements idempotent so one multi-turn Goal retains
-// its delivery scope; a terminal Goal with the same text still starts a fresh
-// scope when the user explicitly enters it again.
-func syncTabGoalToController(ctrl control.SessionAPI, goal string) {
-	if ctrl == nil {
-		return
-	}
-	goal = strings.TrimSpace(goal)
-	if goal != "" && strings.TrimSpace(ctrl.Goal()) == goal && ctrl.GoalStatus() == control.GoalStatusRunning {
-		return
-	}
-	ctrl.SetGoal(goal)
 }
 
 func (a *App) ClearGoal() error {
@@ -7173,8 +7159,9 @@ func (a *App) ClearGoalForTab(tabID string) error {
 	return a.SetGoalForTab(tabID, "")
 }
 
-// ResumeGoalForTab re-enters a blocked or stopped Goal while preserving its
-// delivery scope and persisted verification checkpoint.
+// ResumeGoalForTab is the compatibility binding for older frontends. Local AIP
+// sessions resume through a fresh AIP turn and never revive Controller Goal
+// authority; remote peers keep their negotiated protocol behavior.
 func (a *App) ResumeGoalForTab(tabID string) bool {
 	if cli, _, _, remoteTabID, ok := a.activeRemoteWorkbench(); ok {
 		raw, err := a.workbenchRequest(protocol.MethodSessionGoalResume, protocol.SessionGoalResumeParams{})
@@ -7188,23 +7175,7 @@ func (a *App) ResumeGoalForTab(tabID string) bool {
 		a.workbenchRefreshSnapshot(cli.Generation(), remoteTabID)
 		return decoded.(protocol.SessionGoalResumeResult).Resumed
 	}
-	tab := a.tabByID(tabID)
-	if tab == nil {
-		return false
-	}
-	tab.turnStartMu.Lock()
-	defer tab.turnStartMu.Unlock()
-	ctrl := a.controllerForTab(tab)
-	if ctrl == nil || !ctrl.ResumeGoal() {
-		return false
-	}
-	a.mu.Lock()
-	if a.tabs[tab.ID] == tab {
-		tab.goal = strings.TrimSpace(ctrl.Goal())
-		a.saveTabsLocked()
-	}
-	a.mu.Unlock()
-	return true
+	return a.ResumeAIPForTab(tabID)
 }
 
 // SetAutoApproveTools toggles YOLO/full-access tool auto-approval:
@@ -9924,6 +9895,7 @@ func (a *App) SetModelForTab(tabID, name string) (retErr error) {
 
 	stageStarted = time.Now()
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    name,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -10106,6 +10078,7 @@ func (a *App) SetEffortForTab(tabID, level string) error {
 	}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    modelRef,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -10247,6 +10220,7 @@ func (a *App) SetTokenModeForTab(tabID, mode string) error {
 	}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    modelRef,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),

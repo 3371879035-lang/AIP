@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.0-alpha.5",
-    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.5-20260828"
+    [string]$Version = "v1.0.0-alpha.7",
+    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.7-20260829"
 )
 
 $ErrorActionPreference = "Stop"
@@ -75,24 +75,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "AIP CLI build failed with exit code $LASTEXITCODE"
 }
 
-$previousCompetitionBuild = $env:VITE_AIP_COMPETITION_BUILD
+Push-Location $desktopRoot
 try {
-    $env:VITE_AIP_COMPETITION_BUILD = "true"
-    Push-Location $desktopRoot
-    try {
-        & $wails build -clean -trimpath -o "AIP" -ldflags "-s -w -X main.version=$Version -X main.aipCompetitionBuild=true"
-        if ($LASTEXITCODE -ne 0) {
-            throw "AIP desktop build failed with exit code $LASTEXITCODE"
-        }
-    } finally {
-        Pop-Location
+    & $wails build -clean -trimpath -o "AIP" -ldflags "-s -w -X main.version=$Version"
+    if ($LASTEXITCODE -ne 0) {
+        throw "AIP desktop build failed with exit code $LASTEXITCODE"
     }
 } finally {
-    if ($null -eq $previousCompetitionBuild) {
-        Remove-Item Env:VITE_AIP_COMPETITION_BUILD -ErrorAction SilentlyContinue
-    } else {
-        $env:VITE_AIP_COMPETITION_BUILD = $previousCompetitionBuild
-    }
+    Pop-Location
 }
 
 $desktopOutput = @(
@@ -205,7 +195,7 @@ $archive = Get-ReleaseMember $outputRoot $archiveName
     verification = [ordered]@{
         desktop_product_metadata = "passed"
         portable_payload_hashes = "passed"
-        upstream_updates_disabled = "compiled with main.aipCompetitionBuild=true"
+        upstream_updates_disabled = "AIP product policy; no upstream update endpoint is enabled"
     }
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputRoot "build-manifest.json") -Encoding utf8
 

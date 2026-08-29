@@ -3,13 +3,11 @@ package main
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 
 	"reasonix/internal/agent"
 	"reasonix/internal/control"
 	"reasonix/internal/provider"
-	"reasonix/internal/store"
 )
 
 func systemPromptFrom(messages []provider.Message) string {
@@ -96,29 +94,23 @@ func resumeWithFreshSystemPrompt(ctrl interface {
 	}
 }
 
-// resumeWithFreshSystemPromptAndGoal resumes an existing session without
-// seeding Goal state before Resume. A goal-state sidecar is authoritative;
-// only legacy sessions that predate the sidecar fall back to the tab profile.
+// resumeWithFreshSystemPromptAndGoal keeps the legacy signature used by rebuild
+// callers. Goal is now a tab-level intent; GraphRunner owns execution state, so
+// controller Goal sidecars are never re-seeded.
 func resumeWithFreshSystemPromptAndGoal(ctrl control.SessionAPI, messages []provider.Message, path, legacyGoal string) {
 	if ctrl == nil {
 		return
 	}
-	_, sidecarErr := os.Stat(store.SessionGoalState(path))
 	resumeWithFreshSystemPrompt(ctrl, messages, path)
-	if os.IsNotExist(sidecarErr) && strings.TrimSpace(legacyGoal) != "" {
-		ctrl.SetGoal(strings.TrimSpace(legacyGoal))
-	}
+	ctrl.SetGoal(strings.TrimSpace(legacyGoal))
 }
 
 func resumeLoadedSessionAndGoal(ctrl control.SessionAPI, session *agent.Session, path, legacyGoal string) {
 	if ctrl == nil || session == nil {
 		return
 	}
-	_, sidecarErr := os.Stat(store.SessionGoalState(path))
 	ctrl.Resume(sessionWithFreshSystemPrompt(session, systemPromptFrom(ctrl.History())), path)
-	if os.IsNotExist(sidecarErr) && strings.TrimSpace(legacyGoal) != "" {
-		ctrl.SetGoal(strings.TrimSpace(legacyGoal))
-	}
+	ctrl.SetGoal(strings.TrimSpace(legacyGoal))
 }
 
 // configureControllerRuntime applies the non-persisted runtime posture before
@@ -146,21 +138,10 @@ func normalizeRestoredControllerRuntime(ctrl control.SessionAPI, requested norma
 	plan := requested.collaborationMode == "plan"
 	ctrl.SetPlanMode(plan)
 	applyTabToolApprovalModeToController(ctrl, requested.toolApprovalMode)
-	if plan && ctrl.GoalStatus() == control.GoalStatusRunning {
-		// Explicit Plan wins over inconsistent legacy data. Clearing the running
-		// Goal also prevents a stale scope from being executed after approval.
-		ctrl.ClearGoal()
-	}
-
 	actual := requested
-	actual.collaborationMode = "normal"
-	actual.legacyGoal = ""
-	switch {
-	case ctrl.PlanMode():
-		actual.collaborationMode = "plan"
-	case ctrl.GoalStatus() == control.GoalStatusRunning && strings.TrimSpace(ctrl.Goal()) != "":
-		actual.collaborationMode = "goal"
-		actual.legacyGoal = strings.TrimSpace(ctrl.Goal())
+	if actual.collaborationMode != "plan" && actual.collaborationMode != "goal" {
+		actual.collaborationMode = "normal"
+		actual.legacyGoal = ""
 	}
 	actual.toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
 	if ctrl.PlanMode() != (actual.collaborationMode == "plan") {

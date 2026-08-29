@@ -52,9 +52,14 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 		return runIntakeResult{}, err
 	}
 	taskInput = semanticTaskInput(taskInput)
-	route, err := routeForRequest(taskInput)
-	if err != nil {
-		return runIntakeResult{}, err
+	route := scope.RouteDecision{Kind: scope.RouteExecute, Reason: "aip-task-admission"}
+	if request.Mode == "" {
+		// Standalone diagnostics that predate AIPTurnHost retain compatibility.
+		// Product turns always carry a structural mode and never use phrase tables.
+		route, err = routeForRequest(taskInput)
+		if err != nil {
+			return runIntakeResult{}, err
+		}
 	}
 	if route.Kind == scope.RouteChat {
 		return runIntakeResult{}, errors.New("native AIP coordinator received a chat-only request")
@@ -98,7 +103,10 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if err != nil {
 		return runIntakeResult{}, err
 	}
-	taskInput, route, clarification := clarifyExploreIntent(ctx, request, taskInput, route)
+	var clarification *exploreClarification
+	if request.Mode == "" {
+		taskInput, route, clarification = clarifyExploreIntent(ctx, request, taskInput, route)
+	}
 	request.RawInput, request.Input = taskInput, taskInput
 	if clarification != nil {
 		if _, err := store.WriteJSON("l1-explore-clarification.json", clarification); err != nil {

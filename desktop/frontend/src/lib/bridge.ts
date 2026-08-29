@@ -517,6 +517,7 @@ export interface AppBindings {
   SetTopicPinned(topicID: string, pinned: boolean): Promise<void>;
   ContextPanel(tabID: string): Promise<ContextPanelInfo>;
   AIPWorkbench(tabID: string): Promise<AIPWorkbenchView>;
+  ResumeAIPForTab(tabID: string): Promise<boolean>;
   // New native-feel bindings (added with the desktop native-feel plan).
   ConfirmAction(req: NativeConfirmRequest): Promise<boolean>;
   SaveWindowState(state: DesktopWindowState): Promise<void>;
@@ -4983,6 +4984,9 @@ function makeMockApp(): AppBindings {
           evidence: [],
         },
       };
+    },
+    async ResumeAIPForTab(_tabID: string) {
+      return false;
     },
 
     // ── Remote (SSH) mock ──

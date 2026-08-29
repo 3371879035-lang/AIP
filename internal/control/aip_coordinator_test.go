@@ -28,33 +28,56 @@ func (r *aipTestRunner) Run(_ context.Context, input string) error {
 }
 
 type aipTestCoordinator struct {
-	calls   atomic.Int32
-	status  contract.AIPRunStatus
-	request AIPRunRequest
-	run     func(context.Context) error
+	calls     atomic.Int32
+	status    contract.AIPRunStatus
+	workbench contract.AIPWorkbenchView
+	request   AIPRunRequest
+	run       func(context.Context) error
 }
 
-func (c *aipTestCoordinator) HandleTurn(ctx context.Context, turn AIPTurnRequest) error {
+func (c *aipTestCoordinator) HandleTurn(ctx context.Context, turn AIPTurnRequest) (TurnReceipt, error) {
 	c.calls.Add(1)
 	c.request = turn.Run
-	if turn.Run.RawInput != "fix the parser" {
+	if turn.Run.RawInput != "fix the parser" && turn.Run.Mode != AIPModeGoal {
 		if turn.RunConversation == nil {
-			return errors.New("missing conversation runtime")
+			return TurnReceipt{TurnID: turn.TurnID, Disposition: TurnDispositionChat}, errors.New("missing conversation runtime")
 		}
-		return turn.RunConversation(ctx)
+		err := turn.RunConversation(ctx)
+		return TurnReceipt{TurnID: turn.TurnID, Disposition: TurnDispositionChat}, err
 	}
 	if turn.RunExecution == nil {
-		return errors.New("missing execution runtime")
+		return TurnReceipt{TurnID: turn.TurnID, Disposition: TurnDispositionExecute}, errors.New("missing execution runtime")
 	}
-	return turn.RunExecution(ctx, func(ctx context.Context, _ AIPRunRequest) error {
+	err := turn.RunExecution(ctx, turn.Run, func(ctx context.Context, _ AIPRunRequest) error {
 		if c.run != nil {
 			return c.run(ctx)
 		}
 		return nil
 	})
+	return TurnReceipt{TurnID: turn.TurnID, Disposition: TurnDispositionExecute, RunID: c.status.RunID, TerminalState: c.status.State}, err
 }
 
 func (c *aipTestCoordinator) Status() contract.AIPRunStatus { return c.status }
+
+func (c *aipTestCoordinator) Workbench() contract.AIPWorkbenchView { return c.workbench }
+
+func TestProductGoalIsInteractionIntentNotLegacyExecutionAuthority(t *testing.T) {
+	c := New(Options{AIPHost: &aipTestCoordinator{}})
+	c.SetGoal("continue the research task")
+
+	if got := c.goals.goalText(); got != "" {
+		t.Fatalf("legacy Goal FSM received product intent %q", got)
+	}
+	if got := c.Goal(); got != "continue the research task" || c.GoalStatus() != GoalStatusRunning {
+		t.Fatalf("product Goal profile = (%q,%q)", got, c.GoalStatus())
+	}
+	if got := c.newAIPRunRequest("continue", "continue", "", true).Mode; got != AIPModeGoal {
+		t.Fatalf("AIP interaction mode = %q, want goal", got)
+	}
+	if c.ResumeGoal() {
+		t.Fatal("Goal profile resumed without a paused AIP run")
+	}
+}
 
 func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	runner := &aipTestRunner{}
@@ -158,6 +181,94 @@ func TestTaskRuntimeKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t 
 		if value.Kind == event.Text || value.Kind == event.Message || value.Kind == event.Reasoning {
 			t.Fatalf("private execution event leaked to user sink: %+v", value)
 		}
+	}
+}
+
+func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
+	prov := &scriptedTurns{turns: [][]provider.Chunk{
+		toolCallTurn("admit-1", aipTaskAdmissionToolName, `{"intent_summary":"repair the parser","requirements":["the parser accepts the documented syntax"],"non_goals":["do not change the public API"],"unknowns":[],"evidence_refs":["README.md"]}`),
+		textTurn("I have enough information to begin the bounded task."),
+	}}
+	registry := tool.NewRegistry()
+	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
+	dir := t.TempDir()
+	c := New(Options{
+		Runner: executor, Executor: executor, Registry: registry, Sink: event.Discard,
+		WorkspaceRoot: dir, SessionDir: dir, SessionPath: filepath.Join(dir, "parent.jsonl"),
+	})
+
+	result, err := (controllerRuntimePort{controller: c}).RunConversation(context.Background(), ConversationRequest{
+		Prompt: "repair the parser", RawUserInput: "repair the parser", WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Admission == nil || result.Admission.IntentSummary != "repair the parser" {
+		t.Fatalf("admission = %+v", result.Admission)
+	}
+	if result.Explored {
+		t.Fatal("internal task admission must not be reported as a read-only exploration tool")
+	}
+	history := c.History()
+	preserved := false
+	for _, message := range history {
+		if message.Role == "user" && message.RawContent == "repair the parser" {
+			preserved = true
+			break
+		}
+	}
+	if !preserved {
+		t.Fatalf("parent conversation did not preserve the user-authored prompt: %+v", history)
+	}
+}
+
+func TestTaskRuntimeRejectsWorkAfterAIPOwnershipEnds(t *testing.T) {
+	coord := &aipTestCoordinator{}
+	executor := agent.New(nil, tool.NewRegistry(), agent.NewSession("system"), agent.Options{}, event.Discard)
+	c := New(Options{Executor: executor, AIPHost: coord, WorkspaceRoot: t.TempDir()})
+	_, err := (controllerRuntimePort{controller: c}).RunTaskSpan(context.Background(), TaskSpanExecute, TaskSpanRequest{
+		Prompt: "continue", WorkspaceRoot: t.TempDir(), Registry: tool.NewRegistry(), Policy: AIPPolicySpec{ReadOnly: true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ownership is no longer active") {
+		t.Fatalf("RunTaskSpan error = %v, want revoked ownership", err)
+	}
+}
+
+func TestLegacySessionKeepsVisibleHistoryButDropsOldExecutionAuthority(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.jsonl")
+	session := agent.NewSession("system")
+	session.Add(provider.Message{Role: provider.RoleUser, Content: "old visible request"})
+	session.Add(provider.Message{Role: provider.RoleAssistant, Content: "old visible answer"})
+	if err := session.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	legacy := New(Options{Executor: agent.New(nil, nil, session, agent.Options{}, event.Discard), SessionDir: dir, SessionPath: path})
+	legacy.SetGoal("old runtime goal")
+
+	loaded, err := agent.LoadSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := &aipTestCoordinator{}
+	runner := &aipTestRunner{}
+	c := New(Options{
+		Runner: runner, Executor: agent.New(nil, nil, loaded, agent.Options{}, event.Discard), AIPHost: coord,
+		SessionDir: dir, SessionPath: path, WorkspaceRoot: dir, Sink: event.Discard,
+	})
+	c.Resume(loaded, path)
+	if c.Goal() != "" {
+		t.Fatalf("legacy Goal authority was restored: %q", c.Goal())
+	}
+	if history := c.History(); len(history) != 3 || history[1].Content != "old visible request" || history[2].Content != "old visible answer" {
+		t.Fatalf("legacy visible context changed: %+v", history)
+	}
+	if err := c.RunTurn(context.Background(), "hello from AIP"); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := agent.LoadBranchMeta(path)
+	if err != nil || !ok || meta.AIPRuntimeVersion != aipRuntimeVersion {
+		t.Fatalf("AIP runtime version was not stamped: ok=%v err=%v meta=%+v", ok, err, meta)
 	}
 }
 

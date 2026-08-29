@@ -1702,9 +1702,7 @@ func TestCloseTabPersistsSessionProfileBeforeRemovingVisibleTab(t *testing.T) {
 	}
 
 	ctrl := control.New(control.Options{SessionDir: dir, SessionPath: currentPath, Label: "profile", Sink: event.Discard})
-	ctrl.SetMode(true, false)
 	ctrl.SetToolApprovalMode(control.ToolApprovalAuto)
-	ctrl.SetGoal("finish the review")
 
 	app := NewApp()
 	tab := &WorkspaceTab{
@@ -1732,6 +1730,9 @@ func TestCloseTabPersistsSessionProfileBeforeRemovingVisibleTab(t *testing.T) {
 	app.tabs[other.ID] = other
 	app.tabOrder = []string{tab.ID, other.ID}
 	app.activeTabID = tab.ID
+	if err := app.SetGoalForTab(tab.ID, "finish the review"); err != nil {
+		t.Fatalf("SetGoalForTab: %v", err)
+	}
 
 	if err := app.CloseTab(tab.ID); err != nil {
 		t.Fatalf("CloseTab: %v", err)
@@ -1741,8 +1742,8 @@ func TestCloseTabPersistsSessionProfileBeforeRemovingVisibleTab(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("LoadBranchMeta current ok=%v err=%v", ok, err)
 	}
-	if meta.TokenMode != boot.TokenModeEconomy || meta.Mode != "plan" || meta.ToolApprovalMode != control.ToolApprovalAuto || meta.Goal != "finish the review" {
-		t.Fatalf("closed session profile = token:%q mode:%q approval:%q goal:%q, want economy/plan/auto/goal",
+	if meta.TokenMode != boot.TokenModeEconomy || normalizeTabMode(meta.Mode) != "normal" || meta.ToolApprovalMode != control.ToolApprovalAuto || meta.Goal != "finish the review" {
+		t.Fatalf("closed session profile = token:%q mode:%q approval:%q goal:%q, want economy/normal/auto/goal",
 			meta.TokenMode, meta.Mode, meta.ToolApprovalMode, meta.Goal)
 	}
 }
@@ -1764,9 +1765,7 @@ func TestKeepOnlyVisibleTabPersistsRemovedSessionProfile(t *testing.T) {
 	}
 
 	removedCtrl := control.New(control.Options{SessionDir: dir, SessionPath: removedPath, Label: "removed", Sink: event.Discard})
-	removedCtrl.SetMode(true, false)
 	removedCtrl.SetToolApprovalMode(control.ToolApprovalAuto)
-	removedCtrl.SetGoal("keep this profile")
 
 	app := NewApp()
 	keep := &WorkspaceTab{
@@ -1794,6 +1793,9 @@ func TestKeepOnlyVisibleTabPersistsRemovedSessionProfile(t *testing.T) {
 	app.tabs[removed.ID] = removed
 	app.tabOrder = []string{keep.ID, removed.ID}
 	app.activeTabID = removed.ID
+	if err := app.SetGoalForTab(removed.ID, "keep this profile"); err != nil {
+		t.Fatalf("SetGoalForTab: %v", err)
+	}
 
 	if _, err := app.keepOnlyVisibleTab(keep.ID); err != nil {
 		t.Fatalf("keepOnlyVisibleTab: %v", err)
@@ -1803,8 +1805,8 @@ func TestKeepOnlyVisibleTabPersistsRemovedSessionProfile(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("LoadBranchMeta removed ok=%v err=%v", ok, err)
 	}
-	if meta.TokenMode != boot.TokenModeEconomy || meta.Mode != "plan" || meta.ToolApprovalMode != control.ToolApprovalAuto || meta.Goal != "keep this profile" {
-		t.Fatalf("removed session profile = token:%q mode:%q approval:%q goal:%q, want economy/plan/auto/goal",
+	if meta.TokenMode != boot.TokenModeEconomy || normalizeTabMode(meta.Mode) != "normal" || meta.ToolApprovalMode != control.ToolApprovalAuto || meta.Goal != "keep this profile" {
+		t.Fatalf("removed session profile = token:%q mode:%q approval:%q goal:%q, want economy/normal/auto/goal",
 			meta.TokenMode, meta.Mode, meta.ToolApprovalMode, meta.Goal)
 	}
 }

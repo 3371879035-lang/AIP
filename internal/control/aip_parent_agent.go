@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/event"
+	"reasonix/internal/jobs"
 )
 
 // controllerRuntimePort is the narrow model-runtime bridge for one AIP task.
@@ -24,6 +25,75 @@ func (p controllerRuntimePort) SessionID() string {
 		return ""
 	}
 	return p.controller.SessionPath()
+}
+
+const aipConversationPolicy = `<aip-turn-policy>
+You are the AIP parent conversation. Stay read-only during this phase.
+- Answer normally when the user wants information or discussion.
+- Use available read-only tools when inspecting evidence would improve the answer.
+- Call aip_enter_task only when the user wants observable state-changing work and the requested outcome is sufficiently clear to begin AIP authority and acceptance checks.
+- If a value, scope, authority, prerequisite, or acceptance decision is genuinely unresolved, ask one useful question instead of entering the task.
+- The admission request describes WHAT and observable outcomes only. Do not prescribe a programming language, algorithm, framework, file list, command list, or claim completion.
+</aip-turn-policy>`
+
+func (p controllerRuntimePort) RunConversation(ctx context.Context, request ConversationRequest) (result ConversationResult, runErr error) {
+	c := p.controller
+	if c == nil || c.executor == nil {
+		return result, errors.New("AIP parent conversation runtime is unavailable")
+	}
+	if strings.TrimSpace(request.Prompt) == "" {
+		return result, errors.New("AIP parent conversation requires a prompt")
+	}
+	root := strings.TrimSpace(request.WorkspaceRoot)
+	if root == "" {
+		root = c.workspaceRoot
+	}
+	admission := &aipTaskAdmissionTool{rawRequest: request.RawUserInput}
+	registry := agent.ReadOnlySubagentToolRegistry(c.mcp.reg, nil)
+	registry.Add(admission)
+	gate := NewAIPPermissionGate(root, AIPPolicySpec{
+		ReadRoots: []string{"."}, DeniedRoots: []string{".aip", ".git"},
+		ReadOnly: true, AllowResearch: true,
+	})
+	capture := &aipConversationSink{target: c.sink}
+	executor := c.executor.NewTaskSpanAgent(registry, gate, capture, false)
+	if executor == nil {
+		return result, errors.New("AIP parent conversation could not create a read-only model surface")
+	}
+	executor.SetPlanMode(request.PlanMode)
+
+	raw := request.RawUserInput
+	c.maybeSessionStart(ctx)
+	c.EnsureSessionPath()
+	parentSession := c.parentSessionID()
+	ctx = agent.WithParentSession(ctx, parentSession)
+	ctx = jobs.WithSession(ctx, parentSession)
+	ctx = agent.WithUserImages(ctx, c.inputImages(raw))
+	ctx = agent.WithRawUserInput(ctx, raw)
+	startMessages := c.messageCount()
+	defer c.snapshotActivityIfChanged(startMessages)
+	defer c.recordDisplayForNewUser(startMessages, request.Display)
+	c.beginCheckpoint(raw)
+	if c.guardianSess != nil {
+		c.guardianSess.ResetTurn()
+	}
+	if c.hooks.Enabled() {
+		c.mu.Lock()
+		c.turn++
+		turn := c.turn
+		c.mu.Unlock()
+		if block, _ := c.hooks.PromptSubmit(ctx, raw, turn); block {
+			return result, nil
+		}
+		defer func() { c.hooks.StopResult(context.Background(), lastAssistantText(c.History()), turn, runErr) }()
+	}
+	c.markInFlightTurn(startMessages, true)
+	defer c.clearInFlightTurn()
+
+	prompt := aipConversationPolicy + "\n\n" + c.Compose(request.Prompt)
+	runErr = executor.Run(ctx, prompt)
+	result = ConversationResult{Response: capture.Response(), Explored: capture.Explored(), Admission: admission.Brief()}
+	return result, runErr
 }
 
 func (p controllerRuntimePort) RunTaskSpan(ctx context.Context, span TaskSpan, request TaskSpanRequest) (TaskSpanResult, error) {
@@ -41,6 +111,9 @@ func (p controllerRuntimePort) RunTaskSpan(ctx context.Context, span TaskSpan, r
 	c := p.controller
 	if c == nil || c.executor == nil {
 		return TaskSpanResult{}, errors.New("AIP task runtime is unavailable")
+	}
+	if c.canEnterAIPHost() && !c.hasActiveAIPExecutionClaim() {
+		return TaskSpanResult{}, errors.New("AIP task runtime ownership is no longer active")
 	}
 	if request.Registry == nil {
 		return TaskSpanResult{}, errors.New("AIP task runtime requires an isolated tool registry")
@@ -89,6 +162,40 @@ type aipExecutionSink struct {
 	transcript bytes.Buffer
 	cost       contract.Money
 }
+
+type aipConversationSink struct {
+	target   event.Sink
+	response string
+	explored bool
+}
+
+func (s *aipConversationSink) Emit(value event.Event) {
+	if s == nil {
+		return
+	}
+	if value.Kind == event.Message && strings.TrimSpace(value.Text) != "" {
+		s.response = value.Text
+	}
+	if value.Tool.Name == aipTaskAdmissionToolName {
+		return
+	}
+	if value.Kind == event.ToolDispatch || value.Kind == event.ToolResult || value.Kind == event.ToolProgress {
+		s.explored = true
+	}
+	if s.target != nil {
+		value.Source = "aip-parent-conversation"
+		s.target.Emit(value)
+	}
+}
+
+func (s *aipConversationSink) Response() string {
+	if s == nil {
+		return ""
+	}
+	return s.response
+}
+
+func (s *aipConversationSink) Explored() bool { return s != nil && s.explored }
 
 type aipExecutionEvent struct {
 	Kind   string          `json:"kind"`

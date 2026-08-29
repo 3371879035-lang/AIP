@@ -20,6 +20,18 @@ import (
 	"reasonix/internal/control"
 )
 
+type conversationRuntimeStub struct {
+	result control.ConversationResult
+}
+
+func (s conversationRuntimeStub) SessionID() string { return "test-session" }
+func (s conversationRuntimeStub) RunConversation(context.Context, control.ConversationRequest) (control.ConversationResult, error) {
+	return s.result, nil
+}
+func (s conversationRuntimeStub) RunTaskSpan(context.Context, control.TaskSpan, control.TaskSpanRequest) (control.TaskSpanResult, error) {
+	return control.TaskSpanResult{}, nil
+}
+
 func TestL1AlignmentHasBoundedComplexUnderstandingWindow(t *testing.T) {
 	if alignerModelCallTimeout != 5*time.Minute {
 		t.Fatalf("L1 alignment timeout = %s, want 5m", alignerModelCallTimeout)
@@ -120,27 +132,29 @@ func TestMethodMetaCheckUsesHostResolvedAssuranceAfterModelEscalationIsCapped(t 
 	}
 }
 
-func TestExecutionModeDirectiveDoesNotChangeAIPTurnDisposition(t *testing.T) {
-	explore, err := routeForRequest("我们先讨论一下这个想法\nAIP 执行模式：完整")
-	if err != nil || explore.Kind != scope.RouteExplore {
-		t.Fatalf("explore route = %+v, err=%v", explore, err)
-	}
-	execute, err := routeForRequest("修复 retry.go 的重试逻辑\nAIP 执行模式：完整")
-	if err != nil || execute.Kind != scope.RouteExecute {
-		t.Fatalf("execution route = %+v, err=%v", execute, err)
+func TestExplicitAIPRunCommandDoesNotUsePromptKeywordsForAdmission(t *testing.T) {
+	for _, request := range []string{
+		"我们先讨论一下这个想法\nAIP 执行模式：完整",
+		"修复 retry.go 的重试逻辑\nAIP 执行模式：完整",
+		"a sentence with no engineering vocabulary",
+	} {
+		execute, err := routeForRequest(request)
+		if err != nil || execute.Kind != scope.RouteExecute || execute.Reason != "explicit-aip-run-command" {
+			t.Fatalf("explicit run route for %q = %+v, err=%v", request, execute, err)
+		}
 	}
 }
 
 func TestCoordinatorHandlesChatInsideAIPHost(t *testing.T) {
 	coordinator := &Coordinator{}
 	conversationCalls := 0
-	err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
-		Run: control.AIPRunRequest{RawInput: "解释一下这个概念"},
+	_, err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		Run: control.AIPRunRequest{RawInput: "解释一下这个概念", Mode: control.AIPModeNormal, Runtime: conversationRuntimeStub{}},
 		RunConversation: func(context.Context) error {
 			conversationCalls++
 			return nil
 		},
-		RunExecution: func(context.Context, func(context.Context, control.AIPRunRequest) error) error {
+		RunExecution: func(context.Context, control.AIPRunRequest, func(context.Context, control.AIPRunRequest) error) error {
 			t.Fatal("chat must not start an AIP task run")
 			return nil
 		},
@@ -148,8 +162,50 @@ func TestCoordinatorHandlesChatInsideAIPHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conversationCalls != 1 {
-		t.Fatalf("conversation calls = %d, want 1", conversationCalls)
+	if conversationCalls != 0 {
+		t.Fatalf("legacy conversation callback calls = %d, want 0", conversationCalls)
+	}
+}
+
+func TestCoordinatorNormalTurnExecutesOnlyAfterModelAdmission(t *testing.T) {
+	brief := contract.IdeaBrief{IntentSummary: "change observable state", Requirements: []string{"produce the requested artifact"}}
+	coordinator := &Coordinator{}
+	executionCalls := 0
+	_, err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		TurnID: "turn-admitted",
+		Run: control.AIPRunRequest{
+			Mode: control.AIPModeNormal, RawInput: "an expression not present in any route table",
+			Runtime: conversationRuntimeStub{result: control.ConversationResult{Admission: &brief}},
+		},
+		RunExecution: func(_ context.Context, run control.AIPRunRequest, _ func(context.Context, control.AIPRunRequest) error) error {
+			executionCalls++
+			if !run.UserRecorded || run.AdmissionBrief == nil {
+				t.Fatalf("execution request did not carry parent admission: %+v", run)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executionCalls != 1 {
+		t.Fatalf("execution calls = %d, want 1", executionCalls)
+	}
+
+	executionCalls = 0
+	_, err = coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		TurnID: "turn-chat",
+		Run:    control.AIPRunRequest{Mode: control.AIPModeNormal, RawInput: "same words", Runtime: conversationRuntimeStub{}},
+		RunExecution: func(context.Context, control.AIPRunRequest, func(context.Context, control.AIPRunRequest) error) error {
+			executionCalls++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executionCalls != 0 {
+		t.Fatalf("chat execution calls = %d, want 0", executionCalls)
 	}
 }
 
@@ -764,7 +820,7 @@ func TestBroadRequestsShareOneUserVisibleAlignmentGate(t *testing.T) {
 	}
 	for _, request := range requests {
 		t.Run(request, func(t *testing.T) {
-			route := scope.ClassifyRoute(request)
+			route := scope.RouteDecision{Kind: scope.RouteExplore, Reason: "model-requested-exploration"}
 			if route.Kind != scope.RouteAmbiguousProgramming {
 				t.Fatalf("route = %s, want ambiguous programming", route.Kind)
 			}

@@ -3758,6 +3758,7 @@ func (a *App) buildTabControllerWithContextAdmissionHeld(tab *WorkspaceTab, load
 	sink := a.desktopControllerSink(buildSink, cfg.Notifications)
 
 	ctrl, err := boot.Build(buildCtx, boot.Options{
+		ForceNativeAIP:           true,
 		Model:                    model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -6043,11 +6044,6 @@ func (a *App) tabSessionRecoveryMeta(tab *WorkspaceTab) func(control.SessionReco
 		if ctrl != nil {
 			mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 			toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
-			if g := strings.TrimSpace(ctrl.Goal()); g != "" && ctrl.GoalStatus() == control.GoalStatusRunning {
-				goal = g
-			} else {
-				goal = ""
-			}
 		}
 		if scope != "project" {
 			scope = "global"
@@ -8229,6 +8225,17 @@ func (a *App) AIPWorkbench(tabID string) contract.AIPWorkbenchView {
 	return contract.AIPWorkbenchView{}
 }
 
+// ResumeAIPForTab starts a fresh AIP turn for an Execute task paused by a
+// process interruption. The controller validates the durable pause marker;
+// this method cannot resume an ordinary or already-finished turn.
+func (a *App) ResumeAIPForTab(tabID string) bool {
+	ctrl := a.ctrlByTabID(tabID)
+	if resumer, ok := ctrl.(interface{ ResumeAIP() bool }); ok {
+		return resumer.ResumeAIP()
+	}
+	return false
+}
+
 // --- utility ----------------------------------------------------------------
 
 func (a *App) newUniqueTabIDLocked() string {
@@ -8308,18 +8315,12 @@ func currentTabGoal(tab *WorkspaceTab) string {
 	if tab == nil {
 		return ""
 	}
-	if tab.Ctrl != nil {
-		return tab.Ctrl.Goal()
-	}
 	return strings.TrimSpace(tab.goal)
 }
 
 func currentTabGoalStatus(tab *WorkspaceTab) string {
 	if tab == nil {
 		return control.GoalStatusStopped
-	}
-	if tab.Ctrl != nil {
-		return tab.Ctrl.GoalStatus()
 	}
 	if strings.TrimSpace(tab.goal) != "" {
 		return control.GoalStatusRunning
@@ -8442,16 +8443,10 @@ func (s tabRuntimeSnapshot) currentMode() string {
 }
 
 func (s tabRuntimeSnapshot) currentGoal() string {
-	if s.ctrl != nil {
-		return s.ctrl.Goal()
-	}
 	return strings.TrimSpace(s.goal)
 }
 
 func (s tabRuntimeSnapshot) currentGoalStatus() string {
-	if s.ctrl != nil {
-		return s.ctrl.GoalStatus()
-	}
 	if strings.TrimSpace(s.goal) != "" {
 		return control.GoalStatusRunning
 	}
@@ -8486,15 +8481,9 @@ func (s tabRuntimeSnapshot) normalizedRuntime() normalizedTabRuntime {
 	plan := tabModeHasPlan(normalizeTabMode(s.mode))
 	approvalMode := normalizeToolApprovalMode(s.toolApprovalMode)
 	goal := strings.TrimSpace(s.goal)
-	goalStatus := control.GoalStatusStopped
-	if goal != "" {
-		goalStatus = control.GoalStatusRunning
-	}
 	if s.ctrl != nil {
 		plan = s.ctrl.PlanMode()
 		approvalMode = normalizeToolApprovalMode(s.ctrl.ToolApprovalMode())
-		goal = strings.TrimSpace(s.ctrl.Goal())
-		goalStatus = s.ctrl.GoalStatus()
 	}
 
 	runtime := normalizedTabRuntime{
@@ -8505,7 +8494,7 @@ func (s tabRuntimeSnapshot) normalizedRuntime() normalizedTabRuntime {
 	switch {
 	case plan:
 		runtime.collaborationMode = "plan"
-	case goal != "" && goalStatus == control.GoalStatusRunning:
+	case goal != "":
 		runtime.collaborationMode = "goal"
 		runtime.legacyGoal = goal
 	}
@@ -8716,11 +8705,6 @@ func (a *App) saveTabSessionMeta(tab *WorkspaceTab, path string) error {
 	if ctrl != nil {
 		snap.mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 		snap.toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
-		if goal := strings.TrimSpace(ctrl.Goal()); goal != "" && ctrl.GoalStatus() == control.GoalStatusRunning {
-			snap.goal = goal
-		} else {
-			snap.goal = ""
-		}
 	}
 	return saveTabSessionMetaSnapshot(snap)
 }
@@ -8782,11 +8766,6 @@ func (a *App) tabSessionMetaSnapshotForCurrentSession(tab *WorkspaceTab) (tabSes
 		activeWork = status.Running || status.PendingPrompt || status.BackgroundJobs > 0
 		mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 		toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
-		if ctrl.GoalStatus() == control.GoalStatusRunning {
-			goal = strings.TrimSpace(ctrl.Goal())
-		} else {
-			goal = ""
-		}
 	}
 
 	currentPath := ctrlPath

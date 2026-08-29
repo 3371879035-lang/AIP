@@ -136,6 +136,7 @@ export interface WireAIPState {
   risk?: string;
   stopReason?: string;
   needsInput?: boolean;
+  resumeRequired?: boolean;
 }
 
 export interface WireAskOption {
@@ -401,6 +402,7 @@ export interface AIPWorkbenchStatus {
   stage?: string;
   stopReason?: string;
   needsInput?: boolean;
+  resumeRequired?: boolean;
   attempt?: number;
   modelCalls?: number;
   maxCalls?: number;

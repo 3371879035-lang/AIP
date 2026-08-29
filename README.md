@@ -88,7 +88,7 @@ AIP-v1-windows-amd64-portable.zip
 Windows treats `AIP.exe` and `aip.exe` as the same path, so the desktop app
 stays at the package root and the CLI is deliberately placed at `cli\\aip.exe`.
 
-The competition build does not contact the upstream Reasonix update service.
+Independent AIP releases do not contact the upstream update service.
 Use an AIP release package to update it.
 
 ## Alpha boundaries

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.0-alpha.7",
-    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.7-20260829"
+    [string]$Version = "v1.0.0-alpha.8",
+    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829"
 )
 
 $ErrorActionPreference = "Stop"

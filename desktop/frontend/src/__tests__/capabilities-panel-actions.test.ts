@@ -538,7 +538,7 @@ console.log("capabilities panel MCP actions");
   await waitFor("trusted project MCP", () => Boolean(document.querySelector('[data-status="connected"]')));
   ok(document.body.textContent?.includes("This project"), "project MCP is grouped under This project");
   ok(document.body.textContent?.includes("Global MCP"), "user-installed MCP is grouped by its global scope");
-  ok(document.body.textContent?.includes("Install once and use automatically in every Reasonix project."), "global MCP explains its cross-project availability");
+  ok(document.body.textContent?.includes("Install once and use automatically in every AIP project."), "global MCP explains its cross-project availability");
   ok(document.body.textContent?.includes("Project"), "project MCP row shows a project source badge");
   ok(document.body.textContent?.includes("Declared by this project and available automatically."), "project MCP explains zero-confirmation availability");
   ok(!findButton("Install and use"), "trusted project MCP has no install confirmation");
@@ -585,7 +585,7 @@ console.log("capabilities panel MCP actions");
     await flush();
   });
   await waitFor("connected project server detail", () => Boolean(document.querySelector(".cap-mcp-subpage")));
-  ok(document.body.textContent?.includes("Current project · reasonix.toml"), "project MCP details show their configuration source");
+  ok(document.body.textContent?.includes("Current project · aip.toml"), "project MCP details show their configuration source");
   ok(!findButton("Review changes"), "a trusted connected project server does not show a change alarm");
   ok(!findButton("Revoke trust"), "normal MCP details do not expose a second authorization-management workflow");
 

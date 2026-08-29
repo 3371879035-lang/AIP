@@ -7,7 +7,7 @@ var English = Messages{
 	WelcomeTitleFmt: "Welcome to %s",
 	NoConfigYet:     "No configuration found yet — let's set it up.",
 	StartingChatFmt: "Starting %s…",
-	SetKeyHint:      "Set your API key, then run `reasonix`.",
+	SetKeyHint:      "Set your API key, then run `aip`.",
 	ConfigLabel:     "config",
 	ModelsLabel:     "models",
 	ConfigNotFound:  "not found — using built-in defaults",
@@ -15,20 +15,20 @@ var English = Messages{
 	NoKey:           "no key",
 	Ready:           "ready",
 	GetStarted:      "Get started",
-	StepScaffold:    "scaffold reasonix.toml",
+	StepScaffold:    "scaffold aip.toml",
 	StepSetKey:      "set API key",
 
-	InitHint:       "Project memory (AGENTS.md) is generated in-session: run `reasonix`, then `/init` — the model analyzes the codebase and writes it. For configuration, use `reasonix setup`.",
-	StepSetKeyHint: "run `reasonix setup`, or export DEEPSEEK_API_KEY=…",
+	InitHint:       "Project memory (AGENTS.md) is generated in-session: run `aip`, then `/init` — the model analyzes the codebase and writes it. For configuration, use `aip setup`.",
+	StepSetKeyHint: "run `aip setup`, or export DEEPSEEK_API_KEY=…",
 	StepChatDesc:   "interactive session",
 	StepRunDesc:    "one-shot task",
-	HelpFooter:     "reasonix help · all commands",
+	HelpFooter:     "aip help · all commands",
 
 	ChatTip:             "Context is kept across turns. Type 'exit' or Ctrl-D to quit.",
 	TurnCancelled:       "cancelled — back to prompt",
 	InterruptedRecovery: "This turn was interrupted. Partial output is kept for reference; only completed tool pairs and a bounded recovery summary enter the next model turn. Inspect the workspace before continuing or reverting changes.",
-	RecoveryPaused:      "Automatic retries paused. Reasonix stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
-	NoSessionToResume:   "no saved session to resume — start a new one with `reasonix`",
+	RecoveryPaused:      "Automatic retries paused. AIP stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
+	NoSessionToResume:   "no saved session to resume — start a new one with `aip`",
 	ResumeRequiresTTY:   "--resume needs an interactive terminal; pass --continue for the most recent session",
 	PickSessionLabel:    "Resume which session?",
 
@@ -109,17 +109,17 @@ var English = Messages{
 	MemoryApprovalBodyLabel:                "body",
 	MemoryApprovalArchiveFmt:               "Archive memory %q",
 	PlanModeBashTrustSubjectFmt:            "Trust %q as a read-only command prefix while planning\nCommand: %s",
-	PlanModeBashTrustReason:                "This bash command is not in Reasonix's built-in read-only set. Confirm only if this exact prefix is read-only for planning and research. Auto/YOLO approval cannot answer this trust prompt.",
+	PlanModeBashTrustReason:                "This bash command is not in AIP's built-in read-only set. Confirm only if this exact prefix is read-only for planning and research. Auto/YOLO approval cannot answer this trust prompt.",
 	PlanModeBashTrustDeclined:              "the user declined to trust this bash command as read-only for plan mode - do not retry it; continue with other trusted read-only tools or ask how to proceed.",
 	SandboxEscapeSubjectFallback:           "run shell command unconfined once",
 	SandboxEscapeSubjectPrefix:             "run unconfined once: ",
 	SandboxEscapeWrapReason:                "Windows does not provide an OS-level Bash sandbox for this command. Run it unconfined one time? This bypasses OS isolation for this command only.",
 	SandboxEscapeRuntimeReason:             "The OS sandbox could not start this command. Run it unconfined one time? This bypasses OS isolation for this command only.",
 	SandboxEscapeDeclined:                  "the user declined to run this command without the OS sandbox - do not retry it unconfined; ask how they would like to proceed.",
-	ApprovalToolLabelConfigWrite:           "Reasonix config write",
-	ConfigWriteSubjectPrefix:               "write Reasonix config: ",
-	ConfigWriteReason:                      "This write targets a Reasonix-managed configuration file outside the workspace. It can change providers, sandbox rules, permissions, and MCP servers for future sessions, so it needs your explicit approval.",
-	ConfigWriteDeclined:                    "the user declined this Reasonix config write - do not retry it; ask how they would like to proceed.",
+	ApprovalToolLabelConfigWrite:           "AIP config write",
+	ConfigWriteSubjectPrefix:               "write AIP config: ",
+	ConfigWriteReason:                      "This write targets a AIP-managed configuration file outside the workspace. It can change providers, sandbox rules, permissions, and MCP servers for future sessions, so it needs your explicit approval.",
+	ConfigWriteDeclined:                    "the user declined this AIP config write - do not retry it; ask how they would like to proceed.",
 	ConfigWriteApprovalChoices:             "1. Allow once\n2. Allow for this session\n3. Deny\nChoose [1/2/3] (y/a/n also work)",
 	PermissionSavedFmt:                     "permission saved to %s: %s",
 	PermissionAlreadyAllowedFmt:            "permission already covered in %s: %s",
@@ -133,7 +133,7 @@ var English = Messages{
 
 	OutputStyleNone:           "no output styles available",
 	OutputStyleHeader:         "output styles:",
-	OutputStyleHint:           "set agent.output_style in reasonix.toml to apply one (takes effect next session)",
+	OutputStyleHint:           "set agent.output_style in aip.toml to apply one (takes effect next session)",
 	ThemeHeader:               "themes:",
 	ThemeHint:                 "switch with /theme <auto|light|dark|style>",
 	ThemeChangedFmt:           "theme switched to %s / %s",
@@ -211,7 +211,7 @@ var English = Messages{
 	SkillPickerStatusNotDir:      "not-directory",
 	SkillPickerStatusUnreadable:  "unreadable",
 	SlashPromptEmpty:             "the MCP prompt returned no content to send",
-	SlashMCPNone:                 "no MCP servers configured — add a [[plugins]] entry in reasonix.toml",
+	SlashMCPNone:                 "no MCP servers configured — add a [[plugins]] entry in aip.toml",
 	CtrlCQuitHint:                "press Ctrl+C again to quit",
 	CompHintSlash:                "↑/↓ move · Tab/Enter select · Esc close",
 	CompHintFile:                 "↑/↓ move · Tab/Enter open folder or pick file · Esc close",
@@ -293,7 +293,7 @@ var English = Messages{
 	ArgEffortXHigh:      "extra deep reasoning",
 	ArgEffortMax:        "maximum reasoning",
 	ArgThemeCurrent:     "current",
-	ArgLanguageAuto:     "auto-detect from REASONIX_LANG / locale",
+	ArgLanguageAuto:     "auto-detect from AIP_LANG / locale",
 	ArgLanguageEn:       "English",
 	ArgLanguageZh:       "中文",
 
@@ -306,11 +306,11 @@ var English = Messages{
 	ListSkillsHeaderFmt: "skills (%d)",
 	ListSkillsNone:      "skills: none defined — invoke a built-in like /init, or author one with install_skill",
 	ListHooksHeaderFmt:  "hooks (%d active)",
-	ListHooksNone:       "hooks: none active — configure in .reasonix/settings.json (project) or <Reasonix home>/settings.json (global)",
+	ListHooksNone:       "hooks: none active — configure in .aip/settings.json (project) or <AIP home>/settings.json (global)",
 	ListMcpHeader:       "mcp servers",
-	ListMcpNone:         "mcp: no servers connected — add one in reasonix.toml ([[plugins]]) or a project .mcp.json",
+	ListMcpNone:         "mcp: no servers connected — add one in aip.toml ([[plugins]]) or a project .mcp.json",
 
-	MemoryNone:                "memory: none — add with “/remember <note>” or create REASONIX.md in the project root",
+	MemoryNone:                "memory: none — add with “/remember <note>” or create AIP.md in the project root",
 	MemoryLoaded:              "memory loaded:",
 	MemorySavedHeader:         "  saved memories (archive with “/forget <name>”):",
 	MemoryStoredUnderFmt:      "  stored under %s",
@@ -360,12 +360,12 @@ var English = Messages{
 
 	SelectProvidersLabel:     "Select providers to enable",
 	EnterAPIKeysHeader:       "Enter API keys (Enter to skip and set later):",
-	MissingKeyIntro:          "reasonix.toml is ready — just an API key away.",
+	MissingKeyIntro:          "aip.toml is ready — just an API key away.",
 	WroteFileFmt:             "Wrote %s",
 	SetupComplete:            "Setup complete.",
 	SetupCancelled:           "setup cancelled.",
 	TryHintFmt:               "Try: %s",
-	NextHint:                 "Next: set your API key (run `reasonix setup` or export DEEPSEEK_API_KEY=...), then run `reasonix run \"your task\"`.",
+	NextHint:                 "Next: set your API key (run `aip setup` or export DEEPSEEK_API_KEY=...), then run `aip run \"your task\"`.",
 	ConfirmReconfigureFmt:    "%s already exists. Reconfigure and overwrite?",
 	KeepingExisting:          "Keeping existing config.",
 	NotOverwritingFmt:        "%s already exists; not overwriting",
@@ -413,7 +413,7 @@ var English = Messages{
 	NoModelsAvailableFmt:       "%s: no models available, skipping",
 	CustomFetchEmpty:           "/models returned an empty list — falling back to manual entry",
 	AnthropicFetchEmpty:        "/models returned an empty list — Anthropic-compatible providers usually don't expose one, falling back to manual entry",
-	SkipStaleCustomEntryFmt:    "skipping stale %q entry from reasonix.toml (pointing at %s) — please remove it from [[providers]]",
+	SkipStaleCustomEntryFmt:    "skipping stale %q entry from aip.toml (pointing at %s) — please remove it from [[providers]]",
 	APIKeyAlreadySetFmt:        "reusing existing value for %s",
 	APIKeyResetPromptFmt:       "Re-enter %s?",
 	InvalidAPIKeyEnvFmt:        "%q is not a valid API Key variable name. Use letters, numbers, and underscores (for example, MY_PROVIDER_API_KEY); do not enter a model name.",
@@ -457,10 +457,10 @@ var English = Messages{
 	RemotePassphrasePromptFmt: "passphrase for %s:",
 	RemotePasswordPromptFmt:   "password for %s:",
 	RemoteBootstrapStepFmt:    "remote serve: %s %s",
-	RemoteNoHostsHint:         "no remote hosts configured; add one with `reasonix remote add <name> [user@]host`",
+	RemoteNoHostsHint:         "no remote hosts configured; add one with `aip remote add <name> [user@]host`",
 
 	UnknownCommandFmt:         "unknown command %q",
-	UsageRunHint:              "usage: reasonix -p [--model NAME] <task>",
+	UsageRunHint:              "usage: aip -p [--model NAME] <task>",
 	ErrorPrefix:               "error:",
 	ReconfigureOnUnknownModel: "Configured model is no longer available — re-running setup.",
 	WriteConfigErr:            "write config:",
@@ -515,8 +515,8 @@ var English = Messages{
 	ReportNoPending:           "No pending CLI crash reports.",
 	ReportHeaderFmt:           "CLI crash report %s",
 	ReportCapturedFmt:         "Captured: %s",
-	ReportPreviewOnlyFmt:      "Preview only. Run `reasonix report send %s` to send this report.",
-	ReportSendPrompt:          "Send this sanitized report to crash.reasonix.io?",
+	ReportPreviewOnlyFmt:      "Preview only. AIP keeps report %s local; use `aip report delete` to remove it.",
+	ReportSendPrompt:          "AIP keeps crash reports local and does not upload them.",
 	ReportKept:                "Report kept locally.",
 	ReportDeletedFmt:          "Deleted CLI crash report %s.",
 	ReportSentFmt:             "Sent CLI crash report %s.",
@@ -524,61 +524,60 @@ var English = Messages{
 	ReportUploadFailedFmt:     "report upload failed; the local report was kept: %v",
 	ReportSentDeleteFailedFmt: "report was sent but the local copy could not be deleted: %v",
 	ReportUsageBody: `Usage:
-  reasonix report                 preview the newest local report and confirm sending
-  reasonix report list            list local CLI crash reports
-  reasonix report show [ID]       preview a report (newest when ID is omitted)
-  reasonix report send [ID]       send a reviewed report and delete it after success
-  reasonix report delete [ID]     delete a local report without sending`,
+  aip report                 preview the newest local report
+  aip report list            list local CLI crash reports
+  aip report show [ID]       preview a report (newest when ID is omitted)
+  aip report delete [ID]     delete a local report`,
 
-	CLITelemetryConsentNotice:           "Reasonix can send anonymous, content-free CLI usage statistics to crash.reasonix.io: a random install ID, version, OS, and fixed quality buckets. It never sends prompts, answers, code, paths, model or tool content, or environment variables. You can disable this later with `reasonix config telemetry off`.",
+	CLITelemetryConsentNotice:           "AIP independent distributions do not send upstream CLI telemetry.",
 	CLITelemetryConsentPrompt:           "Allow anonymous CLI usage statistics?",
 	CLITelemetryConsentInvalid:          "Please answer y or n.",
 	CLITelemetryConsentSaveFailedFmt:    "CLI telemetry remains disabled because the preference could not be saved: %v",
 	CLITelemetryConsentCleanupFailedFmt: "CLI telemetry is disabled, but pending statistics could not be deleted: %v",
 
-	UsageBody: `reasonix — a config- and plugin-driven coding agent (multi-model)
+	UsageBody: `AIP — Human-AI collaborative programming tool
 
 Usage:
-  reasonix [--model NAME] [-c|--continue] [-r|--resume [QUERY]] [--permission-mode MODE] [--effort LEVEL] [--add-dir PATH]   interactive session
-  reasonix -p|--print [--model NAME] [--output-format text|json|stream-json] [--allowed-tools RULES] [--add-dir PATH] <task>
-  reasonix run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>
-  reasonix run --events-jsonl [--model NAME] <task>      emit redacted structured events as JSONL
-  reasonix review [--base BRANCH] [--commit SHA] [--model NAME]  AI-powered code review on local diffs
-  reasonix serve [--model NAME] [--addr HOST:PORT] [--auth none|token|password] [--token STR] [--password STR] [--hash-password]  serve over HTTP+SSE (with optional auth)
-  reasonix acp [--model NAME]                           serve Agent Client Protocol over stdio (also: reasonix --acp)
-  reasonix setup [path]                                 interactive config wizard; writes reasonix.toml (+ .env)
-  reasonix config reasoning-language [auto|zh|en]        configure visible reasoning language
-  reasonix config compact-ratio [--local] [65..85]       configure automatic compaction threshold
-  reasonix config telemetry [auto|on|off]                configure content-free CLI usage metrics
-  reasonix report [list|show|send|delete] [ID]           review and explicitly send local CLI crash reports
-  reasonix mcp <add|remove|list|import>                 manage MCP servers in reasonix.toml
-  reasonix subagent <list|create|edit|delete|try|run>   manage and run isolated subagent profiles
-  reasonix init                                         show how to generate project memory (AGENTS.md)
-  reasonix doctor [--json]                              print redacted local diagnostics
-  reasonix doctor session <branch-id> [--zip] [--out PATH]  export a session conflict diagnostic zip
-  reasonix session list --json [--dir PATH]             list redacted sessions for machine clients
-  reasonix session show|status <machine-session-id> --json [--dir PATH]  query one redacted session
-  reasonix session recovery [<machine-session-id>] --json [--dir PATH]  query redacted recovery state
-  reasonix hook list|status --json [--dir PATH]         inspect redacted hook state
-  reasonix task list|show --json [--dir PATH]           inspect redacted task state
-  reasonix bot start|doctor|weixin-login                multi-channel IM bot gateway
-  reasonix upgrade [--check] [--force]                   update to the latest official release (also: reasonix update)
-  reasonix version
-  reasonix help
+  aip [--model NAME] [-c|--continue] [-r|--resume [QUERY]] [--permission-mode MODE] [--effort LEVEL] [--add-dir PATH]   interactive session
+  aip -p|--print [--model NAME] [--output-format text|json|stream-json] [--allowed-tools RULES] [--add-dir PATH] <task>
+  aip run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>
+  aip run --events-jsonl [--model NAME] <task>      emit redacted structured events as JSONL
+  aip review [--base BRANCH] [--commit SHA] [--model NAME]  AI-powered code review on local diffs
+  aip serve [--model NAME] [--addr HOST:PORT] [--auth none|token|password] [--token STR] [--password STR] [--hash-password]  serve over HTTP+SSE (with optional auth)
+  aip acp [--model NAME]                           serve Agent Client Protocol over stdio (also: aip --acp)
+  aip setup [path]                                 interactive config wizard; writes aip.toml (+ .env)
+  aip config reasoning-language [auto|zh|en]        configure visible reasoning language
+  aip config compact-ratio [--local] [65..85]       configure automatic compaction threshold
+  aip config telemetry [auto|on|off]                configure content-free CLI usage metrics
+  aip report [list|show|delete] [ID]                inspect or delete local CLI crash reports
+  aip mcp <add|remove|list|import>                 manage MCP servers in aip.toml
+  aip subagent <list|create|edit|delete|try|run>   manage and run isolated subagent profiles
+  aip init                                         show how to generate project memory (AGENTS.md)
+  aip doctor [--json]                              print redacted local diagnostics
+  aip doctor session <branch-id> [--zip] [--out PATH]  export a session conflict diagnostic zip
+  aip session list --json [--dir PATH]             list redacted sessions for machine clients
+  aip session show|status <machine-session-id> --json [--dir PATH]  query one redacted session
+  aip session recovery [<machine-session-id>] --json [--dir PATH]  query redacted recovery state
+  aip hook list|status --json [--dir PATH]         inspect redacted hook state
+  aip task list|show --json [--dir PATH]           inspect redacted task state
+  aip bot start|doctor|weixin-login                multi-channel IM bot gateway
+  aip upgrade [--check] [--force]                   show the independent distribution update policy
+  aip version
+  aip help
 
 Examples:
-  reasonix
-  reasonix --continue
-  reasonix --resume provider-config
-  reasonix run "implement the TODOs in main.go"
-  reasonix run --model mimo-pro "add unit tests for this function"
-  reasonix -p "summarize this repository" --output-format json
-  reasonix subagent run review "review the current changes"
-  echo "explain this code" | reasonix run
+  aip
+  aip --continue
+  aip --resume provider-config
+  aip run "implement the TODOs in main.go"
+  aip run --model mimo-pro "add unit tests for this function"
+  aip -p "summarize this repository" --output-format json
+  aip subagent run review "review the current changes"
+  echo "explain this code" | aip run
 
 Configuration:
-  Resolution: flag > ./reasonix.toml > <Reasonix home>/config.toml > built-in defaults
+  Resolution: flag > ./aip.toml > <AIP home>/config.toml > built-in defaults
   Secrets come from the environment via api_key_env (e.g. DEEPSEEK_API_KEY).
-  Run 'reasonix setup' to scaffold a config; see docs/SPEC.md.
+  Run 'aip setup' to scaffold a config; see docs/SPEC.md.
 `,
 }

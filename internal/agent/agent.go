@@ -696,6 +696,56 @@ func (a *Agent) SwapDeliveryProfile(enabled bool) bool {
 	return previous
 }
 
+// NewTaskSpanAgent creates a short-lived execution surface over the same
+// conversation session. Hosts use it when a task needs narrower tools and
+// authority than the ordinary conversation, without mutating the parent
+// agent's live registry, gate, sink, or delivery profile.
+//
+// Calls must still be serialized with the parent Agent.Run because the session
+// is intentionally shared. This preserves the conversation while making the
+// scoped authority construction-time state rather than a temporary hot swap.
+func (a *Agent) NewTaskSpanAgent(tools *tool.Registry, gate Gate, sink event.Sink, deliveryProfile bool) *Agent {
+	if a == nil || tools == nil {
+		return nil
+	}
+	responseLanguage, _ := a.responseLanguage.Load().(string)
+	reasoningLanguage, _ := a.reasoningLanguage.Load().(string)
+	return New(a.prov, tools, a.Session(), Options{
+		MaxSteps:                  a.maxSteps,
+		MaxStepsKey:               a.maxStepsKey,
+		ReasoningByteLimit:        a.reasoningByteLimit,
+		MaxOutputTokens:           a.maxOutputTokens,
+		Temperature:               a.temperature,
+		Pricing:                   a.pricing,
+		UsageSource:               a.usageSource,
+		ModelRef:                  a.modelRef,
+		Gate:                      gate,
+		PlanModeReadOnlyTrustGate: a.planModeReadOnlyTrust,
+		SandboxEscapeApprover:     a.sandboxEscapeApprover,
+		ConfigWriteApprover:       a.configWriteApprover,
+		ContextWindow:             a.contextWindow,
+		SoftCompactRatio:          a.softCompactRatio,
+		ToolResultSnipRatio:       a.toolResultSnipRatio,
+		CompactRatio:              a.compactRatio,
+		CompactForceRatio:         a.compactForceRatio,
+		RecentKeep:                a.recentKeep,
+		ArchiveDir:                a.archiveDir,
+		KeepPolicy:                a.keepPolicy,
+		Hooks:                     a.hooks,
+		Jobs:                      a.jobs,
+		ProjectChecks:             append([]instruction.VerifyCheck(nil), a.projectChecks...),
+		DeliveryProfile:           deliveryProfile,
+		ResponseLanguage:          responseLanguage,
+		ReasoningLanguage:         reasoningLanguage,
+		SuppressTurnPreferences:   a.suppressTurnPreferences,
+		RecoveryGate:              a.recoveryGate,
+		RecoveryAgentID:           a.recoveryAgentID,
+		RecoveryTaskID:            a.recoveryTaskID,
+		SubagentDepth:             a.subagentDepth,
+		MaxSubagentDepth:          a.maxSubagentDepth,
+	}, sink)
+}
+
 // SetRecoveryGate installs Auto Guard. Safe to call before the run loop starts;
 // nil disables its checks.
 func (a *Agent) SetRecoveryGate(g RecoveryGate) {

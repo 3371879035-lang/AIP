@@ -17,8 +17,8 @@ type savedEnvironment struct {
 	set   bool
 }
 
-// IsolateUserState redirects default user-scoped Reasonix paths to a disposable
-// home and clears inherited explicit path overrides. Tests may still override
+// IsolateUserState redirects default user-scoped application paths to a
+// disposable home and clears inherited explicit path overrides. Tests may still override
 // any of these variables for a focused scenario after this process-level guard
 // is installed.
 func IsolateUserState() (func(), error) {
@@ -41,6 +41,8 @@ func IsolateUserState() (func(), error) {
 		"LocalAppData":    filepath.Join(home, "AppData", "Local"),
 	}
 	unset := []string{
+		"AIP_HOME",
+		"AIP_STATE_HOME",
 		"REASONIX_HOME",
 		"REASONIX_STATE_HOME",
 		"REASONIX_CACHE_HOME",

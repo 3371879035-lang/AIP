@@ -123,7 +123,7 @@ func (w *boundedDiagnosticWriter) Write(p []byte) (int, error) {
 	}
 	if n < total && !w.truncated {
 		w.truncated = true
-		_, _ = io.WriteString(w.dst, "\nreasonix: CLI TUI diagnostic log limit reached; further diagnostics omitted\n")
+		_, _ = io.WriteString(w.dst, "\naip: CLI TUI diagnostic log limit reached; further diagnostics omitted\n")
 		w.remaining = 0
 	}
 	return total, nil

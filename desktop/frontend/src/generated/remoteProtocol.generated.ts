@@ -2,7 +2,7 @@
 
 export const REMOTE_SCHEMA_FORMAT = "reasonix.remote.schema.v1" as const;
 export const REMOTE_PROTOCOL_VERSION = "1" as const;
-export const REMOTE_SCHEMA_HASH = "sha256:fea0753dc52cf3cb5dce2ec23f047bb7c783f640eb2144797eff7251d88d33f2" as const;
+export const REMOTE_SCHEMA_HASH = "sha256:11239c7439acee145cc3e41c5978a6fb9934ccc544e9f501557556792846262b" as const;
 
 export const REMOTE_FIXED_RESOURCES = {
   "protocol": {
@@ -527,7 +527,7 @@ export const REMOTE_ERROR_CONTRACTS = [
     "message": "The running daemon does not match the installed CLI.",
     "retryable": false,
     "action": "restart_daemon",
-    "suggestedCommand": "reasonix remote restart"
+    "suggestedCommand": "aip remote restart"
   },
   {
     "reasonixCode": "DIRECTORY_NOT_FOUND",
@@ -567,10 +567,10 @@ export const REMOTE_ERROR_CONTRACTS = [
   {
     "reasonixCode": "HOST_STOPPED",
     "jsonRpcCode": -32000,
-    "message": "Reasonix Remote is not running on the Host.",
+    "message": "AIP Remote is not running on the Host.",
     "retryable": true,
     "action": "run_command",
-    "suggestedCommand": "reasonix remote start"
+    "suggestedCommand": "aip remote start"
   },
   {
     "reasonixCode": "INVALID_PROFILE",
@@ -673,10 +673,10 @@ export const REMOTE_ERROR_CONTRACTS = [
   {
     "reasonixCode": "REMOTE_NOT_INSTALLED",
     "jsonRpcCode": -32000,
-    "message": "Reasonix Remote is not installed on the Host.",
+    "message": "AIP Remote is not installed on the Host.",
     "retryable": false,
     "action": "run_command",
-    "suggestedCommand": "reasonix remote install"
+    "suggestedCommand": "aip remote install"
   },
   {
     "reasonixCode": "REQUEST_ID_CONFLICT",

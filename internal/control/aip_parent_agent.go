@@ -13,44 +13,43 @@ import (
 	"reasonix/internal/event"
 )
 
-// parentTaskAgentPort is deliberately a narrow bridge. It shares the parent
-// model session with L1 but temporarily replaces its action surface with the
-// AIP-owned isolated workspace and policy. The AIP Host, not the parent agent,
-// still owns readiness and verification.
-type parentTaskAgentPort struct{ controller *Controller }
+// controllerRuntimePort is the narrow model-runtime bridge for one AIP task.
+// It shares the parent session with the user-facing conversation, but receives
+// an AIP-owned workspace, tool registry and policy for every bounded span. The
+// AIP Host, not the model runtime, owns readiness and verification.
+type controllerRuntimePort struct{ controller *Controller }
 
-func (p parentTaskAgentPort) SessionID() string {
+func (p controllerRuntimePort) SessionID() string {
 	if p.controller == nil {
 		return ""
 	}
 	return p.controller.SessionPath()
 }
 
-func (p parentTaskAgentPort) Understand(ctx context.Context, request ParentTaskAgentRequest) (ParentTaskAgentResult, error) {
-	return p.run(ctx, request, "aip-l1-understanding")
-}
-
-func (p parentTaskAgentPort) Execute(ctx context.Context, request ParentTaskAgentRequest) (ParentTaskAgentResult, error) {
-	return p.run(ctx, request, "aip-parent-execution")
-}
-
-func (p parentTaskAgentPort) Deliver(ctx context.Context, request ParentTaskAgentRequest) (ParentTaskAgentResult, error) {
-	return p.run(ctx, request, "aip-l1-delivery")
-}
-
-func (p parentTaskAgentPort) run(ctx context.Context, request ParentTaskAgentRequest, source string) (ParentTaskAgentResult, error) {
+func (p controllerRuntimePort) RunTaskSpan(ctx context.Context, span TaskSpan, request TaskSpanRequest) (TaskSpanResult, error) {
+	source := "aip-agent-execution"
+	switch span {
+	case TaskSpanUnderstand:
+		source = "aip-l1-understanding"
+	case TaskSpanDeliver:
+		source = "aip-l1-delivery"
+	case TaskSpanExecute:
+		// Keep the continuous Agent Loop label for public receipts.
+	default:
+		return TaskSpanResult{}, fmt.Errorf("unknown AIP task span %q", span)
+	}
 	c := p.controller
 	if c == nil || c.executor == nil {
-		return ParentTaskAgentResult{}, errors.New("parent AIP task agent is unavailable")
+		return TaskSpanResult{}, errors.New("AIP task runtime is unavailable")
 	}
 	if request.Registry == nil {
-		return ParentTaskAgentResult{}, errors.New("parent AIP task agent requires an isolated tool registry")
+		return TaskSpanResult{}, errors.New("AIP task runtime requires an isolated tool registry")
 	}
 	if strings.TrimSpace(request.WorkspaceRoot) == "" {
-		return ParentTaskAgentResult{}, errors.New("parent AIP task agent requires an isolated workspace")
+		return TaskSpanResult{}, errors.New("AIP task runtime requires an isolated workspace")
 	}
 	if strings.TrimSpace(request.Prompt) == "" {
-		return ParentTaskAgentResult{}, errors.New("parent AIP task agent requires an execution prompt")
+		return TaskSpanResult{}, errors.New("AIP task runtime requires an execution prompt")
 	}
 
 	// The surrounding native AIP turn is serialized. Do not compose the
@@ -59,15 +58,10 @@ func (p parentTaskAgentPort) run(ctx context.Context, request ParentTaskAgentReq
 	// The AIP gate remains mandatory in Ask, Auto, and YOLO modes.
 	aipGate := NewAIPPermissionGate(request.WorkspaceRoot, request.Policy)
 	capture := &aipExecutionSink{target: c.sink, source: source}
-	executor := c.executor
-	previousGate := executor.SwapGate(aipGate)
-	previousTools := executor.SwapTools(request.Registry)
-	previousSink := executor.SwapSink(capture)
-	previousDeliveryProfile := executor.SwapDeliveryProfile(false)
-	defer executor.SwapDeliveryProfile(previousDeliveryProfile)
-	defer executor.SwapSink(previousSink)
-	defer executor.SwapTools(previousTools)
-	defer executor.SwapGate(previousGate)
+	executor := c.executor.NewTaskSpanAgent(request.Registry, aipGate, capture, false)
+	if executor == nil {
+		return TaskSpanResult{}, errors.New("AIP task runtime could not create an isolated task span")
+	}
 
 	// Follow-up L1 calls share the parent conversation. Only replace the raw user
 	// input when this invocation actually carries a new top-level user message.
@@ -76,7 +70,7 @@ func (p parentTaskAgentPort) run(ctx context.Context, request ParentTaskAgentReq
 		callCtx = agent.WithRawUserInput(ctx, request.RawUserInput)
 	}
 	err := executor.Run(callCtx, request.Prompt)
-	result := ParentTaskAgentResult{
+	result := TaskSpanResult{
 		SessionID:  c.SessionPath(),
 		Response:   capture.Response(),
 		Transcript: capture.Transcript(),
@@ -188,4 +182,4 @@ func (s *aipExecutionSink) Cost() contract.Money {
 	return s.cost
 }
 
-var _ ParentTaskAgentPort = parentTaskAgentPort{}
+var _ RuntimePort = controllerRuntimePort{}

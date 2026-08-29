@@ -422,6 +422,35 @@ func TestTopicMetadataUpdatesPreserveExistingEntriesWhenTimedReadSlotsFull(t *te
 	}
 }
 
+func TestTopicMetadataImportsLegacyProjectFileIntoAIPOnUpdate(t *testing.T) {
+	isolateDesktopUserDirs(t)
+
+	projectRoot := t.TempDir()
+	legacyPath := filepath.Join(projectRoot, ".reasonix", topicTitlesFile)
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatalf("create legacy metadata dir: %v", err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(`{"legacy":"Old title"}`), 0o644); err != nil {
+		t.Fatalf("write legacy metadata: %v", err)
+	}
+
+	if got := loadTopicTitle(projectRoot, "legacy"); got != "Old title" {
+		t.Fatalf("legacy title = %q, want Old title", got)
+	}
+	if err := setTopicTitle(projectRoot, "new", "New title"); err != nil {
+		t.Fatalf("update topic title: %v", err)
+	}
+
+	primary := topicTitlesPath(projectRoot)
+	if !strings.Contains(filepath.ToSlash(primary), "/.aip/") {
+		t.Fatalf("active topic metadata path = %q, want .aip", primary)
+	}
+	titles := loadTopicTitles(projectRoot)
+	if titles["legacy"] != "Old title" || titles["new"] != "New title" {
+		t.Fatalf("imported titles = %v", titles)
+	}
+}
+
 func TestDeleteTopicKeepsSessionHistory(t *testing.T) {
 	isolateDesktopUserDirs(t)
 

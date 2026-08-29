@@ -227,6 +227,11 @@ func isolateDesktopUserDirs(t *testing.T) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("REASONIX_CREDENTIALS_STORE", "file")
+	// AIP owns new product state. Keep every desktop test's AIP config and
+	// session state beside its existing per-test home rather than sharing the
+	// package-wide TestMain fallback.
+	t.Setenv("AIP_HOME", filepath.Join(home, "aip-home"))
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "aip-state"))
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("REASONIX_STATE_HOME", filepath.Join(home, "state"))
@@ -1216,8 +1221,8 @@ func TestSettingsShowsGlobalCredentialWithoutMutatingWorkspaceEnv(t *testing.T) 
 		if p.Name != "settings-provider" {
 			continue
 		}
-		if !p.KeySet || !strings.Contains(p.KeySource, "Reasonix credentials") {
-			t.Fatalf("settings-provider key = set:%v source:%q, want Reasonix credentials: %+v", p.KeySet, p.KeySource, p)
+		if !p.KeySet || !strings.Contains(p.KeySource, "AIP credentials") {
+			t.Fatalf("settings-provider key = set:%v source:%q, want AIP credentials: %+v", p.KeySet, p.KeySource, p)
 		}
 		if env := os.Getenv("SHARED_SETTINGS_KEY"); env != "from-project" {
 			t.Fatalf("Settings mutated SHARED_SETTINGS_KEY = %q, want existing project env", env)
@@ -2149,7 +2154,7 @@ func TestSetProviderKeyLeaseHeldKeepsCurrentController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetProviderKey: %v", err)
 	}
-	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another Reasonix window") {
+	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another AIP window") {
 		t.Fatalf("SetProviderKey warning = %q, want deferred rebuild warning", warning)
 	}
 	if strings.Contains(warning, sessionPath) || strings.Contains(warning, "held by") {
@@ -2293,7 +2298,7 @@ func TestSaveProviderWithKeyLeaseHeldPersistsCustomProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveProviderWithKey: %v", err)
 	}
-	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another Reasonix window") {
+	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another AIP window") {
 		t.Fatalf("SaveProviderWithKey warning = %q, want deferred rebuild warning", warning)
 	}
 	if strings.Contains(warning, sessionPath) || strings.Contains(warning, "held by") {
@@ -5102,7 +5107,7 @@ func TestConnectKeyRebuildLeaseHeldKeepsCurrentController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConnectKey: %v", err)
 	}
-	if !strings.Contains(warning, "another Reasonix window") {
+	if !strings.Contains(warning, "another AIP window") {
 		t.Fatalf("ConnectKey warning = %q, want user-facing lease warning", warning)
 	}
 	if tab.Ctrl != oldCtrl {
@@ -7506,8 +7511,8 @@ func TestProjectMCPViewIsTrustedAndKeepsProjectSource(t *testing.T) {
 	if blocked.RequiresLaunchApproval {
 		t.Fatalf("project MCP exposed obsolete launch approval action: %+v", blocked)
 	}
-	if blocked.Source != "project" || blocked.ConfigSource != "reasonix.toml" {
-		t.Fatalf("blocked project MCP source = %q/%q, want project/reasonix.toml", blocked.Source, blocked.ConfigSource)
+	if blocked.Source != "project" || blocked.ConfigSource != "aip.toml" {
+		t.Fatalf("blocked project MCP source = %q/%q, want project/aip.toml", blocked.Source, blocked.ConfigSource)
 	}
 
 	user := withPluginConfig(ServerView{Name: "user", Status: "connected"},
@@ -8852,7 +8857,7 @@ command = "project-docs"
 		t.Fatalf("RemoveMCPServer(docs): %v", err)
 	}
 
-	projectCfg := config.LoadForEdit(projectPath)
+	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
 	if _, found := findPluginEntry(projectCfg.Plugins, "docs"); found {
 		t.Fatalf("project docs still configured after removal: %+v", projectCfg.Plugins)
 	}
@@ -9135,7 +9140,7 @@ command = "project-docs"
 		t.Fatalf("UpdateMCPServer(project reasonix.toml docs): %v", err)
 	}
 
-	projectCfg := config.LoadForEdit(projectPath)
+	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
 	projectEntry, found := findPluginEntry(projectCfg.Plugins, "docs")
 	if !found || projectEntry.Command != "project-docs-updated" {
 		t.Fatalf("project docs entry = %+v, found=%v", projectEntry, found)
@@ -9604,7 +9609,7 @@ tier = "lazy"
 	if _, ok := findPluginEntry(userCfg.Plugins, "playwright"); ok {
 		t.Fatalf("project plugin should not be copied to user config: %+v", userCfg.Plugins)
 	}
-	projectCfg := config.LoadForEdit(filepath.Join(dir, "reasonix.toml"))
+	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
 	projectPlugin, ok := findPluginEntry(projectCfg.Plugins, "playwright")
 	if !ok {
 		t.Fatalf("playwright should remain in project config: %+v", projectCfg.Plugins)

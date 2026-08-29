@@ -124,91 +124,81 @@ type RouteDecision struct {
 	Reason string    `json:"reason"`
 }
 
-// legacyIsCodeAction is retained only to keep the previous vocabulary visible
-// while v0.8 moves routing to ClassifyRoute.
-func legacyIsCodeAction(request string) bool {
-	lower := strings.ToLower(strings.TrimSpace(request))
-	if lower == "" || strings.HasPrefix(lower, "/") {
-		return false
-	}
-	actions := []string{"implement", "fix", "change", "modify", "refactor", "add test", "write code", "edit file", "实现", "修复", "修改", "改代码", "重构", "加测试", "写代码"}
-	targets := []string{"code", "file", "function", "class", "module", "test", "bug", "project", "代码", "文件", "函数", "类", "模块", "测试", "项目", "问题"}
-	return containsAny(lower, actions) && containsAny(lower, targets)
-}
-
-// ClassifyRoute separates direct code changes from broad software ideas. The
-// latter must enter intent alignment, but cannot start Builder until outcomes
-// and acceptance criteria are concrete.
+// ClassifyRoute performs a deliberately small, safety-first admission triage.
+// It identifies only high-confidence chat and execution facts. Everything else
+// that plausibly concerns a project becomes read-only exploration, where L1 can
+// make the user's intent visible instead of a phrase table pretending to know it.
 func ClassifyRoute(request string) RouteDecision {
 	lower := strings.ToLower(strings.TrimSpace(request))
 	if lower == "" || strings.HasPrefix(lower, "/") {
 		return RouteDecision{Kind: RouteChat, Reason: "empty-or-command"}
 	}
-	explanation := []string{"explain", "summarize", "what does", "why does", "解释", "总结", "为什么", "什么意思", "怎么理解"}
-	if startsWithAny(lower, explanation) {
+	if isConversationQuestion(lower) {
 		return RouteDecision{Kind: RouteChat, Reason: "explanation-only"}
 	}
 	if isExplicitAgentDelegation(lower) {
 		return RouteDecision{Kind: RouteChat, Reason: "explicit-agent-delegation"}
 	}
-	if isInteractionPreferenceStatement(lower) {
+	if hasExecutionEvidence(lower) {
+		return RouteDecision{Kind: RouteExecute, Reason: "concrete-engineering-evidence"}
+	}
+	if hasEngineeringAction(lower) && hasEngineeringSubject(lower) {
+		return RouteDecision{Kind: RouteExecute, Reason: "explicit-engineering-action"}
+	}
+	if hasBuildIntent(lower) && hasBoundedOutcome(lower) {
+		return RouteDecision{Kind: RouteExecute, Reason: "bounded-greenfield-outcome"}
+	}
+	if hasEngineeringAction(lower) && hasProjectContext(lower) && hasBoundedOutcome(lower) {
+		return RouteDecision{Kind: RouteExecute, Reason: "bounded-project-operation"}
+	}
+	preference := isInteractionPreferenceStatement(lower)
+	if preference && !hasEngineeringSubject(lower) && !hasBuildIntent(lower) && !hasResearchIntent(lower) {
 		return RouteDecision{Kind: RouteChat, Reason: "interaction-preference"}
 	}
-	mutation := []string{"fix", "change", "modify", "refactor", "optimize", "add", "implement", "write", "repair", "修复", "修改", "修正", "重构", "优化", "添加", "加", "实现", "编写", "写代码", "处理", "调整"}
-	technical := []string{"code", "file", "function", "class", "module", "implementation", "test", "bug", "error", "page", "button", "api", "parser", "save", "speed", "readme", "markdown", "src/", "internal/", ".go", ".py", ".js", ".ts", ".md", "代码", "文件", "函数", "类", "模块", "测试", "报错", "页面", "按钮", "接口", "登录", "保存", "速度", "项目"}
-	implicitChineseMutation := strings.Contains(lower, "改成") || strings.Contains(lower, "变成") || (strings.Contains(lower, "把") && strings.Contains(lower, "改"))
-	if containsAny(lower, explanation) && !containsAny(lower, mutation) && !implicitChineseMutation && !containsAny(lower, []string{"build me", "create an", "create a", "make me", "develop a", "i want to build"}) {
-		return RouteDecision{Kind: RouteChat, Reason: "explanation-only"}
+	if hasEngineeringSubject(lower) || hasBuildIntent(lower) || hasResearchIntent(lower) {
+		return RouteDecision{Kind: RouteExplore, Reason: "needs-intent-exploration"}
 	}
-	if (containsAny(lower, mutation) || strings.Contains(lower, "update") || implicitChineseMutation) && (containsAny(lower, technical) || strings.Contains(lower, "_")) {
-		return RouteDecision{Kind: RouteExecute, Reason: "explicit-code-action"}
+	if preference {
+		return RouteDecision{Kind: RouteChat, Reason: "interaction-preference"}
 	}
-	broadAction := []string{"build me", "create an", "create a", "make me", "develop a", "i want to build", "做一个", "帮我做", "开发一个", "搭建一个", "我想做", "给我做"}
-	product := []string{"app", "assistant", "system", "software", "website", "organizer", "platform", "service", "tool", "助手", "系统", "软件", "应用", "网站", "客服", "管理", "平台", "工具", "东西"}
-	exploration := []string{"可行性", "可行", "验证", "想法", "方案", "项目想法", "实验设计", "做实验", "先看看", "先讨论", "feasibility", "explore", "research plan", "experiment design", "architecture"}
-	explorationTarget := append(append([]string{}, product...), "experiment", "moe", "model", "training", "实验", "模型", "训练", "项目")
-	concreteFile := []string{".go", ".py", ".js", ".ts", ".tsx", ".java", ".cs", ".rs", "src/", "src\\"}
-	behaviorAuthority := []string{" must ", " must.", "must never", "do not", "only ", "不得", "必须", "只能", "不要"}
-	if containsAny(lower, broadAction) && containsAny(lower, concreteFile) && containsAny(" "+lower, behaviorAuthority) {
-		return RouteDecision{Kind: RouteExecute, Reason: "concrete-file-and-behavior-contract"}
+	if hasProjectContext(lower) {
+		return RouteDecision{Kind: RouteExplore, Reason: "project-context-needs-exploration"}
 	}
-	// A request can describe a complete, bounded engineering outcome without
-	// naming files or a framework. Treat it as execution only when it contains
-	// observable behavior or acceptance evidence; broad product ideas remain
-	// read-only exploration.
-	concreteProductBehavior := []string{
-		"offline", "no network", "downloads", "download folder", "pdf",
-		"不联网", "离线", "不能联网", "下载目录", "下载文件夹", "存到 downloads",
-		"forward", "loss", "gradient", "checkpoint", "参数更新", "参数变化", "梯度", "损失", "重载",
-	}
-	if containsAny(lower, broadAction) && containsAny(lower, product) && containsAny(lower, concreteProductBehavior) {
-		return RouteDecision{Kind: RouteExecute, Reason: "concrete-product-outcome"}
-	}
-	greenfield := []string{"from scratch", "new experiment", "new local", "从零", "从头", "新建", "新目录", "新实验"}
-	if containsAny(lower, greenfield) && containsAny(lower, explorationTarget) && containsAny(lower, concreteProductBehavior) {
-		return RouteDecision{Kind: RouteExecute, Reason: "concrete-greenfield-experiment"}
-	}
-	runtimeAction := []string{"run", "start", "launch", "运行", "启动", "跑起来", "完成"}
-	runtimeTarget := []string{"probe", "service", "test", "acceptance", "experiment", "training", "project", "依赖", "测试", "验收", "实验", "训练", "项目", "服务", "探针"}
-	if containsAny(lower, runtimeAction) && containsAny(lower, runtimeTarget) {
-		return RouteDecision{Kind: RouteExecute, Reason: "concrete-runtime-request"}
-	}
-	if containsAny(lower, broadAction) && (containsAny(lower, product) || strings.Contains(lower, "helper")) {
-		return RouteDecision{Kind: RouteExplore, Reason: "broad-software-request"}
-	}
-	if containsAny(lower, exploration) && containsAny(lower, explorationTarget) {
-		return RouteDecision{Kind: RouteExplore, Reason: "software-or-research-exploration"}
-	}
-	// A vague performance report is programming work, but it is not yet an
-	// implementation instruction. Route it to AIP's read-only exploration so
-	// L1 can ask one discriminating value question instead of guessing which
-	// subsystem to change or silently dropping back to general chat.
-	performance := []string{"performance", "slow", "lag", "latency", "性能", "卡", "慢", "响应慢"}
-	performanceInquiry := []string{"look", "investigate", "diagnose", "help", "看看", "定位", "分析", "帮我", "问题"}
-	if containsAny(lower, performance) && containsAny(lower, performanceInquiry) {
-		return RouteDecision{Kind: RouteExplore, Reason: "vague-performance-exploration"}
-	}
-	return RouteDecision{Kind: RouteChat, Reason: "no-programming-action"}
+	return RouteDecision{Kind: RouteChat, Reason: "conversation-without-task-facts"}
+}
+
+func isConversationQuestion(value string) bool {
+	return startsWithAny(value, []string{"explain", "summarize", "what does", "why does", "解释", "总结", "为什么", "什么意思", "怎么理解"})
+}
+
+func hasEngineeringAction(value string) bool {
+	return containsAny(value, []string{"fix", "change", "modify", "refactor", "optimize", "add", "implement", "write", "repair", "update", "run", "start", "launch", "修复", "修改", "修正", "重构", "优化", "添加", "加", "实现", "编写", "写代码", "处理", "调整", "启动", "运行", "跑", "完成", "改成", "变成"})
+}
+
+func hasProjectContext(value string) bool {
+	return containsAny(value, []string{"project", "repository", "workspace", "repo", "项目", "仓库", "工程"})
+}
+
+func hasEngineeringSubject(value string) bool {
+	return containsAny(value, []string{"code", "file", "function", "class", "module", "test", "bug", "error", "api", "page", "button", "代码", "文件", "函数", "类", "模块", "测试", "报错", "接口", "页面", "按钮", "登录", "保存", "速度", "性能", "训练", "实验", "模型", "服务", "依赖"})
+}
+
+func hasExecutionEvidence(value string) bool {
+	return strings.Contains(value, "_") || containsAny(value, []string{"src/", "src\\", "internal/", "readme", ".go", ".py", ".js", ".ts", ".tsx", ".java", ".cs", ".rs", ".md", "stack trace", "traceback", "panic:", "错误:", "->"})
+}
+
+func hasBuildIntent(value string) bool {
+	return containsAny(value, []string{"build", "create", "make", "develop", "need", "从零", "从头", "新建", "做一个", "做个", "开发", "搭建", "设计", "实现", "需要"})
+}
+
+func hasBoundedOutcome(value string) bool {
+	constraints := []string{"must", "must not", "only", "without", "no network", "shall", "不得", "必须", "只能", "不能", "不允许", "需要", "验收"}
+	observableResults := []string{"save", "output", "generate", "return", "export", "reload", "保存", "输出", "生成", "返回", "导出", "重载", "更新"}
+	return containsAny(value, constraints) || containsAny(value, observableResults)
+}
+
+func hasResearchIntent(value string) bool {
+	return containsAny(value, []string{"feasibility", "research", "experiment", "training", "可行", "验证", "想法", "方案", "调研", "实验", "训练", "研究"})
 }
 
 func isExplicitAgentDelegation(request string) bool {
@@ -217,17 +207,17 @@ func isExplicitAgentDelegation(request string) bool {
 	return containsAny(request, agents) && containsAny(request, delegation)
 }
 
-// isInteractionPreferenceStatement recognizes a user changing how the agent
-// communicates, rather than asking it to change the project. It must run
-// before broad runtime language such as “完成内容” is interpreted as a request
-// to execute code.
+// isInteractionPreferenceStatement recognizes meta-instructions by combining
+// a time/scope marker with communication vocabulary. These are semantic
+// categories rather than memorized scenario sentences, and they never affect
+// the technical task contract.
 func isInteractionPreferenceStatement(request string) bool {
-	longTerm := []string{"以后", "之后", "从今以后", "项目习惯", "长期"}
-	interaction := []string{
-		"一次问", "别连续问", "不要一次问", "先说完成", "先给完成", "技术细节放后", "技术说明", "交付", "解释方式", "回答方式",
-		"one question", "how you explain", "delivery format", "interaction preference",
+	scopeMarkers := []string{"this time", "next time", "from now", "always", "preference", "这次", "下次", "以后", "之后", "从今", "总是", "习惯", "偏好"}
+	communication := []string{
+		"answer", "response", "explain", "explanation", "question", "summary", "concise", "detail", "delivery",
+		"回答", "回复", "解释", "说明", "提问", "问题", "摘要", "简洁", "详细", "细节", "结果", "交付",
 	}
-	return containsAny(request, longTerm) && containsAny(request, interaction)
+	return containsAny(request, scopeMarkers) && containsAny(request, communication)
 }
 
 func startsWithAny(value string, candidates []string) bool {

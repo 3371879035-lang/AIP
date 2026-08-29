@@ -32,29 +32,23 @@ func (f *parentExecutionFactory) NewAIPParentRegistry(context.Context, string, c
 
 type parentExecutionPort struct {
 	calls   int
-	request control.ParentTaskAgentRequest
+	request control.TaskSpanRequest
+	span    control.TaskSpan
 }
 
 func (p *parentExecutionPort) SessionID() string { return "parent-session" }
 
-func (p *parentExecutionPort) Understand(ctx context.Context, request control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
-	return p.Execute(ctx, request)
-}
-
-func (p *parentExecutionPort) Execute(_ context.Context, request control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
+func (p *parentExecutionPort) RunTaskSpan(_ context.Context, span control.TaskSpan, request control.TaskSpanRequest) (control.TaskSpanResult, error) {
 	p.calls++
 	p.request = request
-	return control.ParentTaskAgentResult{SessionID: "parent-session", Response: "implemented", Transcript: `{"kind":"tool_result"}`}, nil
+	p.span = span
+	return control.TaskSpanResult{SessionID: "parent-session", Response: "implemented", Transcript: `{"kind":"tool_result"}`}, nil
 }
 
-func (p *parentExecutionPort) Deliver(ctx context.Context, request control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
-	return p.Execute(ctx, request)
-}
-
-func TestReasonixWorkerUsesParentTaskAgentInsteadOfChildBuilder(t *testing.T) {
+func TestReasonixWorkerUsesTaskRuntimeInsteadOfChildBuilder(t *testing.T) {
 	factory := &parentExecutionFactory{registry: tool.NewRegistry()}
 	parent := &parentExecutionPort{}
-	worker := &ReasonixWorker{Options: ReasonixOptions{Factory: factory, ParentTaskAgent: parent}}
+	worker := &ReasonixWorker{Options: ReasonixOptions{Factory: factory, Runtime: parent}}
 	result, err := worker.Execute(context.Background(), aipruntime.WorkerRequest{
 		Program: contract.Program{Capabilities: []contract.Capability{{
 			ID: "write", ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"},
@@ -71,43 +65,41 @@ func TestReasonixWorkerUsesParentTaskAgentInsteadOfChildBuilder(t *testing.T) {
 	if result.SessionID != "parent-session" || result.CallID != "parent-agent-attempt-2" || result.Text != "implemented" {
 		t.Fatalf("worker result = %+v", result)
 	}
-	if parent.request.Registry != factory.registry || !parent.request.Policy.AllowDynamicCommands {
-		t.Fatalf("parent execution request lost isolated registry or policy: %+v", parent.request)
+	if parent.span != control.TaskSpanExecute || parent.request.Registry != factory.registry || !parent.request.Policy.AllowDynamicCommands {
+		t.Fatalf("task runtime request lost span, isolated registry, or policy: %+v", parent.request)
 	}
 }
 
 type parentL1Port struct {
 	understandCalls int
 	deliverCalls    int
-	lastRequest     control.ParentTaskAgentRequest
+	lastRequest     control.TaskSpanRequest
 }
 
 func (p *parentL1Port) SessionID() string { return "parent-l1-session" }
 
-func (p *parentL1Port) Understand(_ context.Context, request control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
-	p.understandCalls++
+func (p *parentL1Port) RunTaskSpan(_ context.Context, span control.TaskSpan, request control.TaskSpanRequest) (control.TaskSpanResult, error) {
 	p.lastRequest = request
-	return control.ParentTaskAgentResult{
-		SessionID:  "parent-l1-session",
-		Response:   `{"intent_summary":"fix parser","requirements":["preserve suffix support"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request"]}`,
-		Transcript: `{"kind":"message"}`,
-	}, nil
-}
-
-func (p *parentL1Port) Execute(context.Context, control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
-	return control.ParentTaskAgentResult{}, errors.New("L1 alignment must not call execution")
-}
-
-func (p *parentL1Port) Deliver(_ context.Context, request control.ParentTaskAgentRequest) (control.ParentTaskAgentResult, error) {
-	p.deliverCalls++
-	p.lastRequest = request
-	return control.ParentTaskAgentResult{SessionID: "parent-l1-session", Response: `{"summary":"delivery"}`, Transcript: `{"kind":"message"}`}, nil
+	switch span {
+	case control.TaskSpanUnderstand:
+		p.understandCalls++
+		return control.TaskSpanResult{
+			SessionID:  "parent-l1-session",
+			Response:   `{"intent_summary":"fix parser","requirements":["preserve suffix support"],"non_goals":[],"unknowns":[],"evidence_refs":["source:user-request"]}`,
+			Transcript: `{"kind":"message"}`,
+		}, nil
+	case control.TaskSpanDeliver:
+		p.deliverCalls++
+		return control.TaskSpanResult{SessionID: "parent-l1-session", Response: `{"summary":"delivery"}`, Transcript: `{"kind":"message"}`}, nil
+	default:
+		return control.TaskSpanResult{}, errors.New("L1 must not execute implementation work")
+	}
 }
 
 func TestParentL1DeliveryUsesParentSessionAndReadOnlyProjection(t *testing.T) {
 	factory := &parentExecutionFactory{registry: tool.NewRegistry()}
 	parent := &parentL1Port{}
-	result, err := (ReasonixOptions{Factory: factory, ParentTaskAgent: parent}).parentL1Result(
+	result, err := (ReasonixOptions{Factory: factory, Runtime: parent}).parentL1Result(
 		context.Background(), t.TempDir(), "l1-delivery", "summarize verified evidence", "README.md",
 	)
 	if err != nil {
@@ -128,7 +120,7 @@ func TestAlignIdeaBriefUsesParentL1Session(t *testing.T) {
 	factory := &parentExecutionFactory{registry: tool.NewRegistry()}
 	parent := &parentL1Port{}
 	candidate, err := AlignIdeaBrief(context.Background(), "fix parser", t.TempDir(), nil, ReasonixOptions{
-		Factory: factory, ParentTaskAgent: parent,
+		Factory: factory, Runtime: parent,
 	})
 	if err != nil {
 		t.Fatal(err)

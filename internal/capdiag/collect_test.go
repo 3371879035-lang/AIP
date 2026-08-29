@@ -15,30 +15,32 @@ import (
 func TestCollectStaticNoNetworkSideEffects(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
+	aipHome := filepath.Join(home, ".aip")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv("REASONIX_HOME", filepath.Join(home, ".reasonix"))
+	t.Setenv("AIP_HOME", aipHome)
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, ".aip-state"))
 	// Shadowed skill + missing description + command override.
-	write(t, filepath.Join(root, ".reasonix", "skills", "demo", "SKILL.md"),
+	write(t, filepath.Join(root, ".aip", "skills", "demo", "SKILL.md"),
 		"---\nname: demo\ndescription: project demo\n---\nbody\n")
-	write(t, filepath.Join(home, ".reasonix", "skills", "demo", "SKILL.md"),
+	write(t, filepath.Join(aipHome, "skills", "demo", "SKILL.md"),
 		"---\nname: demo\ndescription: global demo\n---\nbody\n")
-	write(t, filepath.Join(root, ".reasonix", "skills", "nodesc", "SKILL.md"),
+	write(t, filepath.Join(root, ".aip", "skills", "nodesc", "SKILL.md"),
 		"---\nname: nodesc\n---\nbody\n")
-	write(t, filepath.Join(root, ".reasonix", "commands", "hi.md"),
+	write(t, filepath.Join(root, ".aip", "commands", "hi.md"),
 		"---\ndescription: project hi\n---\nP $ARGUMENTS\n")
-	write(t, filepath.Join(home, ".reasonix", "commands", "hi.md"),
+	write(t, filepath.Join(aipHome, "commands", "hi.md"),
 		"---\ndescription: home hi\n---\nH $ARGUMENTS\n")
 
 	// Project hooks load automatically.
-	write(t, filepath.Join(root, ".reasonix", "settings.json"), `{
+	write(t, filepath.Join(root, ".aip", "settings.json"), `{
   "hooks": {
     "PreToolUse": [{"match": "(", "command": "echo bad"}, {"match": ".*", "command": "echo ok"}]
   }
 }`)
 
 	// MCP with missing command.
-	write(t, filepath.Join(root, "reasonix.toml"), `
+	write(t, filepath.Join(root, "aip.toml"), `
 [[plugins]]
 name = "broken"
 type = "stdio"
@@ -52,7 +54,7 @@ auto_start = false
 	r := capdiag.Collect(capdiag.Options{
 		Root:            root,
 		HomeDir:         home,
-		ReasonixHomeDir: filepath.Join(home, ".reasonix"),
+		ReasonixHomeDir: aipHome,
 		Live:            false,
 	})
 
@@ -66,7 +68,7 @@ auto_start = false
 		t.Fatalf("MCP servers = %+v, want one effective entry", r.MCP.Servers)
 	}
 	mcp := r.MCP.Servers[0]
-	if !mcp.Effective || mcp.Source != "project_config" || mcp.SourcePath != "<workspace>/reasonix.toml" {
+	if !mcp.Effective || mcp.Source != "project_config" || mcp.SourcePath != "<workspace>/aip.toml" {
 		t.Fatalf("effective MCP provenance = %+v", mcp)
 	}
 	// Missing convention dirs should not produce warnings.
@@ -109,7 +111,7 @@ auto_start = false
 	// Deterministic JSON round.
 	j1, _ := capdiag.RenderJSON(r)
 	r2 := capdiag.Collect(capdiag.Options{
-		Root: root, HomeDir: home, ReasonixHomeDir: filepath.Join(home, ".reasonix"),
+		Root: root, HomeDir: home, ReasonixHomeDir: aipHome,
 	})
 	j2, _ := capdiag.RenderJSON(r2)
 	if j1 != j2 {
@@ -233,17 +235,18 @@ func TestUnknownHookEventIsReported(t *testing.T) {
 func TestCollectIgnoresMatchersOnNonToolHookEvents(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	aipHome := filepath.Join(home, ".aip")
 	t.Setenv("HOME", home)
-	t.Setenv("REASONIX_HOME", reasonixHome)
-	write(t, filepath.Join(reasonixHome, "settings.json"), `{
+	t.Setenv("AIP_HOME", aipHome)
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, ".aip-state"))
+	write(t, filepath.Join(aipHome, "settings.json"), `{
   "hooks": {
     "Stop": [{"match": "(", "command": "echo done"}]
   }
 }`)
 
 	r := capdiag.Collect(capdiag.Options{
-		Root: root, HomeDir: home, ReasonixHomeDir: reasonixHome,
+		Root: root, HomeDir: home, ReasonixHomeDir: aipHome,
 	})
 	if len(r.Hooks.Entries) != 1 {
 		t.Fatalf("hook entries = %+v, want one Stop hook", r.Hooks.Entries)
@@ -258,11 +261,12 @@ func TestCollectIgnoresMatchersOnNonToolHookEvents(t *testing.T) {
 func TestCollectRejectsNonRegularPluginContextFile(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	aipHome := filepath.Join(home, ".aip")
 	t.Setenv("HOME", home)
-	t.Setenv("REASONIX_HOME", reasonixHome)
+	t.Setenv("AIP_HOME", aipHome)
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, ".aip-state"))
 
-	pluginRoot := filepath.Join(reasonixHome, "plugins", "demo")
+	pluginRoot := filepath.Join(aipHome, "plugins", "demo")
 	write(t, filepath.Join(pluginRoot, pluginpkg.NativeManifest), `{
   "name": "demo",
   "hooks": {
@@ -272,14 +276,14 @@ func TestCollectRejectsNonRegularPluginContextFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(pluginRoot, "CLAUDE.md"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := pluginpkg.Upsert(reasonixHome, pluginpkg.InstalledPlugin{
+	if err := pluginpkg.Upsert(aipHome, pluginpkg.InstalledPlugin{
 		Name: "demo", Root: "plugins/demo", ManifestKind: "reasonix", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	r := capdiag.Collect(capdiag.Options{
-		Root: root, HomeDir: home, ReasonixHomeDir: reasonixHome,
+		Root: root, HomeDir: home, ReasonixHomeDir: aipHome,
 	})
 	for _, issue := range r.Issues {
 		if issue.Code == "hook.missing_context_file" {
@@ -292,21 +296,22 @@ func TestCollectRejectsNonRegularPluginContextFile(t *testing.T) {
 func TestPluginPackageCommandsAreReported(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	aipHome := filepath.Join(home, ".aip")
 	t.Setenv("HOME", home)
-	t.Setenv("REASONIX_HOME", reasonixHome)
+	t.Setenv("AIP_HOME", aipHome)
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, ".aip-state"))
 
-	pluginRoot := filepath.Join(reasonixHome, "plugins", "demo")
+	pluginRoot := filepath.Join(aipHome, "plugins", "demo")
 	write(t, filepath.Join(pluginRoot, pluginpkg.NativeManifest), `{"name":"demo","commands":["commands"]}`)
 	write(t, filepath.Join(pluginRoot, "commands", "ship.md"), "---\ndescription: ship it\n---\nShip $ARGUMENTS\n")
-	if err := pluginpkg.Upsert(reasonixHome, pluginpkg.InstalledPlugin{
+	if err := pluginpkg.Upsert(aipHome, pluginpkg.InstalledPlugin{
 		Name: "demo", Root: "plugins/demo", ManifestKind: "reasonix", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	r := capdiag.Collect(capdiag.Options{
-		Root: root, HomeDir: home, ReasonixHomeDir: reasonixHome,
+		Root: root, HomeDir: home, ReasonixHomeDir: aipHome,
 	})
 	if len(r.Plugins.Packages) != 1 {
 		t.Fatalf("plugin packages = %+v, want demo", r.Plugins.Packages)

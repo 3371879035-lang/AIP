@@ -356,7 +356,7 @@ func TestRepairablePowerShellFileArgs(t *testing.T) {
 // use.
 func installSuperpowersV611HookFixture(t *testing.T, home string) string {
 	t.Helper()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	reasonixHome := filepath.Join(home, ".aip")
 	root := filepath.Join(reasonixHome, "plugins", "superpowers fixture")
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.CodexManifest), `{
   "name": "superpowers",
@@ -433,7 +433,7 @@ func TestLoadSuperpowersV611SessionStartExecutionContract(t *testing.T) {
 
 func TestLoadSuperpowersV620PreservesExplicitBashRequirement(t *testing.T) {
 	home := t.TempDir()
-	root := filepath.Join(home, ".reasonix", "plugins", "superpowers")
+	root := filepath.Join(home, ".aip", "plugins", "superpowers")
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.CodexManifest), `{
   "name": "superpowers",
   "version": "6.2.0",
@@ -453,7 +453,7 @@ func TestLoadSuperpowersV620PreservesExplicitBashRequirement(t *testing.T) {
   }
 }`)
 	writeHookTestFile(t, filepath.Join(root, "hooks", "run-hook.cmd"), "@echo off\r\n")
-	if err := pluginpkg.Upsert(filepath.Join(home, ".reasonix"), pluginpkg.InstalledPlugin{
+	if err := pluginpkg.Upsert(filepath.Join(home, ".aip"), pluginpkg.InstalledPlugin{
 		Name:         "superpowers",
 		Root:         "plugins/superpowers",
 		Version:      "6.2.0",
@@ -528,7 +528,7 @@ func TestExplicitBashRuntimeReportsMissingDependency(t *testing.T) {
 
 func TestLoadIncludesPluginSessionStartHook(t *testing.T) {
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	reasonixHome := filepath.Join(home, ".aip")
 	root := filepath.Join(reasonixHome, "plugins", "superpowers")
 	writeSettings(t, home, `{"hooks":{"PostToolUse":[{"command":"echo global"}]}}`)
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.CodexManifest), `{
@@ -564,7 +564,7 @@ func TestLoadIncludesPluginSessionStartHook(t *testing.T) {
 
 func TestLoadIncludesPluginClaudeCompatibilityHooks(t *testing.T) {
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	reasonixHome := filepath.Join(home, ".aip")
 	root := filepath.Join(reasonixHome, "plugins", "claude-pack")
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.CodexManifest), `{
   "name": "claude-pack",
@@ -631,7 +631,7 @@ func TestLoadIncludesPluginClaudeCompatibilityHooks(t *testing.T) {
 
 func TestLoadPluginHooksPreservesExecutionContract(t *testing.T) {
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	reasonixHome := filepath.Join(home, ".aip")
 	root := filepath.Join(reasonixHome, "plugins", "hook-contract")
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.NativeManifest), `{
   "name": "hook-contract",
@@ -669,7 +669,7 @@ func TestLoadPluginHooksPreservesExecutionContract(t *testing.T) {
 
 func TestLoadExpandsReasonixPluginRootBeforeShellLaunch(t *testing.T) {
 	home := t.TempDir()
-	reasonixHome := filepath.Join(home, ".reasonix")
+	reasonixHome := filepath.Join(home, ".aip")
 	root := filepath.Join(reasonixHome, "plugins", "impeccable")
 	projectRoot := filepath.Join(home, "$CLAUDE_PLUGIN_ROOT-project")
 	writeHookTestFile(t, filepath.Join(root, pluginpkg.NativeManifest), `{
@@ -953,6 +953,8 @@ func TestReasonixHomeOverridesGlobalHookPaths(t *testing.T) {
 	reasonixHome := filepath.Join(t.TempDir(), "rx-home")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("AIP_HOME", "")
+	t.Setenv("AIP_STATE_HOME", "")
 	t.Setenv("REASONIX_HOME", reasonixHome)
 	if err := os.MkdirAll(reasonixHome, 0o755); err != nil {
 		t.Fatal(err)

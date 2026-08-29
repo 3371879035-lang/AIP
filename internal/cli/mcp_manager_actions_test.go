@@ -60,13 +60,20 @@ auto_start = false
 	model := chatTUI{ctrl: ctrl, pendingCommit: &pending}
 	model.clearMCPAuthentication(mcpServerView{Name: "dida"})
 
-	controllerRaw, err := os.ReadFile(filepath.Join(controllerRoot, "reasonix.toml"))
+	controllerRaw, err := os.ReadFile(filepath.Join(controllerRoot, "aip.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(controllerRaw), "controller-token") ||
 		!strings.Contains(string(controllerRaw), "workspace=main") {
 		t.Fatalf("controller config authentication was not cleared:\n%s", controllerRaw)
+	}
+	legacyControllerRaw, err := os.ReadFile(filepath.Join(controllerRoot, "reasonix.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(legacyControllerRaw), "controller-token") {
+		t.Fatalf("legacy controller config was rewritten instead of imported read-only:\n%s", legacyControllerRaw)
 	}
 	cwdRaw, err := os.ReadFile(filepath.Join(cwdRoot, "reasonix.toml"))
 	if err != nil {

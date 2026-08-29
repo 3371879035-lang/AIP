@@ -78,12 +78,12 @@ var errNoSessionPath = errors.New("session has content but no session path; conv
 // Controller drives one chat session. Construct with New; drive with the command
 // methods; observe through the Sink passed in Options.
 type Controller struct {
-	runner         agent.Runner
-	executor       *agent.Agent
-	aipCoordinator AIPCoordinator
-	aipRole        AIPRole
-	guardianSess   *guardian.Session // nil when guardian is disabled
-	guardianPath   string            // persisted guardian session file ("" when disabled)
+	runner       agent.Runner
+	executor     *agent.Agent
+	aipHost      AIPTurnHost
+	aipRole      AIPRole
+	guardianSess *guardian.Session // nil when guardian is disabled
+	guardianPath string            // persisted guardian session file ("" when disabled)
 	// recoveryGate is the shared Auto Guard state for this controller.
 	// nil when the feature is not wired for this controller.
 	recoveryGate *recovery.Gate
@@ -365,9 +365,9 @@ type Options struct {
 	Runner   agent.Runner
 	Executor *agent.Agent
 	Guardian *guardian.Session
-	// AIPCoordinator owns the native programming path. A nil coordinator keeps
-	// the normal Reasonix conversation path unchanged.
-	AIPCoordinator AIPCoordinator
+	// AIPHost owns every top-level user turn. Internal roles do not receive a
+	// host, so their bounded prompts cannot recursively start another AIP turn.
+	AIPHost AIPTurnHost
 	// AIPRole marks isolated internal roles so they cannot recursively route
 	// their own prompts back into the user-facing AIP graph.
 	AIPRole AIPRole
@@ -494,7 +494,7 @@ func New(opts Options) *Controller {
 	c := &Controller{
 		runner:                            opts.Runner,
 		executor:                          opts.Executor,
-		aipCoordinator:                    opts.AIPCoordinator,
+		aipHost:                           opts.AIPHost,
 		aipRole:                           opts.AIPRole,
 		guardianSess:                      opts.Guardian,
 		guardianPath:                      guardian.PathFor(opts.SessionPath),
@@ -925,10 +925,7 @@ func (c *Controller) RunTurn(ctx context.Context, input string) error {
 		c.mu.Unlock()
 		cancel()
 	}()
-	if c.shouldRouteAIP(input) {
-		return c.runAIPOr(ctx, input, input, "", true, func() error { return nil })
-	}
-	return c.runTurn(ctx, input)
+	return c.runAIPHostedTurn(ctx, input, input, "", true, func() error { return c.runTurn(ctx, input) })
 }
 
 func (c *Controller) runTurnWithRaw(ctx context.Context, input, raw string) error {
@@ -1661,13 +1658,11 @@ func (c *Controller) runRefTurnWithResolverSync(ctx context.Context, input, refL
 	if strings.TrimSpace(original) != "" {
 		return c.runEditedGoalLoopWithRawDisplay(ctx, sent, input, display, original)
 	}
-	// Submit, SubmitHTTP, and Desktop all reach this reference-aware path. Route
-	// the raw user request before the legacy goal loop so programming work cannot
-	// silently bypass the native AIP graph on those frontends.
-	if c.shouldRouteAIP(input) {
-		return c.runAIPOr(ctx, sent, input, display, true, func() error { return nil })
-	}
-	return c.runGoalLoopWithRawDisplay(ctx, sent, input, display)
+	// Submit, SubmitHTTP, and Desktop all enter the AIP host. The host chooses
+	// chat, read-only exploration, or execution explicitly from the raw request.
+	return c.runAIPHostedTurn(ctx, sent, input, display, true, func() error {
+		return c.runGoalLoopWithRawDisplay(ctx, sent, input, display)
+	})
 }
 
 // notice emits an informational Notice event.
@@ -1684,9 +1679,15 @@ func (c *Controller) noticeDetail(text, detail string) {
 // just needs the exit status — no TurnDone event, no cancel bookkeeping.
 func (c *Controller) Run(ctx context.Context, input string) (err error) {
 	defer event.RecordTurnCompletion(c.sink)
-	if c.shouldRouteAIP(input) {
-		return c.runAIPOr(ctx, input, input, "", false, func() error { return nil })
+	if c.canEnterAIPHost() {
+		return c.runAIPHostedTurn(ctx, input, input, "", false, func() error {
+			return c.runHeadlessConversation(ctx, input)
+		})
 	}
+	return c.runHeadlessConversation(ctx, input)
+}
+
+func (c *Controller) runHeadlessConversation(ctx context.Context, input string) (err error) {
 	c.maybeSessionStart(ctx)
 	parentSession := c.parentSessionID()
 	ctx = agent.WithParentSession(ctx, parentSession)
@@ -6211,7 +6212,7 @@ func hasFile(dir, name string) bool {
 func listSourceDirs(root string, maxDepth int) []string {
 	skip := map[string]bool{
 		".git": true, ".github": true, "node_modules": true,
-		"vendor": true, ".reasonix": true, "desktop": true,
+		"vendor": true, ".aip": true, ".reasonix": true, "desktop": true,
 		"dist": true, "build": true, ".cache": true, "bin": true,
 	}
 	var dirs []string

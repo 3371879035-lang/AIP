@@ -5,4 +5,4 @@ package protocol
 // GeneratedSchemaHash is the SHA-256 of schema.generated.json. Production
 // Build IDs use this constant; protocol tests independently recompute it from
 // CanonicalSchemaBytes to reject stale generated artifacts.
-const GeneratedSchemaHash = "sha256:fea0753dc52cf3cb5dce2ec23f047bb7c783f640eb2144797eff7251d88d33f2"
+const GeneratedSchemaHash = "sha256:11239c7439acee145cc3e41c5978a6fb9934ccc544e9f501557556792846262b"

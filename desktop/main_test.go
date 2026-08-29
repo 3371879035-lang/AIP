@@ -21,7 +21,7 @@ func TestParseDesktopLaunchArgsStripsLegacySafeMode(t *testing.T) {
 
 // TestMain isolates user config/state/cache dirs for the whole package. Without
 // this, tests that persist desktop state, sessions, cache, or CLI-style config
-// can leak into the developer's real Reasonix directories.
+// can leak into the developer's real AIP directories.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "reasonix-desktop-test")
 	if err != nil {
@@ -29,6 +29,8 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", dir)
 	os.Setenv("REASONIX_CREDENTIALS_STORE", "file")
+	os.Setenv("AIP_HOME", dir+"/aip-home")
+	os.Setenv("AIP_STATE_HOME", dir+"/aip-state")
 	os.Setenv("USERPROFILE", dir)
 	os.Setenv("XDG_CONFIG_HOME", dir+"/config")
 	os.Setenv("REASONIX_STATE_HOME", dir+"/state")

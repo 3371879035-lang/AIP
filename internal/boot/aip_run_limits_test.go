@@ -91,13 +91,13 @@ func TestNativeAIPUserRoleIsEnabledByDefault(t *testing.T) {
 	}
 }
 
-func TestNativeAIPUserRoleAllowsExplicitHostOptOut(t *testing.T) {
+func TestNativeAIPUserRoleCannotBeDisabledByEnvironment(t *testing.T) {
 	t.Setenv("AIP_NATIVE_USER_ROLE", "false")
-	if nativeAIPUserRoleEnabled("") {
-		t.Fatal("explicit host opt-out did not disable native AIP")
+	if !nativeAIPUserRoleEnabled("") {
+		t.Fatal("environment variable disabled the top-level AIP host")
 	}
-	if shouldAttachNativeAIP(false, control.AIPRoleUser) {
-		t.Fatal("disabled native AIP still attached a coordinator")
+	if !shouldAttachNativeAIP(true, control.AIPRoleUser) {
+		t.Fatal("top-level AIP host did not attach")
 	}
 }
 

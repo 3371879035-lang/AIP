@@ -74,7 +74,7 @@ func parseBehaviorSmokeOptions(args []string, stderr io.Writer) (behaviorSmokeOp
 	fs := flag.NewFlagSet("aip behavior-smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	worker := fs.String("worker", "mock", "mock or reasonix")
-	model := fs.String("model", "deepseek-v4-flash", "configured Reasonix model")
+	model := fs.String("model", "deepseek-v4-flash", "configured AIP model")
 	budgetCNY := fs.Float64("budget-cny", 1.0, "whole-session budget in CNY")
 	toolchainsDir := fs.String("toolchains-dir", "", "pinned observer toolchains directory")
 	if err := fs.Parse(args); err != nil {

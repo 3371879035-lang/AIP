@@ -9,25 +9,26 @@ import { zhTW } from "../locales/zh-TW";
 import fs from "node:fs";
 import path from "node:path";
 
-test("competition builds replace only user-facing upstream product copy", () => {
-  assert.equal(productSurfaceText("Send a message to Reasonix", true), "Send a message to AIP");
-  assert.equal(productSurfaceText("MIT license", true), "MIT license");
-  assert.equal(productSurfaceText("Reasonix", false), "Reasonix");
+test("AIP projects inherited metadata without a product-mode fallback", () => {
+  assert.equal(productSurfaceText("Send a message to Reasonix"), "Send a message to AIP");
+  assert.equal(productSurfaceText("Run reasonix doctor repair"), "Run aip doctor repair");
+  assert.equal(productSurfaceText("Project hooks live in .reasonix/settings.json"), "Project hooks live in .aip/settings.json");
+  assert.equal(productSurfaceText("MIT license"), "MIT license");
 });
 
-test("competition builds hide the upstream product name in localized UI copy", () => {
+test("localized UI copy is natively AIP branded", () => {
   for (const [locale, dictionary] of Object.entries({ en, zh, "zh-TW": zhTW })) {
     for (const value of Object.values(dictionary)) {
       assert.equal(
-        productSurfaceText(value, true).includes("Reasonix"),
+        value.includes("Reasonix"),
         false,
-        `${locale} should not expose the upstream product name`,
+        `${locale} should not depend on runtime replacement for its product name`,
       );
     }
   }
 });
 
-test("competition builds define an AIP product marker and cyan-black palette", () => {
+test("AIP defines a product marker and cyan-black palette", () => {
   const mainSource = fs.readFileSync(path.resolve("src/main.tsx"), "utf8");
   const styles = fs.readFileSync(path.resolve("src/styles.css"), "utf8");
   assert.match(mainSource, /data-product["'],\s*["']aip/);

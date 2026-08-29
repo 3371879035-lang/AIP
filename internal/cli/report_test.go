@@ -2,14 +2,11 @@ package cli
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	"reasonix/internal/crashreport"
 	"reasonix/internal/i18n"
-	"reasonix/internal/netclient"
 )
 
 func isolateCLIReports(t *testing.T) string {
@@ -17,7 +14,9 @@ func isolateCLIReports(t *testing.T) string {
 	i18n.DetectLanguage("en")
 	t.Cleanup(func() { i18n.DetectLanguage("en") })
 	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
+	t.Setenv("AIP_HOME", home)
+	t.Setenv("AIP_STATE_HOME", home)
+	t.Setenv("REASONIX_HOME", "")
 	t.Setenv("REASONIX_SAFE_MODE", "")
 	t.Chdir(t.TempDir())
 	return home
@@ -38,13 +37,6 @@ func captureCLIReport(t *testing.T, home string) crashreport.Pending {
 func TestReportCommandPreviewDoesNotSendNonInteractive(t *testing.T) {
 	home := isolateCLIReports(t)
 	pending := captureCLIReport(t, home)
-	previous := sendCLIReport
-	t.Cleanup(func() { sendCLIReport = previous })
-	sendCLIReport = func(context.Context, crashreport.Report, netclient.ProxySpec) error {
-		t.Fatal("non-interactive preview attempted upload")
-		return nil
-	}
-
 	var out, errOut bytes.Buffer
 	if rc := reportCommandWithIO(nil, false, strings.NewReader("y\n"), &out, &errOut); rc != 0 {
 		t.Fatalf("report rc=%d stderr=%q", rc, errOut.String())
@@ -57,46 +49,31 @@ func TestReportCommandPreviewDoesNotSendNonInteractive(t *testing.T) {
 	}
 }
 
-func TestReportCommandInteractiveConfirmationSendsAndDeletes(t *testing.T) {
+func TestReportCommandInteractiveKeepsReportLocal(t *testing.T) {
 	home := isolateCLIReports(t)
 	pending := captureCLIReport(t, home)
-	previous := sendCLIReport
-	t.Cleanup(func() { sendCLIReport = previous })
-	calls := 0
-	sendCLIReport = func(_ context.Context, report crashreport.Report, _ netclient.ProxySpec) error {
-		calls++
-		if report.Source != "cli.go" {
-			t.Fatalf("report=%+v", report)
-		}
-		return nil
-	}
 
 	var out, errOut bytes.Buffer
 	if rc := reportCommandWithIO(nil, true, strings.NewReader("y\n"), &out, &errOut); rc != 0 {
 		t.Fatalf("report rc=%d stderr=%q", rc, errOut.String())
 	}
-	if calls != 1 || !strings.Contains(out.String(), "[y/N]") || !strings.Contains(out.String(), "Sent CLI crash report") {
-		t.Fatalf("calls=%d output=%q", calls, out.String())
+	if strings.Contains(out.String(), "[y/N]") || !strings.Contains(out.String(), "Preview only") {
+		t.Fatalf("interactive local-only output=%q", out.String())
 	}
-	if _, err := crashreport.Load(home, pending.ID); !errors.Is(err, crashreport.ErrNoReports) {
-		t.Fatalf("sent report remains: %v", err)
+	if _, err := crashreport.Load(home, pending.ID); err != nil {
+		t.Fatalf("local preview removed report: %v", err)
 	}
 }
 
-func TestReportCommandFailedSendKeepsReport(t *testing.T) {
+func TestReportCommandSendIsDisabledAndKeepsReport(t *testing.T) {
 	home := isolateCLIReports(t)
 	pending := captureCLIReport(t, home)
-	previous := sendCLIReport
-	t.Cleanup(func() { sendCLIReport = previous })
-	sendCLIReport = func(context.Context, crashreport.Report, netclient.ProxySpec) error {
-		return errors.New("offline")
-	}
 
 	var out, errOut bytes.Buffer
 	if rc := reportCommandWithIO([]string{"send", pending.ID}, false, strings.NewReader(""), &out, &errOut); rc != 1 {
 		t.Fatalf("send rc=%d", rc)
 	}
-	if !strings.Contains(errOut.String(), "kept") {
+	if !strings.Contains(errOut.String(), aipReportUploadDisabled) {
 		t.Fatalf("stderr=%q", errOut.String())
 	}
 	if _, err := crashreport.Load(home, pending.ID); err != nil {
@@ -104,28 +81,12 @@ func TestReportCommandFailedSendKeepsReport(t *testing.T) {
 	}
 }
 
-func TestLegacySafeModeEnvDoesNotBlockReportSendOrDelete(t *testing.T) {
+func TestLegacySafeModeEnvDoesNotBlockReportDelete(t *testing.T) {
 	home := isolateCLIReports(t)
 	pending := captureCLIReport(t, home)
 	t.Setenv("REASONIX_SAFE_MODE", "1")
-	previous := sendCLIReport
-	t.Cleanup(func() { sendCLIReport = previous })
-	calls := 0
-	sendCLIReport = func(context.Context, crashreport.Report, netclient.ProxySpec) error {
-		calls++
-		return nil
-	}
 
 	var out, errOut bytes.Buffer
-	if rc := reportCommandWithIO([]string{"send", pending.ID}, false, strings.NewReader(""), &out, &errOut); rc != 0 {
-		t.Fatalf("legacy-env send rc=%d stderr=%q", rc, errOut.String())
-	}
-	if calls != 1 {
-		t.Fatalf("report upload calls=%d, want 1", calls)
-	}
-	pending = captureCLIReport(t, home)
-	out.Reset()
-	errOut.Reset()
 	if rc := reportCommandWithIO([]string{"delete", pending.ID}, false, strings.NewReader(""), &out, &errOut); rc != 0 {
 		t.Fatalf("legacy-env delete rc=%d stderr=%q", rc, errOut.String())
 	}

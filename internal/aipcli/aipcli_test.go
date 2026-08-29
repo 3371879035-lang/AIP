@@ -92,18 +92,20 @@ func TestParseRunOptionsSupportsOuterYoloWithoutChangingAIPAuthority(t *testing.
 	}
 }
 
-func TestAIPCommandHomeUsesReasonixSessionsForProductionAndArtifactsForSmoke(t *testing.T) {
-	reasonixHome := t.TempDir()
+func TestAIPCommandHomeUsesAIPSessionsForProductionAndArtifactsForSmoke(t *testing.T) {
+	aipHome := t.TempDir()
+	aipState := t.TempDir()
 	diagnosticHome := t.TempDir()
-	t.Setenv("REASONIX_HOME", reasonixHome)
+	t.Setenv("AIP_HOME", aipHome)
+	t.Setenv("AIP_STATE_HOME", aipState)
 	t.Setenv("AIP_REASONIX_HOME", diagnosticHome)
 
 	production, err := aipCommandHome("run")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(reasonixHome, "sessions"); filepath.Clean(production) != filepath.Clean(want) {
-		t.Fatalf("production home = %q, want standard Reasonix sessions %q", production, want)
+	if want := filepath.Join(aipState, "sessions"); filepath.Clean(production) != filepath.Clean(want) {
+		t.Fatalf("production home = %q, want AIP sessions %q", production, want)
 	}
 	diagnostic, err := aipCommandHome("smoke")
 	if err != nil {

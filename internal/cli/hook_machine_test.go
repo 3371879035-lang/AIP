@@ -14,14 +14,14 @@ import (
 func TestHookMachineListRedactsCommandsAndEnablesProjectHooks(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	projectSettings := filepath.Join(root, ".reasonix", "settings.json")
+	projectSettings := filepath.Join(root, ".aip", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(projectSettings), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(projectSettings, []byte(`{"hooks":{"PreToolUse":[{"match":"bash","command":"printf PRIVATE_COMMAND"}]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	globalSettings := filepath.Join(home, ".reasonix", "settings.json")
+	globalSettings := filepath.Join(home, ".aip", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(globalSettings), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestHookMachineListRedactsCommandsAndEnablesProjectHooks(t *testing.T) {
 func TestHookMachineListReportsExecutability(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
-	globalSettings := filepath.Join(home, ".reasonix", "settings.json")
+	globalSettings := filepath.Join(home, ".aip", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(globalSettings), 0o755); err != nil {
 		t.Fatal(err)
 	}

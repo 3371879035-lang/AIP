@@ -321,7 +321,7 @@ console.log("\napproval modal file references");
   const text = document.body.textContent ?? "";
   ok(text.includes("计划模式只读命令"), "plan-mode read-only command approval localizes tool label in Chinese UI");
   ok(text.includes("在计划模式中信任 \"gh issue view\" 为只读命令前缀"), "plan-mode read-only command approval localizes subject in Chinese UI");
-  ok(text.includes("不在 Reasonix 内置只读集合中"), "plan-mode read-only command approval localizes reason in Chinese UI");
+  ok(text.includes("不在 AIP 内置只读集合中"), "plan-mode read-only command approval localizes reason for the AIP surface");
 
   await act(async () => {
     root.unmount();

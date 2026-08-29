@@ -80,7 +80,7 @@ default_model = "deepseek-flash"
 
 	for _, notice := range notices {
 		if notice.Level == event.LevelWarn &&
-			notice.Text == "Ignored the project config's default_model." &&
+			notice.Text == "Ignored the legacy project config's default_model." &&
 			strings.Contains(notice.Detail, `default_model = "deepseek-flash"`) &&
 			strings.Contains(notice.Detail, `using "deepseek-pro"`) {
 			return

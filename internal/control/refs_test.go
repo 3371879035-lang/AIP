@@ -166,6 +166,7 @@ func TestClassifyRef(t *testing.T) {
 	files := map[string]bool{
 		"src/main.go": true,
 		"README.md":   true,
+		".aip/attachments/clipboard-20260601-010203.000000.png": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.png": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.yml": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.zip": true,
@@ -180,6 +181,7 @@ func TestClassifyRef(t *testing.T) {
 		{"docs:doc://style", true, refResource}, // known server + uri
 		{"src/main.go", true, refFile},          // existing file
 		{"README.md", true, refFile},            // existing file
+		{".aip/attachments/clipboard-20260601-010203.000000.png", true, refImage},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.png", true, refImage},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.yml", true, refFile},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.zip", true, refFile},

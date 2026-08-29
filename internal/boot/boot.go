@@ -148,10 +148,9 @@ func nativeAIPWindowsIsolatedFallback() bool {
 	}
 }
 
-// nativeAIPUserRole makes native AIP the default programming runtime for every
-// ordinary user-facing Reasonix frontend. Ordinary chat still bypasses it via
-// Coordinator.ShouldHandle. Internal roles always pass an explicit non-zero
-// role and cannot recursively enter AIP; administrators retain a host opt-out.
+// nativeAIPUserRole marks ordinary user-facing frontends for AIP's single turn
+// host. That host explicitly owns chat, exploration, and execution; internal
+// roles always pass an explicit non-zero role and cannot recursively re-enter.
 func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
 	if nativeAIPUserRoleEnabled(explicit) {
 		return control.AIPRoleUser
@@ -160,15 +159,10 @@ func nativeAIPUserRole(explicit control.AIPRole) control.AIPRole {
 }
 
 func nativeAIPUserRoleEnabled(explicit control.AIPRole) bool {
-	if explicit != "" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_NATIVE_USER_ROLE"))) {
-	case "0", "false", "no":
-		return false
-	default:
-		return true
-	}
+	// AIP owns every top-level user turn. Only explicit internal roles bypass
+	// the host to prevent recursive orchestration; an environment switch must
+	// not silently restore a separate upstream product flow.
+	return explicit == control.AIPRoleUser
 }
 
 func shouldAttachNativeAIP(enabled bool, role control.AIPRole) bool {
@@ -396,14 +390,14 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	}
 
 	if migErr != nil {
-		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Config migration did not complete.", Detail: "config migration from ~/.reasonix failed: " + migErr.Error()})
+		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Legacy config import did not complete.", Detail: "legacy config import failed: " + migErr.Error()})
 	} else if migrated != nil {
 		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Text: migrated.Notice()})
 	}
 	if stepLimitsMigrated || cfg.IgnoredLegacyAgentStepLimits() {
 		level := event.LevelInfo
 		text := "Deprecated agent step limits were removed."
-		detail := "[agent].max_steps and planner_max_steps are no longer used; Reasonix now manages interactive progress automatically. " +
+		detail := "[agent].max_steps and planner_max_steps are no longer used; AIP now manages interactive progress automatically. " +
 			"Use the CLI --max-steps flag for a one-off run or [bot].max_steps for unattended bot sessions."
 		if stepLimitMigErr != nil {
 			level = event.LevelWarn
@@ -422,7 +416,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if redactToolOutputMigrated || redactToolOutputMigErr != nil {
 		level := event.LevelInfo
 		text := "Deprecated redact_tool_output setting was removed."
-		detail := "[secrets].redact_tool_output no longer has any effect: ordinary model/tool content and local session/job artifacts now preserve their original text. Explicit diagnostics and reasonix doctor redact-sessions still redact credential values."
+		detail := "[secrets].redact_tool_output no longer has any effect: ordinary model/tool content and local session/job artifacts now preserve their original text. Explicit diagnostics and aip doctor redact-sessions still redact credential values."
 		if redactToolOutputMigErr != nil {
 			level = event.LevelWarn
 			text = "Deprecated redact_tool_output setting was ignored."
@@ -433,7 +427,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if memoryCompilerMigrated || memoryCompilerMigErr != nil {
 		level := event.LevelInfo
 		text := "Deprecated memory_compiler setting was removed."
-		detail := "The Memory v5 execution compiler has been removed from Reasonix: [agent].memory_compiler no longer has any effect, user turns are never replaced by compiled execution contracts, and no compiler state is written. Old transcripts containing compiled turns still display normally."
+		detail := "The Memory v5 execution compiler has been removed from AIP: [agent].memory_compiler no longer has any effect, user turns are never replaced by compiled execution contracts, and no compiler state is written. Old transcripts containing compiled turns still display normally."
 		if memoryCompilerMigErr != nil {
 			level = event.LevelWarn
 			text = "Deprecated memory_compiler setting was ignored."
@@ -444,7 +438,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	migration.MigrateLegacyMemorySources(sink)
 	migration.MigrateLegacySessionSources(sink)
 	if ignored := cfg.IgnoredProjectDefaultModel(); ignored != "" {
-		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Ignored the project config's default_model.", Detail: fmt.Sprintf("./reasonix.toml sets default_model = %q but no configured provider serves it; using %q from your user config instead. Edit or remove that default_model line to silence this notice.", ignored, cfg.DefaultModel)})
+		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Ignored the legacy project config's default_model.", Detail: fmt.Sprintf("The imported legacy project config sets default_model = %q but no configured provider serves it; using %q from your user config instead. Edit or remove that setting to silence this notice.", ignored, cfg.DefaultModel)})
 	}
 
 	// A resolvable model whose API key env is unset would otherwise build fine
@@ -1860,7 +1854,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
 			DisableSandbox: disableSandbox, WindowsIsolatedFallback: windowsFallback,
 		}
-		ctrlOpts.AIPCoordinator = &aipnative.Coordinator{
+		ctrlOpts.AIPHost = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,
 			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
 			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
@@ -2017,11 +2011,11 @@ func rememberPermissionRule(workspaceRoot, rule string) control.RememberResult {
 func rememberPermissionConfigPath(workspaceRoot string) string {
 	workspaceRoot = strings.TrimSpace(workspaceRoot)
 	if workspaceRoot != "" {
-		return filepath.Join(workspaceRoot, "reasonix.toml")
+		return config.ProjectConfigPathForRoot(workspaceRoot)
 	}
 	path := config.SourcePath()
-	if path == "" {
-		path = "reasonix.toml" // match Config.Save() fallback
+	if path == "" || (config.ProjectConfigName() == "aip.toml" && filepath.Base(path) == "reasonix.toml") {
+		path = config.ProjectConfigPathForRoot(".")
 	}
 	return path
 }

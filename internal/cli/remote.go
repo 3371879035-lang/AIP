@@ -63,7 +63,7 @@ func remoteCommand(args []string, version string) int {
 // exactly matches the frozen Workbench protocol before opening rpcwire stdio.
 func remoteWorkbenchBuildIDCLI(args []string, version string) int {
 	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: reasonix remote workbench-build-id")
+		fmt.Fprintln(os.Stderr, "usage: aip remote workbench-build-id")
 		return 2
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(protocol.CurrentBuildID(version)); err != nil {
@@ -93,7 +93,7 @@ func editUserConfig(mutate func(*config.Config) error) error {
 	return cfg.SaveTo(path)
 }
 
-const remoteAddUsage = "usage: reasonix remote add <name> [user@]host[:port] [flags]"
+const remoteAddUsage = "usage: aip remote add <name> [user@]host[:port] [flags]"
 
 func remoteAddCLI(args []string) int {
 	// Positionals come first (name, target); Go's flag package stops at the
@@ -189,7 +189,7 @@ func remoteListCLI() int {
 
 func remoteRemoveCLI(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: reasonix remote remove <name>")
+		fmt.Fprintln(os.Stderr, "usage: aip remote remove <name>")
 		return 2
 	}
 	name := args[0]
@@ -287,7 +287,7 @@ func remotePrintImportCandidates(cands []remote.ImportedHost) {
 
 func remoteTestCLI(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: reasonix remote test <name|user@host>")
+		fmt.Fprintln(os.Stderr, "usage: aip remote test <name|user@host>")
 		return 2
 	}
 	client, cleanup, err := buildRemoteClient(args[0])
@@ -316,17 +316,17 @@ func remoteUsage() {
 	fmt.Println(`Manage remote SSH hosts and their persistent serve (user-global config).
 
 Usage:
-  reasonix remote add <name> [user@]host[:port] [--identity F] [--jump SPEC]
+  aip remote add <name> [user@]host[:port] [--identity F] [--jump SPEC]
                      [--workspace PATH] [--use-ssh-config] [--serve-install auto|npm|upload|never]
                      [--passphrase-env NAME] [--password-env NAME]
-  reasonix remote list
-  reasonix remote remove <name>
-  reasonix remote import [alias...|--all]      # from ~/.ssh/config
-  reasonix remote test <name|user@host>        # dial + auth + host-key check
-  reasonix remote connect <name> [--workspace PATH] [--local-port N] [--no-serve] [--open] [--forward-only]
-  reasonix remote open <name>                  # connect --open
-  reasonix remote status [<name>]
-  reasonix remote forward add <host> (-L|-R) <spec> | forward rm <host> <name> | forward ls <host>
-  reasonix remote serve start|stop|status|logs <name> [--workspace PATH] [-n N]
-  reasonix remote fs ls <name>:<path> | fs get <name>:<remote> [local] | fs put <local> <name>:<remote>`)
+  aip remote list
+  aip remote remove <name>
+  aip remote import [alias...|--all]      # from ~/.ssh/config
+  aip remote test <name|user@host>        # dial + auth + host-key check
+  aip remote connect <name> [--workspace PATH] [--local-port N] [--no-serve] [--open] [--forward-only]
+  aip remote open <name>                  # connect --open
+  aip remote status [<name>]
+  aip remote forward add <host> (-L|-R) <spec> | forward rm <host> <name> | forward ls <host>
+  aip remote serve start|stop|status|logs <name> [--workspace PATH] [-n N]
+  aip remote fs ls <name>:<path> | fs get <name>:<remote> [local] | fs put <local> <name>:<remote>`)
 }

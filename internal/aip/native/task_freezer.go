@@ -122,7 +122,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		}
 		candidate, alignErr := adapter.AlignIdeaBrief(ctx, semanticSource, input.Root, evidencePaths, adapter.ReasonixOptions{
 			Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner"),
-			Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: alignerModelCallTimeout,
+			Budget: input.Budget, Factory: c.Factory, Runtime: input.Request.Runtime, ModelCallTimeout: alignerModelCallTimeout,
 		})
 		if candidate.Transcript != "" {
 			if _, writeErr := input.Store.Write("alignment-transcript.jsonl", []byte(candidate.Transcript)); writeErr != nil {
@@ -212,7 +212,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			}
 			candidate, alignErr := adapter.AlignIdeaBriefWithAdditionalEvidenceLabels(ctx, revisedSource, input.Root, evidencePaths, []string{"source:user-correction"}, adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, fmt.Sprintf("aligner-understanding-revision-%02d", understandingCorrectionRound)),
-				Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: alignerModelCallTimeout,
+				Budget: input.Budget, Factory: c.Factory, Runtime: input.Request.Runtime, ModelCallTimeout: alignerModelCallTimeout,
 			})
 			if candidate.Transcript != "" {
 				if _, writeErr := input.Store.Write(fmt.Sprintf("alignment-understanding-revision-%02d-transcript.jsonl", understandingCorrectionRound), []byte(candidate.Transcript)); writeErr != nil {
@@ -340,7 +340,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		if specCheckRequiresSemanticRepair(specCheck) {
 			repaired, repairErr := adapter.RepairIdeaBriefFromSpecCheck(ctx, semanticSource, input.Root, evidencePaths, meaningFrame, specCheck, adapter.ReasonixOptions{
 				Model: c.Model, MaxSteps: c.MaxSteps, SessionDir: adapter.SessionDir(input.Store.Dir, "aligner-semantic-repair"),
-				Budget: input.Budget, Factory: c.Factory, ParentTaskAgent: input.Request.ParentTaskAgent, ModelCallTimeout: specCheckerModelCallTimeout,
+				Budget: input.Budget, Factory: c.Factory, Runtime: input.Request.Runtime, ModelCallTimeout: specCheckerModelCallTimeout,
 			})
 			if repaired.Transcript != "" {
 				if _, writeErr := input.Store.Write("semantic-repair-transcript.jsonl", []byte(repaired.Transcript)); writeErr != nil {

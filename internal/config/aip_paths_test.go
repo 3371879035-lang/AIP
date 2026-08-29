@@ -91,3 +91,102 @@ func TestConfigureAIPProcessDefaultsPreservesExplicitAIPHome(t *testing.T) {
 		t.Fatalf("AIP_STATE_HOME = %q, want state to continue following explicit AIP_HOME", got)
 	}
 }
+
+func TestAIPProjectConfigPrefersAIPTomlAndReadsLegacyOnlyAsFallback(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIP_HOME", filepath.Join(t.TempDir(), "aip-home"))
+
+	primary := filepath.Join(root, "aip.toml")
+	legacy := filepath.Join(root, "reasonix.toml")
+	if got := ProjectConfigPathForRoot(root); got != primary {
+		t.Fatalf("ProjectConfigPathForRoot() = %q, want %q", got, primary)
+	}
+	if err := os.WriteFile(legacy, []byte("[agent]\noutput_style = \"compact\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProjectConfigLoadPathForRoot(root); got != legacy {
+		t.Fatalf("legacy-only ProjectConfigLoadPathForRoot() = %q, want %q", got, legacy)
+	}
+	if err := os.WriteFile(primary, []byte("[agent]\noutput_style = \"detailed\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProjectConfigLoadPathForRoot(root); got != primary {
+		t.Fatalf("AIP ProjectConfigLoadPathForRoot() = %q, want %q", got, primary)
+	}
+}
+
+func TestAIPSaveDoesNotRewriteLegacyProjectConfig(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("AIP_HOME", filepath.Join(t.TempDir(), "aip-home"))
+	legacy := filepath.Join(root, "reasonix.toml")
+	legacyBody := []byte("[agent]\noutput_style = \"compact\"\n")
+	if err := os.WriteFile(legacy, legacyBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Default().Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != string(legacyBody) {
+		t.Fatalf("legacy config changed: %q, err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "aip.toml")); err != nil {
+		t.Fatalf("AIP Save did not create aip.toml: %v", err)
+	}
+}
+
+func TestAIPProjectConfigPromotionPreservesLegacyFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIP_HOME", filepath.Join(t.TempDir(), "aip-home"))
+	legacy := filepath.Join(root, "reasonix.toml")
+	legacyBody := []byte("[agent]\noutput_style = \"compact\"\n")
+	if err := os.WriteFile(legacy, legacyBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path, err := ensureProjectConfigForWrite(root)
+	if err != nil {
+		t.Fatalf("ensureProjectConfigForWrite: %v", err)
+	}
+	if want := filepath.Join(root, "aip.toml"); path != want {
+		t.Fatalf("write path = %q, want %q", path, want)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != string(legacyBody) {
+		t.Fatalf("legacy config changed: %q, err=%v", got, err)
+	}
+	primary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read promoted config: %v", err)
+	}
+	if len(primary) == 0 {
+		t.Fatal("promoted AIP config is empty")
+	}
+}
+
+func TestAIPProjectMCPUpdatePromotesLegacyConfigBeforeWriting(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIP_HOME", filepath.Join(t.TempDir(), "aip-home"))
+	legacy := filepath.Join(root, "reasonix.toml")
+	legacyBody := []byte("[[plugins]]\nname = \"legacy-mcp\"\ncommand = \"legacy-server\"\n")
+	if err := os.WriteFile(legacy, legacyBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path, err := UpsertPluginInSourceForRoot(root, PluginEntry{
+		Name: "legacy-mcp", Command: "updated-server", Source: MCPSourceProjectConfig,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPluginInSourceForRoot: %v", err)
+	}
+	if want := filepath.Join(root, "aip.toml"); path != want {
+		t.Fatalf("write path = %q, want %q", path, want)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != string(legacyBody) {
+		t.Fatalf("legacy config changed: %q, err=%v", got, err)
+	}
+	primary := LoadForEditWithoutCredentials(path)
+	entry, found := pluginEntryByName(primary.Plugins, "legacy-mcp")
+	if !found || entry.Command != "updated-server" {
+		t.Fatalf("promoted plugin = %+v, found=%v", entry, found)
+	}
+}

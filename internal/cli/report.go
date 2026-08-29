@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +13,7 @@ import (
 	"reasonix/internal/i18n"
 )
 
-var sendCLIReport = crashreport.Send
+const aipReportUploadDisabled = "AIP keeps crash reports local and does not upload them to the upstream service"
 
 func reportCommand(args []string) int {
 	return reportCommandWithIO(args, cliIsInteractive(), os.Stdin, os.Stdout, os.Stderr)
@@ -58,11 +56,8 @@ func reportCommandWithIO(args []string, interactive bool, in io.Reader, out, err
 	case "show":
 		return showCLIReport(home, id, out, errOut)
 	case "send":
-		pending, err := loadCLIReport(home, id, errOut)
-		if err != nil {
-			return reportLoadResult(err, out)
-		}
-		return sendPendingCLIReport(home, pending, out, errOut)
+		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, aipReportUploadDisabled)
+		return 1
 	case "delete":
 		pending, err := loadCLIReport(home, id, errOut)
 		if err != nil {
@@ -82,16 +77,8 @@ func reportCommandWithIO(args []string, interactive bool, in io.Reader, out, err
 		if rc := printCLIReport(pending, out, errOut); rc != 0 {
 			return rc
 		}
-		if !interactive {
-			fmt.Fprintf(out, "\n"+i18n.M.ReportPreviewOnlyFmt+"\n", pending.ID)
-			return 0
-		}
-		answer := ask(bufio.NewScanner(in), out, "\n"+i18n.M.ReportSendPrompt, "y/N")
-		if !strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes") {
-			fmt.Fprintln(out, i18n.M.ReportKept)
-			return 0
-		}
-		return sendPendingCLIReport(home, pending, out, errOut)
+		fmt.Fprintf(out, "\n"+i18n.M.ReportPreviewOnlyFmt+"\n", pending.ID)
+		return 0
 	default:
 		reportUsage(errOut)
 		return 2
@@ -135,26 +122,6 @@ func printCLIReport(pending crashreport.Pending, out, errOut io.Writer) int {
 	return 0
 }
 
-func sendPendingCLIReport(home string, pending crashreport.Pending, out, errOut io.Writer) int {
-	cfg, err := config.Load()
-	if err != nil {
-		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, fmt.Sprintf(i18n.M.ReportConfigFailedFmt, err))
-		return 1
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sendCLIReport(ctx, pending.Report, cfg.NetworkProxySpec()); err != nil {
-		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, fmt.Sprintf(i18n.M.ReportUploadFailedFmt, err))
-		return 1
-	}
-	if err := crashreport.Remove(home, pending.ID); err != nil {
-		fmt.Fprintln(errOut, i18n.M.ErrorPrefix, fmt.Sprintf(i18n.M.ReportSentDeleteFailedFmt, err))
-		return 1
-	}
-	fmt.Fprintf(out, i18n.M.ReportSentFmt+"\n", pending.ID)
-	return 0
-}
-
 func reportUsage(w io.Writer) {
-	fmt.Fprintln(w, i18n.M.ReportUsageBody)
+	fmt.Fprintln(w, productSurfaceText(i18n.M.ReportUsageBody))
 }

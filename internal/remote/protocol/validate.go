@@ -437,7 +437,10 @@ func validateRelativePath(value string) error {
 
 func allowedCLICommand(command string) bool {
 	switch command {
-	case "reasonix remote install", "reasonix remote start", "reasonix remote stop",
+	case "aip remote install", "aip remote start", "aip remote stop",
+		"aip remote restart", "aip remote status", "aip remote doctor",
+		"aip remote logs", "aip remote uninstall", "aip setup",
+		"reasonix remote install", "reasonix remote start", "reasonix remote stop",
 		"reasonix remote restart", "reasonix remote status", "reasonix remote doctor",
 		"reasonix remote logs", "reasonix remote uninstall", "reasonix setup":
 		return true

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,7 +11,8 @@ import (
 
 func TestRunWithCrashCaptureRecordsAndReraises(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
+	t.Setenv("AIP_HOME", filepath.Join(home, "config"))
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "state"))
 	previous := runCLI
 	t.Cleanup(func() { runCLI = previous })
 	secret := "private prompt from panic"

@@ -46,15 +46,16 @@ func TestResolveDuplicateReplacementPreservesPrecedenceOrder(t *testing.T) {
 
 func TestResolveKeepsDistinctConventionFilesInDeterministicOrder(t *testing.T) {
 	root := t.TempDir()
+	mustWriteInstruction(t, filepath.Join(root, "AIP.md"), "AIP rule")
 	mustWriteInstruction(t, filepath.Join(root, "REASONIX.md"), "Reasonix rule")
 	mustWriteInstruction(t, filepath.Join(root, "AGENTS.md"), "Portable rule")
 	mustWriteInstruction(t, filepath.Join(root, "CLAUDE.md"), "Claude-compatible rule")
 
 	got := Resolve(ResolveOptions{WorkspaceRoot: root, TargetDir: root})
-	if len(got.Documents) != 3 {
-		t.Fatalf("documents = %+v, want all three distinct sources", got.Documents)
+	if len(got.Documents) != 4 {
+		t.Fatalf("documents = %+v, want all four distinct sources", got.Documents)
 	}
-	for i, name := range []string{"REASONIX.md", "AGENTS.md", "CLAUDE.md"} {
+	for i, name := range []string{"AIP.md", "AGENTS.md", "CLAUDE.md", "REASONIX.md"} {
 		if filepath.Base(got.Documents[i].Path) != name || got.Documents[i].Order != i {
 			t.Fatalf("document %d = %+v, want %s with stable order", i, got.Documents[i], name)
 		}

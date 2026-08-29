@@ -1376,15 +1376,15 @@ func TestRecoveryPauseTurnDoneIsInformational(t *testing.T) {
 	}{
 		{
 			lang: "en",
-			want: "Automatic retries paused. Reasonix stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
+			want: "Automatic retries paused. AIP stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
 		},
 		{
 			lang: "zh",
-			want: "已暂停自动重试。Reasonix 已停止重复尝试，并保留已完成的工作。发送“继续”即可开始新一轮，也可以补充要求来调整方向。",
+			want: "已暂停自动重试。AIP 已停止重复尝试，并保留已完成的工作。发送“继续”即可开始新一轮，也可以补充要求来调整方向。",
 		},
 		{
 			lang: "zh-TW",
-			want: "已暫停自動重試。Reasonix 已停止重複嘗試，並保留已完成的工作。傳送「繼續」即可開始新一輪，也可以補充要求來調整方向。",
+			want: "已暫停自動重試。AIP 已停止重複嘗試，並保留已完成的工作。傳送「繼續」即可開始新一輪，也可以補充要求來調整方向。",
 		},
 	}
 	for _, tt := range tests {
@@ -3452,10 +3452,8 @@ func TestSlashMigrateShowsProgress(t *testing.T) {
 	out := strings.Join(m.transcript, "\n")
 	for _, want := range []string{
 		"/migrate",
-		"migration rescue: checking legacy config and credentials",
-		"migration rescue: scanning legacy memory",
-		"migration rescue: scanning legacy sessions",
-		"migration rescue complete:",
+		"implicit legacy migration is skipped",
+		"migration rescue complete: no legacy data needed migration",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in transcript:\n%s", want, out)

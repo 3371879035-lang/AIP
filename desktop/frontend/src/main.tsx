@@ -16,13 +16,7 @@ import { applyTheme, initTheme } from "./lib/theme";
 import { initConversationWidth } from "./lib/conversationWidth";
 import "./styles.css";
 
-const aipCompetitionBuild = (
-  import.meta as ImportMeta & { env?: Record<string, string | undefined> }
-).env?.VITE_AIP_COMPETITION_BUILD === "true";
-
-if (aipCompetitionBuild) {
-  document.documentElement.setAttribute("data-product", "aip");
-}
+document.documentElement.setAttribute("data-product", "aip");
 
 // Install first so startup/runtime failures paint a useful error instead of a
 // featureless webview background, with the recent console trail attached.
@@ -50,9 +44,7 @@ function initTypographyPlatform() {
 
 initTypographyPlatform();
 initTheme();
-if (aipCompetitionBuild) {
-  applyTheme("dark", "carbon");
-}
+applyTheme("dark", "carbon");
 initConversationWidth();
 initTextSize();
 initFontFamily();

@@ -15,11 +15,9 @@ import (
 	"reasonix/internal/config"
 )
 
-// crash_pending.go captures Go-side panics to disk and ships them on the next
-// launch. Frontend crashes are click-to-send, but an unrecovered Go panic kills the
-// process before the user can react, so the whole agent/provider/tool layer would
-// otherwise never surface a single report. The resend is gated on the same
-// desktop.telemetry opt-out as the launch ping.
+// crash_pending.go captures Go-side panics to disk for local recovery. AIP does
+// not send these reports to an upstream service; any retained queue is discarded
+// on the next launch.
 
 const (
 	pendingCrashFile     = "crash-pending.json" // legacy single-report path
@@ -139,10 +137,13 @@ func (a *App) goSafe(site string, fn func()) {
 	}()
 }
 
-// flushPendingCrash drains a Go panic captured on a prior run and POSTs it, then
-// clears it. Runs at launch alongside the ping; honours the telemetry opt-out by
-// dropping the file unsent.
+// flushPendingCrash drops reports captured by an earlier process. The retained
+// encoder is only a compatibility seam; the AIP product never posts diagnostics.
 func (a *App) flushPendingCrash() {
+	if !aipExternalReportingEnabled {
+		removeAllPendingCrashes()
+		return
+	}
 	if version == "dev" {
 		return
 	}

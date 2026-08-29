@@ -5685,31 +5685,41 @@ func (a *App) localizedTopicTitle(title, source string) string {
 }
 
 func topicTitlesPath(workspaceRoot string) string {
-	if workspaceRoot == "" {
-		return filepath.Join(desktopConfigDir(), "global", topicTitlesFile)
-	}
-	return filepath.Join(workspaceRoot, ".reasonix", topicTitlesFile)
+	return topicWorkspaceDataPath(workspaceRoot, topicTitlesFile)
 }
 
 func topicTitleSourcesPath(workspaceRoot string) string {
-	if workspaceRoot == "" {
-		return filepath.Join(desktopConfigDir(), "global", topicTitleSourcesFile)
-	}
-	return filepath.Join(workspaceRoot, ".reasonix", topicTitleSourcesFile)
+	return topicWorkspaceDataPath(workspaceRoot, topicTitleSourcesFile)
 }
 
 func topicCreatedAtsPath(workspaceRoot string) string {
-	if workspaceRoot == "" {
-		return filepath.Join(desktopConfigDir(), "global", topicCreatedAtsFile)
-	}
-	return filepath.Join(workspaceRoot, ".reasonix", topicCreatedAtsFile)
+	return topicWorkspaceDataPath(workspaceRoot, topicCreatedAtsFile)
 }
 
 func topicAutoTitleMetaPath(workspaceRoot string) string {
+	return topicWorkspaceDataPath(workspaceRoot, topicAutoTitlesFile)
+}
+
+func topicWorkspaceDataPath(workspaceRoot, name string) string {
 	if workspaceRoot == "" {
-		return filepath.Join(desktopConfigDir(), "global", topicAutoTitlesFile)
+		return filepath.Join(desktopConfigDir(), "global", name)
 	}
-	return filepath.Join(workspaceRoot, ".reasonix", topicAutoTitlesFile)
+	return filepath.Join(workspaceRoot, ".aip", name)
+}
+
+func topicWorkspaceDataLoadPath(workspaceRoot, name string) string {
+	primary := topicWorkspaceDataPath(workspaceRoot, name)
+	if workspaceRoot == "" {
+		return primary
+	}
+	if _, err := os.Stat(primary); err == nil {
+		return primary
+	}
+	legacy := filepath.Join(workspaceRoot, ".reasonix", name)
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return primary
 }
 
 const topicFileReadTimeout = 200 * time.Millisecond
@@ -5747,7 +5757,7 @@ func readFileWithTimeout(path string, timeout time.Duration) ([]byte, error) {
 
 func loadTopicTitles(workspaceRoot string) map[string]string {
 	m := map[string]string{}
-	b, err := readFileWithTimeout(topicTitlesPath(workspaceRoot), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicTitlesFile), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5757,7 +5767,7 @@ func loadTopicTitles(workspaceRoot string) map[string]string {
 
 func loadTopicTitleSources(workspaceRoot string) map[string]string {
 	m := map[string]string{}
-	b, err := readFileWithTimeout(topicTitleSourcesPath(workspaceRoot), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicTitleSourcesFile), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5767,7 +5777,7 @@ func loadTopicTitleSources(workspaceRoot string) map[string]string {
 
 func loadTopicCreatedAts(workspaceRoot string) map[string]int64 {
 	m := map[string]int64{}
-	b, err := readFileWithTimeout(topicCreatedAtsPath(workspaceRoot), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicCreatedAtsFile), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5784,7 +5794,7 @@ type topicAutoTitleMeta struct {
 
 func loadTopicAutoTitleMeta(workspaceRoot string) map[string]topicAutoTitleMeta {
 	m := map[string]topicAutoTitleMeta{}
-	b, err := readFileWithTimeout(topicAutoTitleMetaPath(workspaceRoot), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicAutoTitlesFile), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5809,7 +5819,7 @@ func loadStringMapForUpdate(path string) (map[string]string, error) {
 
 func loadTopicAutoTitleMetaForUpdate(workspaceRoot string) (map[string]topicAutoTitleMeta, error) {
 	m := map[string]topicAutoTitleMeta{}
-	path := topicAutoTitleMetaPath(workspaceRoot)
+	path := topicWorkspaceDataLoadPath(workspaceRoot, topicAutoTitlesFile)
 	b, err := readFileUTF8(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -5839,15 +5849,15 @@ func loadInt64MapForUpdate(path string) (map[string]int64, error) {
 }
 
 func loadTopicTitlesForUpdate(workspaceRoot string) (map[string]string, error) {
-	return loadStringMapForUpdate(topicTitlesPath(workspaceRoot))
+	return loadStringMapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicTitlesFile))
 }
 
 func loadTopicTitleSourcesForUpdate(workspaceRoot string) (map[string]string, error) {
-	return loadStringMapForUpdate(topicTitleSourcesPath(workspaceRoot))
+	return loadStringMapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicTitleSourcesFile))
 }
 
 func loadTopicCreatedAtsForUpdate(workspaceRoot string) (map[string]int64, error) {
-	return loadInt64MapForUpdate(topicCreatedAtsPath(workspaceRoot))
+	return loadInt64MapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicCreatedAtsFile))
 }
 
 func saveTopicTitles(workspaceRoot string, m map[string]string) error {

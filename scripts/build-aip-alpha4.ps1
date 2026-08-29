@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.0-alpha.4",
-    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.4-20260828"
+    [string]$Version = "v1.0.0-alpha.5",
+    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.5-20260828"
 )
 
 $ErrorActionPreference = "Stop"
@@ -143,7 +143,7 @@ foreach ($member in $members) {
     Copy-ReleaseMember $outputRoot $portableRoot $member
 }
 
-$archiveName = "AIP-v1.0.0-alpha.4-windows-amd64-portable.zip"
+$archiveName = "AIP-$Version-windows-amd64-portable.zip"
 $archivePath = Join-Path $outputRoot $archiveName
 Compress-Archive -Path (Join-Path $portableRoot "*") -DestinationPath $archivePath -CompressionLevel Optimal
 
@@ -202,5 +202,5 @@ $archive = Get-ReleaseMember $outputRoot $archiveName
 $checksums = @($payload + $archive | ForEach-Object { "$($_.sha256)  $($_.path)" })
 $checksums | Set-Content -LiteralPath (Join-Path $outputRoot "SHA256SUMS.txt") -Encoding ascii
 
-Write-Host "AIP Alpha.4 package built: $outputRoot"
+Write-Host "AIP package built: $outputRoot"
 Write-Host "Portable archive: $archivePath"

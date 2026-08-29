@@ -105,7 +105,7 @@ func parseCorpusSmokeOptions(args []string, stderr io.Writer) (corpusSmokeOption
 	fs := flag.NewFlagSet("aip corpus-smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	worker := fs.String("worker", "mock", "mock, reasonix, or aider")
-	model := fs.String("model", "deepseek-v4-flash", "configured Reasonix model")
+	model := fs.String("model", "deepseek-v4-flash", "configured AIP model")
 	budgetCNY := fs.Float64("budget-cny", 0.30, "whole-session budget in CNY")
 	aiderBin := fs.String("aider-bin", "", "pinned Aider v0.86.0 executable")
 	frozenSupport := fs.Bool("frozen-support", false, "freeze semantic and acceptance support roles for paired worker comparison")

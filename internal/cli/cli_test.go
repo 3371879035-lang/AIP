@@ -202,6 +202,8 @@ func isolateCLIConfigHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("AIP_HOME", filepath.Join(home, ".aip", "home"))
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, ".aip", "state"))
 	// Keep tests on the default-path code path while preventing a caller's
 	// higher-priority REASONIX_HOME from escaping this temporary home.
 	t.Setenv("REASONIX_HOME", "")
@@ -275,7 +277,7 @@ func TestMetadataCommandsDoNotProbeTerminalTheme(t *testing.T) {
 			t.Fatalf("version rc = %d, want 0", rc)
 		}
 	})
-	if !strings.Contains(out, "reasonix test-version") {
+	if !strings.Contains(out, "AIP test-version") {
 		t.Fatalf("version output = %q", out)
 	}
 
@@ -287,7 +289,7 @@ func TestMetadataCommandsDoNotProbeTerminalTheme(t *testing.T) {
 	if !strings.Contains(out, "Usage:") && !strings.Contains(out, "用法：") {
 		t.Fatalf("help output missing usage:\n%s", out)
 	}
-	if !strings.Contains(out, "reasonix run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>") {
+	if !strings.Contains(out, "aip run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>") {
 		t.Fatalf("help output missing run resume flags:\n%s", out)
 	}
 }
@@ -311,6 +313,12 @@ func TestRunDispatchesACPLongFlagAlias(t *testing.T) {
 
 func TestRunDefaultsToInteractiveSession(t *testing.T) {
 	isolateCLIConfigHome(t)
+	if err := os.MkdirAll(filepath.Dir(config.UserCredentialsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.UserCredentialsPath(), []byte("DEEPSEEK_API_KEY=sk-test-aip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	prev := runInteractiveSession
 	prevInteractive := cliIsInteractive
@@ -354,7 +362,7 @@ func TestRunNoArgsNonInteractivePrintsUsage(t *testing.T) {
 			t.Fatalf("Run(nil) rc = %d, want 0", rc)
 		}
 	})
-	if !strings.Contains(out, "reasonix —") || !strings.Contains(out, "reasonix run") {
+	if !strings.Contains(out, "AIP —") || !strings.Contains(out, "aip run") {
 		t.Fatalf("non-interactive no-arg Run should print usage, got:\n%s", out)
 	}
 }
@@ -433,14 +441,9 @@ func TestSubcommandHelpReturnsSuccess(t *testing.T) {
 		want string
 	}{
 		{name: "run", args: []string{"run", "--help"}, want: "Usage of run:"},
-		{name: "chat", args: []string{"chat", "--help"}, want: "Usage of reasonix:"},
+		{name: "chat", args: []string{"chat", "--help"}, want: "Usage of aip:"},
 		{name: "serve", args: []string{"serve", "--help"}, want: "Usage of serve:"},
 		{name: "upgrade", args: []string{"upgrade", "--help"}, want: "Usage of upgrade:"},
-		{name: "remote connect", args: []string{"remote", "connect", "--help"}, want: "Usage of remote connect:"},
-		{name: "remote add before name", args: []string{"remote", "add", "--help"}, want: remoteAddUsage},
-		{name: "remote add before target", args: []string{"remote", "add", "box", "--help"}, want: remoteAddUsage},
-		{name: "remote serve before action", args: []string{"remote", "serve", "--help"}, want: remoteServeUsage},
-		{name: "remote serve before name", args: []string{"remote", "serve", "start", "--help"}, want: remoteServeUsage},
 		{name: "subagent create", args: []string{"subagent", "create", "--help"}, want: subagentUsageText},
 		{name: "subagent edit", args: []string{"subagent", "edit", "--help"}, want: subagentUsageText},
 		{name: "subagent delete", args: []string{"subagent", "delete", "--help"}, want: subagentUsageText},
@@ -560,7 +563,7 @@ func TestRunKeepsChatAndCodeCompatibilityAliases(t *testing.T) {
 	}
 }
 
-func TestRunMigratesLegacyConfigBeforeConfigOnlyCommands(t *testing.T) {
+func TestRunConfigOnlyCommandsDoNotImplicitlyImportLegacyConfig(t *testing.T) {
 	isolateCLIConfigHome(t)
 	legacyPath := filepath.Join(filepath.Dir(config.UserConfigPath()), "reasonix.toml")
 	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
@@ -581,18 +584,11 @@ command = "legacy-bin"
 			t.Fatalf("mcp list rc = %d, want 0", rc)
 		}
 	})
-	if !strings.Contains(out, "legacy-cli") {
-		t.Fatalf("mcp list should include migrated legacy config:\n%s", out)
+	if strings.Contains(out, "legacy-cli") {
+		t.Fatalf("mcp list implicitly imported the legacy installation config:\n%s", out)
 	}
-
-	body, err := os.ReadFile(config.UserConfigPath())
-	if err != nil {
-		t.Fatalf("read migrated user config: %v", err)
-	}
-	for _, want := range []string{`config_version = 5`, `[desktop]`, `name    = "legacy-cli"`} {
-		if !strings.Contains(string(body), want) {
-			t.Fatalf("migrated config missing %q:\n%s", want, body)
-		}
+	if _, err := os.Stat(config.UserConfigPath()); !os.IsNotExist(err) {
+		t.Fatalf("config-only command wrote an AIP config while inspecting legacy state: %v", err)
 	}
 }
 
@@ -636,7 +632,7 @@ func TestRunMetadataCommandsDoNotMigrateLegacyConfig(t *testing.T) {
 			t.Fatalf("version rc = %d, want 0", rc)
 		}
 	})
-	if !strings.Contains(out, "reasonix test-version") {
+	if !strings.Contains(out, "AIP test-version") {
 		t.Fatalf("version output = %q", out)
 	}
 	if _, err := os.Stat(config.UserConfigPath()); !os.IsNotExist(err) {
@@ -746,7 +742,7 @@ func TestConfigReasoningLanguageLocalCreatesMinimalProjectOverride(t *testing.T)
 		t.Fatalf("config reasoning-language --local output = %q", out)
 	}
 
-	body, err := os.ReadFile("reasonix.toml")
+	body, err := os.ReadFile(config.ProjectConfigName())
 	if err != nil {
 		t.Fatalf("read project config: %v", err)
 	}
@@ -847,7 +843,7 @@ func TestConfigCompactRatioLocalCreatesMinimalProjectOverride(t *testing.T) {
 		t.Fatalf("config compact-ratio --local output = %q", out)
 	}
 
-	body, err := os.ReadFile("reasonix.toml")
+	body, err := os.ReadFile(config.ProjectConfigName())
 	if err != nil {
 		t.Fatalf("read project config: %v", err)
 	}
@@ -1098,6 +1094,7 @@ func TestConfigTelemetryCommandReportsOptOutCleanupFailure(t *testing.T) {
 }
 
 func TestCLITelemetryConsentDefaultsYesAndPromptsOnlyOnce(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 	t.Cleanup(func() { i18n.DetectLanguage("en") })
@@ -1146,6 +1143,7 @@ func TestCLITelemetryConsentDefaultsYesAndPromptsOnlyOnce(t *testing.T) {
 }
 
 func TestCLITelemetryConsentNoDisablesAndCleansPending(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 
@@ -1188,6 +1186,7 @@ func TestCLITelemetryConsentNoDisablesAndCleansPending(t *testing.T) {
 }
 
 func TestCLITelemetryConsentSaveFailureDoesNotUpload(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 
@@ -1220,6 +1219,7 @@ func TestCLITelemetryConsentSaveFailureDoesNotUpload(t *testing.T) {
 }
 
 func TestConfiguredCLITelemetryDoesNotPromptAgain(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 	previousSave := persistCLITelemetryConsent
@@ -1308,6 +1308,7 @@ func TestUndecidedCLITelemetryDoesNotPromptOrUploadWhenIneligible(t *testing.T) 
 }
 
 func TestLegacySafeModeEnvDoesNotAlterConfiguredCLITelemetry(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 	t.Setenv("REASONIX_SAFE_MODE", "1")
@@ -1327,6 +1328,7 @@ func TestLegacySafeModeEnvDoesNotAlterConfiguredCLITelemetry(t *testing.T) {
 }
 
 func TestCLITelemetryConsentPromptIsLocalized(t *testing.T) {
+	t.Skip("AIP never connects to the upstream CLI telemetry service")
 	isolateCLIConfigHome(t)
 	clearCLITelemetryPolicyEnv(t)
 	previousSave := persistCLITelemetryConsent

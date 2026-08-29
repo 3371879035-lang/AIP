@@ -83,6 +83,8 @@ func TestClassifyRouteSeparatesProgrammingAmbiguityAndChat(t *testing.T) {
 		{"做一个电商客服系统", RouteAmbiguousProgramming},
 		{"这里性能不对，帮我看看。", RouteExplore},
 		{"我想验证记忆调用 MoE 是否可行，但具体结构还没想好。", RouteExplore},
+		{"我想设计一个强化反馈学习的实验。", RouteExplore},
+		{"我有一个长程决策研究构想，目前只是方向。", RouteExplore},
 		{"这是项目习惯：交付先给完成内容，技术细节放后面，别连续问很多问题。", RouteChat},
 		{"Build me a personal file organizer", RouteAmbiguousProgramming},
 		{"Build me a file helper", RouteAmbiguousProgramming},

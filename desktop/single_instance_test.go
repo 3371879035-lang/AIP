@@ -10,7 +10,7 @@ import (
 )
 
 func TestSingleInstanceLockRestoresExistingInstance(t *testing.T) {
-	t.Setenv("REASONIX_HOME", t.TempDir())
+	t.Setenv("AIP_HOME", t.TempDir())
 	app := NewApp()
 	lock := singleInstanceLock(app)
 
@@ -21,8 +21,8 @@ func TestSingleInstanceLockRestoresExistingInstance(t *testing.T) {
 	if lock.UniqueId != id {
 		t.Fatalf("UniqueId = %q, want %q", lock.UniqueId, id)
 	}
-	if !strings.HasPrefix(lock.UniqueId, reasonixSingleInstanceIDPrefix+".") {
-		t.Fatalf("UniqueId = %q, want prefix %s.", lock.UniqueId, reasonixSingleInstanceIDPrefix)
+	if !strings.HasPrefix(lock.UniqueId, aipSingleInstanceIDPrefix+".") {
+		t.Fatalf("UniqueId = %q, want prefix %s.", lock.UniqueId, aipSingleInstanceIDPrefix)
 	}
 	if lock.OnSecondInstanceLaunch == nil {
 		t.Fatal("OnSecondInstanceLaunch should restore the existing window")
@@ -31,23 +31,23 @@ func TestSingleInstanceLockRestoresExistingInstance(t *testing.T) {
 	lock.OnSecondInstanceLaunch(options.SecondInstanceData{})
 }
 
-func TestSingleInstanceIDScopesToReasonixHome(t *testing.T) {
+func TestSingleInstanceIDScopesToAIPHome(t *testing.T) {
 	first := filepath.Join(t.TempDir(), "first")
 	second := filepath.Join(t.TempDir(), "second")
-	t.Setenv("REASONIX_HOME", first)
+	t.Setenv("AIP_HOME", first)
 	firstID := singleInstanceID()
-	t.Setenv("REASONIX_HOME", filepath.Join(first, "."))
+	t.Setenv("AIP_HOME", filepath.Join(first, "."))
 	if got := singleInstanceID(); got != firstID {
 		t.Fatalf("same data home produced different ids: %q != %q", got, firstID)
 	}
-	t.Setenv("REASONIX_HOME", second)
+	t.Setenv("AIP_HOME", second)
 	if got := singleInstanceID(); got == firstID {
 		t.Fatalf("different data homes produced the same id %q", got)
 	}
 }
 
 func TestSingleInstanceIDDoesNotSplitReleaseChannels(t *testing.T) {
-	t.Setenv("REASONIX_HOME", t.TempDir())
+	t.Setenv("AIP_HOME", t.TempDir())
 	oldChannel := channel
 	t.Cleanup(func() { channel = oldChannel })
 	channel = "stable"
@@ -58,19 +58,11 @@ func TestSingleInstanceIDDoesNotSplitReleaseChannels(t *testing.T) {
 	}
 }
 
-func TestAIPCompetitionBuildUsesIndependentSingleInstanceNamespace(t *testing.T) {
+func TestAIPUsesIndependentSingleInstanceNamespace(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AIP_HOME", home)
-	previous := aipCompetitionBuild
-	aipCompetitionBuild = "false"
-	reasonixID := singleInstanceID()
-	aipCompetitionBuild = "true"
-	t.Cleanup(func() { aipCompetitionBuild = previous })
 	aipID := singleInstanceID()
 
-	if reasonixID == aipID {
-		t.Fatalf("AIP and upstream desktop share single-instance id %q", aipID)
-	}
 	if !strings.HasPrefix(aipID, "com.aip.desktop.") {
 		t.Fatalf("AIP single-instance id = %q, want AIP namespace", aipID)
 	}
@@ -86,9 +78,9 @@ func TestSingleInstanceIDResolvesMissingHomeThroughSymlink(t *testing.T) {
 	if err := os.Symlink(realParent, aliasParent); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	t.Setenv("REASONIX_HOME", filepath.Join(realParent, "not-created", "home"))
+	t.Setenv("AIP_HOME", filepath.Join(realParent, "not-created", "home"))
 	realID := singleInstanceID()
-	t.Setenv("REASONIX_HOME", filepath.Join(aliasParent, "not-created", "home"))
+	t.Setenv("AIP_HOME", filepath.Join(aliasParent, "not-created", "home"))
 	if got := singleInstanceID(); got != realID {
 		t.Fatalf("aliased missing data home produced different ids: %q != %q", got, realID)
 	}

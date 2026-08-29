@@ -17,6 +17,7 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
+	"reasonix/internal/control"
 )
 
 func TestL1AlignmentHasBoundedComplexUnderstandingWindow(t *testing.T) {
@@ -119,13 +120,36 @@ func TestMethodMetaCheckUsesHostResolvedAssuranceAfterModelEscalationIsCapped(t 
 	}
 }
 
-func TestExecutionModeDirectiveCannotRouteChatIntoAIP(t *testing.T) {
-	coordinator := &Coordinator{}
-	if coordinator.ShouldHandle("我们先讨论一下这个想法\nAIP 执行模式：完整") {
-		t.Fatal("execution mode directive changed a chat-only request into a programming request")
+func TestExecutionModeDirectiveDoesNotChangeAIPTurnDisposition(t *testing.T) {
+	explore, err := routeForRequest("我们先讨论一下这个想法\nAIP 执行模式：完整")
+	if err != nil || explore.Kind != scope.RouteExplore {
+		t.Fatalf("explore route = %+v, err=%v", explore, err)
 	}
-	if !coordinator.ShouldHandle("修复 retry.go 的重试逻辑\nAIP 执行模式：完整") {
-		t.Fatal("programming request lost its AIP route after removing execution mode directive")
+	execute, err := routeForRequest("修复 retry.go 的重试逻辑\nAIP 执行模式：完整")
+	if err != nil || execute.Kind != scope.RouteExecute {
+		t.Fatalf("execution route = %+v, err=%v", execute, err)
+	}
+}
+
+func TestCoordinatorHandlesChatInsideAIPHost(t *testing.T) {
+	coordinator := &Coordinator{}
+	conversationCalls := 0
+	err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		Run: control.AIPRunRequest{RawInput: "解释一下这个概念"},
+		RunConversation: func(context.Context) error {
+			conversationCalls++
+			return nil
+		},
+		RunExecution: func(context.Context, func(context.Context, control.AIPRunRequest) error) error {
+			t.Fatal("chat must not start an AIP task run")
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversationCalls != 1 {
+		t.Fatalf("conversation calls = %d, want 1", conversationCalls)
 	}
 }
 

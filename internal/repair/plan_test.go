@@ -118,7 +118,10 @@ func TestApplyRepairPlanRejectsUnboundPreview(t *testing.T) {
 func TestApplyRepairPlanRechecksPreviewBeforeEachAction(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("REASONIX_HOME", home)
-	tabs := filepath.Join(home, "desktop-tabs.json")
+	tabs := derivedStatePaths()["tabs"]
+	if err := os.MkdirAll(filepath.Dir(tabs), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(tabs, []byte("bad-tabs"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +406,15 @@ func TestApplyRepairPlanPreservesUncooperativeWriteAfterRename(t *testing.T) {
 func TestRepairMutationLockRechecksAfterWaiting(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("REASONIX_HOME", home)
-	tabs := filepath.Join(home, "desktop-tabs.json")
+	t.Setenv("AIP_HOME", filepath.Join(home, "aip-home"))
+	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "aip-state"))
+	originalLockDirectory := repairMutationLockDirectory
+	repairMutationLockDirectory = func() string { return filepath.Join(home, "repair-locks") }
+	t.Cleanup(func() { repairMutationLockDirectory = originalLockDirectory })
+	tabs := derivedStatePaths()["tabs"]
+	if err := os.MkdirAll(filepath.Dir(tabs), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(tabs, []byte("confirmed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +453,13 @@ func TestRepairMutationLockRechecksAfterWaiting(t *testing.T) {
 			err    error
 		}{result, err}
 	}()
-	<-reachedLock
+	select {
+	case <-reachedLock:
+	case got := <-resultCh:
+		t.Fatalf("ApplyRepairPlan returned before waiting for target lock: result=%+v err=%v", got.result, got.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("ApplyRepairPlan did not reach the target mutation lock")
+	}
 	if err := os.WriteFile(tabs, []byte("changed-while-waiting"), 0o600); err != nil {
 		t.Fatal(err)
 	}

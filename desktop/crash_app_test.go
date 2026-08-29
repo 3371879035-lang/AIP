@@ -95,6 +95,15 @@ func TestReportCrashRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestAIPExternalReportingIsDisabled(t *testing.T) {
+	if aipExternalReportingEnabled {
+		t.Fatal("AIP distribution must not send diagnostics to upstream services")
+	}
+	if err := NewApp().ReportCrash("crash", "diagnostic"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("ReportCrash = %v, want disabled AIP reporting error", err)
+	}
+}
+
 func TestCrashReportFromStructuredDetail(t *testing.T) {
 	apiKey := "sk-proj-" + "abcdefghijklmnopqrstuvwxyz1234567890"
 	secretHex := "abcdefabcdefabcdefabcdefabcdef12"

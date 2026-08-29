@@ -58,6 +58,8 @@ func TestConfigureCLIThemeStyleOverride(t *testing.T) {
 }
 
 func TestConfigureCLIThemeHonorsEnvOverride(t *testing.T) {
+	t.Setenv("AIP_THEME", "")
+	t.Setenv("AIP_THEME_STYLE", "")
 	t.Setenv("REASONIX_THEME", "ember")
 	t.Setenv("REASONIX_THEME_STYLE", "")
 	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
@@ -66,6 +68,20 @@ func TestConfigureCLIThemeHonorsEnvOverride(t *testing.T) {
 	configureCLIThemeWithStyle("light", "glacier")
 	if activeCLITheme.name != "dark" || activeCLITheme.style != "ember" {
 		t.Fatalf("REASONIX_THEME override resolved %s/%s, want dark/ember", activeCLITheme.name, activeCLITheme.style)
+	}
+}
+
+func TestConfigureCLIThemePrefersAIPEnvOverride(t *testing.T) {
+	t.Setenv("AIP_THEME", "dark")
+	t.Setenv("AIP_THEME_STYLE", "aurora")
+	t.Setenv("REASONIX_THEME", "light")
+	t.Setenv("REASONIX_THEME_STYLE", "glacier")
+	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
+	activeColorProfile = colorprofile.ANSI256
+
+	configureCLIThemeWithStyle("light", "sandstone")
+	if activeCLITheme.name != "dark" || activeCLITheme.style != "aurora" {
+		t.Fatalf("AIP theme override resolved %s/%s, want dark/aurora", activeCLITheme.name, activeCLITheme.style)
 	}
 }
 

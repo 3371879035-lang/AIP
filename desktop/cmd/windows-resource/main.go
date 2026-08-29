@@ -21,7 +21,7 @@ import (
 
 const (
 	companyName = "AIP Contributors"
-	copyright   = "Copyright © 2026 AIP Contributors. Includes MIT-licensed DeepSeek-Reasonix components."
+	copyright   = "Copyright © 2026 AIP Contributors. Open-source notices are included with the distribution."
 	productName = "AIP"
 )
 

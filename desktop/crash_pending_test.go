@@ -155,7 +155,7 @@ func TestWritePendingCrashScrubsSensitiveText(t *testing.T) {
 	}
 }
 
-func TestFlushPendingCrashSendsAndClears(t *testing.T) {
+func TestFlushPendingCrashDoesNotSendAndClears(t *testing.T) {
 	oldVersion, oldEndpoint := version, crashEndpoint
 	t.Cleanup(func() {
 		version, crashEndpoint = oldVersion, oldEndpoint
@@ -174,15 +174,15 @@ func TestFlushPendingCrashSendsAndClears(t *testing.T) {
 	writePendingCrash("flush", "boom", []byte("stack"))
 	NewApp().flushPendingCrash()
 
-	if hits.Load() != 1 {
-		t.Errorf("server hits = %d, want 1", hits.Load())
+	if hits.Load() != 0 {
+		t.Errorf("server hits = %d, want no external reporting", hits.Load())
 	}
 	if _, ok := readPending(t); ok {
-		t.Error("pending file should be cleared after a successful send")
+		t.Errorf("pending file should be cleared without sending; paths=%q", pendingCrashPaths())
 	}
 }
 
-func TestFlushPendingCrashDevGuard(t *testing.T) {
+func TestFlushPendingCrashDevBuildAlsoClearsWithoutSending(t *testing.T) {
 	oldVersion := version
 	t.Cleanup(func() {
 		version = oldVersion
@@ -193,8 +193,8 @@ func TestFlushPendingCrashDevGuard(t *testing.T) {
 	writePendingCrash("dev", "boom", []byte("stack"))
 	NewApp().flushPendingCrash()
 
-	if _, ok := readPending(t); !ok {
-		t.Error("dev build must leave the pending file untouched")
+	if _, ok := readPending(t); ok {
+		t.Errorf("AIP must clear the pending file without sending it; paths=%q", pendingCrashPaths())
 	}
 }
 

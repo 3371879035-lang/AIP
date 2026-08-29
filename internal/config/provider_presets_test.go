@@ -605,8 +605,8 @@ func TestCuratedProviderPresetCapabilities(t *testing.T) {
 	if !ok {
 		t.Fatal("gmi provider missing")
 	}
-	if got := gmi.Headers["User-Agent"]; got != "Reasonix" {
-		t.Fatalf("gmi User-Agent header = %q, want Reasonix", got)
+	if got := gmi.Headers["User-Agent"]; got != "AIP" {
+		t.Fatalf("gmi User-Agent header = %q, want AIP", got)
 	}
 	vercel, ok := cfg.Provider("vercel-ai-gateway")
 	if !ok {

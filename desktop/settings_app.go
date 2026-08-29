@@ -861,7 +861,7 @@ func officialProviderAddedSet(cfg *config.Config) map[string]bool {
 
 func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettingsView {
 	if cfg == nil {
-		theme, style := aipCompetitionDesktopAppearance("auto", "graphite", "", "")
+		theme, style := aipDesktopAppearance("auto", "graphite", "", "")
 		return DesktopStartupSettingsView{
 			Bot:                  botSettingsView(config.BotConfig{}),
 			DesktopLayoutStyle:   "workbench",
@@ -876,7 +876,7 @@ func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettings
 			ConversationWidth:    "standard",
 		}
 	}
-	theme, style := aipCompetitionDesktopAppearance(
+	theme, style := aipDesktopAppearance(
 		cfg.DesktopTheme(),
 		cfg.DesktopThemeStyle(),
 		cfg.Desktop.Theme,
@@ -915,7 +915,7 @@ func (a *App) DesktopStartupSettings() DesktopStartupSettingsView {
 	if err != nil {
 		view := desktopStartupSettingsFromConfig(nil)
 		view.ConfigWarnings = []string{
-			"user configuration could not be loaded; using built-in defaults. Run: reasonix doctor repair",
+			"user configuration could not be loaded; using built-in defaults. Run: aip doctor repair",
 		}
 		view.ConfigPath = config.UserConfigPath()
 		return view
@@ -1003,7 +1003,7 @@ func (a *App) Settings() SettingsView {
 		effectiveWorkspaceRoot = writeRoots[0]
 	}
 	effectiveShell := sandbox.ResolveShell(cfg.Tools.Shell.Prefer, cfg.Tools.Shell.Path, nil)
-	desktopTheme, desktopThemeStyle := aipCompetitionDesktopAppearance(
+	desktopTheme, desktopThemeStyle := aipDesktopAppearance(
 		cfg.DesktopTheme(),
 		cfg.DesktopThemeStyle(),
 		cfg.Desktop.Theme,

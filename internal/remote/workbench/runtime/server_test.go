@@ -1467,7 +1467,7 @@ func TestProfileTransactionRecoveryOwnsAutoResearchSideEffects(t *testing.T) {
 			if err := ctrl.SetGoalDurable(goal, txn.journal.AutoResearchCreateToken); err != nil {
 				t.Fatal(err)
 			}
-			taskRoot := filepath.Join(workspace, ".reasonix", "autoresearch")
+			taskRoot := filepath.Join(workspace, ".aip", "autoresearch")
 			entries, err := os.ReadDir(taskRoot)
 			if err != nil {
 				t.Fatal(err)

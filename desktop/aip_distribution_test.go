@@ -7,11 +7,7 @@ import (
 	"reasonix/internal/config"
 )
 
-func TestAIPCompetitionBuildDisablesOfficialUpdater(t *testing.T) {
-	previous := aipCompetitionBuild
-	aipCompetitionBuild = "true"
-	t.Cleanup(func() { aipCompetitionBuild = previous })
-
+func TestAIPDisablesOfficialUpdater(t *testing.T) {
 	app := &App{}
 	info, err := app.CheckUpdate("stable")
 	if err != nil {
@@ -25,11 +21,7 @@ func TestAIPCompetitionBuildDisablesOfficialUpdater(t *testing.T) {
 	}
 }
 
-func TestAIPCompetitionBuildDefaultsToCyanBlackAppearance(t *testing.T) {
-	previous := aipCompetitionBuild
-	aipCompetitionBuild = "true"
-	t.Cleanup(func() { aipCompetitionBuild = previous })
-
+func TestAIPDefaultsToCyanBlackAppearance(t *testing.T) {
 	view := desktopStartupSettingsFromConfig(config.Default())
 	if view.DesktopTheme != "dark" || view.DesktopThemeStyle != "carbon" {
 		t.Fatalf("AIP default appearance = %q/%q, want dark/carbon", view.DesktopTheme, view.DesktopThemeStyle)
@@ -44,16 +36,21 @@ func TestAIPCompetitionBuildDefaultsToCyanBlackAppearance(t *testing.T) {
 	}
 }
 
-func TestDesktopProductNameFollowsDistribution(t *testing.T) {
-	previous := aipCompetitionBuild
-	t.Cleanup(func() { aipCompetitionBuild = previous })
-
-	aipCompetitionBuild = "false"
-	if got := desktopProductName(); got != "Reasonix" {
-		t.Fatalf("upstream product name = %q, want Reasonix", got)
-	}
-	aipCompetitionBuild = "true"
+func TestDesktopProductNameIsAIP(t *testing.T) {
 	if got := desktopProductName(); got != "AIP" {
 		t.Fatalf("AIP product name = %q, want AIP", got)
+	}
+}
+
+func TestAIPDesktopDoesNotInvokeUpstreamRemoteRuntime(t *testing.T) {
+	app := &App{}
+	if !errors.Is(app.ConnectRemoteHost("example"), errAIPRemoteRuntimeDisabled) {
+		t.Fatal("AIP desktop accepted an upstream remote-runtime connection")
+	}
+	if !errors.Is(app.EnsureRemoteServer("example", "/workspace"), errAIPRemoteRuntimeDisabled) {
+		t.Fatal("AIP desktop accepted an upstream remote server request")
+	}
+	if !errors.Is(app.OpenRemoteWorkspace("example", "/workspace"), errAIPRemoteRuntimeDisabled) {
+		t.Fatal("AIP desktop accepted an upstream remote workbench request")
 	}
 }

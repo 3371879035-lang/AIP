@@ -47,6 +47,51 @@ func aipHomeDir() string { return cleanEnvDir("AIP_HOME") }
 
 func aipStateHomeDir() string { return cleanEnvDir("AIP_STATE_HOME") }
 
+// ProjectConfigName is the writable project configuration name for the active
+// product surface. AIP owns new project state; upstream Reasonix projects stay
+// readable through ProjectConfigLoadPathForRoot without being rewritten.
+func ProjectConfigName() string {
+	if aipHomeDir() != "" {
+		return "aip.toml"
+	}
+	return "reasonix.toml"
+}
+
+// ProjectConfigPathForRoot returns the AIP/Reasonix product-owned config target
+// for root. It does not inspect the filesystem and is therefore safe for new
+// writes.
+func ProjectConfigPathForRoot(root string) string {
+	root = resolveRoot(root)
+	if root == "." {
+		return ProjectConfigName()
+	}
+	return filepath.Join(root, ProjectConfigName())
+}
+
+// LegacyProjectConfigPathForRoot remains an import-only compatibility location.
+func LegacyProjectConfigPathForRoot(root string) string {
+	root = resolveRoot(root)
+	if root == "." {
+		return "reasonix.toml"
+	}
+	return filepath.Join(root, "reasonix.toml")
+}
+
+// ProjectConfigLoadPathForRoot selects AIP's config first and only falls back
+// to an existing upstream project file. New AIP writes must use
+// ProjectConfigPathForRoot instead.
+func ProjectConfigLoadPathForRoot(root string) string {
+	primary := ProjectConfigPathForRoot(root)
+	if _, err := os.Stat(primary); err == nil || ProjectConfigName() == "reasonix.toml" {
+		return primary
+	}
+	legacy := LegacyProjectConfigPathForRoot(root)
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return primary
+}
+
 // ConfigureAIPProcessDefaults gives the independently distributed AIP binaries
 // their own config and state roots without changing the upstream-compatible
 // defaults used by reasonix binaries. Explicit AIP_HOME/AIP_STATE_HOME values
@@ -595,16 +640,14 @@ func MemoryUserDir() string {
 }
 
 // ConventionDirs are the parent directories scanned for agent assets (skills,
-// commands), in canonical-first order. .reasonix is ours; .agents / .agent /
-// .claude let users drop in assets authored for other agent tools without moving
-// files. Shared so skills (internal/skill) and commands (CommandDirs) discover
-// the same set. Note: hooks are NOT scanned across these — a .claude/settings.json
-// uses a different hook schema that can't be parsed as ours, so hooks stay in
-// .reasonix/settings.json (see internal/hook).
-var ConventionDirs = []string{".reasonix", ".agents", ".agent", ".claude"}
+// commands), in canonical-first order. .aip receives all new AIP project
+// assets; .reasonix remains a read-compatible legacy location. The remaining
+// directories let users retain assets authored for other agent tools. Hooks stay
+// local to the product's own directory because their schemas are not portable.
+var ConventionDirs = []string{".aip", ".reasonix", ".agents", ".agent", ".claude"}
 
 // conventionSubdirsAsc joins sub under each ConventionDir of base, in ascending
-// priority (reverse of ConventionDirs) so the canonical .reasonix ends up the
+// priority (reverse of ConventionDirs) so canonical .aip ends up the
 // highest-priority entry — command.Load lets a later directory win on a clash.
 func conventionSubdirsAsc(base, sub string) []string {
 	out := make([]string, 0, len(ConventionDirs))
@@ -617,9 +660,9 @@ func conventionSubdirsAsc(base, sub string) []string {
 // CommandDirs returns the directories scanned for custom slash commands, lowest
 // priority first, so a later (more specific) directory overrides an earlier one
 // on a name clash. Order: home-dir convention dirs (~/.claude/commands …
-// ~/.reasonix/commands), the Reasonix home commands dir, the legacy OS
+// ~/.reasonix/commands), the AIP home commands dir, the legacy OS
 // app-support dir if different, then the project's
-// convention dirs (.claude/commands … .reasonix/commands). Scanning the .claude /
+// convention dirs (.claude/commands … .aip/commands). Scanning the .claude /
 // .agents / .agent dirs lets commands authored for other agent tools (same .md +
 // frontmatter format) work here unchanged.
 func CommandDirs() []string {
@@ -691,11 +734,7 @@ func SourcePath() string {
 // SourcePathForRoot returns the highest-priority config file that exists under
 // root, or "" if none. Equivalent to SourcePath() when root is ".".
 func SourcePathForRoot(root string) string {
-	root = resolveRoot(root)
-	projectTOML := "reasonix.toml"
-	if root != "." {
-		projectTOML = filepath.Join(root, "reasonix.toml")
-	}
+	projectTOML := ProjectConfigLoadPathForRoot(root)
 	if _, err := os.Stat(projectTOML); err == nil {
 		return projectTOML
 	}

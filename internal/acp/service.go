@@ -571,9 +571,9 @@ func (s *service) initialize(_ context.Context, raw json.RawMessage) (any, error
 
 func reasonixSetupAuthMethod() AuthMethod {
 	return AuthMethod{
-		ID:          "reasonix-setup",
-		Name:        "Reasonix setup",
-		Description: "Configure Reasonix providers and credentials in a terminal",
+		ID:          "aip-setup",
+		Name:        "AIP setup",
+		Description: "Configure AIP providers and credentials in a terminal",
 		Type:        "terminal",
 		Args:        []string{"setup"},
 	}

@@ -1,38 +1,24 @@
 package main
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
+
+var errAIPRemoteRuntimeDisabled = errors.New("AIP Alpha.5 does not invoke the upstream remote runtime; remote workspaces are disabled in this release")
 
 const (
 	aipProductName     = "AIP"
 	aipProductSubtitle = "人-AI协作编程工具"
 )
 
-// aipCompetitionBuild is set to true only in an AIP release build. Keeping the
-// switch at the distribution boundary lets the upstream-compatible development
-// build retain its existing updater tests without allowing an AIP portable
-// build to impersonate an official Reasonix release.
-var aipCompetitionBuild = "false"
-
-func aipCompetitionBuildEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(aipCompetitionBuild)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
 func desktopProductName() string {
-	if aipCompetitionBuildEnabled() {
-		return aipProductName
-	}
-	return "Reasonix"
+	return aipProductName
 }
 
-func aipCompetitionDesktopAppearance(theme, style, rawTheme, rawStyle string) (string, string) {
-	if !aipCompetitionBuildEnabled() {
-		return theme, style
-	}
+// aipDesktopAppearance keeps the visible product in the cyan-black AIP
+// direction while preserving an explicit user choice from Settings.
+func aipDesktopAppearance(theme, style, rawTheme, rawStyle string) (string, string) {
 	if strings.TrimSpace(rawTheme) == "" {
 		theme = "dark"
 	}

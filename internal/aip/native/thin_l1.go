@@ -53,8 +53,8 @@ func requiresStructuredL1(request string, route scope.RouteDecision, preference 
 	}
 	lower := strings.ToLower(request)
 	for _, marker := range []string{
-		"from zero", "from scratch", "new project", "new experiment", "training platform",
-		"从零", "从头", "新项目", "新实验", "训练平台", "完整方案", "详细规划", "先规划", "先调研",
+		"from zero", "from scratch", "new project", "detailed plan", "plan first", "research first",
+		"从零", "从头", "新项目", "完整方案", "详细规划", "先规划", "先调研",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

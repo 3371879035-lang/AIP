@@ -312,7 +312,7 @@ func (a *App) desktopAppearanceLocked() (themeMode, baseStyle string) {
 		themeMode = "auto"
 	}
 	baseStyle = cfg.DesktopThemeStyle()
-	themeMode, baseStyle = aipCompetitionDesktopAppearance(
+	themeMode, baseStyle = aipDesktopAppearance(
 		themeMode,
 		baseStyle,
 		cfg.Desktop.Theme,
@@ -612,9 +612,10 @@ func (a *App) ImportThemePack(sourcePath string, replace bool) (ThemeImportResul
 			return ThemeImportResult{}, fmt.Errorf("no theme package selected")
 		}
 		picked, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-			Title: "Import Reasonix Theme",
+			Title: "Import AIP Theme",
 			Filters: []runtime.FileFilter{
-				{DisplayName: "Reasonix Theme (*.reasonix-theme)", Pattern: "*.reasonix-theme"},
+				{DisplayName: "AIP Theme (*.aip-theme)", Pattern: "*.aip-theme"},
+				{DisplayName: "Legacy Theme Archive", Pattern: "*.reasonix-theme"},
 				{DisplayName: "ZIP (*.zip)", Pattern: "*.zip"},
 			},
 		})
@@ -672,10 +673,10 @@ func (a *App) ExportThemePack(id, destPath string) (string, error) {
 		}
 		defaultName := id + themePackExt
 		picked, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-			Title:           "Export Reasonix Theme",
+			Title:           "Export AIP Theme",
 			DefaultFilename: defaultName,
 			Filters: []runtime.FileFilter{
-				{DisplayName: "Reasonix Theme (*.reasonix-theme)", Pattern: "*.reasonix-theme"},
+				{DisplayName: "AIP Theme (*.aip-theme)", Pattern: "*.aip-theme"},
 			},
 		})
 		if err != nil {

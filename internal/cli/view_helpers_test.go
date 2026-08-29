@@ -111,7 +111,7 @@ func TestRenderHooksUsesSharedVisualLanguage(t *testing.T) {
 		Event:      hook.PreToolUse,
 		Scope:      hook.ScopeProject,
 	}})
-	for _, want := range []string{"hooks (1 active)", "PreToolUse", "project", "…", ".reasonix/settings.json"} {
+	for _, want := range []string{"hooks (1 active)", "PreToolUse", "project", "…", ".aip/settings.json"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("hooks view missing %q:\n%s", want, got)
 		}

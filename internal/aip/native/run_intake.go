@@ -42,7 +42,7 @@ func (s RunIntake) Start(ctx context.Context, request control.AIPRunRequest) (ru
 	if strings.TrimSpace(request.SessionPath) != "" {
 		parentSessionPath, err := filepath.Abs(request.SessionPath)
 		if err != nil {
-			return runIntakeResult{}, fmt.Errorf("resolve parent Reasonix session path: %w", err)
+			return runIntakeResult{}, fmt.Errorf("resolve parent AIP session path: %w", err)
 		}
 		request.SessionPath = parentSessionPath
 	}

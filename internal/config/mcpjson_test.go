@@ -765,6 +765,8 @@ Authorization = "Bearer ${TOML_TOKEN}"
 }
 
 func TestClearPluginAuthenticationInSourceForRootDoesNotFollowWorkingDirectory(t *testing.T) {
+	t.Setenv("AIP_HOME", "")
+	t.Setenv("AIP_STATE_HOME", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
@@ -893,6 +895,8 @@ func TestLoadLegacyMCP(t *testing.T) {
 }
 
 func TestRemovePluginFromSourcesForRootRemovesEveryWritableDeclaration(t *testing.T) {
+	t.Setenv("AIP_HOME", "")
+	t.Setenv("AIP_STATE_HOME", "")
 	_, userConfig, _ := legacyHome(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(userConfig), 0o755); err != nil {

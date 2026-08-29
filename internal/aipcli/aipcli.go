@@ -134,8 +134,8 @@ func aipCommandNeedsHome(command string) bool {
 	}
 }
 
-// aipCommandHome deliberately gives production programming work the same
-// Reasonix session root used by ordinary CLI and Desktop turns. Standalone
+// aipCommandHome deliberately gives production programming work the same AIP
+// session root used by ordinary CLI and Desktop turns. Standalone
 // smoke/corpus diagnostics retain their explicitly isolated artifact home so
 // they cannot pollute a user's real conversation history.
 func aipCommandHome(command string) (string, error) {
@@ -145,7 +145,7 @@ func aipCommandHome(command string) (string, error) {
 	default:
 		home := strings.TrimSpace(config.SessionDir())
 		if home == "" {
-			return "", errors.New("Reasonix session directory is unavailable")
+			return "", errors.New("AIP session directory is unavailable")
 		}
 		absolute, err := filepath.Abs(home)
 		if err != nil {
@@ -191,7 +191,7 @@ func runAIP(ctx context.Context, home string, options runOptions, streams IO) in
 	runErr := runInteractiveProgrammingTurn(ctx, controller, options.request)
 	status := controller.AIPStatus()
 	if runErr == nil && status.RunID == "" {
-		runErr = errors.New("standard Reasonix programming turn did not enter the native AIP runtime")
+		runErr = errors.New("the programming turn did not enter the native AIP runtime")
 	}
 	after, snapshotErr := aipruntime.SnapshotProject(projectRoot, nil)
 	if snapshotErr != nil && runErr == nil {
@@ -355,11 +355,11 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, int) {
 	fs := flag.NewFlagSet("aip run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "project directory")
-	model := fs.String("model", "", "configured Reasonix model")
+	model := fs.String("model", "", "configured AIP model")
 	worker := fs.String("worker", "reasonix", "reasonix or mock")
 	checkerName := fs.String("checker", "reasonix", "reasonix or mechanical")
 	yes := fs.Bool("yes", false, "approve low/medium scope non-interactively")
-	yolo := fs.Bool("yolo", false, "auto-approve ordinary Reasonix tools; AIP authority remains enforced")
+	yolo := fs.Bool("yolo", false, "auto-approve ordinary tools; AIP authority remains enforced")
 	budgetCNY := fs.Float64("budget-cny", 0.10, "whole-session budget in CNY")
 	budgetUSD := fs.Float64("budget-usd", 0, "deprecated whole-session budget in USD")
 	sandboxed := fs.Bool("sandbox", true, "enforce OS sandbox for trusted commands")
@@ -427,7 +427,7 @@ func parseSmokeOptions(args []string, stderr io.Writer) (runOptions, int) {
 	}
 	fs := flag.NewFlagSet("aip smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	model := fs.String("model", "", "configured Reasonix model")
+	model := fs.String("model", "", "configured AIP model")
 	worker := fs.String("worker", "reasonix", "reasonix or mock")
 	checkerName := fs.String("checker", "reasonix", "reasonix or mechanical")
 	yes := fs.Bool("yes", false, "approve scope")

@@ -31,7 +31,7 @@ func remoteAttachWorkspaceCLI(args []string, version string) int {
 		}
 	}
 	if !stdio {
-		fmt.Fprintln(os.Stderr, "usage: reasonix remote attach-workspace --stdio [--workspace <path>]")
+		fmt.Fprintln(os.Stderr, "usage: aip remote attach-workspace --stdio [--workspace <path>]")
 		return 2
 	}
 	if workspace == "" {
@@ -81,7 +81,7 @@ func remoteRuntimeWorkbenchCLI(args []string, version string) int {
 		}
 	}
 	if workspace == "" || socket == "" {
-		fmt.Fprintln(os.Stderr, "usage: reasonix remote runtime-workbench --workspace <path> --socket <path>")
+		fmt.Fprintln(os.Stderr, "usage: aip remote runtime-workbench --workspace <path> --socket <path>")
 		return 2
 	}
 	if abs, err := filepath.Abs(workspace); err == nil {

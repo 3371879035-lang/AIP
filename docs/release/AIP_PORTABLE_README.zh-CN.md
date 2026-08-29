@@ -14,7 +14,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 aip help
 ```
 
-安装会把桌面程序放到 `%LOCALAPPDATA%\Programs\AIP`，创建桌面与开始菜单快捷方式，并把 CLI 放到 `%LOCALAPPDATA%\AIP\bin`。`aip` 命令会立即可用，同时保留用户级 PATH 作为长期入口。安装不会修改 `reasonix` 命令或其数据。
+安装会把桌面程序放到 `%LOCALAPPDATA%\Programs\AIP`，创建桌面与开始菜单快捷方式，并把 CLI 放到 `%LOCALAPPDATA%\AIP\bin`。`aip` 命令会立即可用，同时保留用户级 PATH 作为长期入口。安装不会修改其他命令或旧数据。
 
 也可以不安装，直接双击便携包中的 `AIP.exe`。需要移除 AIP 安装内容时运行 `uninstall-aip-command.ps1`；该脚本只删除 AIP 自己创建的程序、快捷方式和 PATH 项。
 
@@ -27,7 +27,7 @@ aip help
 
 ## 数据与更新
 
-此版本优先使用独立的 `AIP_HOME` 与 `AIP_STATE_HOME`。它不会迁移、删除或覆盖原 Reasonix 数据。
+此版本优先使用独立的 `AIP_HOME` 与 `AIP_STATE_HOME`。它不会迁移、删除或覆盖旧应用数据。
 
 比赛发行包不连接上游更新服务。请使用新的 AIP 发行包进行更新。
 

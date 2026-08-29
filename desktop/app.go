@@ -67,19 +67,15 @@ import (
 const eventChannel = "agent:event"
 
 const (
-	reasonixSingleInstanceIDPrefix = "com.reasonix.desktop"
-	aipSingleInstanceIDPrefix      = "com.aip.desktop"
+	aipSingleInstanceIDPrefix = "com.aip.desktop"
 )
 
 func singleInstanceIDPrefix() string {
-	if aipCompetitionBuildEnabled() {
-		return aipSingleInstanceIDPrefix
-	}
-	return reasonixSingleInstanceIDPrefix
+	return aipSingleInstanceIDPrefix
 }
 
 // singleInstanceID is used by Wails to route a second desktop launch back to the
-// process that owns the same Reasonix data home. Basing the identity on the
+// process that owns the same AIP data home. Basing the identity on the
 // executable path let installed, portable, stable, and canary binaries write the
 // same sessions concurrently. Explicit REASONIX_HOME isolation still produces
 // an independent instance; REASONIX_DEV continues to bypass the lock entirely.
@@ -91,7 +87,7 @@ func singleInstanceID() string {
 	}
 	// Reuse the lease path canonicalizer so a missing home below a symlink or
 	// junction still hashes to the same physical data directory.
-	if marker := agent.CanonicalSessionPath(filepath.Join(root, ".reasonix-home.identity")); marker != "" {
+	if marker := agent.CanonicalSessionPath(filepath.Join(root, ".aip-home.identity")); marker != "" {
 		root = filepath.Dir(marker)
 	}
 	root = filepath.Clean(root)
@@ -8389,7 +8385,7 @@ func withPluginConfigInWorkspace(v ServerView, p config.PluginEntry, workspace s
 func mcpServerSource(source config.MCPConfigSource) (kind, configSource string) {
 	switch source {
 	case config.MCPSourceProjectConfig:
-		return "project", "reasonix.toml"
+		return "project", config.ProjectConfigName()
 	case config.MCPSourceProjectMCPJSON:
 		return "project", ".mcp.json"
 	case config.MCPSourcePluginPackage:
@@ -9672,9 +9668,9 @@ func (e *sessionLeaseBusyError) Error() string {
 	// the session itself (startup bind), not changing a setting on it.
 	setting := strings.TrimSpace(e.setting)
 	if setting == "" {
-		return "this session is already open in another Reasonix window or still running in the background; close the other window or open a copy"
+		return "this session is already open in another AIP window or still running in the background; close the other window or open a copy"
 	}
-	return fmt.Sprintf("this session is already open in another Reasonix window or still running in the background; close the other window or open a copy before changing %s", setting)
+	return fmt.Sprintf("this session is already open in another AIP window or still running in the background; close the other window or open a copy before changing %s", setting)
 }
 
 func (e *sessionLeaseBusyError) Unwrap() error {
@@ -11012,7 +11008,7 @@ func (a *App) withActiveWorkspaceDo(fn func() error) error {
 }
 
 // SavePastedImage stores a browser clipboard image data URL under the active
-// tab's workspace .reasonix/attachments and returns the relative @-reference path.
+// tab's workspace .aip/attachments and returns the relative @-reference path.
 func (a *App) SavePastedImage(dataURL string) (string, error) {
 	return a.withActiveWorkspace(func() (string, error) {
 		return control.SaveImageDataURL(dataURL)
@@ -11020,14 +11016,14 @@ func (a *App) SavePastedImage(dataURL string) (string, error) {
 }
 
 // SaveClipboardImage reads the native OS clipboard image under the active tab's
-// workspace .reasonix/attachments and returns the relative @-reference path.
+// workspace .aip/attachments and returns the relative @-reference path.
 func (a *App) SaveClipboardImage() (string, error) {
 	return a.withActiveWorkspace(control.SaveClipboardImage)
 }
 
 // SavePastedFile stores a dropped non-image file (the browser exposes its bytes
 // as a data URL but not a real path) under the active tab's workspace
-// .reasonix/attachments and returns the relative @-reference path.
+// .aip/attachments and returns the relative @-reference path.
 func (a *App) SavePastedFile(name, dataURL string) (string, error) {
 	return a.withActiveWorkspace(func() (string, error) {
 		return control.SaveAttachmentDataURL(name, dataURL)
@@ -11207,7 +11203,7 @@ func createExportTempFile(dir string) (*os.File, os.FileMode, error) {
 		if _, err := rand.Read(suffix[:]); err != nil {
 			return nil, 0, fmt.Errorf("generate export temp name: %w", err)
 		}
-		path := filepath.Join(dir, ".reasonix-export-"+hex.EncodeToString(suffix[:]))
+		path := filepath.Join(dir, ".aip-export-"+hex.EncodeToString(suffix[:]))
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, os.ErrExist) {
 			continue
@@ -11305,7 +11301,7 @@ func exportOperationError(operation, path string, err error) error {
 func safeExportFilename(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "reasonix-session.md"
+		return "aip-session.md"
 	}
 	return filepath.Base(name)
 }
@@ -11337,7 +11333,7 @@ func (a *App) AttachmentDataURL(path string) (string, error) {
 // DroppedItem is one OS-dropped file resolved into a composer context entry: an
 // in-tree file becomes a workspace @reference (read in place, no copy), while an
 // outside directory becomes a session-scoped workspace @reference; an image or
-// out-of-tree file is copied into .reasonix/attachments.
+// out-of-tree file is copied into .aip/attachments.
 type DroppedItem struct {
 	Kind        string `json:"kind"` // "workspace" | "attachment"
 	Path        string `json:"path"`
@@ -11350,7 +11346,7 @@ type DroppedItem struct {
 // composer context entry. Images are stored as attachments so the chip shows a
 // thumbnail; in-workspace files are referenced relatively (no copy); directories
 // outside the workspace are registered as current-session folder references;
-// files outside the workspace are copied into .reasonix/attachments.
+// files outside the workspace are copied into .aip/attachments.
 func (a *App) AttachDropped(path string) (DroppedItem, error) {
 	var item DroppedItem
 	err := a.withActiveWorkspaceDo(func() error {

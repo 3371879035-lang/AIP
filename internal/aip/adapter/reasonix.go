@@ -35,10 +35,10 @@ type ReasonixOptions struct {
 	SessionDir string
 	Budget     *BudgetMeter
 	Factory    ControllerFactory
-	// ParentTaskAgent is populated only for the production native AIP path.
-	// It preserves the parent L1 session while the Host swaps in the isolated
-	// execution registry for a bounded implementation attempt.
-	ParentTaskAgent  control.ParentTaskAgentPort
+	// Runtime is populated only for the production native AIP path. It preserves
+	// one continuous parent session for L1 and execution while the Host supplies
+	// an isolated execution registry for each bounded task span.
+	Runtime          control.RuntimePort
 	ModelCallTimeout time.Duration // Optional per-role override for bounded AIP calls.
 }
 
@@ -487,8 +487,8 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
-	if w.Options.ParentTaskAgent != nil {
-		return w.executeWithParentTaskAgent(ctx, request, policy, prompt)
+	if w.Options.Runtime != nil {
+		return w.executeWithRuntime(ctx, request, policy, prompt)
 	}
 	ctrl, err := buildController(ctx, request.WorkspaceRoot, w.Options, control.AIPRoleBuilder, policy, sink)
 	if err != nil {
@@ -515,10 +515,10 @@ func (w *ReasonixWorker) Execute(ctx context.Context, request aipruntime.WorkerR
 	}, nil
 }
 
-// executeWithParentTaskAgent keeps L1 and implementation in one continuous
-// Reasonix conversation. The temporary tool registry is still rooted in the
+// executeWithRuntime keeps L1 and implementation in one continuous AIP
+// conversation. The task-scoped tool registry remains rooted in the
 // isolated candidate workspace, so continuity never grants broader authority.
-func (w *ReasonixWorker) executeWithParentTaskAgent(ctx context.Context, request aipruntime.WorkerRequest, policy control.AIPPolicySpec, prompt string) (aipruntime.WorkerResult, error) {
+func (w *ReasonixWorker) executeWithRuntime(ctx context.Context, request aipruntime.WorkerRequest, policy control.AIPPolicySpec, prompt string) (aipruntime.WorkerResult, error) {
 	factory, ok := w.Options.Factory.(ParentExecutionRegistryFactory)
 	if !ok {
 		return aipruntime.WorkerResult{}, errors.New("AIP parent task execution requires a native isolated registry factory")
@@ -527,17 +527,17 @@ func (w *ReasonixWorker) executeWithParentTaskAgent(ctx context.Context, request
 	if err != nil {
 		return aipruntime.WorkerResult{}, err
 	}
-	parent := w.Options.ParentTaskAgent
-	sessionID := parent.SessionID()
+	runtimePort := w.Options.Runtime
+	sessionID := runtimePort.SessionID()
 	if w.Options.Budget != nil {
 		if err := w.Options.Budget.BeginRoleCall("agent-execution", sessionID); err != nil {
 			return aipruntime.WorkerResult{}, err
 		}
 	}
-	var result control.ParentTaskAgentResult
+	var result control.TaskSpanResult
 	runErr := w.Options.runModelCall(ctx, defaultAIPBuilderCallTimeout, func(callCtx context.Context) error {
 		var executeErr error
-		result, executeErr = parent.Execute(callCtx, control.ParentTaskAgentRequest{
+		result, executeErr = runtimePort.RunTaskSpan(callCtx, control.TaskSpanExecute, control.TaskSpanRequest{
 			Prompt: prompt, WorkspaceRoot: request.WorkspaceRoot, Registry: registry, Policy: policy,
 		})
 		return executeErr
@@ -924,7 +924,7 @@ func RepairIdeaBriefFromSpecCheck(ctx context.Context, request, workspaceRoot st
 	if err != nil {
 		return IdeaBriefCandidate{}, err
 	}
-	if options.ParentTaskAgent != nil {
+	if options.Runtime != nil {
 		result, runErr := options.readOnlyResult(ctx, workspaceRoot, control.AIPRoleAligner, "aligner-semantic-repair", prompt, evidencePaths...)
 		candidate := IdeaBriefCandidate{CostUSD: legacyUSDCost(contract.Money{}), SessionID: result.SessionID, Transcript: result.Transcript}
 		if runErr != nil {

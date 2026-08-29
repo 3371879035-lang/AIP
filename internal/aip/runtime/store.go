@@ -147,11 +147,11 @@ func NewSessionStore(home, request, projectRoot string) (*SessionStore, error) {
 func NewLinkedSessionStore(parentSessionPath, request, projectRoot string) (*SessionStore, error) {
 	parentSessionPath = strings.TrimSpace(parentSessionPath)
 	if parentSessionPath == "" {
-		return nil, errors.New("linked AIP session requires a parent Reasonix session path")
+		return nil, errors.New("linked AIP session requires a parent AIP session path")
 	}
 	parent, err := filepath.Abs(parentSessionPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve parent Reasonix session: %w", err)
+		return nil, fmt.Errorf("resolve parent AIP session: %w", err)
 	}
 	home := filepath.Join(filepath.Dir(parent), "aip-runs")
 	store, err := newSessionStore(home, home, request, projectRoot)
@@ -238,11 +238,11 @@ func OpenSessionStore(home, sessionID string) (*SessionStore, error) {
 func OpenLinkedSessionStore(parentSessionPath, sessionID string) (*SessionStore, error) {
 	parentSessionPath = strings.TrimSpace(parentSessionPath)
 	if parentSessionPath == "" {
-		return nil, errors.New("linked AIP session requires a parent Reasonix session path")
+		return nil, errors.New("linked AIP session requires a parent AIP session path")
 	}
 	parent, err := filepath.Abs(parentSessionPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve parent Reasonix session: %w", err)
+		return nil, fmt.Errorf("resolve parent AIP session: %w", err)
 	}
 	home := filepath.Join(filepath.Dir(parent), "aip-runs")
 	return openSessionStore(home, home, sessionID)

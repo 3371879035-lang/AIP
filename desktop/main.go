@@ -106,13 +106,11 @@ func main() {
 	if handled, exitCode := maybeRunMacUpdateHandoff(os.Args[1:]); handled {
 		os.Exit(exitCode)
 	}
-	if aipCompetitionBuildEnabled() {
-		if err := config.ConfigureAIPProcessDefaults(); err != nil {
-			println("AIP startup error:", err.Error())
-			os.Exit(1)
-		}
-		_ = os.Setenv("AIP_PRODUCT_SURFACE", "1")
+	if err := config.ConfigureAIPProcessDefaults(); err != nil {
+		println("AIP startup error:", err.Error())
+		os.Exit(1)
 	}
+	_ = os.Setenv("AIP_PRODUCT_SURFACE", "1")
 	capturePreviousFatalCrash()
 	installFatalCrashOutput()
 
@@ -153,10 +151,7 @@ func main() {
 	// Other platforms provide a no-op implementation.
 	scheduleWebKitSignalHandlerRepair()
 
-	backgroundColour := &options.RGBA{R: 26, G: 26, B: 46, A: 255}
-	if aipCompetitionBuildEnabled() {
-		backgroundColour = &options.RGBA{R: 7, G: 11, B: 13, A: 255}
-	}
+	backgroundColour := &options.RGBA{R: 7, G: 18, B: 21, A: 255}
 	err := wails.Run(&options.App{
 		Title:     title,
 		Width:     width,

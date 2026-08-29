@@ -8,7 +8,7 @@ var Chinese = Messages{
 	WelcomeTitleFmt: "欢迎使用 %s",
 	NoConfigYet:     "还没有配置 — 现在来设置一下吧。",
 	StartingChatFmt: "正在启动 %s…",
-	SetKeyHint:      "设置好 API key 后运行 `reasonix`。",
+	SetKeyHint:      "设置好 API key 后运行 `aip`。",
 	ConfigLabel:     "配置",
 	ModelsLabel:     "模型",
 	ConfigNotFound:  "未找到 — 使用内置默认值",
@@ -16,20 +16,20 @@ var Chinese = Messages{
 	NoKey:           "未设置 key",
 	Ready:           "已就绪",
 	GetStarted:      "开始使用",
-	StepScaffold:    "生成 reasonix.toml",
+	StepScaffold:    "生成 aip.toml",
 	StepSetKey:      "设置 API key",
 
-	InitHint:       "项目记忆（AGENTS.md）在会话内由模型生成：运行 `reasonix`，然后 `/init` —— 模型会分析代码库并写入。配置请用 `reasonix setup`。",
-	StepSetKeyHint: "运行 `reasonix setup`，或 export DEEPSEEK_API_KEY=…",
+	InitHint:       "项目记忆（AGENTS.md）在会话内由模型生成：运行 `aip`，然后 `/init` —— 模型会分析代码库并写入。配置请用 `aip setup`。",
+	StepSetKeyHint: "运行 `aip setup`，或 export DEEPSEEK_API_KEY=…",
 	StepChatDesc:   "交互式会话",
 	StepRunDesc:    "执行单次任务",
-	HelpFooter:     "reasonix help · 查看全部命令",
+	HelpFooter:     "aip help · 查看全部命令",
 
 	ChatTip:             "对话上下文将跨轮保留。输入 'exit' 或按 Ctrl-D 退出。",
 	TurnCancelled:       "已取消 — 回到提示符",
 	InterruptedRecovery: "本轮已中断。部分输出会永久保留供查看；只有完整工具调用及结果和有界恢复摘要会进入模型下一轮。继续或回滚前请先检查当前工作区。",
-	RecoveryPaused:      "已暂停自动重试。Reasonix 已停止重复尝试，并保留已完成的工作。发送“继续”即可开始新一轮，也可以补充要求来调整方向。",
-	NoSessionToResume:   "没有可恢复的会话 — 用 `reasonix` 开一个新的",
+	RecoveryPaused:      "已暂停自动重试。AIP 已停止重复尝试，并保留已完成的工作。发送“继续”即可开始新一轮，也可以补充要求来调整方向。",
+	NoSessionToResume:   "没有可恢复的会话 — 用 `aip` 开一个新的",
 	ResumeRequiresTTY:   "--resume 需要交互式终端；用 --continue 直接恢复最近一次",
 	PickSessionLabel:    "恢复哪个会话？",
 
@@ -110,17 +110,17 @@ var Chinese = Messages{
 	MemoryApprovalBodyLabel:                "正文",
 	MemoryApprovalArchiveFmt:               "归档记忆 %q",
 	PlanModeBashTrustSubjectFmt:            "在计划模式中信任 %q 为只读命令前缀\n命令：%s",
-	PlanModeBashTrustReason:                "这条 bash 命令不在 Reasonix 内置只读集合中。只有在确认这个精确前缀用于计划和研究时是只读的，才应批准。自动/YOLO 审批不能回答这个信任提示。",
+	PlanModeBashTrustReason:                "这条 bash 命令不在 AIP 内置只读集合中。只有在确认这个精确前缀用于计划和研究时是只读的，才应批准。自动/YOLO 审批不能回答这个信任提示。",
 	PlanModeBashTrustDeclined:              "用户拒绝将这条 bash 命令信任为计划模式只读命令；不要重试它，请继续使用其它已信任的只读工具，或询问用户希望如何继续。",
 	SandboxEscapeSubjectFallback:           "仅本次不进沙箱运行 shell 命令",
 	SandboxEscapeSubjectPrefix:             "仅本次不进沙箱运行：",
 	SandboxEscapeWrapReason:                "Windows 不提供这条命令所需的 OS 级 Bash 沙箱。是否仅本次不受限运行？这只会对此命令绕过 OS 隔离。",
 	SandboxEscapeRuntimeReason:             "OS 沙箱无法启动这条命令。是否仅本次不受限运行？这只会对此命令绕过 OS 隔离。",
 	SandboxEscapeDeclined:                  "用户拒绝在没有 OS 沙箱的情况下运行这条命令；不要不进沙箱重试，请询问用户希望如何继续。",
-	ApprovalToolLabelConfigWrite:           "Reasonix 配置写入审批",
-	ConfigWriteSubjectPrefix:               "写入 Reasonix 配置：",
-	ConfigWriteReason:                      "这次写入的目标是工作区之外的 Reasonix 托管配置文件。它可以改变后续会话的模型服务商、沙箱规则、权限和 MCP 服务器，因此需要你的明确批准。",
-	ConfigWriteDeclined:                    "用户拒绝了这次 Reasonix 配置写入；不要重试，请询问用户希望如何继续。",
+	ApprovalToolLabelConfigWrite:           "AIP 配置写入审批",
+	ConfigWriteSubjectPrefix:               "写入 AIP 配置：",
+	ConfigWriteReason:                      "这次写入的目标是工作区之外的 AIP 托管配置文件。它可以改变后续会话的模型服务商、沙箱规则、权限和 MCP 服务器，因此需要你的明确批准。",
+	ConfigWriteDeclined:                    "用户拒绝了这次 AIP 配置写入；不要重试，请询问用户希望如何继续。",
 	ConfigWriteApprovalChoices:             "1. 允许一次\n2. 本会话允许\n3. 拒绝\n选择 [1/2/3]（兼容 y/a/n）",
 	PermissionSavedFmt:                     "授权已保存到 %s：%s",
 	PermissionAlreadyAllowedFmt:            "授权已由 %s 中的规则覆盖：%s",
@@ -134,7 +134,7 @@ var Chinese = Messages{
 
 	OutputStyleNone:           "没有可用的输出风格",
 	OutputStyleHeader:         "输出风格：",
-	OutputStyleHint:           "在 reasonix.toml 设置 agent.output_style 即可启用（下次会话生效）",
+	OutputStyleHint:           "在 aip.toml 设置 agent.output_style 即可启用（下次会话生效）",
 	ThemeHeader:               "主题：",
 	ThemeHint:                 "使用 /theme <auto|light|dark|style> 切换",
 	ThemeChangedFmt:           "已切换主题为 %s / %s",
@@ -212,7 +212,7 @@ var Chinese = Messages{
 	SkillPickerStatusNotDir:      "非目录",
 	SkillPickerStatusUnreadable:  "无权限",
 	SlashPromptEmpty:             "该 MCP prompt 没有返回可发送的内容",
-	SlashMCPNone:                 "没有配置 MCP 服务器 — 在 reasonix.toml 加一个 [[plugins]] 条目",
+	SlashMCPNone:                 "没有配置 MCP 服务器 — 在 aip.toml 加一个 [[plugins]] 条目",
 	CtrlCQuitHint:                "再按一次 Ctrl+C 退出",
 	CompHintSlash:                "↑/↓ 移动 · Tab/Enter 选中 · Esc 关闭",
 	CompHintFile:                 "↑/↓ 移动 · Tab/Enter 进入文件夹或选中文件 · Esc 关闭",
@@ -294,7 +294,7 @@ var Chinese = Messages{
 	ArgEffortXHigh:      "超高推理",
 	ArgEffortMax:        "最高推理",
 	ArgThemeCurrent:     "当前",
-	ArgLanguageAuto:     "从 REASONIX_LANG / 系统 locale 自动检测",
+	ArgLanguageAuto:     "从 AIP_LANG / 系统 locale 自动检测",
 	ArgLanguageEn:       "English",
 	ArgLanguageZh:       "中文",
 
@@ -307,11 +307,11 @@ var Chinese = Messages{
 	ListSkillsHeaderFmt: "skills（%d 个）",
 	ListSkillsNone:      "暂无 skill — 调用内置的（如 /init），或用 install_skill 创建一个",
 	ListHooksHeaderFmt:  "hooks（生效 %d 个）",
-	ListHooksNone:       "无生效 hooks — 在 .reasonix/settings.json（项目）或 <Reasonix home>/settings.json（全局）配置",
+	ListHooksNone:       "无生效 hooks — 在 .aip/settings.json（项目）或 <AIP home>/settings.json（全局）配置",
 	ListMcpHeader:       "MCP 服务器",
-	ListMcpNone:         "未连接 MCP 服务器 — 在 reasonix.toml（[[plugins]]）或项目 .mcp.json 中添加",
+	ListMcpNone:         "未连接 MCP 服务器 — 在 aip.toml（[[plugins]]）或项目 .mcp.json 中添加",
 
-	MemoryNone:                "还没有加载任何记忆 — 输入 “/remember 内容” 可快速记录，也可以在项目根目录创建 REASONIX.md",
+	MemoryNone:                "还没有加载任何记忆 — 输入 “/remember 内容” 可快速记录，也可以在项目根目录创建 AIP.md",
 	MemoryLoaded:              "当前已加载的记忆：",
 	MemorySavedHeader:         "  已记录的条目（用 “/forget <name>” 归档）：",
 	MemoryStoredUnderFmt:      "  存放于 %s",
@@ -361,12 +361,12 @@ var Chinese = Messages{
 
 	SelectProvidersLabel:     "选择要启用的 provider",
 	EnterAPIKeysHeader:       "输入 API key（回车跳过、稍后再设）：",
-	MissingKeyIntro:          "reasonix.toml 已配置好 — 只差一个 API key 就可以开始。",
+	MissingKeyIntro:          "aip.toml 已配置好 — 只差一个 API key 就可以开始。",
 	WroteFileFmt:             "已写入 %s",
 	SetupComplete:            "设置完成。",
 	SetupCancelled:           "设置已取消。",
 	TryHintFmt:               "试试: %s",
-	NextHint:                 "下一步：设置 API key（运行 `reasonix setup` 或 export DEEPSEEK_API_KEY=...），然后运行 `reasonix run \"你的任务\"`。",
+	NextHint:                 "下一步：设置 API key（运行 `aip setup` 或 export DEEPSEEK_API_KEY=...），然后运行 `aip run \"你的任务\"`。",
 	ConfirmReconfigureFmt:    "%s 已存在。重新配置并覆盖？",
 	KeepingExisting:          "保留原配置不变。",
 	NotOverwritingFmt:        "%s 已存在，不覆盖",
@@ -414,7 +414,7 @@ var Chinese = Messages{
 	NoModelsAvailableFmt:       "%s: 没有可用模型，跳过",
 	CustomFetchEmpty:           "/models 返回为空，回退到手动输入",
 	AnthropicFetchEmpty:        "/models 返回为空 — Anthropic 兼容服务通常不提供此端点，回退到手动输入",
-	SkipStaleCustomEntryFmt:    "跳过 reasonix.toml 里的旧 %q 条目（指向 %s）— 请手动从 [[providers]] 里删除",
+	SkipStaleCustomEntryFmt:    "跳过 aip.toml 里的旧 %q 条目（指向 %s）— 请手动从 [[providers]] 里删除",
 	APIKeyAlreadySetFmt:        "复用已设置的 %s",
 	APIKeyResetPromptFmt:       "重新输入 %s？",
 	InvalidAPIKeyEnvFmt:        "%q 不是有效的 API Key 变量名。只能使用字母、数字和下划线（例如 MY_PROVIDER_API_KEY）；这里不要填写模型名。",
@@ -458,10 +458,10 @@ var Chinese = Messages{
 	RemotePassphrasePromptFmt: "%s 的密钥口令:",
 	RemotePasswordPromptFmt:   "%s 的登录密码:",
 	RemoteBootstrapStepFmt:    "远端 serve:%s %s",
-	RemoteNoHostsHint:         "尚未配置远程主机;用 `reasonix remote add <名称> [user@]host` 添加",
+	RemoteNoHostsHint:         "尚未配置远程主机;用 `aip remote add <名称> [user@]host` 添加",
 
 	UnknownCommandFmt:         "未知命令 %q",
-	UsageRunHint:              "用法：reasonix -p [--model NAME] <task>",
+	UsageRunHint:              "用法：aip -p [--model NAME] <task>",
 	ErrorPrefix:               "错误：",
 	ReconfigureOnUnknownModel: "配置的模型已不可用 —— 重新运行引导配置。",
 	WriteConfigErr:            "写入配置失败：",
@@ -516,8 +516,8 @@ var Chinese = Messages{
 	ReportNoPending:           "没有待处理的 CLI 崩溃报告。",
 	ReportHeaderFmt:           "CLI 崩溃报告 %s",
 	ReportCapturedFmt:         "捕获时间：%s",
-	ReportPreviewOnlyFmt:      "当前仅预览。运行 `reasonix report send %s` 可发送这份报告。",
-	ReportSendPrompt:          "将这份已脱敏报告发送到 crash.reasonix.io？",
+	ReportPreviewOnlyFmt:      "当前仅预览。AIP 将报告 %s 保留在本地；可用 `aip report delete` 删除。",
+	ReportSendPrompt:          "AIP 仅在本地保留崩溃报告，不会上传。",
 	ReportKept:                "报告已保留在本地。",
 	ReportDeletedFmt:          "已删除 CLI 崩溃报告 %s。",
 	ReportSentFmt:             "已发送 CLI 崩溃报告 %s。",
@@ -525,61 +525,60 @@ var Chinese = Messages{
 	ReportUploadFailedFmt:     "报告上传失败；本地报告已保留：%v",
 	ReportSentDeleteFailedFmt: "报告已发送，但无法删除本地副本：%v",
 	ReportUsageBody: `用法：
-  reasonix report                 预览最新本地报告并确认是否发送
-  reasonix report list            列出本地 CLI 崩溃报告
-  reasonix report show [ID]       预览报告（省略 ID 时使用最新一份）
-  reasonix report send [ID]       发送已审阅报告，成功后删除本地副本
-  reasonix report delete [ID]     不发送，直接删除本地报告`,
+  aip report                 预览最新本地报告
+  aip report list            列出本地 CLI 崩溃报告
+  aip report show [ID]       预览报告（省略 ID 时使用最新一份）
+  aip report delete [ID]     删除本地报告`,
 
-	CLITelemetryConsentNotice:           "Reasonix 可以向 crash.reasonix.io 发送匿名、完全不含内容的 CLI 使用统计：随机安装 ID、版本、操作系统和固定质量分桶。绝不会发送 prompt、回答、代码、路径、模型或工具内容、环境变量。之后可运行 `reasonix config telemetry off` 关闭。",
+	CLITelemetryConsentNotice:           "AIP 独立发行版不会向上游发送 CLI 使用统计。",
 	CLITelemetryConsentPrompt:           "允许发送匿名 CLI 使用统计吗？",
 	CLITelemetryConsentInvalid:          "请输入 y 或 n。",
 	CLITelemetryConsentSaveFailedFmt:    "由于无法保存偏好设置，CLI 使用统计仍保持关闭：%v",
 	CLITelemetryConsentCleanupFailedFmt: "CLI 使用统计已关闭，但无法删除待发送统计：%v",
 
-	UsageBody: `reasonix — 由配置和插件驱动的 coding agent（多模型）
+	UsageBody: `AIP — 人-AI协作编程工具
 
 用法：
-  reasonix [--model NAME] [-c|--continue] [-r|--resume [QUERY]] [--permission-mode MODE] [--effort LEVEL] [--add-dir PATH]   交互式会话
-  reasonix -p|--print [--model NAME] [--output-format text|json|stream-json] [--allowed-tools RULES] [--add-dir PATH] <task>
-  reasonix run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>
-  reasonix run --events-jsonl [--model NAME] <task>      输出脱敏结构化事件 JSONL
-  reasonix review [--base BRANCH] [--commit SHA] [--model NAME]  AI 代码审查（基于本地 diff）
-  reasonix serve [--model NAME] [--addr HOST:PORT] [--auth none|token|password] [--token STR] [--password STR] [--hash-password]  通过 HTTP+SSE 提供服务（支持可选认证）
-  reasonix acp [--model NAME]                           通过 stdio 提供 Agent Client Protocol（也可用：reasonix --acp）
-  reasonix setup [path]                                 交互式配置向导；生成 reasonix.toml（及 .env）
-  reasonix config reasoning-language [auto|zh|en]        配置可见思考语言
-  reasonix config compact-ratio [--local] [65..85]       配置自动压缩阈值
-  reasonix config telemetry [auto|on|off]                配置不含内容的 CLI 使用统计
-  reasonix report [list|show|send|delete] [ID]           审阅并明确发送本地 CLI 崩溃报告
-  reasonix mcp <add|remove|list|import>                 管理 reasonix.toml 里的 MCP 服务器
-  reasonix subagent <list|create|edit|delete|try|run>   管理和运行隔离子智能体 profile
-  reasonix init                                         查看如何生成项目记忆（AGENTS.md）
-  reasonix doctor [--json]                              输出脱敏的本地诊断信息
-  reasonix doctor session <branch-id> [--zip] [--out PATH]  导出会话冲突诊断 zip
-  reasonix session list --json [--dir PATH]             为机器客户端列出脱敏会话
-  reasonix session show|status <machine-session-id> --json [--dir PATH]  查询单个脱敏会话
-  reasonix session recovery [<machine-session-id>] --json [--dir PATH]  查询脱敏恢复状态
-  reasonix hook list|status --json [--dir PATH]         查看脱敏 Hook 状态
-  reasonix task list|show --json [--dir PATH]           查看脱敏 Task 状态
-  reasonix bot start|doctor|weixin-login                多渠道 IM bot 网关
-  reasonix upgrade [--check] [--force]                   更新到最新正式版（别名：reasonix update）
-  reasonix version
-  reasonix help
+  aip [--model NAME] [-c|--continue] [-r|--resume [QUERY]] [--permission-mode MODE] [--effort LEVEL] [--add-dir PATH]   交互式会话
+  aip -p|--print [--model NAME] [--output-format text|json|stream-json] [--allowed-tools RULES] [--add-dir PATH] <task>
+  aip run [--model NAME] [--max-steps N] [-c|--continue] [--resume PATH] [--copy] [--output-format FORMAT] <task>
+  aip run --events-jsonl [--model NAME] <task>      输出脱敏结构化事件 JSONL
+  aip review [--base BRANCH] [--commit SHA] [--model NAME]  AI 代码审查（基于本地 diff）
+  aip serve [--model NAME] [--addr HOST:PORT] [--auth none|token|password] [--token STR] [--password STR] [--hash-password]  通过 HTTP+SSE 提供服务（支持可选认证）
+  aip acp [--model NAME]                           通过 stdio 提供 Agent Client Protocol（也可用：aip --acp）
+  aip setup [path]                                 交互式配置向导；生成 aip.toml（及 .env）
+  aip config reasoning-language [auto|zh|en]        配置可见思考语言
+  aip config compact-ratio [--local] [65..85]       配置自动压缩阈值
+  aip config telemetry [auto|on|off]                配置不含内容的 CLI 使用统计
+  aip report [list|show|delete] [ID]                查看或删除本地 CLI 崩溃报告
+  aip mcp <add|remove|list|import>                 管理 aip.toml 里的 MCP 服务器
+  aip subagent <list|create|edit|delete|try|run>   管理和运行隔离子智能体 profile
+  aip init                                         查看如何生成项目记忆（AGENTS.md）
+  aip doctor [--json]                              输出脱敏的本地诊断信息
+  aip doctor session <branch-id> [--zip] [--out PATH]  导出会话冲突诊断 zip
+  aip session list --json [--dir PATH]             为机器客户端列出脱敏会话
+  aip session show|status <machine-session-id> --json [--dir PATH]  查询单个脱敏会话
+  aip session recovery [<machine-session-id>] --json [--dir PATH]  查询脱敏恢复状态
+  aip hook list|status --json [--dir PATH]         查看脱敏 Hook 状态
+  aip task list|show --json [--dir PATH]           查看脱敏 Task 状态
+  aip bot start|doctor|weixin-login                多渠道 IM bot 网关
+  aip upgrade [--check] [--force]                   显示独立发行版更新策略
+  aip version
+  aip help
 
 示例：
-  reasonix
-  reasonix --continue
-  reasonix --resume provider-config
-  reasonix run "把 main.go 里的 TODO 实现掉"
-  reasonix run --model mimo-pro "给这个函数补单元测试"
-  reasonix -p "总结这个仓库" --output-format json
-  reasonix subagent run review "审查当前改动"
-  echo "解释这段代码" | reasonix run
+  aip
+  aip --continue
+  aip --resume provider-config
+  aip run "把 main.go 里的 TODO 实现掉"
+  aip run --model mimo-pro "给这个函数补单元测试"
+  aip -p "总结这个仓库" --output-format json
+  aip subagent run review "审查当前改动"
+  echo "解释这段代码" | aip run
 
 配置：
-  优先级：flag > ./reasonix.toml > <Reasonix home>/config.toml > 内置默认值
+  优先级：flag > ./aip.toml > <AIP home>/config.toml > 内置默认值
   密钥通过 api_key_env 从环境变量注入（如 DEEPSEEK_API_KEY）。
-  运行 'reasonix setup' 生成配置；详见 docs/SPEC.md。
+  运行 'aip setup' 生成配置；详见 docs/SPEC.md。
 `,
 }

@@ -77,8 +77,8 @@ function baseReport(runtime: boolean): CapabilityDiagnosticsReport {
     },
     instructions: { docs: [{ path: "<workspace>/AGENTS.md", scope: "project", directory: "<workspace>", depth: 0, order: 1 }] },
     skills: {
-      roots: [{ path: "<workspace>/.reasonix/skills", scope: "project", status: "ok" }],
-      entries: [{ name: "demo", path: "<workspace>/.reasonix/skills/demo/SKILL.md", status: "winner" }],
+      roots: [{ path: "<workspace>/.aip/skills", scope: "project", status: "ok" }],
+      entries: [{ name: "demo", path: "<workspace>/.aip/skills/demo/SKILL.md", status: "winner" }],
       winners: 1,
       shadowed: 0,
     },

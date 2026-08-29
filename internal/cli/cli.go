@@ -139,7 +139,8 @@ func Run(args []string, version string) int {
 		return mcpCommand(rest)
 	case "remote":
 		configureCLIThemeFromConfig()
-		return remoteCommand(rest, version)
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, aipRemoteRuntimeDisabled)
+		return 1
 	case "plugin":
 		configureCLIThemeFromConfig()
 		return pluginCommand(rest)
@@ -532,7 +533,7 @@ func runAgent(args []string, version string) int {
 	promptFile := fs.String("prompt-file", "", "read the task from a UTF-8 file")
 	cont := registerContinueFlag(fs)
 	resume := fs.String("resume", "", "resume a specific session file (non-interactive; takes precedence over --continue)")
-	copySession := fs.Bool("copy", false, "with --resume/--continue: duplicate the session and continue in the copy (escape hatch when the original is held by another Reasonix process)")
+	copySession := fs.Bool("copy", false, "with --resume/--continue: duplicate the session and continue in the copy (escape hatch when the original is held by another AIP process)")
 	effort := fs.String("effort", "", "session reasoning effort override")
 	permissionMode := fs.String("permission-mode", "ask", "permission mode: manual | ask | auto | acceptEdits | dontAsk | plan | bypassPermissions")
 	autoApprove := fs.BoolP("auto", "y", false, "explicitly auto-approve ordinary writer fallbacks (alias for --permission-mode auto)")
@@ -602,7 +603,7 @@ func runAgent(args []string, version string) int {
 		return 2
 	}
 	if prompt == "" {
-		fmt.Fprintln(os.Stderr, i18n.M.UsageRunHint)
+		fmt.Fprintln(os.Stderr, productSurfaceText(i18n.M.UsageRunHint))
 		return 2
 	}
 	var machineIdentityKey []byte
@@ -1017,7 +1018,7 @@ func runServe(args []string) int {
 		defer os.Remove(*pidFile)
 	}
 
-	fmt.Printf("reasonix serve — %s on http://%s\n", ctrl.Label(), displayAddr)
+	fmt.Printf("aip serve — %s on http://%s\n", ctrl.Label(), displayAddr)
 	if srv.AuthMode() == "token" {
 		fmt.Printf("  auth: token\n")
 		// Under --port-file the process is supervised (e.g. remote bootstrap):
@@ -1066,7 +1067,7 @@ func runServe(args []string) int {
 // prompt loop that keeps conversation context across turns. Exit with
 // 'exit'/'quit' or Ctrl-D.
 func chatREPL(args []string, version string) int {
-	fs := pflag.NewFlagSet("reasonix", pflag.ContinueOnError)
+	fs := pflag.NewFlagSet("aip", pflag.ContinueOnError)
 	fs.SetInterspersed(true)
 	model := fs.String("model", "", "provider name (default: config default_model)")
 	profileFlag := fs.String("profile", "balanced", "runtime profile: economy | balanced | delivery")
@@ -1074,7 +1075,7 @@ func chatREPL(args []string, version string) int {
 	cont := registerContinueFlag(fs)
 	resume := fs.StringP("resume", "r", "", "resume by session ID/query, or open the picker when no value is given")
 	fs.Lookup("resume").NoOptDefVal = resumePickerSentinel
-	copySession := fs.Bool("copy", false, "with --resume/--continue: duplicate the selected session and continue in the copy (escape hatch when the original is held by another Reasonix process)")
+	copySession := fs.Bool("copy", false, "with --resume/--continue: duplicate the selected session and continue in the copy (escape hatch when the original is held by another AIP process)")
 	yolo := fs.Bool("dangerously-skip-permissions", false, "YOLO: auto-approve approval-gated tool calls this session; same runtime mode as Ctrl+Y")
 	fs.BoolVar(yolo, "yolo", false, "alias for --dangerously-skip-permissions")
 	dir := fs.String("dir", "", "change to this directory first (project root); config, sandbox and file tools resolve from here")
@@ -1449,7 +1450,7 @@ func defaultConfigTarget() string {
 	if p := config.UserConfigPath(); p != "" {
 		return p
 	}
-	return "reasonix.toml"
+	return config.ProjectConfigName()
 }
 
 // defaultEnvTarget is the display target for the reasonix-owned global
@@ -1466,7 +1467,7 @@ func resolveSetupTargets(args []string) setupTargets {
 	for _, a := range args {
 		switch a {
 		case "--local", "-l":
-			t.config = "reasonix.toml"
+			t.config = config.ProjectConfigName()
 		default:
 			t.config = a
 		}
@@ -2354,7 +2355,7 @@ func readStdin() string {
 }
 
 func usage() {
-	fmt.Print(i18n.M.UsageBody)
+	fmt.Print(productSurfaceText(i18n.M.UsageBody))
 }
 
 func configCommand(args []string) int {
@@ -2532,7 +2533,7 @@ func configAutoPlanCompatibilityCommand(args []string) int {
 
 func configReasoningLanguageCommand(args []string) int {
 	fs := flag.NewFlagSet("config reasoning-language", flag.ContinueOnError)
-	local := fs.Bool("local", false, "write ./reasonix.toml instead of the user config")
+	local := fs.Bool("local", false, "write ./"+config.ProjectConfigName()+" instead of the user config")
 	if code, ok := parseCommandFlags(fs, args); !ok {
 		return code
 	}
@@ -2557,7 +2558,7 @@ func configReasoningLanguageCommand(args []string) int {
 	}
 	path := config.UserConfigPath()
 	if *local {
-		path = "reasonix.toml"
+		path = config.ProjectConfigName()
 	}
 	if path == "" {
 		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, "cannot resolve config path")
@@ -2602,7 +2603,7 @@ func configReasoningLanguageCommand(args []string) int {
 
 func configCompactRatioCommand(args []string) int {
 	fs := flag.NewFlagSet("config compact-ratio", flag.ContinueOnError)
-	local := fs.Bool("local", false, "write ./reasonix.toml instead of the user config")
+	local := fs.Bool("local", false, "write ./"+config.ProjectConfigName()+" instead of the user config")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -2629,7 +2630,7 @@ func configCompactRatioCommand(args []string) int {
 	path := config.UserConfigPath()
 	scope := "user"
 	if *local {
-		path = "reasonix.toml"
+		path = config.ProjectConfigName()
 		scope = "project"
 	}
 	if path == "" {
@@ -2674,8 +2675,8 @@ func configCompactRatioCommand(args []string) int {
 }
 
 func compactRatioSource() string {
-	if config.ConfigFileDefinesCompactRatio("reasonix.toml") {
-		return "project: " + displayPath("reasonix.toml")
+	if path := config.ProjectConfigLoadPathForRoot("."); config.ConfigFileDefinesCompactRatio(path) {
+		return "project: " + displayPath(path)
 	}
 	if path := config.UserConfigPath(); path != "" && config.ConfigFileDefinesCompactRatio(path) {
 		return "user: " + displayPath(path)
@@ -2698,7 +2699,7 @@ func configTelemetryUsage() {
 
 func configCompactRatioUsage() {
 	fmt.Print(`Usage:
-  reasonix config compact-ratio [--local] [65..85]
+  aip config compact-ratio [--local] [65..85]
 `)
 }
 
@@ -2769,18 +2770,18 @@ func cliTelemetrySessionMode(cont, resume, copySession bool) string {
 
 func configAutoPlanCompatibilityUsage() {
 	fmt.Print(`Usage:
-  reasonix config auto-plan [off]
+  aip config auto-plan [off]
 `)
 }
 
 func configReasoningLanguageUsage() {
 	fmt.Print(`Usage:
-  reasonix config reasoning-language [--local] [auto|zh|en]
+  aip config reasoning-language [--local] [auto|zh|en]
 `)
 }
 
 func configCurrencyUsage() {
 	fmt.Print(`Usage:
-  reasonix config currency [auto|CNY|USD]
+  aip config currency [auto|CNY|USD]
 `)
 }

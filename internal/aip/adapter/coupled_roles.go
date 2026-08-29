@@ -391,7 +391,7 @@ func (p ReasonixOptions) readOnlyResultWithResearch(ctx context.Context, workspa
 }
 
 func (p ReasonixOptions) readOnlyResultWithResearchTimeout(ctx context.Context, workspace string, role control.AIPRole, label, prompt string, allowResearch bool, timeout time.Duration, readPaths ...string) (roleReadResult, error) {
-	if p.ParentTaskAgent != nil && role == control.AIPRoleAligner {
+	if p.Runtime != nil && role == control.AIPRoleAligner {
 		return p.parentL1Result(ctx, workspace, label, prompt, readPaths...)
 	}
 	sink := &captureSink{}
@@ -426,7 +426,7 @@ func (p ReasonixOptions) readOnlyResultWithResearchTimeout(ctx context.Context, 
 	return roleReadResult{Output: sink.LastMessage(), SessionID: ctrl.SessionPath(), Transcript: sink.JSONL()}, nil
 }
 
-// parentL1Result preserves the user-facing Reasonix session for L1
+// parentL1Result preserves the user-facing AIP session for L1
 // understanding, arbitration, and delivery while retaining the same typed
 // output and isolated read-only tool boundary used by child-role calls.
 func (p ReasonixOptions) parentL1Result(ctx context.Context, workspace, label, prompt string, readPaths ...string) (roleReadResult, error) {
@@ -439,21 +439,21 @@ func (p ReasonixOptions) parentL1Result(ctx context.Context, workspace, label, p
 	if err != nil {
 		return roleReadResult{}, err
 	}
-	parent := p.ParentTaskAgent
-	sessionID := parent.SessionID()
+	runtimePort := p.Runtime
+	sessionID := runtimePort.SessionID()
 	if p.Budget != nil {
 		if err := p.Budget.BeginRoleCall(label, sessionID); err != nil {
 			return roleReadResult{SessionID: sessionID}, err
 		}
 	}
-	var result control.ParentTaskAgentResult
+	var result control.TaskSpanResult
 	run := func(callCtx context.Context) error {
-		request := control.ParentTaskAgentRequest{Prompt: prompt, WorkspaceRoot: workspace, Registry: registry, Policy: policy}
+		request := control.TaskSpanRequest{Prompt: prompt, WorkspaceRoot: workspace, Registry: registry, Policy: policy}
 		var runErr error
 		if strings.Contains(label, "delivery") {
-			result, runErr = parent.Deliver(callCtx, request)
+			result, runErr = runtimePort.RunTaskSpan(callCtx, control.TaskSpanDeliver, request)
 		} else {
-			result, runErr = parent.Understand(callCtx, request)
+			result, runErr = runtimePort.RunTaskSpan(callCtx, control.TaskSpanUnderstand, request)
 		}
 		return runErr
 	}

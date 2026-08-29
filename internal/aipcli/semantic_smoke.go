@@ -45,7 +45,7 @@ func semanticModelIdentityFromConfig(cfg *config.Config, modelRef string) (seman
 
 func configuredModelIdentity(cfg *config.Config, modelRef, caller string) (semanticModelIdentity, error) {
 	if cfg == nil {
-		return semanticModelIdentity{}, fmt.Errorf("%s model identity requires Reasonix config", caller)
+		return semanticModelIdentity{}, fmt.Errorf("%s model identity requires AIP config", caller)
 	}
 	entry, ok := cfg.ResolveModel(strings.TrimSpace(modelRef))
 	if !ok {
@@ -98,7 +98,7 @@ func parseSemanticSmokeOptions(args []string, stderr io.Writer) (semanticSmokeOp
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(fileadvisorfixture.Guided), "expert, guided, or foundational")
 	worker := fs.String("worker", "mock", "mock, reasonix, or aider")
-	model := fs.String("model", "deepseek-v4-flash", "configured Reasonix model")
+	model := fs.String("model", "deepseek-v4-flash", "configured AIP model")
 	budgetCNY := fs.Float64("budget-cny", 1.0, "whole-session budget in CNY")
 	aiderBin := fs.String("aider-bin", "", "pinned Aider v0.86.0 executable")
 	if err := fs.Parse(args); err != nil {

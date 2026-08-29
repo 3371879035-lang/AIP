@@ -21,6 +21,8 @@ func migrationRescueHome(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	t.Setenv("AIP_HOME", "")
+	t.Setenv("AIP_STATE_HOME", "")
 	t.Setenv("REASONIX_HOME", "")
 	t.Setenv("REASONIX_STATE_HOME", filepath.Join(home, "new-state"))
 	t.Setenv("REASONIX_CREDENTIALS_STORE", "file")
@@ -186,7 +188,7 @@ func TestRunLegacyRescueSkipsImplicitSourcesWhenIsolated(t *testing.T) {
 		t.Fatalf("isolated rescue imported legacy memory, stat err=%v", err)
 	}
 	joined := strings.Join(notices, "\n")
-	if !strings.Contains(joined, "REASONIX_HOME is set; implicit legacy migration is skipped") {
+	if !strings.Contains(joined, "isolated AIP state is active; implicit legacy migration is skipped") {
 		t.Fatalf("missing isolated skip notice in:\n%s", joined)
 	}
 }

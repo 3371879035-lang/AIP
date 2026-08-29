@@ -152,5 +152,5 @@ if (-not $SkipDesktopInstall) {
 if ($SkipPathUpdate) {
     Write-Host "User PATH was not changed because -SkipPathUpdate was supplied."
 } else {
-    Write-Host "Only the AIP user PATH entry was removed. Existing reasonix commands were not changed."
+    Write-Host "Only the AIP user PATH entry was removed. Other commands were not changed."
 }

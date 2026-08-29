@@ -34,17 +34,24 @@ type aipTestCoordinator struct {
 	run     func(context.Context) error
 }
 
-func (c *aipTestCoordinator) ShouldHandle(input string) bool {
-	return input == "fix the parser"
-}
-
-func (c *aipTestCoordinator) Run(ctx context.Context, req AIPRunRequest) error {
+func (c *aipTestCoordinator) HandleTurn(ctx context.Context, turn AIPTurnRequest) error {
 	c.calls.Add(1)
-	c.request = req
-	if c.run != nil {
-		return c.run(ctx)
+	c.request = turn.Run
+	if turn.Run.RawInput != "fix the parser" {
+		if turn.RunConversation == nil {
+			return errors.New("missing conversation runtime")
+		}
+		return turn.RunConversation(ctx)
 	}
-	return nil
+	if turn.RunExecution == nil {
+		return errors.New("missing execution runtime")
+	}
+	return turn.RunExecution(ctx, func(ctx context.Context, _ AIPRunRequest) error {
+		if c.run != nil {
+			return c.run(ctx)
+		}
+		return nil
+	})
 }
 
 func (c *aipTestCoordinator) Status() contract.AIPRunStatus { return c.status }
@@ -52,7 +59,7 @@ func (c *aipTestCoordinator) Status() contract.AIPRunStatus { return c.status }
 func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	runner := &aipTestRunner{}
 	coord := &aipTestCoordinator{status: contract.AIPRunStatus{RunID: "run-1", State: contract.StateAligning}}
-	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
+	c := New(Options{Runner: runner, AIPHost: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
 
 	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
 		t.Fatal(err)
@@ -66,8 +73,8 @@ func TestControllerRoutesCodeActionToAIPOnce(t *testing.T) {
 	if !coord.request.Interactive || coord.request.WorkspaceRoot == "" || coord.request.Ask == nil {
 		t.Fatalf("incomplete AIP request: %+v", coord.request)
 	}
-	if coord.request.ParentTaskAgent == nil {
-		t.Fatal("AIP request omitted the parent task agent port")
+	if coord.request.Runtime == nil {
+		t.Fatal("AIP request omitted the task runtime port")
 	}
 	if got := c.AIPStatus(); got.RunID != "run-1" || got.State != contract.StateAligning {
 		t.Fatalf("AIPStatus() = %+v", got)
@@ -87,13 +94,13 @@ func TestControllerAIPTurnKeepsUserUnderstandingAndDeliveryInParentSession(t *te
 	exec := agent.New(nil, nil, agent.NewSession("system"), agent.Options{}, event.Discard)
 	dir := t.TempDir()
 	c := New(Options{
-		Runner:         &aipTestRunner{},
-		Executor:       exec,
-		AIPCoordinator: coord,
-		WorkspaceRoot:  dir,
-		SessionDir:     dir,
-		SessionPath:    filepath.Join(dir, "parent.jsonl"),
-		Sink:           event.Discard,
+		Runner:        &aipTestRunner{},
+		Executor:      exec,
+		AIPHost:       coord,
+		WorkspaceRoot: dir,
+		SessionDir:    dir,
+		SessionPath:   filepath.Join(dir, "parent.jsonl"),
+		Sink:          event.Discard,
 	})
 	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
 		t.Fatal(err)
@@ -116,7 +123,7 @@ func TestControllerAIPTurnKeepsUserUnderstandingAndDeliveryInParentSession(t *te
 	}
 }
 
-func TestParentTaskAgentKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t *testing.T) {
+func TestTaskRuntimeKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t *testing.T) {
 	provider := &scriptedTurns{turns: [][]provider.Chunk{textTurn("private execution completion")}}
 	executor := agent.New(provider, tool.NewRegistry(), agent.NewSession("system"), agent.Options{}, event.Discard)
 	var published []event.Event
@@ -130,7 +137,7 @@ func TestParentTaskAgentKeepsExecutionInParentSessionWithoutStreamingPrivateRepl
 		SessionPath:   filepath.Join(dir, "parent.jsonl"),
 	})
 
-	result, err := (parentTaskAgentPort{controller: c}).Execute(context.Background(), ParentTaskAgentRequest{
+	result, err := (controllerRuntimePort{controller: c}).RunTaskSpan(context.Background(), TaskSpanExecute, TaskSpanRequest{
 		Prompt:        "Continue the approved implementation.",
 		RawUserInput:  "fix the parser",
 		WorkspaceRoot: dir,
@@ -161,7 +168,7 @@ func TestControllerRoutesHTTPCodeActionToAIP(t *testing.T) {
 		close(done)
 		return nil
 	}}
-	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
+	c := New(Options{Runner: runner, AIPHost: coord, WorkspaceRoot: t.TempDir(), SessionPath: "session.jsonl"})
 
 	c.SubmitHTTP("fix the parser")
 	select {
@@ -183,7 +190,7 @@ func TestControllerRoutesHTTPCodeActionToAIP(t *testing.T) {
 func TestControllerLeavesOrdinaryChatOnOriginalRunner(t *testing.T) {
 	runner := &aipTestRunner{}
 	coord := &aipTestCoordinator{}
-	c := New(Options{Runner: runner, AIPCoordinator: coord})
+	c := New(Options{Runner: runner, AIPHost: coord})
 
 	if err := c.RunTurn(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
@@ -191,21 +198,21 @@ func TestControllerLeavesOrdinaryChatOnOriginalRunner(t *testing.T) {
 	if got := runner.calls.Load(); got != 1 {
 		t.Fatalf("runner calls = %d, want 1", got)
 	}
-	if got := coord.calls.Load(); got != 0 {
-		t.Fatalf("coordinator calls = %d, want 0", got)
+	if got := coord.calls.Load(); got != 1 {
+		t.Fatalf("AIP host calls = %d, want 1", got)
 	}
 }
 
 func TestControllerDoesNotRunFeedbackStateMachineBeforeNormalConversation(t *testing.T) {
 	runner := &aipTestRunner{}
 	coord := &aipTestCoordinator{}
-	c := New(Options{Runner: runner, AIPCoordinator: coord, WorkspaceRoot: t.TempDir()})
+	c := New(Options{Runner: runner, AIPHost: coord, WorkspaceRoot: t.TempDir()})
 
 	if err := c.RunTurn(context.Background(), "这次结果不满意，需要调整"); err != nil {
 		t.Fatal(err)
 	}
-	if got := coord.calls.Load(); got != 0 {
-		t.Fatalf("AIP graph calls = %d, want 0", got)
+	if got := coord.calls.Load(); got != 1 {
+		t.Fatalf("AIP host calls = %d, want 1", got)
 	}
 	if got := runner.calls.Load(); got != 1 {
 		t.Fatalf("normal L1 runner calls = %d, want 1", got)
@@ -215,7 +222,7 @@ func TestControllerDoesNotRunFeedbackStateMachineBeforeNormalConversation(t *tes
 func TestControllerInternalAIPRoleCannotReenterAIP(t *testing.T) {
 	runner := &aipTestRunner{}
 	coord := &aipTestCoordinator{}
-	c := New(Options{Runner: runner, AIPCoordinator: coord, AIPRole: AIPRoleBuilder})
+	c := New(Options{Runner: runner, AIPHost: coord, AIPRole: AIPRoleBuilder})
 
 	if err := c.RunTurn(context.Background(), "fix the parser"); err != nil {
 		t.Fatal(err)
@@ -231,7 +238,7 @@ func TestControllerInternalAIPRoleCannotReenterAIP(t *testing.T) {
 func TestControllerSpecCheckerCannotReenterAIP(t *testing.T) {
 	runner := &aipTestRunner{}
 	coord := &aipTestCoordinator{}
-	c := New(Options{Runner: runner, AIPCoordinator: coord, AIPRole: AIPRoleSpecChecker})
+	c := New(Options{Runner: runner, AIPHost: coord, AIPRole: AIPRoleSpecChecker})
 
 	if err := c.RunTurn(context.Background(), "修改登录按钮"); err != nil {
 		t.Fatal(err)
@@ -284,7 +291,7 @@ func TestControllerPassesCancellationToAIP(t *testing.T) {
 		<-ctx.Done()
 		return want
 	}}
-	c := New(Options{AIPCoordinator: coord})
+	c := New(Options{AIPHost: coord})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -296,7 +303,7 @@ func TestControllerPassesCancellationToAIP(t *testing.T) {
 
 func TestControllerHeadlessAIPRequestIsNonInteractive(t *testing.T) {
 	coord := &aipTestCoordinator{}
-	c := New(Options{AIPCoordinator: coord})
+	c := New(Options{AIPHost: coord})
 
 	if err := c.Run(context.Background(), "fix the parser"); err != nil {
 		t.Fatal(err)

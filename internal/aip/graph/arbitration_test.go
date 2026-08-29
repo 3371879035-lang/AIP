@@ -95,6 +95,51 @@ func TestFallbackFailureEvidenceAssessmentReadsBothCommandStreams(t *testing.T) 
 	}
 }
 
+func TestFallbackFailureEvidenceAssessmentPrefersCandidateLifecycleOverErrorText(t *testing.T) {
+	publication := L3OutcomePublication{
+		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
+		TargetLifecycle: []TargetLifecycle{{
+			Path: "experiment/checkpoint.py", Kind: TargetExpectedCreate,
+			BaselineStatus: TargetExpectedAbsentAtBaseline, CurrentStatus: TargetCandidateDisappeared,
+		}},
+		Commands: []PublicCommandEvidence{{
+			ID: "verify", Stderr: "ModuleNotFoundError: No module named 'checkpoint'",
+		}},
+	}
+
+	assessment := FallbackFailureEvidenceAssessment(publication, "retry_l3")
+
+	if assessment.FailureClass != FailureImplementation || assessment.RepairScope != RepairLocal || assessment.RecommendedAction != "retry_l3" || !assessment.CodeChangeRequired {
+		t.Fatalf("Host-owned candidate lifecycle was overridden by generic dependency text: %#v", assessment)
+	}
+}
+
+func TestApplyHostFailureOwnershipOverridesDependencyClaimForMissingCandidateTarget(t *testing.T) {
+	publication := L3OutcomePublication{
+		Attempt: 2, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"},
+		TargetLifecycle: []TargetLifecycle{{
+			Path: "experiment/checkpoint.py", Kind: TargetExpectedCreate,
+			BaselineStatus: TargetExpectedAbsentAtBaseline, CurrentStatus: TargetCreationMissingAfterBuilder,
+		}},
+	}
+	record := L2CriticRecord{
+		PublicationHash: HashJSONOrEmpty(publication), Recommendation: "ask_user", EvidenceIDs: []string{"harness"},
+		Assessment: &FailureEvidenceAssessment{
+			FailureClass: FailureDependency, RepairScope: RepairNonCode, EvidenceSufficient: true,
+			RecommendedAction: "ask_user", CodeChangeRequired: false, EvidenceIDs: []string{"harness"},
+		},
+	}
+
+	got := ApplyHostFailureOwnership(publication, record)
+
+	if got.Recommendation != "retry_l3" || got.Assessment == nil || got.Assessment.FailureClass != FailureImplementation || got.Assessment.RepairScope != RepairLocal || !got.Assessment.CodeChangeRequired {
+		t.Fatalf("critic dependency claim overrode Host-owned candidate lifecycle: %#v", got)
+	}
+	if err := ValidateL2CriticRecord(got, publication); err != nil {
+		t.Fatalf("Host lifecycle ownership produced an invalid critic record: %v", err)
+	}
+}
+
 func TestApplyHostFailureOwnershipStopsIntrinsicAcceptanceFailure(t *testing.T) {
 	publication := L3OutcomePublication{
 		StopReason:         "public-test-failed",

@@ -681,6 +681,9 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 		assessment.CodeChangeRequired = false
 		return assessment
 	}
+	if lifecycleAssessment, _, ok := candidateLifecycleFailureAssessment(publication); ok {
+		return lifecycleAssessment
+	}
 
 	streams := make([]string, 0, len(publication.Commands)*2)
 	for _, command := range publication.Commands {
@@ -748,11 +751,16 @@ func repairScopeForAction(action string) RepairScope {
 	}
 }
 
-// ApplyHostFailureOwnership prevents an intrinsic defect in a frozen
-// acceptance asset from being sent to L3 as an implementation repair. The
-// rule is intentionally narrow: ordinary assertion failures still describe
-// candidate behavior and remain eligible for Builder repair.
+// ApplyHostFailureOwnership gives Host lifecycle and acceptance facts priority
+// over a model's failure label. Missing worker targets stay in the bounded
+// repair lane; intrinsic frozen-acceptance defects cannot be sent to Builder.
 func ApplyHostFailureOwnership(publication L3OutcomePublication, record L2CriticRecord) L2CriticRecord {
+	if assessment, fact, ok := candidateLifecycleFailureAssessment(publication); ok {
+		record.Findings = append(record.Findings, "Host ownership override: "+fact+"; this is an implementation defect, not an external dependency failure.")
+		record.Recommendation = assessment.RecommendedAction
+		record.Assessment = assessment
+		return record
+	}
 	path, failure, ok := intrinsicAcceptanceFailure(publication)
 	if !ok {
 		return record
@@ -773,6 +781,39 @@ func ApplyHostFailureOwnership(publication L3OutcomePublication, record L2Critic
 		EvidenceIDs:                   append([]string(nil), publication.EvidenceIDs...),
 	}
 	return record
+}
+
+func candidateLifecycleFailureAssessment(publication L3OutcomePublication) (*FailureEvidenceAssessment, string, bool) {
+	acceptance := make(map[string]bool)
+	for _, path := range normalizedEvidencePaths(publication.AcceptancePaths) {
+		acceptance[path] = true
+	}
+	targets := publication.TargetLifecycle
+	if len(targets) == 0 && publication.CandidateCheckpoint != nil {
+		targets = publication.CandidateCheckpoint.TargetLifecycle
+	}
+	for _, target := range targets {
+		path := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(strings.ToLower(target.Path), "\\", "/")), "./")
+		if path == "" || acceptance[path] {
+			continue
+		}
+		switch target.CurrentStatus {
+		case TargetCreationMissingAfterBuilder, TargetCandidateDisappeared, TargetExistingRegression:
+			fact := fmt.Sprintf("candidate target %q has Host lifecycle %q", path, target.CurrentStatus)
+			return &FailureEvidenceAssessment{
+				FailureClass:       FailureImplementation,
+				RepairScope:        RepairLocal,
+				EvidenceSufficient: true,
+				CompetingExplanations: []string{
+					fact,
+				},
+				RecommendedAction:  "retry_l3",
+				CodeChangeRequired: true,
+				EvidenceIDs:        append([]string(nil), publication.EvidenceIDs...),
+			}, fact, true
+		}
+	}
+	return nil, "", false
 }
 
 func intrinsicAcceptanceFailure(publication L3OutcomePublication) (string, string, bool) {

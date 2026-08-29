@@ -547,6 +547,29 @@ func TestRunNodeExecutorFallbackOutcomeCriticUsesDependencyRecoveryAction(t *tes
 	}
 }
 
+func TestRunNodeExecutorFallbackOutcomeCriticKeepsMissingCandidateTargetInBuilderLane(t *testing.T) {
+	publication := graph.L3OutcomePublication{
+		Attempt: 1, StopReason: "public-test-failed", EvidenceIDs: []string{"harness"}, ScopeValid: true,
+		TargetLifecycle: []graph.TargetLifecycle{{
+			Path: "experiment/checkpoint.py", Kind: graph.TargetExpectedCreate,
+			BaselineStatus: graph.TargetExpectedAbsentAtBaseline, CurrentStatus: graph.TargetCandidateDisappeared,
+		}},
+		Commands: []graph.PublicCommandEvidence{{
+			ID: "verify", Stderr: "ModuleNotFoundError: No module named 'checkpoint'",
+		}},
+	}
+	executor := &runNodeExecutor{publication: publication}
+
+	receipt, err := executor.Execute(context.Background(), graph.NodeTemplate{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic}, graph.GraphInstance{})
+
+	if err != nil || receipt.Status != graph.Passed {
+		t.Fatalf("fallback Critic rejected the candidate lifecycle diagnosis: receipt=%#v err=%v", receipt, err)
+	}
+	if executor.critic.Recommendation != "retry_l3" || executor.critic.Assessment == nil || executor.critic.Assessment.FailureClass != graph.FailureImplementation || executor.critic.Assessment.RepairScope != graph.RepairLocal || !executor.critic.Assessment.CodeChangeRequired {
+		t.Fatalf("missing candidate target escaped the Builder repair lane: %#v", executor.critic)
+	}
+}
+
 func TestRunNodeExecutorUsesHostFallbackWhenOutcomeCriticBudgetStops(t *testing.T) {
 	meter := adapter.NewNativeBudgetMeter(contract.Money{Amount: 0.01, Currency: "CNY"}, 2)
 	if err := meter.BeginRoleCall("critic", "critic-session"); err != nil {

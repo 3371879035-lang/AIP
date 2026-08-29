@@ -81,7 +81,7 @@ func buildL1UnderstandingPublication(
 		}
 	}
 
-	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference, projectEmpty)
+	reasons := understandingConfirmationReasons(brief, frame, draft, route, preference, projectEmpty, requirements)
 	status := "not-required"
 	if len(reasons) > 0 {
 		status = "awaiting-user"
@@ -111,6 +111,7 @@ func understandingConfirmationReasons(
 	route scope.RouteDecision,
 	preference userAssurancePreference,
 	projectEmpty bool,
+	effectiveRequirements []string,
 ) []string {
 	reasons := make([]string, 0, 6)
 	if route.Kind == scope.RouteAmbiguousProgramming {
@@ -129,15 +130,17 @@ func understandingConfirmationReasons(
 	if external > 0 {
 		reasons = append(reasons, "external-capability-or-dependency")
 	}
-	boundaries := contract.NormalizeStrings(append(append([]string{}, brief.NonGoals...), append(frame.NonGoals, draft.NonGoals...)...))
-	if len(boundaries) > 0 {
+	// A parent admission may add a routine guard such as "leave other content
+	// unchanged". Keep it visible, but only block for a boundary independently
+	// represented by the semantic frame or compiled draft.
+	semanticBoundaries := append([]string{}, frame.NonGoals...)
+	semanticBoundaries = append(semanticBoundaries, frame.Invariants...)
+	semanticBoundaries = append(semanticBoundaries, frame.PrivacyBoundaries...)
+	semanticBoundaries = append(semanticBoundaries, draft.NonGoals...)
+	if len(contract.NormalizeStrings(semanticBoundaries)) > 0 {
 		reasons = append(reasons, "meaningful-unacceptable-result")
 	}
-	requirements := append([]string{}, brief.Requirements...)
-	for _, requirement := range frame.Requirements {
-		requirements = append(requirements, requirement.Description)
-	}
-	if len(contract.NormalizeStrings(requirements)) >= 3 {
+	if len(contract.NormalizeStrings(effectiveRequirements)) >= 3 {
 		reasons = append(reasons, "multipart-observable-requirements")
 	}
 	if projectEmpty {

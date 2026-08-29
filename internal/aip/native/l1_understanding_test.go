@@ -69,6 +69,60 @@ func TestBuildL1UnderstandingPublicationKeepsSmallReversibleTaskNonBlocking(t *t
 	}
 }
 
+func TestBuildL1UnderstandingPublicationDoesNotDoubleCountAdmissionRequirements(t *testing.T) {
+	raw := "把 README 里的 `teh` 改成 `the`"
+	publication := buildL1UnderstandingPublication(
+		contract.IdeaBrief{
+			ID: "idea-readme", RawRequest: raw,
+			IntentSummary: "把 README.md 中的拼写错误 `teh` 修正为 `the`。",
+			Requirements: []string{
+				"README.md 中不再存在 `teh` 字样",
+				"原先包含 `teh` 的位置改为 `the`，其余内容不变",
+			},
+			NonGoals: []string{"不改动 README 中其他任何内容"},
+		},
+		semantic.MeaningFrame{
+			ID: "idea-readme", RawRequest: raw, Goal: raw,
+			ObservableOutcomes: []string{raw},
+			Requirements:       []semantic.MeaningRequirement{{ID: "req-001", Description: raw}},
+			ExplanationLevel:   contract.ExplanationConcise,
+		},
+		contract.IntentDraft{ID: "idea-readme", RawRequest: raw, Goal: raw, ExplanationLevel: contract.ExplanationConcise},
+		scope.RouteDecision{Kind: scope.RouteProgramming},
+		userAssurancePreference{},
+		false,
+	)
+
+	if publication.ConfirmationRequired {
+		t.Fatalf("clear reversible typo fix unexpectedly blocks: %+v", publication)
+	}
+	if len(publication.Requirements) != 2 || len(publication.Boundaries) != 1 {
+		t.Fatalf("public understanding lost useful detail: %+v", publication)
+	}
+}
+
+func TestBuildL1UnderstandingPublicationConfirmsCorroboratedBoundary(t *testing.T) {
+	raw := "整合两个组件，但最终产品不能只是旧产品里的一个模式"
+	publication := buildL1UnderstandingPublication(
+		contract.IdeaBrief{
+			ID: "idea-integration", RawRequest: raw, IntentSummary: "整合两个组件",
+			Requirements: []string{"形成统一产品"}, NonGoals: []string{"不能只是旧产品里的一个模式"},
+		},
+		semantic.MeaningFrame{
+			ID: "idea-integration", RawRequest: raw, Goal: "形成统一产品",
+			NonGoals: []string{"不能只是旧产品里的一个模式"},
+		},
+		contract.IntentDraft{ID: "idea-integration", RawRequest: raw, Goal: "形成统一产品"},
+		scope.RouteDecision{Kind: scope.RouteProgramming},
+		userAssurancePreference{},
+		false,
+	)
+
+	if !publication.ConfirmationRequired || !strings.Contains(publication.ConfirmationReason, "meaningful-unacceptable-result") {
+		t.Fatalf("corroborated product boundary did not require confirmation: %+v", publication)
+	}
+}
+
 func TestBuildL1UnderstandingPublicationDoesNotEchoMultipartRequestAsOneRequirement(t *testing.T) {
 	raw := "# 复杂任务\n\n从零创建训练实验。\n\n1. 使用真实平台数据。\n2. 保存并重载 checkpoint。"
 	publication := buildL1UnderstandingPublication(

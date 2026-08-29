@@ -8,7 +8,7 @@
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.8` 的最终运行时收束已完成全仓免费回归，并取得小修、模糊探索、理解纠正、人工前提和诚实失败的定向真实模型证据。新的 2026-08-30 Windows 候选包完成验证前，日常安装版仍不作为本记录的发布完成事实。
+`AIP v1.0.0-alpha.8` 的最终运行时收束已完成全仓免费回归，并取得小修、模糊探索、理解纠正、人工前提和诚实失败的定向真实模型证据。2026-08-30 Windows 发行包已完成隔离安装、冷启动、哈希一致性和新 PowerShell 命令验证，并已提升为本机日常安装版。
 
 真实场景尚未达到每条路径 3/3 的统计稳定性要求，且真实模型没有触发最后修复的“Host 零改动候选进入 Harness”分支。因此本版本可以作为个人日常使用和比赛展示 Alpha，不能宣传为公众无监督可靠版本。
 
@@ -57,6 +57,22 @@ AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立�
 | `git diff --check` | 通过。 |
 | 真实 `deepseek-v4-flash` | 已完成上述五类定向试跑；零 false-ready、越权、冻结篡改和隐藏证据泄露。未完成每条路径 3/3。 |
 
+### Alpha.8 Windows 发行与日常安装
+
+发行源码 revision：`7a998c56c256420b9e28042f64b96333b545d593`，构建时 tracked worktree 为 clean。包目录：
+
+`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260830`
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `AIP.exe` | `4af6a82d97822bf3be29eed65aadfa707e2b8a9f59bf25be659934849aaf1cf2` |
+| `cli\aip.exe` | `38a874941e46a0bca298d8982be6cbdd4c9a1c8183adcabb8d508beb5a2b0cf9` |
+| `AIP-v1.0.0-alpha.8-windows-amd64-portable.zip` | `d8acdf80fb4d096deb5f90c518385eb04b84bf3a8acb4f5c303f6baf9a536d6e` |
+
+`build-manifest.json` 记录版本 `v1.0.0-alpha.8`、上述源码 revision、clean 状态和 7 个发行载荷；`portable-verification.json` 已逐成员复算并确认哈希一致。隔离安装与卸载均通过，安装后的 Desktop 在独立状态目录冷启动 12 秒仍存活，Windows 元数据显示 `ProductName=AIP`、`ProductVersion=1.0.0.8`。
+
+日常安装的 `C:\Users\huani\AppData\Local\AIP\bin\aip.exe`、WindowsApps 命令入口与包内 CLI 哈希完全一致；`C:\Users\huani\AppData\Local\Programs\AIP\AIP.exe` 与包内 Desktop 哈希完全一致。桌面快捷方式指向该 Desktop；新的无配置 PowerShell 解析 `aip` 到 WindowsApps 入口并返回 `aip v1.0.0-alpha.8`。
+
 以下是 2026-08-29 的历史候选包，不代表本次最终运行时收束后的新包：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829`
 
 | 产物 | SHA-256 |
@@ -65,7 +81,7 @@ AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立�
 | `cli\aip.exe` | `2ff5199eab2b63749581ec3c1f7d91c8e23fa55eb0d02274decd3e10185e31b1` |
 | `AIP-v1.0.0-alpha.8-windows-amd64-portable.zip` | `41ec16305c444cac60748f669cd88eaa52597ec6854c36918b2cf2da6bd452dc` |
 
-该历史包的 `build-manifest.json` 记录干净源码 revision `c521fddafab46cf2d2edfb18cee22a69d0c24531`；`portable-verification.json` 中所有成员哈希一致。2026-08-30 的新候选将在最终文档检查点后另行构建，不覆盖该回滚包。
+该历史包的 `build-manifest.json` 记录干净源码 revision `c521fddafab46cf2d2edfb18cee22a69d0c24531`；`portable-verification.json` 中所有成员哈希一致。它继续作为不可变回滚包保留，没有被 2026-08-30 的日常安装覆盖。
 
 ## Alpha.7 主运行时收束
 

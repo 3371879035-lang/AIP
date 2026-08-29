@@ -7,6 +7,13 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
+$versionMatch = [regex]::Match($Version, '^v?(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?$')
+if (-not $versionMatch.Success) {
+    throw "AIP version '$Version' must use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-alpha.N"
+}
+$revision = if ($versionMatch.Groups[4].Success) { $versionMatch.Groups[4].Value } else { "0" }
+$windowsVersion = "$($versionMatch.Groups[1].Value).$($versionMatch.Groups[2].Value).$($versionMatch.Groups[3].Value).$revision"
+
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $desktopRoot = Join-Path $repoRoot "desktop"
 $go = "D:\AI编程项目\.toolchains\go1.26.5\go\bin\go.exe"
@@ -105,7 +112,7 @@ try {
     & $go run "./cmd/windows-resource" `
         -exe $releaseDesktop `
         -icon (Join-Path $desktopRoot "build\windows\icon.ico") `
-        -version "1.0.0.4" `
+        -version $windowsVersion `
         -description "AIP 人-AI协作编程工具" `
         -internal-name "AIP" `
         -original-filename "AIP.exe"
@@ -119,6 +126,9 @@ try {
 $versionInfo = (Get-Item -LiteralPath $releaseDesktop).VersionInfo
 if ($versionInfo.ProductName -ne "AIP") {
     throw "Desktop version metadata ProductName is '$($versionInfo.ProductName)', expected 'AIP'"
+}
+if ($versionInfo.ProductVersion -ne $windowsVersion) {
+    throw "Desktop version metadata ProductVersion is '$($versionInfo.ProductVersion)', expected '$windowsVersion'"
 }
 
 Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $outputRoot "LICENSE") -Force

@@ -1,14 +1,51 @@
-# AIP v1.0.0-alpha.7 第一版验收记录
+# AIP v1.0.0-alpha.8 第一版验收记录
 
 日期：2026-08-29
 源码分支：`aip-v1-native-integration`
-候选包源码 revision：`0cf7a927243667a8a059cedc2b0186cd83a943c1+dirty`
+候选包源码 revision：`c521fddafab46cf2d2edfb18cee22a69d0c24531`
 
 本记录只陈述由源码、收据、命令退出码或构建产物支持的事实。模型的自述、一次任务的技术判断，以及研究假设的效果，均不是 AIP 技术成功证据。
 
 ## 当前结论
 
-`AIP v1.0.0-alpha.7` 是当前个人使用与比赛展示的 Alpha 候选构建。它基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+`AIP v1.0.0-alpha.8` 已完成干净源码构建和免费回归，但尚未提升为日常安装版。真实 `deepseek-v4-flash` 准入因当前 API Key 返回 HTTP 401 而被正确归因为环境阻塞，因此 Alpha.8 还缺少计划要求的真实模型稳定性证据。当前 Alpha.7 安装保持不变。
+
+AIP 基于 MIT 许可的 DeepSeek-Reasonix 源码继续开发，但作为独立修改发行版 `AIP` 发布，不是上游 Reasonix 的官方版本、模式或插件。
+
+## Alpha.8 理解对齐与失败诊断
+
+- 复杂任务的理解确认不再依赖“从零”“新项目”“训练”等中英文短语，而是根据未解决问题、可观察要求、非目标、工作区状态、权限与风险等结构事实。
+- 第一次代码失败仍允许同一 Agent Loop 正常修正，不会默认额外调用 Critic 或 L2。
+- 第二次失败后，第三次写入前复用现有 Outcome Critic 进行事实隔离诊断。诊断只能选择停止、局部修正、结构性重规划、非代码前提、语义修订或一次只读检查。
+- 诊断不读执行者的自我解释、旧方法辩护、共享记忆、表达偏好、隐藏验收或私有推理，也不能扩大权限或宣布完成。
+- Alpha.8 未新增 Agent、执行图节点、第二份状态机或默认模型调用。从 Alpha.7 稳定基线到 Alpha.8 功能检查点，生产代码 `+269/-53`，净增 216 行；新增运行时类型只有 `RepairScope` 与 `PatchMetrics`。
+
+详细权力边界、被替换的旧行为和代码增量见 `docs/AIP_V1_ALPHA8_ARCHITECTURE_AUDIT.zh-CN.md`。
+
+### Alpha.8 回归与候选包证据
+
+| 验证 | 结果 |
+| --- | --- |
+| `go test ./internal/aip/... ./internal/aipcli -count=1 -timeout 20m` | 通过。 |
+| `go test ./... -p 2 -count=1 -timeout 20m` | 通过。 |
+| `go vet ./...` | 通过。 |
+| `cd desktop && go test ./... -p 1 -count=1 -timeout 30m` | 通过；Desktop 主包约 459 秒。 |
+| `cd desktop/frontend && pnpm test:all && pnpm build` | 通过；bundle budget 全部通过。 |
+| `cd D:\AI编程项目\reasonix-lab && node scripts/check-all.mjs` | 通过：106 项 Node、5 组 PowerShell、8 项 pytest 和 UTF-8 扫描。 |
+| 候选包 CLI 与机械 smoke | `aip help` 返回 0；smoke 004 终态 `ready`，源 fixture 未修改。 |
+| Desktop 冷启动 | 隔离 `AIP_HOME/AIP_STATE_HOME` 启动 12 秒仍存活，由验证流程正常关闭。 |
+| 安装与卸载 | 隔离目录中命令、Desktop 程序、桌面/开始菜单快捷方式与 Shim 正确安装；快捷方式指向候选 AIP.exe；卸载后全部移除。 |
+| 真实 `deepseek-v4-flash` | 未验收；获得首个模型响应前返回 HTTP 401，收据归因为 `environment-blocked`。 |
+
+候选包目录：`D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829`
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `AIP.exe` | `4e4f51ad65e48da3cad0d0cf8708ee5404cbc25def06774e8e7b6e5a8ee72a73` |
+| `cli\aip.exe` | `2ff5199eab2b63749581ec3c1f7d91c8e23fa55eb0d02274decd3e10185e31b1` |
+| `AIP-v1.0.0-alpha.8-windows-amd64-portable.zip` | `41ec16305c444cac60748f669cd88eaa52597ec6854c36918b2cf2da6bd452dc` |
+
+`build-manifest.json` 记录干净源码 revision `c521fddafab46cf2d2edfb18cee22a69d0c24531`；`portable-verification.json` 中所有成员哈希一致。原始真实模型阻塞收据保存在 `D:\AI编程项目\AIP-experiments\alpha8-real-20260829-understanding`。
 
 ## Alpha.7 主运行时收束
 

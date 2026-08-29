@@ -41,7 +41,7 @@ Alpha.8 没有新增 Agent、执行图节点、任务状态机、持久化权威
 
 以下免费验证已通过：AIP 定向 Go、全仓 Go、`go vet`、Desktop Go、前端 `test:all` 与生产构建、reasonix-lab 的 106 项 Node、5 组 PowerShell、8 项 pytest 以及 UTF-8 扫描。
 
-真实 `deepseek-v4-flash` 试跑在首次请求前被 HTTP 401 阻断。评测收据正确归因为 `environment-blocked`；没有发生模型调用、代码写入或 Harness 验证。因此当前证据能证明结构与确定性行为，不能冒充 Alpha.8 的真实模型 3/3 稳定性证据。
+真实 `deepseek-v4-flash` 试跑在获得首个模型响应前被 HTTP 401 阻断。评测收据正确归因为 `environment-blocked`；没有发生有效模型调用、代码写入或 Harness 验证。因此当前证据能证明结构与确定性行为，不能冒充 Alpha.8 的真实模型 3/3 稳定性证据。
 
 原始评测收据位于：
 

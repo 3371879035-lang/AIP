@@ -32,6 +32,15 @@ type Tool interface {
 	ReadOnly() bool
 }
 
+// HostHandoff marks a tool whose successful completion ends the current model
+// turn and returns control to the caller. The completed tool call and result
+// remain paired in the session; the agent simply does not ask the model for a
+// follow-up response. Admission tools use this to cross a host-owned phase
+// boundary without cancelling the context or inventing a second agent loop.
+type HostHandoff interface {
+	HandoffAfterSuccess() bool
+}
+
 // Previewer is an optional capability a writer Tool may implement: given the
 // same raw JSON args Execute would receive, compute the file change the call
 // *would* make — without touching disk. A front-end uses it to show an approval

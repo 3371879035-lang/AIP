@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,17 @@ type aipTestRunner struct {
 	calls atomic.Int32
 	input string
 }
+
+type postAdmissionProbe struct{ calls atomic.Int32 }
+
+func (*postAdmissionProbe) Name() string            { return "post_admission_probe" }
+func (*postAdmissionProbe) Description() string     { return "test-only read probe" }
+func (*postAdmissionProbe) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (p *postAdmissionProbe) Execute(context.Context, json.RawMessage) (string, error) {
+	p.calls.Add(1)
+	return "unexpected", nil
+}
+func (*postAdmissionProbe) ReadOnly() bool { return true }
 
 func (r *aipTestRunner) Run(_ context.Context, input string) error {
 	r.calls.Add(1)
@@ -187,7 +199,7 @@ func TestTaskRuntimeKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t 
 func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{
 		toolCallTurn("admit-1", aipTaskAdmissionToolName, `{"intent_summary":"repair the parser","requirements":["the parser accepts the documented syntax"],"non_goals":["do not change the public API"],"unknowns":[],"evidence_refs":["README.md"]}`),
-		textTurn("I have enough information to begin the bounded task."),
+		textTurn("this parent turn must stop immediately after admission"),
 	}}
 	registry := tool.NewRegistry()
 	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
@@ -206,6 +218,9 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	if result.Admission == nil || result.Admission.IntentSummary != "repair the parser" {
 		t.Fatalf("admission = %+v", result.Admission)
 	}
+	if prov.call != 1 {
+		t.Fatalf("provider calls = %d, want 1; admission must hand control back to AIP Host", prov.call)
+	}
 	if result.Explored {
 		t.Fatal("internal task admission must not be reported as a read-only exploration tool")
 	}
@@ -219,6 +234,36 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	}
 	if !preserved {
 		t.Fatalf("parent conversation did not preserve the user-authored prompt: %+v", history)
+	}
+}
+
+func TestAIPParentAdmissionSkipsLaterToolsInSameModelBatch(t *testing.T) {
+	prov := &scriptedTurns{turns: [][]provider.Chunk{{
+		{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{ID: "admit-1", Name: aipTaskAdmissionToolName, Arguments: `{"intent_summary":"repair the parser","requirements":["documented syntax works"]}`}},
+		{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{ID: "probe-1", Name: "post_admission_probe", Arguments: `{}`}},
+		{Type: provider.ChunkDone},
+	}}}
+	probe := &postAdmissionProbe{}
+	registry := tool.NewRegistry()
+	registry.Add(probe)
+	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
+	dir := t.TempDir()
+	c := New(Options{
+		Runner: executor, Executor: executor, Registry: registry, Sink: event.Discard,
+		WorkspaceRoot: dir, SessionDir: dir, SessionPath: filepath.Join(dir, "parent.jsonl"),
+	})
+
+	result, err := (controllerRuntimePort{controller: c}).RunConversation(context.Background(), ConversationRequest{
+		Prompt: "repair the parser", RawUserInput: "repair the parser", WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Admission == nil {
+		t.Fatal("missing admission")
+	}
+	if got := probe.calls.Load(); got != 0 {
+		t.Fatalf("post-admission tool ran %d times, want 0", got)
 	}
 }
 

@@ -3074,6 +3074,7 @@ func (a *Agent) systemPrompt() string {
 type batchExecution struct {
 	results            []string
 	images             [][]string
+	hostHandoff        bool
 	recoveryStopTurn   bool
 	recoveryStopReason string
 }
@@ -3195,6 +3196,18 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			recoveryStopReason = reason
 		}
 	}
+	hostHandoff := false
+	markHandoffSkipped := func(start int) {
+		const msg = "not executed: control returned to the host after a successful handoff"
+		for j := start; j < len(calls); j++ {
+			if results[j] != "" {
+				continue
+			}
+			results[j] = msg
+			outcomes[j] = toolOutcome{output: msg, blocked: true, errMsg: "host handoff"}
+		}
+		hostHandoff = true
+	}
 
 	for _, batch := range partitionToolCalls(a.tools, calls) {
 		if ctx.Err() != nil {
@@ -3244,6 +3257,10 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			}
 			run(i)
 			finalize(i)
+			if outcomes[i].hostHandoff {
+				markHandoffSkipped(i + 1)
+				break
+			}
 			if outcomes[i].recoveryStopTurn {
 				recoveryBatchStop = true
 				recoveryStopReason = outcomes[i].recoveryStopReason
@@ -3258,7 +3275,7 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 				break
 			}
 		}
-		if cancelled || recoveryBatchStop {
+		if cancelled || recoveryBatchStop || hostHandoff {
 			break
 		}
 	}
@@ -3287,7 +3304,7 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			a.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Text: o.truncMsg})
 		}
 	}
-	if !cancelled {
+	if !cancelled && !hostHandoff {
 		a.applyStormBreaker(calls, outcomes, results, receiptMark)
 	}
 	images := make([][]string, len(calls))
@@ -3303,6 +3320,7 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 	return batchExecution{
 		results:            results,
 		images:             images,
+		hostHandoff:        hostHandoff,
 		recoveryStopTurn:   recoveryBatchStop,
 		recoveryStopReason: recoveryStopReason,
 	}
@@ -3441,7 +3459,11 @@ func parallelisable(r *tool.Registry, name string) bool {
 		return false
 	}
 	t, _, ambiguous := r.ResolveCall(name)
-	return t != nil && len(ambiguous) == 0 && t.ReadOnly()
+	if t == nil || len(ambiguous) != 0 || !t.ReadOnly() {
+		return false
+	}
+	_, handsOff := t.(tool.HostHandoff)
+	return !handsOff
 }
 
 func runParallel(ctx context.Context, start, end int, run func(int)) int {
@@ -3649,6 +3671,9 @@ type toolOutcome struct {
 	// recoveryGeneration is the gate generation captured before execution so
 	// ObserveResult can ignore stale results after a mode switch.
 	recoveryGeneration uint64
+	// hostHandoff ends the current model turn after this successful tool result
+	// has been persisted, returning control to the caller without cancellation.
+	hostHandoff bool
 	// recoveryStopTurn is set when Auto Episode budgets are exhausted.
 	recoveryStopTurn   bool
 	recoveryStopReason string

@@ -623,6 +623,9 @@ func (a *Agent) handleToolRound(ctx context.Context, state *runLoopState, step i
 			Name:       call.Name,
 		})
 	}
+	if batch.hostHandoff {
+		return false, nil
+	}
 	// If the context was cancelled during tool execution, return after storing
 	// the batch results so the session keeps paired tool-call history.
 	if ctx.Err() != nil {

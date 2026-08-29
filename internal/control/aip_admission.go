@@ -74,8 +74,9 @@ func (t *aipTaskAdmissionTool) Execute(_ context.Context, args json.RawMessage) 
 	return "AIP recorded the requested outcome. The host will now validate authority and acceptance before any write-capable execution.", nil
 }
 
-func (*aipTaskAdmissionTool) ReadOnly() bool     { return true }
-func (*aipTaskAdmissionTool) PlanModeSafe() bool { return true }
+func (*aipTaskAdmissionTool) ReadOnly() bool            { return true }
+func (*aipTaskAdmissionTool) PlanModeSafe() bool        { return true }
+func (*aipTaskAdmissionTool) HandoffAfterSuccess() bool { return true }
 
 func (t *aipTaskAdmissionTool) Brief() *contract.IdeaBrief {
 	if t == nil {

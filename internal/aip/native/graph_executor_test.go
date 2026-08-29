@@ -99,9 +99,10 @@ func (f *fakeExecutionPhases) SetDecisionContext(string)          {}
 func (f *fakeExecutionPhases) Close()                             {}
 
 type repairingExecutionPhases struct {
-	calls   []string
-	attempt int
-	result  aipruntime.ExecutionResult
+	calls    []string
+	attempt  int
+	failures int
+	result   aipruntime.ExecutionResult
 }
 
 type checkerRepairingExecutionPhases struct {
@@ -136,7 +137,9 @@ type inspectionRecoveryPhases struct {
 }
 
 type sequencedOutcomeCritic struct {
-	calls int
+	calls        int
+	contexts     []string
+	publications []graph.L3OutcomePublication
 }
 
 type sequencedL1Arbiter struct {
@@ -164,13 +167,14 @@ func (f *inspectionRecoveryPhases) RunBuilderAttempt(context.Context) (aipruntim
 func (f *inspectionRecoveryPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
 	f.verifications++
 	f.calls = append(f.calls, "harness")
-	if f.verifications > 1 {
+	if f.verifications > 2 {
 		return aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: f.builds, Passed: true}, nil
 	}
 	return aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: f.builds, NeedsRepair: true,
 		Evidence: &aipruntime.AttemptEvidencePublication{
 			Attempt: f.builds, PatchSHA256: "candidate-1", ScopeValid: true,
+			CanonicalDiff: fmt.Sprintf("diff --git a/app.go b/app.go\n-old-%d\n+new-%d", f.builds, f.builds), ChangedPaths: []string{"app.go"},
 			FailureFingerprint: "runtime-evidence-missing", StopReason: "public-test-failed",
 		},
 	}, nil
@@ -192,10 +196,12 @@ func (f *inspectionRecoveryPhases) Result() aipruntime.ExecutionResult {
 func (f *inspectionRecoveryPhases) SetDecisionContext(string) {}
 func (f *inspectionRecoveryPhases) Close()                    {}
 
-func (c *sequencedOutcomeCritic) Review(_ context.Context, _ string, publication graph.L3OutcomePublication, _ string) (graph.L2CriticRecord, string, error) {
+func (c *sequencedOutcomeCritic) Review(_ context.Context, _ string, publication graph.L3OutcomePublication, contextView string) (graph.L2CriticRecord, string, error) {
 	c.calls++
+	c.contexts = append(c.contexts, contextView)
+	c.publications = append(c.publications, publication)
 	assessment := &graph.FailureEvidenceAssessment{
-		FailureClass: graph.FailureUnknown, EvidenceSufficient: false,
+		FailureClass: graph.FailureUnknown, RepairScope: graph.RepairUnknown, EvidenceSufficient: false,
 		CompetingExplanations:         []string{"implementation defect", "runtime-path defect"},
 		MissingDiscriminatingEvidence: []string{"Host checkpoint and runtime inspection"},
 		RecommendedAction:             "inspect_runtime", CodeChangeRequired: false,
@@ -203,7 +209,7 @@ func (c *sequencedOutcomeCritic) Review(_ context.Context, _ string, publication
 	}
 	if publication.Inspection != nil {
 		assessment = &graph.FailureEvidenceAssessment{
-			FailureClass: graph.FailureImplementation, EvidenceSufficient: true,
+			FailureClass: graph.FailureImplementation, RepairScope: graph.RepairLocal, EvidenceSufficient: true,
 			RecommendedAction: "retry_l3", CodeChangeRequired: true,
 			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
 		}
@@ -241,7 +247,7 @@ func (fixedReplanOutcomeCritic) Review(_ context.Context, _ string, publication 
 		Recommendation:  "replan_l2",
 		EvidenceIDs:     append([]string(nil), publication.EvidenceIDs...),
 		Assessment: &graph.FailureEvidenceAssessment{
-			FailureClass: graph.FailureImplementation, EvidenceSufficient: true,
+			FailureClass: graph.FailureImplementation, RepairScope: graph.RepairStructural, EvidenceSufficient: true,
 			RecommendedAction: "replan_l2", CodeChangeRequired: true,
 			EvidenceIDs: append([]string(nil), publication.EvidenceIDs...),
 		},
@@ -284,13 +290,19 @@ func (f *repairingExecutionPhases) RunBuilderAttempt(context.Context) (aipruntim
 
 func (f *repairingExecutionPhases) VerifyAttempt(context.Context) (aipruntime.PhaseOutcome, error) {
 	f.calls = append(f.calls, "harness")
+	failureLimit := f.failures
+	if failureLimit == 0 {
+		failureLimit = 1
+	}
+	passed := f.attempt > failureLimit
 	evidence := &aipruntime.AttemptEvidencePublication{
-		Attempt: f.attempt, PatchSHA256: fmt.Sprintf("patch-%d", f.attempt), ScopeValid: true, TechnicalPass: f.attempt > 1,
+		Attempt: f.attempt, PatchSHA256: fmt.Sprintf("patch-%d", f.attempt), ScopeValid: true, TechnicalPass: passed,
+		CanonicalDiff: fmt.Sprintf("diff --git a/app.go b/app.go\n-old-%d\n+new-%d", f.attempt, f.attempt), ChangedPaths: []string{"app.go"},
 		Commands: []aipruntime.PublicCommandResult{{ID: "public-test", ExitCode: 1, Stdout: "assertion failed"}},
 	}
 	return aipruntime.PhaseOutcome{
 		Phase: aipruntime.PhaseVerify, Attempt: f.attempt,
-		Passed: f.attempt > 1, NeedsRepair: f.attempt == 1, Evidence: evidence,
+		Passed: passed, NeedsRepair: !passed, Evidence: evidence,
 	}, nil
 }
 
@@ -629,19 +641,23 @@ func TestRunNodeExecutorPublishesOnlySafeHarnessEvidence(t *testing.T) {
 	}
 }
 
-func TestRunNodeExecutorReplansThenStopsRepeatedFailure(t *testing.T) {
+func TestRunNodeExecutorUsesDiagnosedLocalRepairThenStopsThirdRepeatedFailure(t *testing.T) {
 	adapter := &runNodeExecutor{decisionContext: "L2 method package", critic: graph.L2CriticRecord{Recommendation: "retry_l3", EvidenceIDs: []string{"harness"}}}
 	instance := graph.GraphInstance{FrozenTaskHash: "task", RevisionHash: "revision"}
-	outcome := aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true, Evidence: &aipruntime.AttemptEvidencePublication{FailureFingerprint: "same", StopReason: "verification-failed"}}
+	outcome := aipruntime.PhaseOutcome{Phase: aipruntime.PhaseVerify, Attempt: 1, NeedsRepair: true, Evidence: &aipruntime.AttemptEvidencePublication{CanonicalDiff: "diff --git a/app.go b/app.go\n-old\n+first", ChangedPaths: []string{"app.go"}, FailureFingerprint: "same", StopReason: "verification-failed"}}
 	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
 	outcome.Attempt = 2
+	outcome.Evidence.CanonicalDiff = "diff --git a/app.go b/app.go\n-first\n+second"
 	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
-	if adapter.publication.MethodSummary != "L2 method package" || !slices.Contains(adapter.publication.Findings, "repeated-failure-fingerprint") {
-		t.Fatalf("repeated failure lacked method/evidence context: %#v", adapter.publication)
+	if adapter.publication.MethodSummary != "" || !slices.Contains(adapter.publication.Findings, "repeated-failure-fingerprint") {
+		t.Fatalf("repeated failure leaked method context or lacked evidence: %#v", adapter.publication)
+	}
+	if len(adapter.publication.PriorCanonicalDiffs) != 1 || adapter.publication.PatchMetrics.SameFailureCount != 2 {
+		t.Fatalf("second failure lacked the prior public diff and patch metrics: %#v", adapter.publication)
 	}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner}, instance)
-	if err != nil || receipt.Signals["replan_l2"] != "true" {
-		t.Fatalf("first repeated failure was not escalated from retry to replan: receipt=%#v err=%v", receipt, err)
+	if err != nil || receipt.Signals["retry_l3"] != "true" {
+		t.Fatalf("diagnosed local repair did not preserve the one final attempt: receipt=%#v err=%v", receipt, err)
 	}
 	outcome.Attempt = 3
 	adapter.publishOutcome(outcome, "mechanical-verification-failed", instance)
@@ -1113,7 +1129,7 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	phases := &repairingExecutionPhases{result: aipruntime.ExecutionResult{
+	phases := &repairingExecutionPhases{failures: 2, result: aipruntime.ExecutionResult{
 		State: contract.StateReady, Receipt: aipruntime.VerificationReceipt{HarnessVerified: true},
 		Attempts: []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}, TechnicalPass: true, ScopeValid: true}},
 	}}
@@ -1131,18 +1147,18 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 	// The graph re-enters precheck, while the execution adapter mechanically
 	// revalidates and preserves the existing isolated repair workspace without
 	// invoking the lower-level precheck phase a second time.
-	want := []string{"precheck", "builder", "harness", "builder", "harness", "checker", "deliver"}
+	want := []string{"precheck", "builder", "harness", "builder", "harness", "builder", "harness", "checker", "deliver"}
 	if !reflect.DeepEqual(phases.calls, want) {
 		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
 	}
-	if result.State["l2-replan"].Iterations != 1 || result.State["precheck"].Iterations != 2 || result.State["builder"].Iterations != 2 || result.State["deliver"].Signals["ready"] != "true" {
+	if result.State["outcome-critic"].Iterations != 2 || result.State["l2-replan"].Iterations != 1 || result.State["precheck"].Iterations != 3 || result.State["builder"].Iterations != 3 || result.State["deliver"].Signals["ready"] != "true" {
 		t.Fatalf("replan branch did not retry and deliver: %#v", result.State)
 	}
 }
 
 func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testing.T) {
 	tpl := graph.GraphTemplate{Version: "failure-evidence-gate/v1", Nodes: []graph.NodeTemplate{
-		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Loop: &graph.LoopPolicy{MaxIterations: 2}, Contract: graph.PromptContract{Role: graph.RoleBuilder, OutputSchema: "patch"}},
+		{ID: "builder", Kind: graph.NodeBuilder, Role: graph.RoleBuilder, Loop: &graph.LoopPolicy{MaxIterations: 3}, Contract: graph.PromptContract{Role: graph.RoleBuilder, OutputSchema: "patch"}},
 		{ID: "harness", Kind: graph.NodeHarness, Role: graph.RoleHarness, Contract: graph.PromptContract{Role: graph.RoleHarness, OutputSchema: "receipt"}},
 		{ID: "outcome-critic", Kind: graph.NodeOutcomeCritic, Role: graph.RoleCritic, Contract: graph.PromptContract{Role: graph.RoleCritic, OutputSchema: "assessment"}},
 		{ID: "l1-arbitrate", Kind: graph.NodeL1Arbitration, Role: graph.RoleAligner, Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "decision"}},
@@ -1183,18 +1199,26 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 	if err != nil {
 		t.Fatalf("failure evidence gate stopped: %v nodes=%v calls=%v", err, nodes, phases.calls)
 	}
-	wantNodes := []string{"builder", "harness", "outcome-critic", "l1-arbitrate", "outcome-inspect", "outcome-critic", "l1-arbitrate", "builder", "harness"}
+	wantNodes := []string{"builder", "harness", "outcome-critic", "l1-arbitrate", "builder", "harness", "outcome-critic", "l1-arbitrate", "outcome-inspect", "outcome-critic", "l1-arbitrate", "builder", "harness"}
 	if !reflect.DeepEqual(nodes, wantNodes) {
 		t.Fatalf("node order=%v want=%v", nodes, wantNodes)
 	}
-	if phases.builds != 2 || phases.verifications != 2 || critic.calls != 2 || l1.calls != 2 {
+	if phases.builds != 3 || phases.verifications != 3 || critic.calls != 2 || l1.calls != 1 {
 		t.Fatalf("unexpected recovery calls: builders=%d verifies=%d critics=%d l1=%d", phases.builds, phases.verifications, critic.calls, l1.calls)
+	}
+	for i, contextView := range critic.contexts {
+		if contextView != "" {
+			t.Fatalf("diagnosis call %d received old method/shared context: %q", i+1, contextView)
+		}
+	}
+	if len(critic.publications) != 2 || len(critic.publications[0].PriorCanonicalDiffs) != 1 || critic.publications[0].PatchMetrics.ChangedFiles == 0 {
+		t.Fatalf("second-attempt diagnosis did not receive two public diffs and patch facts: %#v", critic.publications)
 	}
 	if result.State["outcome-inspect"].Iterations != 1 || adapter.inspection.InputHash == "" {
 		t.Fatalf("read-only inspection did not run exactly once: %#v inspection=%#v", result.State["outcome-inspect"], adapter.inspection)
 	}
 	reservations := ledger.Snapshot().Reservations
-	if len(reservations) != 2 || reservations[0].Reason != "graph-node:builder" || reservations[1].Reason != "graph-node:builder" {
+	if len(reservations) != 3 || reservations[0].Reason != "graph-node:builder" || reservations[1].Reason != "graph-node:builder" || reservations[2].Reason != "graph-node:builder" {
 		t.Fatalf("Builder attempts were not reserved exactly at GraphRunner Builder entry: %#v", ledger.Snapshot())
 	}
 }

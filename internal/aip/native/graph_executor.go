@@ -499,10 +499,18 @@ func (e *runNodeExecutor) reviewVerifiedOutcome() bool {
 }
 
 func (e *runNodeExecutor) publishOutcome(outcome aipruntime.PhaseOutcome, reason string, instance graph.GraphInstance) {
+	task := e.roles.MethodTask.Normalize()
 	publication := graph.L3OutcomePublication{
 		TaskHash: instance.FrozenTaskHash, RevisionHash: instance.RevisionHash,
-		Attempt: outcome.Attempt, MethodSummary: boundedRoleEvidence(e.decisionContext, 16*1024), StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
+		Attempt: outcome.Attempt, StopReason: reason, EvidenceIDs: []string{"harness"}, TechnicalPass: outcome.Passed,
+		Goal: task.Goal, ObservableOutcomes: append([]string(nil), task.ObservableOutcomes...),
+		Requirements: append([]string(nil), task.Requirements...), NonGoals: append([]string(nil), task.NonGoals...),
 		ProjectPaths: contract.NormalizeStrings(append(append(append([]string{}, e.request.AuthorityScope.ReadPaths...), e.request.AuthorityScope.WritePaths...), e.request.AuthorityScope.CreatePaths...)),
+	}
+	for i := len(e.failureRecords) - 1; i >= 0 && len(publication.PriorCanonicalDiffs) < 2; i-- {
+		if diff := strings.TrimSpace(e.failureRecords[i].CanonicalDiff); diff != "" {
+			publication.PriorCanonicalDiffs = append([]string{diff}, publication.PriorCanonicalDiffs...)
+		}
 	}
 	if evidence := outcome.Evidence; evidence != nil {
 		publication.PatchHash = evidence.PatchSHA256
@@ -548,6 +556,7 @@ func (e *runNodeExecutor) publishOutcome(outcome aipruntime.PhaseOutcome, reason
 		}
 		e.previousFingerprint = publication.FailureFingerprint
 	}
+	publication.PatchMetrics = patchMetrics(publication, e.repeatedFailures)
 	publication.Findings = contract.NormalizeStrings(publication.Findings)
 	e.publication = publication
 	if reason != "harness-verified" {
@@ -558,9 +567,38 @@ func (e *runNodeExecutor) publishOutcome(outcome aipruntime.PhaseOutcome, reason
 			CandidateHash:      publication.PatchHash,
 			EvidenceHash:       currentPublicationEvidenceHash(publication),
 			EvidenceIDs:        append([]string(nil), publication.EvidenceIDs...),
+			CanonicalDiff:      publication.CanonicalDiff,
+			DiffTruncated:      publication.DiffTruncated,
 		}.Normalize())
 		e.publishedFeedback = &aipruntime.FailureEvidence{StopReason: reason, Fingerprint: publication.FailureFingerprint, Findings: append([]string(nil), publication.Findings...)}
 	}
+}
+
+func patchMetrics(publication graph.L3OutcomePublication, repeatedFailures int) graph.PatchMetrics {
+	metrics := graph.PatchMetrics{ChangedFiles: len(contract.NormalizeStrings(publication.ChangedPaths))}
+	diffFiles := 0
+	for _, line := range strings.Split(publication.CanonicalDiff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			metrics.AddedLines++
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			metrics.DeletedLines++
+		case strings.HasPrefix(line, "diff --git "):
+			diffFiles++
+		}
+	}
+	if metrics.ChangedFiles == 0 {
+		metrics.ChangedFiles = diffFiles
+	}
+	for _, target := range publication.TargetLifecycle {
+		if target.Kind == graph.TargetExpectedCreate && target.CurrentStatus == graph.TargetCandidatePresent {
+			metrics.NewFiles++
+		}
+	}
+	if publication.FailureFingerprint != "" {
+		metrics.SameFailureCount = repeatedFailures + 1
+	}
+	return metrics
 }
 
 func (e *runNodeExecutor) runSnapshot(instance graph.GraphInstance) (graph.RunSnapshot, error) {
@@ -589,9 +627,6 @@ func (e *runNodeExecutor) guardNoProgressDecision(decision string) string {
 	if e.repeatedFailures >= 2 && decision != "ask_user" && decision != "stop" {
 		return "stop"
 	}
-	if e.repeatedFailures == 1 && decision == "retry_l3" {
-		return "replan_l2"
-	}
 	return decision
 }
 
@@ -603,8 +638,6 @@ func (e *runNodeExecutor) applyHostArbitrationGuards(record graph.L1ArbitrationR
 		switch {
 		case e.repeatedFailures >= 2:
 			overrideReason = "Host stopped the task after the same failure fingerprint repeated without progress."
-		case e.repeatedFailures == 1 && proposed == "retry_l3":
-			overrideReason = "Host requires L2 replanning because the same failure fingerprint repeated once."
 		case proposed == "continue_checker":
 			overrideReason = "Host rejected Checker continuation because the published Checker verdict is not pass."
 		default:
@@ -757,6 +790,18 @@ func (e *runNodeExecutor) nonCodeRecoveryAction() (string, string) {
 	assessment := e.critic.Assessment
 	if assessment == nil || assessment.CodeChangeRequired {
 		return "", ""
+	}
+	switch assessment.RepairScope {
+	case graph.RepairLocal, graph.RepairStructural:
+		return "", ""
+	case graph.RepairUnknown:
+		return "inspect_runtime", "Host requires one read-only outcome inspection before a code change because the L2 Critic identified an unresolved non-code evidence gap."
+	case graph.RepairNonCode:
+		return "ask_user", "Host rejected another code change because the published diagnosis identifies an environment or human prerequisite that requires a user-approved frozen task revision."
+	case graph.RepairSemantic:
+		return "stop", "Host stopped recovery because the diagnosis identifies a mismatch in the frozen task semantics that requires user revision."
+	case graph.RepairNoChange:
+		return "stop", "Host stopped code changes because the diagnosis found no justified code repair."
 	}
 	if !assessment.EvidenceSufficient || assessment.RecommendedAction == "inspect_runtime" {
 		return "inspect_runtime", "Host requires one read-only outcome inspection before a code change because the L2 Critic identified an unresolved non-code evidence gap."

@@ -23,8 +23,15 @@ func (e *runNodeExecutor) collaborationHandlers() map[graph.NodeKind]graph.NodeE
 }
 
 func (e *runNodeExecutor) executeOutcomeCritic(ctx context.Context, node graph.NodeTemplate, _ graph.GraphInstance) (graph.NodeReceipt, error) {
+	if e.failedCodeAttempt() && e.publication.Attempt < 2 {
+		return e.fallbackOutcomeCritic(node)
+	}
 	if e.roles.OutcomeCritic != nil {
-		record, sessionID, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, e.roles.L2Context)
+		contextView := e.roles.L2Context
+		if e.failedCodeAttempt() {
+			contextView = ""
+		}
+		record, sessionID, err := e.roles.OutcomeCritic.Review(ctx, e.roles.WorkspaceRoot, e.publication, contextView)
 		if err != nil {
 			if !adapter.IsBudgetStopError(err) {
 				return stoppedReceipt(node, "l2-outcome-critic-error"), err
@@ -58,6 +65,14 @@ func (e *runNodeExecutor) fallbackOutcomeCritic(node graph.NodeTemplate) (graph.
 		}
 	}
 	assessment := graph.FallbackFailureEvidenceAssessment(e.publication, recommendation)
+	if e.failedCodeAttempt() && e.publication.Attempt < 2 && assessment.RepairScope == graph.RepairUnknown {
+		// The normal Agent Loop owns one bounded self-correction before AIP asks
+		// an isolated diagnosis to justify the final code attempt.
+		assessment.RepairScope = graph.RepairLocal
+		assessment.RecommendedAction = "retry_l3"
+		assessment.CodeChangeRequired = true
+		recommendation = "retry_l3"
+	}
 	// The Host-owned assessment can legitimately redirect a generic retry to a
 	// non-code recovery action (for example a missing dependency). Keep the
 	// record and its assessment atomic so contract validation never turns that
@@ -79,6 +94,9 @@ func (e *runNodeExecutor) fallbackOutcomeCritic(node graph.NodeTemplate) (graph.
 }
 
 func (e *runNodeExecutor) executeL1Arbitration(ctx context.Context, node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
+	if e.failedCodeAttempt() && e.publication.Attempt >= 2 {
+		return e.fallbackL1Arbitration(node, instance)
+	}
 	if e.roles.L1Arbiter != nil {
 		record, sessionID, err := e.roles.L1Arbiter.Arbitrate(ctx, e.roles.WorkspaceRoot, e.publication, e.critic, e.roles.L1Context)
 		if err != nil {
@@ -99,6 +117,10 @@ func (e *runNodeExecutor) executeL1Arbitration(ctx context.Context, node graph.N
 		e.arbitration, e.arbitrationSession = e.applyHostArbitrationGuards(record, instance), sessionID
 		return e.finishL1Arbitration(node)
 	}
+	return e.fallbackL1Arbitration(node, instance)
+}
+
+func (e *runNodeExecutor) fallbackL1Arbitration(node graph.NodeTemplate, instance graph.GraphInstance) (graph.NodeReceipt, error) {
 	proposed := e.critic.Recommendation
 	if !graph.ValidArbitrationDecision(proposed) {
 		return stoppedReceipt(node, "invalid-l2-recommendation"), fmt.Errorf("invalid L2 recommendation %q", proposed)
@@ -110,6 +132,10 @@ func (e *runNodeExecutor) executeL1Arbitration(ctx context.Context, node graph.N
 	}
 	e.arbitration = e.applyHostArbitrationGuards(e.arbitration, instance)
 	return e.finishL1Arbitration(node)
+}
+
+func (e *runNodeExecutor) failedCodeAttempt() bool {
+	return e.publication.Attempt > 0 && (e.publication.StopReason != "harness-verified" || !e.publication.TechnicalPass || !e.publication.ScopeValid)
 }
 
 func (e *runNodeExecutor) finishL1Arbitration(node graph.NodeTemplate) (graph.NodeReceipt, error) {

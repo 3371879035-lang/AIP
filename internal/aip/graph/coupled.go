@@ -11,9 +11,17 @@ import (
 // lane. It intentionally contains observed results and artifact references,
 // never the Builder transcript or hidden overlay source.
 type L3OutcomePublication struct {
-	TaskHash            string                             `json:"task_hash"`
-	RevisionHash        string                             `json:"revision_hash"`
-	Attempt             int                                `json:"attempt"`
+	TaskHash            string       `json:"task_hash"`
+	RevisionHash        string       `json:"revision_hash"`
+	Attempt             int          `json:"attempt"`
+	Goal                string       `json:"goal,omitempty"`
+	ObservableOutcomes  []string     `json:"observable_outcomes,omitempty"`
+	Requirements        []string     `json:"requirements,omitempty"`
+	NonGoals            []string     `json:"non_goals,omitempty"`
+	PriorCanonicalDiffs []string     `json:"prior_canonical_diffs,omitempty"`
+	PatchMetrics        PatchMetrics `json:"patch_metrics"`
+	// MethodSummary is retained only to decode historical receipts. New
+	// publications leave it empty so diagnosis cannot inherit Builder rationale.
 	MethodSummary       string                             `json:"method_summary,omitempty"`
 	PatchHash           string                             `json:"patch_hash,omitempty"`
 	CanonicalDiff       string                             `json:"canonical_diff,omitempty"`
@@ -75,6 +83,25 @@ type PublicCandidateCheckpointEvidence struct {
 	VerificationStatus    string            `json:"verification_status,omitempty"`
 }
 
+type RepairScope string
+
+const (
+	RepairNoChange   RepairScope = "no-change"
+	RepairLocal      RepairScope = "local"
+	RepairStructural RepairScope = "structural"
+	RepairNonCode    RepairScope = "non-code"
+	RepairSemantic   RepairScope = "semantic"
+	RepairUnknown    RepairScope = "unknown"
+)
+
+type PatchMetrics struct {
+	AddedLines       int `json:"added_lines"`
+	DeletedLines     int `json:"deleted_lines"`
+	ChangedFiles     int `json:"changed_files"`
+	NewFiles         int `json:"new_files"`
+	SameFailureCount int `json:"same_failure_count"`
+}
+
 // FailureClass is a bounded diagnosis category. It helps L1 decide whether
 // another code edit is justified without treating the model's diagnosis as a
 // Harness fact.
@@ -92,6 +119,7 @@ const (
 
 type FailureEvidenceAssessment struct {
 	FailureClass                  FailureClass `json:"failure_class"`
+	RepairScope                   RepairScope  `json:"repair_scope,omitempty"`
 	EvidenceSufficient            bool         `json:"evidence_sufficient"`
 	CompetingExplanations         []string     `json:"competing_explanations,omitempty"`
 	MissingDiscriminatingEvidence []string     `json:"missing_discriminating_evidence,omitempty"`
@@ -531,12 +559,52 @@ func ValidFailureClass(value FailureClass) bool {
 	}
 }
 
+func ValidRepairScope(value RepairScope) bool {
+	switch value {
+	case RepairNoChange, RepairLocal, RepairStructural, RepairNonCode, RepairSemantic, RepairUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func repairScopeAllowsAction(scope RepairScope, action string) bool {
+	switch scope {
+	case RepairNoChange:
+		return action == "stop" || action == "continue_checker"
+	case RepairLocal:
+		return action == "retry_l3"
+	case RepairStructural:
+		return action == "replan_l2"
+	case RepairNonCode:
+		return action == "ask_user" || action == "stop"
+	case RepairSemantic:
+		return action == "stop"
+	case RepairUnknown:
+		return action == "inspect_runtime" || action == "stop"
+	default:
+		return false
+	}
+}
+
 func ValidateFailureEvidenceAssessment(assessment FailureEvidenceAssessment, allowedEvidence []string) error {
 	if !ValidFailureClass(assessment.FailureClass) {
 		return fmt.Errorf("invalid failure class %q", assessment.FailureClass)
 	}
 	if !ValidArbitrationDecision(assessment.RecommendedAction) {
 		return fmt.Errorf("invalid failure evidence action %q", assessment.RecommendedAction)
+	}
+	if assessment.RepairScope != "" {
+		if !ValidRepairScope(assessment.RepairScope) {
+			return fmt.Errorf("invalid repair scope %q", assessment.RepairScope)
+		}
+		if !repairScopeAllowsAction(assessment.RepairScope, assessment.RecommendedAction) {
+			return fmt.Errorf("repair scope %q cannot recommend %q", assessment.RepairScope, assessment.RecommendedAction)
+		}
+		codeScope := assessment.RepairScope == RepairLocal || assessment.RepairScope == RepairStructural
+		if assessment.CodeChangeRequired != codeScope {
+			return fmt.Errorf("repair scope %q conflicts with code_change_required=%t", assessment.RepairScope, assessment.CodeChangeRequired)
+		}
 	}
 	allowed := make(map[string]bool, len(allowedEvidence))
 	for _, id := range allowedEvidence {
@@ -584,6 +652,9 @@ func ValidateL2CriticRecord(record L2CriticRecord, publication L3OutcomePublicat
 	if err := ValidateFailureEvidenceAssessment(*record.Assessment, publication.EvidenceIDs); err != nil {
 		return err
 	}
+	if failedAttempt && publication.Attempt >= 2 && record.Assessment.RepairScope == "" {
+		return errors.New("second failed code attempt requires a repair scope diagnosis")
+	}
 	if record.Assessment.RecommendedAction != record.Recommendation {
 		return fmt.Errorf("L2 critic recommendation %q conflicts with failure assessment action %q", record.Recommendation, record.Assessment.RecommendedAction)
 	}
@@ -597,6 +668,7 @@ func ValidateL2CriticRecord(record L2CriticRecord, publication L3OutcomePublicat
 func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recommendation string) *FailureEvidenceAssessment {
 	assessment := &FailureEvidenceAssessment{
 		FailureClass:       FailureImplementation,
+		RepairScope:        repairScopeForAction(recommendation),
 		EvidenceSufficient: true,
 		RecommendedAction:  recommendation,
 		CodeChangeRequired: recommendation == "retry_l3" || recommendation == "replan_l2",
@@ -604,6 +676,7 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	}
 	if publication.StopReason == "harness-verified" && publication.TechnicalPass && publication.ScopeValid {
 		assessment.FailureClass = FailureUnknown
+		assessment.RepairScope = RepairNoChange
 		assessment.RecommendedAction = "continue_checker"
 		assessment.CodeChangeRequired = false
 		return assessment
@@ -616,6 +689,7 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	combined := strings.ToLower(strings.TrimSpace(strings.Join(streams, "\n")))
 	if combined == "" {
 		assessment.FailureClass = FailureUnknown
+		assessment.RepairScope = RepairUnknown
 		assessment.EvidenceSufficient = false
 		assessment.CompetingExplanations = []string{"implementation defect", "runtime or dependency failure"}
 		assessment.MissingDiscriminatingEvidence = []string{"bounded public command streams and runtime environment receipt"}
@@ -625,6 +699,7 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	}
 	if strings.Contains(combined, "no module named") || strings.Contains(combined, "modulenotfounderror") || strings.Contains(combined, "cannot import") || strings.Contains(combined, "command not found") || strings.Contains(combined, "executable not found") {
 		assessment.FailureClass = FailureDependency
+		assessment.RepairScope = RepairNonCode
 		assessment.RecommendedAction = "ask_user"
 		assessment.CodeChangeRequired = false
 		assessment.CompetingExplanations = []string{"required runtime dependency is absent", "the frozen runtime selection does not match the task environment"}
@@ -633,6 +708,7 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 	}
 	if strings.Contains(combined, "no such file or directory") || strings.Contains(combined, "file not found") || strings.Contains(combined, "cannot find the path") {
 		assessment.FailureClass = FailureRuntimePath
+		assessment.RepairScope = RepairUnknown
 		assessment.EvidenceSufficient = false
 		assessment.CompetingExplanations = []string{"candidate path mismatch", "host-to-container mount mismatch"}
 		assessment.MissingDiscriminatingEvidence = []string{"candidate checkpoint lifecycle and runtime mount receipt"}
@@ -640,7 +716,36 @@ func FallbackFailureEvidenceAssessment(publication L3OutcomePublication, recomme
 		assessment.CodeChangeRequired = false
 		return assessment
 	}
+	if publication.Attempt >= 2 {
+		// A generic command failure cannot distinguish a local defect from a
+		// structural mismatch. Without a valid isolated diagnosis, inspect once
+		// and then stop rather than authorizing the final write by heuristic.
+		assessment.FailureClass = FailureUnknown
+		assessment.RepairScope = RepairUnknown
+		assessment.EvidenceSufficient = false
+		assessment.CompetingExplanations = []string{"local implementation defect", "structural mismatch in the current method"}
+		assessment.MissingDiscriminatingEvidence = []string{"isolated diagnosis or one new Host inspection receipt"}
+		assessment.RecommendedAction = "inspect_runtime"
+		assessment.CodeChangeRequired = false
+	}
 	return assessment
+}
+
+func repairScopeForAction(action string) RepairScope {
+	switch action {
+	case "continue_checker", "stop":
+		return RepairNoChange
+	case "retry_l3":
+		return RepairLocal
+	case "replan_l2":
+		return RepairStructural
+	case "ask_user":
+		return RepairNonCode
+	case "inspect_runtime":
+		return RepairUnknown
+	default:
+		return RepairUnknown
+	}
 }
 
 // ApplyHostFailureOwnership prevents an intrinsic defect in a frozen
@@ -656,6 +761,7 @@ func ApplyHostFailureOwnership(publication L3OutcomePublication, record L2Critic
 	record.Recommendation = "stop"
 	record.Assessment = &FailureEvidenceAssessment{
 		FailureClass:       FailureAcceptance,
+		RepairScope:        RepairSemantic,
 		EvidenceSufficient: true,
 		CompetingExplanations: []string{
 			"the frozen acceptance asset contains an intrinsic executable defect",

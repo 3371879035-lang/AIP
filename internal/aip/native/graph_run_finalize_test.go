@@ -134,7 +134,7 @@ func TestBuildTerminalL1DeliveryReportIsHonestAndRetainsCandidateEvidence(t *tes
 			{ID: "bootstrap-smoke", ExitCode: 1, Stderr: "Traceback (most recent call last):\n  File \"C:\\\\private\\\\workspace\\\\probe.py\", line 14, in <module>\nModuleNotFoundError: No module named 'hok'"},
 		},
 	}
-	report := buildTerminalL1DeliveryReport(context, result, publication, graph.GraphInstance{}, graph.NodeReceipt{}, nil)
+	report := buildTerminalL1DeliveryReport(context, result, publication, graph.GraphInstance{}, graph.NodeReceipt{}, nil, graph.RepairNonCode)
 	if report.WorkKind != graph.DeliveryGreenfield || report.Summary == "" || len(report.FileChanges) != 1 || report.FileChanges[0].Path != "experiments/demo.py" {
 		t.Fatalf("terminal report omitted candidate explanation: %#v", report)
 	}
@@ -143,6 +143,9 @@ func TestBuildTerminalL1DeliveryReportIsHonestAndRetainsCandidateEvidence(t *tes
 	}
 	if !strings.Contains(report.Summary, "验证 bootstrap-unittest 通过（退出码 0）") || !strings.Contains(report.Summary, "验证 bootstrap-smoke 失败（退出码 1）") || !strings.Contains(report.Summary, "ModuleNotFoundError: No module named 'hok'") {
 		t.Fatalf("terminal report omitted concrete Harness outcomes: %q", report.Summary)
+	}
+	if !strings.Contains(report.Summary, "停止类别：环境或人工前提缺失") {
+		t.Fatalf("terminal report omitted the plain-language repair category: %q", report.Summary)
 	}
 	if strings.Contains(report.Summary, "C:\\private\\workspace") {
 		t.Fatalf("terminal report leaked a private traceback path: %q", report.Summary)

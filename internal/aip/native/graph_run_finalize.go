@@ -69,8 +69,13 @@ func graphFailureDetails(instance graph.GraphInstance, receipt graph.NodeReceipt
 // the point a graph stops, so this Host fallback deliberately reports only
 // frozen scope, public execution facts, and retained candidate artifacts. It
 // never turns an unfinished candidate into a verified completion.
-func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipruntime.ExecutionResult, publication graph.L3OutcomePublication, instance graph.GraphInstance, receipt graph.NodeReceipt, runErr error) graph.L1DeliveryReport {
+func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipruntime.ExecutionResult, publication graph.L3OutcomePublication, instance graph.GraphInstance, receipt graph.NodeReceipt, runErr error, repairScopes ...graph.RepairScope) graph.L1DeliveryReport {
 	node, reason := graphFailureDetails(instance, receipt, runErr)
+	repairScope := graph.RepairScope("")
+	if len(repairScopes) > 0 {
+		repairScope = repairScopes[0]
+	}
+	stopCategory := humanRepairScope(repairScope)
 	if runErr == nil {
 		if current := strings.TrimSpace(result.CurrentNode); current != "" {
 			node = current
@@ -157,16 +162,24 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 			Status:    graph.ClaimUnknown,
 		})
 	}
+	summary := terminalDeliverySummary(node, reason, verificationFacts)
+	if stopCategory != "" {
+		summary += " 停止类别：" + stopCategory + "。"
+	}
+	basis := append([]string{"冻结任务未被修改", "终止节点：" + node, "终止原因：" + reason}, verificationFacts...)
+	if stopCategory != "" {
+		basis = append(basis, "停止类别："+stopCategory)
+	}
 	return graph.L1DeliveryReport{
 		WorkKind:           context.WorkKind,
-		Summary:            terminalDeliverySummary(node, reason, verificationFacts),
+		Summary:            summary,
 		Modules:            modules,
 		FileChanges:        changes,
 		VerificationAssets: verificationAssets,
 		Decisions: []graph.DeliveryDecision{{
 			Choice:        "停止当前运行并保留证据",
 			Why:           "Host 根据图状态和 Harness 结果停止，不能通过模型说明覆盖技术事实。",
-			Basis:         append([]string{"冻结任务未被修改", "终止节点：" + node, "终止原因：" + reason}, verificationFacts...),
+			Basis:         basis,
 			Benefits:      []string{"不把未验证候选误报为完成", "保留后续诊断所需的候选与证据"},
 			Drawbacks:     []string{"用户暂时不能使用目标功能"},
 			Alternatives:  []string{"在保留候选的基础上继续修正", "经用户确认后创建新的任务修订"},
@@ -180,6 +193,25 @@ func buildTerminalL1DeliveryReport(context graph.L1DeliveryContext, result aipru
 		Risks:       []string{"停止原因：" + reason},
 		Rollback:    "恢复隔离工作区的冻结基线；候选检查点不会改变源项目。",
 		EvidenceIDs: evidenceIDs,
+	}
+}
+
+func humanRepairScope(scope graph.RepairScope) string {
+	switch scope {
+	case graph.RepairNoChange:
+		return "没有证据支持继续修改代码"
+	case graph.RepairLocal:
+		return "局部实现问题，但可用尝试已结束"
+	case graph.RepairStructural:
+		return "当前实现方法存在结构性问题"
+	case graph.RepairNonCode:
+		return "环境或人工前提缺失"
+	case graph.RepairSemantic:
+		return "任务理解或冻结目标需要用户修订"
+	case graph.RepairUnknown:
+		return "现有证据不足以判断根因"
+	default:
+		return ""
 	}
 }
 

@@ -55,7 +55,11 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 	c := f.Coordinator
 	result := finalizeGraphFailure(input.ExecutionRequest, input.Result, input.FinalGraph, input.LastReceipt, input.RunError)
 	writeTerminalDelivery := func() error {
-		report := buildTerminalL1DeliveryReport(input.DeliveryContext, result, input.Executor.publication, input.FinalGraph, input.LastReceipt, input.RunError)
+		repairScope := graph.RepairScope("")
+		if assessment := input.Executor.critic.Assessment; assessment != nil {
+			repairScope = assessment.RepairScope
+		}
+		report := buildTerminalL1DeliveryReport(input.DeliveryContext, result, input.Executor.publication, input.FinalGraph, input.LastReceipt, input.RunError, repairScope)
 		input.Executor.delivery = report
 		if _, err := input.Store.WriteJSON("l1-terminal-delivery-report.json", report); err != nil {
 			return err

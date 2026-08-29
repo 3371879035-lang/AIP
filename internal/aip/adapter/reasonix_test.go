@@ -342,24 +342,34 @@ func TestParseL2ReplanRecordKeepsRecoveryBoundedToPublishedEvidence(t *testing.T
 }
 
 func TestOutcomeCriticPromptAndParserBindEvidenceAuthority(t *testing.T) {
-	publication := graph.L3OutcomePublication{EvidenceIDs: []string{"harness"}}
-	prompt, err := outcomeCriticPrompt(publication, "L2 method", `{"evidence_ids":["bootstrap-unittest"]}`, "unavailable evidence")
+	publication := graph.L3OutcomePublication{
+		Attempt: 2, Goal: "repair the public behavior", Requirements: []string{"tests pass"},
+		CanonicalDiff: "diff --git a/app.go b/app.go", PriorCanonicalDiffs: []string{"diff --git a/app.go b/app.go\n-old\n+first"},
+		PatchMetrics:       graph.PatchMetrics{AddedLines: 1, DeletedLines: 1, ChangedFiles: 1, SameFailureCount: 2},
+		FailureFingerprint: "same-public-failure", EvidenceIDs: []string{"harness"},
+	}
+	prompt, err := outcomeCriticPrompt(publication, `{"evidence_ids":["bootstrap-unittest"]}`, "unavailable evidence")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"allowed_evidence_ids":["harness"]`, "copy only exact values", "invalid_output", "Contract repair"} {
+	for _, want := range []string{`"allowed_evidence_ids":["harness"]`, `"patch_metrics"`, `"prior_canonical_diffs"`, `"goal":"repair the public behavior"`, "copy only exact values", "invalid_output", "Contract repair"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("outcome critic repair prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["bootstrap-unittest"]},"evidence_ids":["bootstrap-unittest"]}`, publication); err == nil {
+	for _, forbidden := range []string{"L2 method context", "shared role memory", "context_view"} {
+		if strings.Contains(prompt, forbidden) {
+			t.Fatalf("fact-only diagnosis prompt leaked %q:\n%s", forbidden, prompt)
+		}
+	}
+	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","repair_scope":"local","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["bootstrap-unittest"]},"evidence_ids":["bootstrap-unittest"]}`, publication); err == nil {
 		t.Fatal("outcome critic accepted an unavailable evidence id")
 	}
-	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication)
-	if err != nil || candidate.Recommendation != "retry_l3" || !candidate.Assessment.CodeChangeRequired {
+	candidate, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"implementation","repair_scope":"local","evidence_sufficient":true,"recommended_action":"retry_l3","code_change_required":true,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication)
+	if err != nil || candidate.Recommendation != "retry_l3" || !candidate.Assessment.CodeChangeRequired || candidate.Assessment.RepairScope != graph.RepairLocal {
 		t.Fatalf("valid outcome critic candidate=%#v err=%v", candidate, err)
 	}
-	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"unknown","evidence_sufficient":false,"recommended_action":"inspect_runtime","code_change_required":false,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication); err == nil {
+	if _, err := parseOutcomeCriticCandidate(`{"findings":["failure"],"alternatives":[],"recommendation":"retry_l3","failure_evidence_assessment":{"failure_class":"unknown","repair_scope":"unknown","evidence_sufficient":false,"recommended_action":"inspect_runtime","code_change_required":false,"evidence_ids":["harness"]},"evidence_ids":["harness"]}`, publication); err == nil {
 		t.Fatal("outcome critic accepted a recommendation that disagrees with its assessment")
 	}
 }

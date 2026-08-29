@@ -59,17 +59,18 @@ type outcomeCriticCandidate struct {
 }
 
 func (p *ReasonixOutcomeCritic) Review(ctx context.Context, workspace string, publication graph.L3OutcomePublication, contextView string) (graph.L2CriticRecord, string, error) {
-	prompt, err := outcomeCriticPrompt(publication, contextView, "", "")
+	_ = contextView // Compatibility only: diagnosis intentionally excludes prior method context.
+	prompt, err := outcomeCriticPrompt(publication, "", "")
 	if err != nil {
 		return graph.L2CriticRecord{}, "", err
 	}
 	candidate, session, err := runStructuredRole(ctx, structuredRoleCall[outcomeCriticCandidate]{
 		Options: p.Options, Workspace: workspace, Role: control.AIPRoleCritic,
 		Label: "l2-outcome-critic", RepairLabel: "l2-outcome-critic-format-repair", ContractName: "L2 outcome critic",
-		Prompt: prompt, ReadPaths: publication.ProjectPaths,
-		Parse: func(raw string) (outcomeCriticCandidate, error) { return parseOutcomeCriticCandidate(raw, publication) },
+		Prompt: prompt,
+		Parse:  func(raw string) (outcomeCriticCandidate, error) { return parseOutcomeCriticCandidate(raw, publication) },
 		RepairPrompt: func(raw string, parseErr error) (string, error) {
-			return outcomeCriticPrompt(publication, contextView, raw, parseErr.Error())
+			return outcomeCriticPrompt(publication, raw, parseErr.Error())
 		},
 		RepairFallback: func(initialErr, repairedErr error) (outcomeCriticCandidate, error) {
 			record := fallbackOutcomeCriticRecord(publication, fmt.Errorf("initial contract: %v; repaired contract: %w", initialErr, repairedErr))
@@ -124,14 +125,13 @@ func fallbackOutcomeCriticRecord(publication graph.L3OutcomePublication, contrac
 	}
 }
 
-func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, invalidOutput, parseError string) (string, error) {
+func outcomeCriticPrompt(publication graph.L3OutcomePublication, invalidOutput, parseError string) (string, error) {
 	payload, err := contract.CanonicalJSON(struct {
 		Publication        graph.L3OutcomePublication `json:"publication"`
-		Context            string                     `json:"context_view"`
 		AllowedEvidenceIDs []string                   `json:"allowed_evidence_ids"`
 		InvalidOutput      string                     `json:"invalid_output,omitempty"`
 		ParseError         string                     `json:"parse_error,omitempty"`
-	}{publication, contextView, contract.NormalizeStrings(publication.EvidenceIDs), invalidOutput, parseError})
+	}{publication, contract.NormalizeStrings(publication.EvidenceIDs), invalidOutput, parseError})
 	if err != nil {
 		return "", err
 	}
@@ -139,8 +139,8 @@ func outcomeCriticPrompt(publication graph.L3OutcomePublication, contextView, in
 	if invalidOutput != "" || parseError != "" {
 		mode = "Contract repair: preserve the evidence-bound diagnosis and bounded recommendation from invalid_output, but repair the JSON and citations"
 	}
-	return fmt.Sprintf(`You are AIP L2 Outcome Critic. %s the structured L3 outcome, bounded canonical diff, L2 method context, and shared role memory. You may use read-only project tools only for project_paths when the diff or diagnostics require surrounding code. Critique both the observed L3 execution result and whether the L2 decomposition was sufficient. First distinguish an implementation defect from runtime-path, dependency, platform, acceptance, user-value, or unresolved failure. Do not read hidden tests or Builder reasoning. Do not modify frozen task, scope, acceptance, permissions, commands, or success state. If the public evidence cannot distinguish the cause and a Host-only reconstruction of the checkpoint, lifecycle, mounts, and captured command streams could help, choose inspect_runtime. inspect_runtime cannot modify code and does not consume a Builder attempt. Do not use retry_l3 or replan_l2 unless the assessment says a code change is required. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only:
-{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|research|ask_user|meta_critic|inspect_runtime|stop|continue_checker","failure_evidence_assessment":{"failure_class":"implementation|runtime-path|dependency|platform|acceptance|user-value|unknown","evidence_sufficient":false,"competing_explanations":["short competing explanation"],"missing_discriminating_evidence":["what safe evidence would distinguish them"],"recommended_action":"same value as recommendation","code_change_required":false,"evidence_ids":["exact allowed evidence id"]},"evidence_ids":["exact allowed evidence id"]}
+	return fmt.Sprintf(`You are AIP's isolated failure diagnosis. %s only the confirmed task semantics, current and prior public canonical diffs, patch_metrics, failure fingerprint, and public Harness evidence in the payload. You have no project tools. Do not infer from Builder explanations, prior method rationale, shared memory, user preferences, hidden acceptance, or private reasoning. Classify the next safe scope: no-change stops code edits; local permits the one remaining bounded Builder attempt; structural requires L2 replanning before that attempt; non-code becomes an environment or human prerequisite; semantic stops this FrozenTask for user revision; unknown requests one Host-only read-only inspection. Do not modify the task, scope, acceptance, permissions, commands, or success state. Do not use retry_l3 or replan_l2 unless code_change_required is true. For evidence_ids, copy only exact values from allowed_evidence_ids; never cite a command id, diagnostic, finding, critic text, or invented label as an Evidence ID. Return one JSON object only:
+{"findings":["short evidence-bound finding"],"alternatives":["optional bounded alternative"],"recommendation":"retry_l3|replan_l2|ask_user|inspect_runtime|stop|continue_checker","failure_evidence_assessment":{"failure_class":"implementation|runtime-path|dependency|platform|acceptance|user-value|unknown","repair_scope":"no-change|local|structural|non-code|semantic|unknown","evidence_sufficient":false,"competing_explanations":["short competing explanation"],"missing_discriminating_evidence":["what safe evidence would distinguish them"],"recommended_action":"same value as recommendation","code_change_required":false,"evidence_ids":["exact allowed evidence id"]},"evidence_ids":["exact allowed evidence id"]}
 %s`, mode, string(payload)), nil
 }
 

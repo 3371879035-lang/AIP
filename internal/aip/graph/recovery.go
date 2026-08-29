@@ -10,6 +10,8 @@ type FailureRecord struct {
 	CandidateHash      string   `json:"candidate_hash,omitempty"`
 	EvidenceHash       string   `json:"evidence_hash,omitempty"`
 	EvidenceIDs        []string `json:"evidence_ids,omitempty"`
+	CanonicalDiff      string   `json:"canonical_diff,omitempty"`
+	DiffTruncated      bool     `json:"diff_truncated,omitempty"`
 }
 
 func (r FailureRecord) Normalize() FailureRecord {

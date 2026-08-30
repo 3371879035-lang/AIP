@@ -31,6 +31,19 @@ func TestCheckerModeForUsesMechanicalSkipOnlyForFullyMechanicalWork(t *testing.T
 			},
 			want: runtime.CheckerModeFreshContext,
 		},
+		{
+			name:      "a1 merged cases still cover broad requirements",
+			assurance: graph.AssuranceA1,
+			plan: contract.AcceptancePlan{
+				Mode: contract.VerificationGeneratedFailure,
+				Cases: []contract.BehaviorCase{
+					{ID: "positive", RequirementIDs: []string{"req-001", "req-003"}},
+					{ID: "regression", RequirementIDs: []string{"req-002", "req-003"}},
+					{ID: "boundary", RequirementIDs: []string{"req-004"}},
+				},
+			},
+			want: runtime.CheckerModeFreshContext,
+		},
 		{name: "a1 interaction", assurance: graph.AssuranceA1, plan: contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure, InteractionCases: []contract.InteractionCase{{ID: "ui"}}}, want: runtime.CheckerModeFreshContext},
 		{name: "a2", assurance: graph.AssuranceA2, plan: contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure}, want: runtime.CheckerModeFreshContext},
 		{name: "a1 manual", assurance: graph.AssuranceA1, plan: contract.AcceptancePlan{Mode: contract.VerificationManual}, want: runtime.CheckerModeFreshContext},

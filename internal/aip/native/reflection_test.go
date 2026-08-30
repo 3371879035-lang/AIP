@@ -109,6 +109,18 @@ func TestAcceptanceCriticRoutesByAssuranceOrAcceptanceBreadth(t *testing.T) {
 		t.Fatalf("broad A1 acceptance did not require isolated Critic: required=%t reason=%q", required, reason)
 	}
 
+	merged := contract.AcceptancePlan{
+		Mode: contract.VerificationGeneratedFailure,
+		Cases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-001", "req-003"}},
+			{ID: "regression", RequirementIDs: []string{"req-002", "req-003"}},
+			{ID: "boundary", RequirementIDs: []string{"req-004"}},
+		},
+	}
+	if required, reason := requiresAcceptanceCritic(graph.AssuranceA1, merged); !required || reason != "broad-acceptance-route" {
+		t.Fatalf("merged A1 acceptance hid broad requirement coverage: required=%t reason=%q", required, reason)
+	}
+
 	if required, reason := requiresAcceptanceCritic(graph.AssuranceA3, compact); !required || reason != "assurance-route" {
 		t.Fatalf("A3 acceptance lost the assurance Critic route: required=%t reason=%q", required, reason)
 	}

@@ -148,11 +148,15 @@ func BuildPrompt(input Input) string {
 	}
 	if input.Phase == "precheck" {
 		return fmt.Sprintf(`You are the independent AIP Checker performing the pre-implementation review.
-Review only the confirmed intent and frozen acceptance criteria below.
+Review only the confirmed intent, confirmed requirements, and frozen acceptance criteria below.
 Decide whether they are sufficient and executable before Builder starts.
 Do not propose implementation, expand scope, or modify the workspace.
+Acceptance criteria may refine the confirmed requirements, but must not redefine or narrow them.
 
 Intent:
+%s
+
+Confirmed requirements:
 %s
 
 Frozen acceptance criteria:
@@ -160,15 +164,19 @@ Frozen acceptance criteria:
 
 Baseline verification output:
 %s
-`, intentSummary, formatAcceptance(input.Acceptance, input.Assertions), input.BaselineOutput)
+`, intentSummary, formatIntentRequirements(input.Intent), formatAcceptance(input.Acceptance, input.Assertions), input.BaselineOutput)
 	}
 	observationEvidence, _ := contract.CanonicalJSON(input.Observations)
 	return fmt.Sprintf(`You are the independent AIP Checker.
-Review only the confirmed intent, frozen assertions, canonical diff, and harness test output below.
+Review only the confirmed intent, confirmed requirements, frozen assertions, canonical diff, and harness test output below.
 The evidence below is complete for this review. Do not call tools or inspect workspace files.
 Do not infer success from worker prose and do not modify the workspace.
+Acceptance criteria may refine the confirmed requirements, but must not redefine or narrow them. Pass only when the diff and evidence satisfy every confirmed requirement at its user-visible surface.
 
 Intent:
+%s
+
+Confirmed requirements:
 %s
 
 Frozen acceptance criteria:
@@ -182,7 +190,15 @@ Harness test output:
 
 Runtime observation receipts:
 %s
-`, intentSummary, formatAcceptance(input.Acceptance, input.Assertions), input.CanonicalDiff, input.TestOutput, string(observationEvidence))
+`, intentSummary, formatIntentRequirements(input.Intent), formatAcceptance(input.Acceptance, input.Assertions), input.CanonicalDiff, input.TestOutput, string(observationEvidence))
+}
+
+func formatIntentRequirements(intent contract.IntentDraft) string {
+	var out strings.Builder
+	for _, requirement := range intent.Requirements {
+		fmt.Fprintf(&out, "- %s: %s\n", requirement.ID, requirement.Description)
+	}
+	return out.String()
 }
 
 func formatAcceptance(acceptance contract.AcceptanceBundle, assertions contract.AssertionBundle) string {

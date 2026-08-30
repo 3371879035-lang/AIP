@@ -565,6 +565,17 @@ func TestProfessionalReportSeparatesRuntimeEvaluatorAndPatchReview(t *testing.T)
 	}
 }
 
+func TestEmptyDefectMatrixSerializesAsArray(t *testing.T) {
+	matrix := buildDefectMatrix(SuiteComparison{})
+	data, err := json.Marshal(matrix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "[]" {
+		t.Fatalf("empty defect matrix = %s, want []", data)
+	}
+}
+
 func TestBatchBudgetCapsTheNextTrialWithoutChangingTheGlobalCap(t *testing.T) {
 	options := RunOptions{MaxTrialBudgetCNY: 0.5, BatchBudgetCNY: 2, GlobalBudgetCNY: 10}
 	trialOptions, reservation, err := optionsForBatch(options, 1.8, ScenarioGeneralParser)

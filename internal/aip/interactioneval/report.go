@@ -153,7 +153,7 @@ func renderManualReviewIndex(root string, mode RunMode, comparison SuiteComparis
 }
 
 func buildDefectMatrix(comparison SuiteComparison) []DefectRecord {
-	var result []DefectRecord
+	result := make([]DefectRecord, 0)
 	for _, score := range comparison.Scores {
 		if score.AIPPassed && score.ModelTaskOutcome != ModelTaskNotVerified && score.ModelTaskOutcome != ModelTaskEnvironmentBlocked {
 			continue

@@ -62,10 +62,10 @@ func main() {
 		os.Exit(1)
 	}
 	if interactioneval.RunMode(strings.TrimSpace(*mode)) == interactioneval.RunModePreflight {
-		fmt.Printf("AIP %s preflight prepared %d isolated trials at %s. No Controller, model, or provider was started.\n", comparison.Suite, len(comparison.Trials), strings.TrimSpace(*output))
+		fmt.Printf("AIP %s preflight prepared %d isolated trials at %s. No Controller, model, or provider was started.\n", strings.TrimSpace(*suite), len(comparison.Trials), strings.TrimSpace(*output))
 		return
 	}
-	fmt.Printf("AIP %s live suite recorded %d trials: runtime %d passed, %d failed; model tasks %d Harness-verified, %d unverified, %d environment-blocked. Artifacts: %s\n", comparison.Suite, len(comparison.Trials), comparison.Passed, comparison.Failed, comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked, strings.TrimSpace(*output))
+	fmt.Printf("AIP %s live suite recorded %d trials: runtime %d passed, %d failed; model tasks %d Harness-verified, %d unverified, %d environment-blocked. Artifacts: %s\n", strings.TrimSpace(*suite), len(comparison.Trials), comparison.Passed, comparison.Failed, comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked, strings.TrimSpace(*output))
 }
 
 func scenarioIDs(value string) []interactioneval.ScenarioID {

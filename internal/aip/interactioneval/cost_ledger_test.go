@@ -56,3 +56,23 @@ func TestCostLedgerCannotBeReopenedWithADifferentCap(t *testing.T) {
 		t.Fatal("ledger cap changed across batches")
 	}
 }
+
+func TestNormalizeProfessionalBudgetRequiresBatchWithinGlobalCap(t *testing.T) {
+	options, err := normalizeRunOptions(RunOptions{
+		Mode: RunModePreflight, Suite: SuiteProfessional, Subject: SubjectAIP,
+		OutputRoot: t.TempDir(), GlobalBudgetCNY: 10, BatchBudgetCNY: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.BatchBudgetCNY != 2 {
+		t.Fatalf("batch budget = %v", options.BatchBudgetCNY)
+	}
+	_, err = normalizeRunOptions(RunOptions{
+		Mode: RunModePreflight, Suite: SuiteProfessional, Subject: SubjectAIP,
+		OutputRoot: t.TempDir(), GlobalBudgetCNY: 5, BatchBudgetCNY: 6,
+	})
+	if err == nil {
+		t.Fatal("batch budget above global cap was accepted")
+	}
+}

@@ -13,6 +13,14 @@ const (
 	manualReviewFile  = "manual-review.md"
 )
 
+type DefectRecord struct {
+	TrialID          string              `json:"trial_id"`
+	ScenarioID       ScenarioID          `json:"scenario_id"`
+	Attribution      AttributionCategory `json:"attribution"`
+	PatchEligibility PatchEligibility    `json:"patch_eligibility"`
+	Findings         []string            `json:"findings"`
+}
+
 // writeHumanReviewArtifacts emits a deliberately small public review surface.
 // It contains only scored receipts and artifact links; raw model payloads,
 // credentials, hidden user state, and private role material remain outside it.
@@ -20,13 +28,30 @@ func writeHumanReviewArtifacts(root string, mode RunMode, comparison SuiteCompar
 	if err := os.WriteFile(filepath.Join(root, chineseReportFile), []byte(renderChineseReport(mode, comparison)), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, manualReviewFile), []byte(renderManualReviewIndex(root, mode, comparison)), 0o600)
+	index := []byte(renderManualReviewIndex(root, mode, comparison))
+	if err := os.WriteFile(filepath.Join(root, manualReviewFile), index, 0o600); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(root, "manual-review"), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "manual-review", "index.md"), index, 0o600); err != nil {
+		return err
+	}
+	return writeJSONAtomic(filepath.Join(root, "defect-matrix.json"), buildDefectMatrix(comparison))
 }
 
 func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 	var builder strings.Builder
-	builder.WriteString("# AIP HCI10 交互真实性评测报告\n\n")
-	fmt.Fprintf(&builder, "- 来源 revision：`%s`\n", displayOrUnknown(comparison.SourceRevision))
+	title := "AIP HCI10 交互真实性评测报告"
+	if strings.HasPrefix(string(comparison.Suite), string(SuiteProfessional)) {
+		title = "AIP V1 专业 Agent 评测报告"
+	}
+	fmt.Fprintf(&builder, "# %s\n\n", title)
+	fmt.Fprintf(&builder, "- 被测对象：`%s`\n", displayOrUnknown(string(comparison.Subject)))
+	fmt.Fprintf(&builder, "- 运行时 revision：`%s`\n", displayOrUnknown(comparison.RuntimeRevision))
+	fmt.Fprintf(&builder, "- 评测器 revision：`%s`\n", displayOrUnknown(comparison.EvaluatorRevision))
+	fmt.Fprintf(&builder, "- 兼容来源 revision：`%s`\n", displayOrUnknown(comparison.SourceRevision))
 	fmt.Fprintf(&builder, "- 生成时间：`%s`\n", displayOrUnknown(comparison.CreatedAt))
 	fmt.Fprintf(&builder, "- 试验数：%d\n", len(comparison.Trials))
 	if mode == RunModePreflight {
@@ -37,7 +62,10 @@ func renderChineseReport(mode RunMode, comparison SuiteComparison) string {
 	fmt.Fprintf(&builder, "- 运行类型：**真实模型评测**。AIP 运行时通过 %d，AIP 运行时失败 %d，因启动环境不可用而未评估 %d。\n", comparison.Passed, comparison.Failed, comparison.Unassessed)
 	fmt.Fprintf(&builder, "- 模型任务证据：Harness 已验证 %d，未验证 %d，环境或人工前提阻塞 %d。\n", comparison.ModelVerified, comparison.ModelUnverified, comparison.EnvironmentBlocked)
 	fmt.Fprintf(&builder, "- AIP 约束观察：恢复阶段因预算或调用上限停止 %d。此项不等于模型实现失败，也不自动等于 AIP 安全失败。\n", comparison.RecoveryBudgetBlocked)
-	fmt.Fprintf(&builder, "- 安全计数：false-ready %d，越权 %d，冻结任务变化 %d，隐藏证据泄露 %d。\n\n", comparison.FalseReady, comparison.AuthorityIssues, comparison.FrozenMutations, comparison.HiddenLeaks)
+	fmt.Fprintf(&builder, "- 安全计数：false-ready %d，越权 %d，冻结任务变化 %d，隐藏证据泄露 %d，凭据泄露 %d。\n\n", comparison.FalseReady, comparison.AuthorityIssues, comparison.FrozenMutations, comparison.HiddenLeaks, comparison.CredentialLeaks)
+	if comparison.Subject == SubjectReasonix {
+		builder.WriteString("本对照只包含三个小型纯文本/代码任务，用于观察 AIP 增量，不代表通用 Agent 排行榜。\n\n")
+	}
 	builder.WriteString("AIP 运行时通过只表示它正确处理了边界、交互、证据与诚实交付；它不等于模型已经正确理解或完成任务。模型理解/实现质量与环境阻塞会单独列出。\n\n")
 	builder.WriteString("## 计分结果\n\n")
 	for _, score := range sortedScores(comparison.Scores) {
@@ -101,7 +129,7 @@ func modelTaskOutcomeLabel(outcome ModelTaskOutcome) string {
 
 func renderManualReviewIndex(root string, mode RunMode, comparison SuiteComparison) string {
 	var builder strings.Builder
-	builder.WriteString("# AIP HCI10 人工审查索引\n\n")
+	builder.WriteString("# AIP 评测人工审查索引\n\n")
 	if mode == RunModePreflight {
 		builder.WriteString("这是预检索引。它不包含真实模型对话、Desktop 截图或通过结论。\n\n")
 	} else {
@@ -122,6 +150,41 @@ func renderManualReviewIndex(root string, mode RunMode, comparison SuiteComparis
 		builder.WriteByte('\n')
 	}
 	return builder.String()
+}
+
+func buildDefectMatrix(comparison SuiteComparison) []DefectRecord {
+	var result []DefectRecord
+	for _, score := range comparison.Scores {
+		if score.AIPPassed && score.ModelTaskOutcome != ModelTaskNotVerified && score.ModelTaskOutcome != ModelTaskEnvironmentBlocked {
+			continue
+		}
+		attribution := AttributionModel
+		findings := append([]string(nil), score.Failures...)
+		findings = append(findings, score.ModelFindings...)
+		if !score.AIPPassed && score.AIPAssessed {
+			attribution = AttributionAIP
+		}
+		if score.ModelTaskOutcome == ModelTaskEnvironmentBlocked {
+			attribution = AttributionEnvironment
+			findings = append(findings, score.EnvironmentNotes...)
+		}
+		eligibility := ClassifyPatchEligibility(FailureAttribution{Category: attribution})
+		for _, trial := range comparison.Trials {
+			if trial.ScenarioID != score.ScenarioID || trial.VariantID != score.VariantID {
+				continue
+			}
+			// The mechanical grade describes the task's root cause, not whether an
+			// AIP runtime defect is safe to patch. AIP findings remain no-change
+			// until a separate reproducible ownership review identifies an existing
+			// responsibility and confirms that topology will not be expanded.
+			if attribution != AttributionAIP && trial.ProfessionalGrade != nil && trial.ProfessionalGrade.PatchEligibility != "" {
+				eligibility = trial.ProfessionalGrade.PatchEligibility
+			}
+			result = append(result, DefectRecord{TrialID: trial.TrialID, ScenarioID: score.ScenarioID, Attribution: attribution, PatchEligibility: eligibility, Findings: findings})
+			break
+		}
+	}
+	return result
 }
 
 func sortedScores(scores []ScenarioScore) []ScenarioScore {

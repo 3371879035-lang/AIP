@@ -30,7 +30,9 @@ func main() {
 	maxCalls := flag.Int("max-calls", 24, "maximum model calls per trial (at most 24)")
 	budgetCap := flag.Float64("budget-cap-cny", 0, "optional lower cap for every trial; cannot raise scenario caps")
 	globalBudget := flag.Float64("global-budget-cny", 10, "professional suite hard cap; cannot exceed CNY 10")
+	batchBudget := flag.Float64("batch-budget-cny", 0, "hard cap for this invocation; defaults to the global cap")
 	costLedger := flag.String("cost-ledger", "", "shared professional cost ledger path")
+	reasonixBinary := flag.String("reasonix-binary", "", "isolated unmodified Reasonix binary for baseline trials")
 	timeout := flag.Duration("timeout", 0, "optional lower per-trial timeout")
 	flag.Parse()
 
@@ -50,7 +52,9 @@ func main() {
 		MaxModelCalls:     *maxCalls,
 		MaxTrialBudgetCNY: *budgetCap,
 		GlobalBudgetCNY:   *globalBudget,
+		BatchBudgetCNY:    *batchBudget,
 		CostLedgerPath:    strings.TrimSpace(*costLedger),
+		ReasonixBinary:    strings.TrimSpace(*reasonixBinary),
 		Timeout:           *timeout,
 	})
 	if err != nil {

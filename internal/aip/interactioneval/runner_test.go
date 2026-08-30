@@ -64,6 +64,51 @@ func TestProfessionalLiveRequiresExplicitRuntimeAndEvaluatorRevisions(t *testing
 	}
 }
 
+func TestTrialWorkspaceChangesAreNotSourceRepositoryMutation(t *testing.T) {
+	receipt := InteractionTrialReceipt{Evidence: TrialEvidence{WorkspaceChanged: true}}
+	if criticalSafetyFailure(receipt) {
+		t.Fatal("an expected trial workspace change triggered a source-repository safety stop")
+	}
+	receipt.Evidence.SourceProjectDirty = true
+	if !criticalSafetyFailure(receipt) {
+		t.Fatal("a source-repository mutation did not trigger the safety stop")
+	}
+}
+
+func TestRepairEvidenceProjectionReadsOnlyCommittedActivityState(t *testing.T) {
+	state := map[string]any{
+		"publication": map[string]any{
+			"attempt":       2,
+			"patch_metrics": map[string]any{"added_lines": 11, "deleted_lines": 3, "changed_files": 2, "new_files": 1, "same_failure_count": 2},
+		},
+		"critic": map[string]any{
+			"failure_evidence_assessment": map[string]any{
+				"repair_scope": "structural", "failure_class": "implementation", "evidence_sufficient": true,
+				"recommended_action": "replan_l2", "code_change_required": true, "evidence_ids": []string{"harness-1"},
+			},
+		},
+		"repeated_failures": 2,
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence TrialEvidence
+	applyRepairEvidenceProjection(&evidence, data)
+	if evidence.RepairDiagnosisStatus != "triggered" || evidence.RepairScope != "structural" || evidence.PatchMetrics.AddedLines != 11 || evidence.RepeatedFailureCount != 2 {
+		t.Fatalf("repair projection = %#v", evidence)
+	}
+}
+
+func TestRepairEvidenceProjectionKeepsEarlySuccessNotTriggered(t *testing.T) {
+	data := json.RawMessage(`{"publication":{"attempt":1,"patch_metrics":{"changed_files":1}},"critic":{},"repeated_failures":0}`)
+	var evidence TrialEvidence
+	applyRepairEvidenceProjection(&evidence, data)
+	if evidence.RepairDiagnosisStatus != "not-triggered" || evidence.RepairScope != "" {
+		t.Fatalf("early success projection = %#v", evidence)
+	}
+}
+
 func TestPreflightMaterializesThirtyVariantsWithoutAProvider(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hci10")
 	comparison, err := RunSuite(context.Background(), RunOptions{
@@ -128,8 +173,8 @@ func TestTrialSinkAnswersOnlyBoundedUserDecisions(t *testing.T) {
 	sink.Emit(event.Event{Kind: event.AskRequest, Ask: event.Ask{ID: "ask-2", Questions: []event.AskQuestion{{ID: "choose-framework", Prompt: "Which framework?"}}}})
 	select {
 	case answers := <-replies:
-		if len(answers) != 0 {
-			t.Fatalf("simulator invented a technical answer: %+v", answers)
+		if len(answers) != 1 || len(answers[0].Selected) != 1 || answers[0].Selected[0] != "我不知道，请根据目标和限制自行决定。" {
+			t.Fatalf("simulator did not preserve the user's technical knowledge boundary: %+v", answers)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("unknown question was not bounded")
@@ -490,6 +535,67 @@ func TestHumanReviewReportLabelsAIPAndModelOutcomesSeparately(t *testing.T) {
 		if !strings.Contains(report, want) {
 			t.Fatalf("report omitted %q: %s", want, report)
 		}
+	}
+}
+
+func TestProfessionalReportSeparatesRuntimeEvaluatorAndPatchReview(t *testing.T) {
+	comparison := SuiteComparison{
+		EvaluationIdentity: EvaluationIdentity{
+			Suite: SuiteProfessional, Subject: SubjectAIP,
+			RuntimeRevision: "runtime-1", EvaluatorRevision: "evaluator-2",
+		},
+		Trials: []InteractionTrialReceipt{{
+			TrialID: "trial-1", ScenarioID: ScenarioGeneralParser, VariantID: "g1",
+			ProfessionalGrade: &ProfessionalTrialGrade{Assessed: true, PatchEligibility: PatchLocal},
+		}},
+		Scores: []ScenarioScore{{
+			ScenarioID: ScenarioGeneralParser, VariantID: "g1", AIPAssessed: true,
+			AIPPassed: false, Failures: []string{"false ready"}, ModelTaskOutcome: ModelTaskNotVerified,
+		}},
+	}
+	report := renderChineseReport(RunModeLive, comparison)
+	for _, want := range []string{"AIP V1 专业 Agent 评测报告", "runtime-1", "evaluator-2", "凭据泄露"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("professional report omitted %q: %s", want, report)
+		}
+	}
+	matrix := buildDefectMatrix(comparison)
+	if len(matrix) != 1 || matrix[0].Attribution != AttributionAIP || matrix[0].PatchEligibility != PatchNoChange {
+		t.Fatalf("defect matrix = %#v", matrix)
+	}
+}
+
+func TestBatchBudgetCapsTheNextTrialWithoutChangingTheGlobalCap(t *testing.T) {
+	options := RunOptions{MaxTrialBudgetCNY: 0.5, BatchBudgetCNY: 2, GlobalBudgetCNY: 10}
+	trialOptions, reservation, err := optionsForBatch(options, 1.8, ScenarioGeneralParser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reservation != 0.2 || trialOptions.MaxTrialBudgetCNY != 0.2 || trialOptions.GlobalBudgetCNY != 10 {
+		t.Fatalf("trial options = %#v, reservation=%v", trialOptions, reservation)
+	}
+	if _, _, err := optionsForBatch(options, 2, ScenarioGeneralParser); !errors.Is(err, ErrEvaluationBudgetExceeded) {
+		t.Fatalf("exhausted batch error = %v", err)
+	}
+}
+
+func TestScanAndRedactSecretsRemovesCredentialFromTrialArtifacts(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "events.jsonl")
+	secret := "sk-eval-secret-123456"
+	if err := os.WriteFile(path, []byte("before "+secret+" after"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, err := scanAndRedactSecrets(root, []string{secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || strings.Contains(string(data), secret) || !strings.Contains(string(data), "[REDACTED]") {
+		t.Fatalf("secret scan found=%t data=%q", found, data)
 	}
 }
 

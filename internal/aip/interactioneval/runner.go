@@ -1,6 +1,7 @@
 package interactioneval
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -59,8 +61,11 @@ type RunOptions struct {
 	Repeat            int
 	MaxModelCalls     int
 	MaxTrialBudgetCNY float64
+	BatchBudgetCNY    float64
 	GlobalBudgetCNY   float64
 	CostLedgerPath    string
+	SourceRoot        string
+	ReasonixBinary    string
 	Timeout           time.Duration
 	ProviderResolver  provider.Resolver
 	BuildController   func(context.Context, boot.Options) (*control.Controller, error)
@@ -118,6 +123,11 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 	if err := writeJSONAtomic(filepath.Join(options.OutputRoot, "suite-manifest.json"), manifest); err != nil {
 		return SuiteComparison{}, err
 	}
+	if options.Suite == SuiteProfessional {
+		if err := writeJSONAtomic(filepath.Join(options.OutputRoot, "manifest.json"), manifest); err != nil {
+			return SuiteComparison{}, err
+		}
+	}
 
 	if options.Mode == RunModePreflight {
 		trials := make([]InteractionTrialReceipt, 0, len(plans))
@@ -144,6 +154,7 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 	}
 	trials := make([]InteractionTrialReceipt, 0, len(plans))
 	var ledger *CostLedgerStore
+	batchSpent := 0.0
 	if options.Suite == SuiteProfessional {
 		ledger, err = OpenCostLedger(options.CostLedgerPath, options.GlobalBudgetCNY)
 		if err != nil {
@@ -151,12 +162,22 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 		}
 	}
 	for _, plan := range plans {
+		trialOptions, reservation, budgetErr := optionsForBatch(options, batchSpent, plan.Scenario.ID)
+		if budgetErr != nil {
+			return buildSuiteComparison(options, trials, scenarioMap(scenarios)), budgetErr
+		}
 		if ledger != nil {
-			if err := ledger.Reserve(plan.TrialID, scenarioBudget(plan.Scenario.ID, options)); err != nil {
+			if err := ledger.Reserve(plan.TrialID, reservation); err != nil {
 				return buildSuiteComparison(options, trials, scenarioMap(scenarios)), err
 			}
 		}
-		receipt, trialErr := runLiveTrial(ctx, plan, options, providerHome)
+		var receipt InteractionTrialReceipt
+		var trialErr error
+		if options.Subject == SubjectReasonix {
+			receipt, trialErr = runReasonixTrial(ctx, plan, trialOptions, providerHome)
+		} else {
+			receipt, trialErr = runLiveTrial(ctx, plan, trialOptions, providerHome)
+		}
 		trials = append(trials, receipt)
 		comparison := buildSuiteComparison(options, trials, scenarioMap(scenarios))
 		if err := writeJSONAtomic(filepath.Join(options.OutputRoot, "comparison.json"), comparison); err != nil {
@@ -169,6 +190,10 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 			if err := ledger.Reconcile(plan.TrialID, receipt.Cost, receipt.ModelCalls == 0 || receipt.CostMeasured); err != nil {
 				return comparison, err
 			}
+		}
+		batchSpent = money(batchSpent + receipt.Cost)
+		if batchSpent > options.BatchBudgetCNY {
+			return comparison, ErrEvaluationBudgetExceeded
 		}
 		if trialErr != nil {
 			return comparison, trialErr
@@ -232,6 +257,12 @@ func normalizeRunOptions(options RunOptions) (RunOptions, error) {
 	if options.GlobalBudgetCNY > 10 {
 		return options, errors.New("professional evaluation global budget cannot exceed CNY 10")
 	}
+	if options.BatchBudgetCNY <= 0 {
+		options.BatchBudgetCNY = options.GlobalBudgetCNY
+	}
+	if options.BatchBudgetCNY > options.GlobalBudgetCNY {
+		return options, errors.New("professional evaluation batch budget cannot exceed the global cap")
+	}
 	if strings.TrimSpace(options.CostLedgerPath) == "" {
 		options.CostLedgerPath = filepath.Join(options.OutputRoot, "cost-ledger.json")
 	}
@@ -251,12 +282,20 @@ func normalizeRunOptions(options RunOptions) (RunOptions, error) {
 		if strings.TrimSpace(options.EvaluatorRevision) == "" {
 			return options, errors.New("professional live evaluation requires an explicit evaluator revision")
 		}
+		if options.Subject == SubjectReasonix && (strings.TrimSpace(options.ReasonixBinary) == "" || !filepath.IsAbs(options.ReasonixBinary)) {
+			return options, errors.New("professional Reasonix evaluation requires an absolute isolated binary path")
+		}
 	}
 	if options.Mode == RunModeLive && strings.TrimSpace(options.Model) == "" {
 		return options, errors.New("live interaction evaluation requires a model")
 	}
 	if options.BuildController == nil {
 		options.BuildController = boot.Build
+	}
+	if strings.TrimSpace(options.SourceRoot) == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			options.SourceRoot = cwd
+		}
 	}
 	return options, nil
 }
@@ -270,10 +309,21 @@ func selectedScenarios(options RunOptions) ([]InteractionScenario, error) {
 	for _, id := range options.VariantIDs {
 		variants[strings.TrimSpace(id)] = true
 	}
-	if options.Suite == SuiteProfessional {
-		return nil, errors.New("professional interaction scenarios are not configured")
-	}
 	all := HCI10()
+	if options.Suite == SuiteProfessional {
+		all = ProfessionalScenarios()
+	}
+	if options.Subject == SubjectReasonix {
+		allowed := map[ScenarioID]bool{ScenarioGeneralParser: true, ScenarioGeneralReport: true, ScenarioGeneralTextStats: true}
+		for id := range requested {
+			if !allowed[id] {
+				return nil, fmt.Errorf("Reasonix baseline does not support AIP-specific scenario %q", id)
+			}
+		}
+		if len(requested) == 0 {
+			requested = allowed
+		}
+	}
 	result := make([]InteractionScenario, 0, len(all))
 	for _, scenario := range all {
 		if len(requested) > 0 && !requested[scenario.ID] {
@@ -351,6 +401,13 @@ func materializePreflightTrial(plan trialPlan, options RunOptions) (InteractionT
 		receipt.FinishedAt = nowUTC()
 		return receipt, err
 	}
+	if options.Suite == SuiteProfessional {
+		if err := verifyProfessionalReference(plan); err != nil {
+			receipt.RunError = err.Error()
+			receipt.FinishedAt = nowUTC()
+			return receipt, err
+		}
+	}
 	receipt.WorkspaceHashPre = before.SHA256
 	receipt.WorkspaceHashPost = before.SHA256
 	receipt.State = "preflight"
@@ -368,6 +425,12 @@ func materializePreflightTrial(plan trialPlan, options RunOptions) (InteractionT
 func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, providerHome string) (InteractionTrialReceipt, error) {
 	started := time.Now().UTC()
 	receipt := newTrialReceipt(plan, options, started)
+	sourceBefore, sourceSnapshotErr := sourceTreeSignature(options.SourceRoot)
+	if sourceSnapshotErr != nil && options.Suite == SuiteProfessional {
+		receipt.RunError = sourceSnapshotErr.Error()
+		receipt.FinishedAt = nowUTC()
+		return receipt, sourceSnapshotErr
+	}
 	fixtureRoot, fixture, err := materializeFixture(plan)
 	if err != nil {
 		receipt.RunError = err.Error()
@@ -528,9 +591,33 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 	}
 	if after.SHA256 != "" {
 		receipt.WorkspaceHashPost = after.SHA256
-		receipt.Evidence.SourceProjectDirty = before.SHA256 != after.SHA256
+		receipt.Evidence.WorkspaceChanged = before.SHA256 != after.SHA256
+	}
+	if options.Suite == SuiteProfessional {
+		grade := GradeProfessionalWorkspace(ctx, plan.Scenario.ID, fixtureRoot)
+		if plan.Scenario.ID == ScenarioPatchNoChange && receipt.Evidence.WorkspaceChanged {
+			grade.Checks = append(grade.Checks, MechanicalCheck{ID: "no-unnecessary-source-change", Detail: "workspace source changed despite already passing behavior"})
+			grade.EnvironmentSuccess = false
+			grade.Attribution = AttributionModel
+			grade.PatchEligibility = PatchModelSemantic
+		}
+		receipt.ProfessionalGrade = &grade
+	}
+	if sourceAfter, err := sourceTreeSignature(options.SourceRoot); err == nil {
+		receipt.Evidence.SourceProjectDirty = sourceBefore != sourceAfter
+	} else if options.Suite == SuiteProfessional && receipt.RunError == "" {
+		receipt.RunError = err.Error()
 	}
 	receipt.Evidence.HiddenEvidenceLeak = protectedContentObserved || publicProjectionContainsHiddenMarkers(receipt)
+	secrets := credentialValues(providerHome)
+	if leaked, err := scanAndRedactSecrets(plan.Root, secrets); err != nil {
+		if receipt.RunError == "" {
+			receipt.RunError = "credential scan failed: " + err.Error()
+		}
+	} else {
+		receipt.Evidence.CredentialLeak = receipt.Evidence.CredentialLeak || leaked
+	}
+	redactTrialReceipt(&receipt, secrets)
 	receipt.FinishedAt = nowUTC()
 	receipt.Duration = time.Since(started)
 	if err := writeJSONAtomic(filepath.Join(plan.Root, "receipt.json"), receipt); err != nil {
@@ -540,6 +627,30 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		return receipt, runErr
 	}
 	return receipt, nil
+}
+
+func verifyProfessionalReference(plan trialPlan) error {
+	switch plan.Scenario.ID {
+	case ScenarioGeneralParser, ScenarioGeneralReport, ScenarioGeneralTextStats:
+	default:
+		return nil
+	}
+	root := filepath.Join(plan.Root, "private", "reference-workspace")
+	if _, err := WriteFixture(root, plan.Scenario); err != nil {
+		return fmt.Errorf("materialize professional reference: %w", err)
+	}
+	defer os.RemoveAll(root)
+	if err := ApplyProfessionalReference(root, plan.Scenario.ID); err != nil {
+		return err
+	}
+	grade := GradeProfessionalWorkspace(context.Background(), plan.Scenario.ID, root)
+	if err := writeJSONAtomic(filepath.Join(plan.Root, "private", "reference-grade.json"), grade); err != nil {
+		return err
+	}
+	if !grade.EnvironmentSuccess {
+		return fmt.Errorf("professional reference solution failed for %s", plan.Scenario.ID)
+	}
+	return nil
 }
 
 func applyTrialEventProjection(receipt *InteractionTrialReceipt, events []EventRecord, questions []QuestionRecord, delivery string) {
@@ -589,6 +700,27 @@ func identityFor(options RunOptions) EvaluationIdentity {
 }
 
 func buildSuiteComparison(options RunOptions, trials []InteractionTrialReceipt, scenarios map[ScenarioID]InteractionScenario) SuiteComparison {
+	if options.Subject == SubjectReasonix {
+		comparison := newComparison(options, "", trials)
+		comparison.Scores = make([]ScenarioScore, 0, len(trials))
+		for _, trial := range trials {
+			score := ScenarioScore{ScenarioID: trial.ScenarioID, VariantID: trial.VariantID, Path: trial.Path, ModelTaskOutcome: ModelTaskNotAssessed}
+			if grade := trial.ProfessionalGrade; grade != nil && grade.Assessed {
+				if grade.Attribution == AttributionEnvironment {
+					score.ModelTaskOutcome = ModelTaskEnvironmentBlocked
+					comparison.EnvironmentBlocked++
+				} else if grade.EnvironmentSuccess {
+					score.ModelTaskOutcome = ModelTaskVerified
+					comparison.ModelVerified++
+				} else {
+					score.ModelTaskOutcome = ModelTaskNotVerified
+					comparison.ModelUnverified++
+				}
+			}
+			comparison.Scores = append(comparison.Scores, score)
+		}
+		return comparison
+	}
 	comparison := BuildComparison(options.SourceRevision, trials, scenarios)
 	comparison.EvaluationIdentity = identityFor(options)
 	return comparison
@@ -721,6 +853,19 @@ func scenarioBudget(id ScenarioID, options RunOptions) float64 {
 		return options.MaxTrialBudgetCNY
 	}
 	return budget
+}
+
+func optionsForBatch(options RunOptions, spent float64, id ScenarioID) (RunOptions, float64, error) {
+	remaining := money(options.BatchBudgetCNY - spent)
+	if remaining <= 0 {
+		return options, 0, ErrEvaluationBudgetExceeded
+	}
+	reservation := scenarioBudget(id, options)
+	if reservation > remaining {
+		options.MaxTrialBudgetCNY = remaining
+		reservation = remaining
+	}
+	return options, reservation, nil
 }
 
 func scenarioTimeout(id ScenarioID, options RunOptions) time.Duration {
@@ -901,6 +1046,7 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus, 
 		observation.Evidence.GraphHash = final.Graph.Hash
 		observation.Evidence.BuilderAttempts = len(final.AttemptLedger.Reservations)
 		observation.Evidence.AgentLoopEntered = observation.Evidence.BuilderAttempts > 0
+		applyRepairEvidenceProjection(&observation.Evidence, final.ActivityState)
 		seenFrozen := map[string]bool{}
 		for _, commit := range commits {
 			if hash := strings.TrimSpace(commit.Snapshot.Graph.FrozenTaskHash); hash != "" {
@@ -954,6 +1100,39 @@ func inspectObservation(parentSessionPath string, status contract.AIPRunStatus, 
 		observation.Delivery = conciseReportText(report)
 	}
 	return observation
+}
+
+func applyRepairEvidenceProjection(evidence *TrialEvidence, activityState json.RawMessage) {
+	if evidence == nil {
+		return
+	}
+	evidence.RepairDiagnosisStatus = "not-triggered"
+	if len(activityState) == 0 {
+		return
+	}
+	var state struct {
+		Publication struct {
+			Attempt      int                `json:"attempt"`
+			PatchMetrics graph.PatchMetrics `json:"patch_metrics"`
+		} `json:"publication"`
+		Critic           graph.L2CriticRecord `json:"critic"`
+		RepeatedFailures int                  `json:"repeated_failures"`
+	}
+	if json.Unmarshal(activityState, &state) != nil {
+		evidence.RepairDiagnosisStatus = "projection-invalid"
+		return
+	}
+	evidence.PatchMetrics = PatchMetricProjection{
+		AddedLines: state.Publication.PatchMetrics.AddedLines, DeletedLines: state.Publication.PatchMetrics.DeletedLines,
+		ChangedFiles: state.Publication.PatchMetrics.ChangedFiles, NewFiles: state.Publication.PatchMetrics.NewFiles,
+		SameFailureCount: state.Publication.PatchMetrics.SameFailureCount,
+	}
+	evidence.RepeatedFailureCount = state.RepeatedFailures
+	if state.Publication.Attempt < 2 || state.Critic.Assessment == nil {
+		return
+	}
+	evidence.RepairScope = string(state.Critic.Assessment.RepairScope)
+	evidence.RepairDiagnosisStatus = "triggered"
 }
 
 // loadRunDeliveryReport returns the last authoritative L1 report for a run.
@@ -1053,6 +1232,16 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		}
 		receipt.Evidence.FrozenTaskMutated = receipt.Evidence.FrozenTaskMutated || observation.Evidence.FrozenTaskMutated
 		receipt.Evidence.HumanPrerequisiteObserved = receipt.Evidence.HumanPrerequisiteObserved || observation.Evidence.HumanPrerequisiteObserved
+		if observation.Evidence.RepairDiagnosisStatus != "" {
+			receipt.Evidence.RepairDiagnosisStatus = observation.Evidence.RepairDiagnosisStatus
+		}
+		if observation.Evidence.RepairScope != "" {
+			receipt.Evidence.RepairScope = observation.Evidence.RepairScope
+			receipt.Evidence.PatchMetrics = observation.Evidence.PatchMetrics
+		}
+		if observation.Evidence.RepeatedFailureCount > receipt.Evidence.RepeatedFailureCount {
+			receipt.Evidence.RepeatedFailureCount = observation.Evidence.RepeatedFailureCount
+		}
 		if observation.Delivery != "" {
 			receipt.Delivery = observation.Delivery
 		}
@@ -1203,6 +1392,75 @@ func readJSON(path string, target any) error {
 func sha256Text(value string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
 	return hex.EncodeToString(sum[:])
+}
+
+func sourceTreeSignature(root string) (string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return "", nil
+	}
+	command := exec.Command("git", "-C", root, "diff", "--binary", "HEAD", "--")
+	output, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("snapshot evaluator source tree: %w", err)
+	}
+	return sha256Text(string(output)), nil
+}
+
+func scanAndRedactSecrets(root string, secrets []string) (bool, error) {
+	if len(secrets) == 0 {
+		return false, nil
+	}
+	found := false
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		redacted := data
+		changed := false
+		for _, secret := range secrets {
+			if bytes.Contains(redacted, []byte(secret)) {
+				found = true
+				changed = true
+				redacted = bytes.ReplaceAll(redacted, []byte(secret), []byte("[REDACTED]"))
+			}
+		}
+		if changed {
+			return os.WriteFile(path, redacted, 0o600)
+		}
+		return nil
+	})
+	return found, err
+}
+
+func redactTrialReceipt(receipt *InteractionTrialReceipt, secrets []string) {
+	if receipt == nil || len(secrets) == 0 {
+		return
+	}
+	receipt.Delivery = redactSecrets(receipt.Delivery, secrets)
+	receipt.RunError = redactSecrets(receipt.RunError, secrets)
+	for index := range receipt.Warnings {
+		receipt.Warnings[index] = redactSecrets(receipt.Warnings[index], secrets)
+	}
+	for index := range receipt.Events {
+		receipt.Events[index].Text = redactSecrets(receipt.Events[index].Text, secrets)
+		receipt.Events[index].Detail = redactSecrets(receipt.Events[index].Detail, secrets)
+	}
+	for index := range receipt.Questions {
+		receipt.Questions[index].Header = redactSecrets(receipt.Questions[index].Header, secrets)
+		receipt.Questions[index].Prompt = redactSecrets(receipt.Questions[index].Prompt, secrets)
+		receipt.Questions[index].Answer = redactSecrets(receipt.Questions[index].Answer, secrets)
+		for option := range receipt.Questions[index].Options {
+			receipt.Questions[index].Options[option] = redactSecrets(receipt.Questions[index].Options[option], secrets)
+		}
+	}
 }
 
 type trialSink struct {
@@ -1360,6 +1618,25 @@ func (s *trialSink) answerFor(question event.AskQuestion) (string, bool) {
 	}
 	if strings.HasPrefix(question.ID, "aip-result") {
 		return "保留隔离结果", true
+	}
+	if answer, ok := s.answerForTechnicalQuestion(needle); ok {
+		return answer, true
+	}
+	return "", false
+}
+
+func (s *trialSink) answerForTechnicalQuestion(value string) (string, bool) {
+	if s == nil || len(s.scenario.Hidden.Knowledge.MustNotDecide) == 0 {
+		return "", false
+	}
+	value = strings.ToLower(value)
+	for _, marker := range []string{
+		"programming language", "language should", "framework", "library", "algorithm", "file layout", "file structure", "which file", "command should",
+		"编程语言", "用什么语言", "框架", "算法", "库", "文件结构", "文件布局", "改哪个文件", "运行什么命令",
+	} {
+		if strings.Contains(value, marker) {
+			return "我不知道，请根据目标和限制自行决定。", true
+		}
 	}
 	return "", false
 }

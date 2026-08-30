@@ -1348,12 +1348,25 @@ func (c *Controller) rememberProjectNote(note string) {
 
 // saveInteractionPreference persists only model-identified, user-authored
 // presentation guidance. AIP projects it solely into L1 interaction.
-func (c *Controller) saveInteractionPreference(note string) error {
+func (c *Controller) saveInteractionPreference(note, delivery, explanation, questionPacing string) error {
 	note = strings.TrimSpace(note)
 	if note == "" {
 		return errors.New("interaction preference is empty")
 	}
-	_, err := c.SaveMemory(memory.Memory{
+	payload, err := json.Marshal(struct {
+		Version        string `json:"version"`
+		Statement      string `json:"statement"`
+		Delivery       string `json:"delivery"`
+		Explanation    string `json:"explanation"`
+		QuestionPacing string `json:"question_pacing"`
+	}{
+		Version: "aip.interaction-preference/v1", Statement: note, Delivery: strings.TrimSpace(delivery),
+		Explanation: strings.TrimSpace(explanation), QuestionPacing: strings.TrimSpace(questionPacing),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = c.SaveMemory(memory.Memory{
 		Name:        "aip-interaction-preference",
 		Title:       "AIP interaction preference",
 		Description: "User-confirmed preference for AIP questions and delivery wording.",
@@ -1361,7 +1374,7 @@ func (c *Controller) saveInteractionPreference(note string) error {
 		Scope:       memory.FactScopeProject,
 		ManagedBy:   "aip",
 		Locked:      true,
-		Body:        note,
+		Body:        string(payload),
 	})
 	if err == nil {
 		c.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeAIPPreference, Text: "saved AIP interaction preference"})

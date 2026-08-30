@@ -17,6 +17,20 @@ func TestCheckerModeForUsesMechanicalSkipOnlyForFullyMechanicalWork(t *testing.T
 	}{
 		{name: "a0", assurance: graph.AssuranceA0, want: runtime.CheckerModeMechanicalSkip},
 		{name: "a1 command", assurance: graph.AssuranceA1, plan: contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure}, want: runtime.CheckerModeMechanicalSkip},
+		{
+			name:      "a1 broad command acceptance",
+			assurance: graph.AssuranceA1,
+			plan: contract.AcceptancePlan{
+				Mode: contract.VerificationGeneratedFailure,
+				Cases: []contract.BehaviorCase{
+					{ID: "positive"},
+					{ID: "boundary-1"},
+					{ID: "boundary-2"},
+					{ID: "negative"},
+				},
+			},
+			want: runtime.CheckerModeFreshContext,
+		},
 		{name: "a1 interaction", assurance: graph.AssuranceA1, plan: contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure, InteractionCases: []contract.InteractionCase{{ID: "ui"}}}, want: runtime.CheckerModeFreshContext},
 		{name: "a2", assurance: graph.AssuranceA2, plan: contract.AcceptancePlan{Mode: contract.VerificationGeneratedFailure}, want: runtime.CheckerModeFreshContext},
 		{name: "a1 manual", assurance: graph.AssuranceA1, plan: contract.AcceptancePlan{Mode: contract.VerificationManual}, want: runtime.CheckerModeFreshContext},

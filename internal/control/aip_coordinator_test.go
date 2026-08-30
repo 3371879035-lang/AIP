@@ -254,7 +254,7 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 
 func TestAIPParentConversationPersistsModelDeclaredInteractionPreference(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{
-		toolCallTurn("preference-1", aipInteractionPreferenceToolName, `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题"}`),
+		toolCallTurn("preference-1", aipInteractionPreferenceToolName, `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题","delivery":"detailed","explanation":"unchanged","question_pacing":"one-at-a-time"}`),
 		textTurn("已保存为这个项目的交流偏好。"),
 	}}
 	registry := tool.NewRegistry()
@@ -287,8 +287,12 @@ func TestAIPParentConversationPersistsModelDeclaredInteractionPreference(t *test
 	if len(memories) != 1 || memories[0].Type != memory.TypeFeedback || memories[0].Name != "aip-interaction-preference" || !memories[0].Locked {
 		t.Fatalf("saved interaction preference = %#v", memories)
 	}
-	if !strings.Contains(memories[0].Body, "每次最多问一个问题") {
-		t.Fatalf("saved preference body = %q", memories[0].Body)
+	var saved map[string]string
+	if err := json.Unmarshal([]byte(memories[0].Body), &saved); err != nil {
+		t.Fatalf("saved preference is not structured JSON: %v; body=%q", err, memories[0].Body)
+	}
+	if saved["version"] != "aip.interaction-preference/v1" || saved["delivery"] != "detailed" || saved["explanation"] != "unchanged" || saved["question_pacing"] != "one-at-a-time" || !strings.Contains(saved["statement"], "每次最多问一个问题") {
+		t.Fatalf("saved preference payload = %#v", saved)
 	}
 }
 

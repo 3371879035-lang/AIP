@@ -24,7 +24,7 @@ func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testin
 
 func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	preference := interactionPreference{ID: "concise", EvidenceID: "reasonix-feedback:project:concise", Statement: "keep delivery explanations concise"}
+	preference := interactionPreference{ID: "concise", EvidenceID: "aip-feedback:project:concise", Statement: "keep delivery explanations concise"}
 	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) 
 
 func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.T) {
 	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	preference := interactionPreference{ID: "questions", EvidenceID: "reasonix-feedback:project:questions", Statement: "ask one value question at a time"}
+	preference := interactionPreference{ID: "questions", EvidenceID: "aip-feedback:project:questions", Statement: "ask one value question at a time"}
 	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)

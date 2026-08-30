@@ -94,11 +94,11 @@ func interactionPolicyFor(request string, route scope.RouteDecision, preferences
 		Explanation: ExplanationStandard, Delivery: DeliveryNormal, QuestionPacing: QuestionPacingDefault,
 		Source: "task-default",
 	}
-	// Confirmed Reasonix feedback is deliberately treated as a rendering hint,
+	// Confirmed AIP feedback is deliberately treated as a rendering hint,
 	// not as task semantics. Apply it before the current message so an explicit
 	// request can always override an older project preference.
 	for _, preference := range preferences {
-		policy = applyInteractionPreference(policy, preference.Statement)
+		policy = applyInteractionPreference(policy, preference)
 	}
 	if route.Kind == scope.RouteExplore {
 		policy.TaskMode = TaskModeExplore
@@ -146,43 +146,18 @@ func hasExplicitCompactDeliveryRequest(value string) bool {
 	})
 }
 
-func applyInteractionPreference(policy InteractionPolicy, statement string) InteractionPolicy {
-	lower := strings.ToLower(strings.TrimSpace(statement))
-	if lower == "" {
-		return policy
-	}
+func applyInteractionPreference(policy InteractionPolicy, preference interactionPreference) InteractionPolicy {
 	changed := false
-	if containsAnyInteractionSignal(lower, []string{
-		"详细", "方便检查", "按文件", "按模块", "说清楚", "完整说明",
-		"detailed", "easy to review", "by file", "by module", "explain what changed",
-	}) {
-		policy.Delivery = DeliveryDetailed
+	if preference.Delivery != "" {
+		policy.Delivery = preference.Delivery
 		changed = true
 	}
-	if containsAnyInteractionSignal(lower, []string{
-		"简洁", "简短", "只给结论", "不用解释", "concise", "brief", "no explanation",
-	}) {
-		policy.Explanation = ExplanationExpert
-		policy.Delivery = DeliveryCompact
+	if preference.Explanation != "" {
+		policy.Explanation = preference.Explanation
 		changed = true
 	}
-	if containsAnyInteractionSignal(lower, []string{
-		"通俗", "一步一步", "小白", "plain language", "step by step", "explain simply",
-	}) {
-		policy.Clarification = ClarificationGuided
-		policy.Explanation = ExplanationFoundational
-		changed = true
-	}
-	if containsAnyInteractionSignal(lower, []string{
-		"一次问一个", "一次只问", "不要一次问太多问题", "别连续问", "one question",
-	}) {
-		policy.QuestionPacing = QuestionPacingOneAtATime
-		changed = true
-	}
-	if containsAnyInteractionSignal(lower, []string{
-		"解释清楚", "explain clearly",
-	}) {
-		policy.Delivery = DeliveryDetailed
+	if preference.QuestionPacing != "" {
+		policy.QuestionPacing = preference.QuestionPacing
 		changed = true
 	}
 	if changed {

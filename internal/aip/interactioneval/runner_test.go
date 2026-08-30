@@ -536,7 +536,7 @@ func (p *preferenceInteractionEvalProvider) Stream(context.Context, provider.Req
 	if p.calls == 1 {
 		stream <- provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
 			ID: "preference-1", Name: "aip_save_interaction_preference",
-			Arguments: `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题"}`,
+			Arguments: `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题","delivery":"detailed","explanation":"unchanged","question_pacing":"one-at-a-time"}`,
 		}}
 	} else {
 		stream <- provider.Chunk{Type: provider.ChunkText, Text: "已保存为这个项目的交流偏好。"}

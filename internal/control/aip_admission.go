@@ -102,7 +102,7 @@ func (t *aipTaskAdmissionTool) Brief() *contract.IdeaBrief {
 // persisting a user-confirmed communication preference. It cannot affect task
 // authority, execution, acceptance, or readiness.
 type aipInteractionPreferenceTool struct {
-	save func(string) error
+	save func(string, string, string, string) error
 
 	mu    sync.Mutex
 	saved bool
@@ -111,23 +111,29 @@ type aipInteractionPreferenceTool struct {
 func (*aipInteractionPreferenceTool) Name() string { return aipInteractionPreferenceToolName }
 
 func (*aipInteractionPreferenceTool) Description() string {
-	return "Save an explicit, stable project preference about how AIP should ask questions or present results in future turns. Do not use this for task requirements, implementation choices, permissions, acceptance criteria, or a style request that applies only to the current turn."
+	return "Save an explicit, stable project preference about how AIP should ask questions or present results in future turns. Preserve the user's statement and classify its delivery, explanation, and question-pacing effects. Use unchanged where the user expressed no preference. Do not use this for task requirements, implementation choices, permissions, acceptance criteria, or a style request that applies only to the current turn."
 }
 
 func (*aipInteractionPreferenceTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
   "type":"object",
   "properties":{
-    "preference":{"type":"string","description":"The user's stable communication preference, stated without task or implementation instructions."}
+    "preference":{"type":"string","description":"The user's stable communication preference, stated without task or implementation instructions."},
+    "delivery":{"type":"string","enum":["unchanged","compact","normal","detailed"],"description":"How much result detail the user prefers."},
+    "explanation":{"type":"string","enum":["unchanged","expert","standard","foundational"],"description":"The user's preferred explanation level."},
+    "question_pacing":{"type":"string","enum":["unchanged","default","one-at-a-time"],"description":"Whether AIP should ask at most one question at a time."}
   },
-  "required":["preference"],
+  "required":["preference","delivery","explanation","question_pacing"],
   "additionalProperties":false
 }`)
 }
 
 func (t *aipInteractionPreferenceTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	var input struct {
-		Preference string `json:"preference"`
+		Preference     string `json:"preference"`
+		Delivery       string `json:"delivery"`
+		Explanation    string `json:"explanation"`
+		QuestionPacing string `json:"question_pacing"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return "", err
@@ -142,13 +148,24 @@ func (t *aipInteractionPreferenceTool) Execute(_ context.Context, args json.RawM
 	if t == nil || t.save == nil {
 		return "", errors.New("AIP interaction preference store is unavailable")
 	}
+	input.Delivery = strings.TrimSpace(input.Delivery)
+	input.Explanation = strings.TrimSpace(input.Explanation)
+	input.QuestionPacing = strings.TrimSpace(input.QuestionPacing)
+	if !validPreferenceValue(input.Delivery, "unchanged", "compact", "normal", "detailed") ||
+		!validPreferenceValue(input.Explanation, "unchanged", "expert", "standard", "foundational") ||
+		!validPreferenceValue(input.QuestionPacing, "unchanged", "default", "one-at-a-time") {
+		return "", errors.New("AIP interaction preference contains an unsupported structured value")
+	}
+	if input.Delivery == "unchanged" && input.Explanation == "unchanged" && input.QuestionPacing == "unchanged" {
+		return "", errors.New("AIP interaction preference has no presentation effect")
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.saved {
 		return "AIP already saved an interaction preference in this turn.", nil
 	}
-	if err := t.save(preference); err != nil {
+	if err := t.save(preference, input.Delivery, input.Explanation, input.QuestionPacing); err != nil {
 		return "", err
 	}
 	t.saved = true
@@ -157,3 +174,13 @@ func (t *aipInteractionPreferenceTool) Execute(_ context.Context, args json.RawM
 
 func (*aipInteractionPreferenceTool) ReadOnly() bool     { return true }
 func (*aipInteractionPreferenceTool) PlanModeSafe() bool { return true }
+
+func validPreferenceValue(value string, allowed ...string) bool {
+	value = strings.TrimSpace(value)
+	for _, candidate := range allowed {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
+}

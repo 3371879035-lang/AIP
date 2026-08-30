@@ -17,7 +17,11 @@ import (
 
 func main() {
 	mode := flag.String("mode", string(interactioneval.RunModePreflight), "preflight or live")
+	suite := flag.String("suite", string(interactioneval.SuiteHCI10), "hci10 or professional")
+	subject := flag.String("subject", string(interactioneval.SubjectAIP), "aip or reasonix")
 	output := flag.String("output", `D:\AI编程项目\AIP-experiments\interaction-hci10-20260826`, "empty output directory for this suite")
+	runtimeRevision := flag.String("runtime-revision", "", "immutable revision of the evaluated runtime")
+	evaluatorRevision := flag.String("evaluator-revision", "", "revision of this evaluator")
 	model := flag.String("model", "deepseek-v4-flash", "configured model for live trials")
 	providerHome := flag.String("provider-home", "", "source Reasonix/AIP config directory; omitted uses the current configured home")
 	scenarios := flag.String("scenario", "", "comma-separated scenario IDs")
@@ -25,13 +29,19 @@ func main() {
 	repeat := flag.Int("repeat", 1, "repeat each selected variant (1-5)")
 	maxCalls := flag.Int("max-calls", 24, "maximum model calls per trial (at most 24)")
 	budgetCap := flag.Float64("budget-cap-cny", 0, "optional lower cap for every trial; cannot raise scenario caps")
+	globalBudget := flag.Float64("global-budget-cny", 10, "professional suite hard cap; cannot exceed CNY 10")
+	costLedger := flag.String("cost-ledger", "", "shared professional cost ledger path")
 	timeout := flag.Duration("timeout", 0, "optional lower per-trial timeout")
 	flag.Parse()
 
 	comparison, err := interactioneval.RunSuite(context.Background(), interactioneval.RunOptions{
 		Mode:              interactioneval.RunMode(strings.TrimSpace(*mode)),
+		Suite:             interactioneval.SuiteKind(strings.TrimSpace(*suite)),
+		Subject:           interactioneval.EvaluationSubject(strings.TrimSpace(*subject)),
 		OutputRoot:        strings.TrimSpace(*output),
 		SourceRevision:    sourceRevision(),
+		RuntimeRevision:   strings.TrimSpace(*runtimeRevision),
+		EvaluatorRevision: strings.TrimSpace(*evaluatorRevision),
 		Model:             strings.TrimSpace(*model),
 		ProviderHome:      strings.TrimSpace(*providerHome),
 		ScenarioIDs:       scenarioIDs(*scenarios),
@@ -39,6 +49,8 @@ func main() {
 		Repeat:            *repeat,
 		MaxModelCalls:     *maxCalls,
 		MaxTrialBudgetCNY: *budgetCap,
+		GlobalBudgetCNY:   *globalBudget,
+		CostLedgerPath:    strings.TrimSpace(*costLedger),
 		Timeout:           *timeout,
 	})
 	if err != nil {

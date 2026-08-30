@@ -1,0 +1,58 @@
+package interactioneval
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func TestCostLedgerReservesAndReconcilesAgainstOneHardCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cost-ledger.json")
+	ledger, err := OpenCostLedger(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Reserve("trial-a", 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Reconcile("trial-a", 1.25, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Reserve("trial-b", 8.8); !errors.Is(err, ErrEvaluationBudgetExceeded) {
+		t.Fatalf("reserve error = %v, want budget exceeded", err)
+	}
+	got, err := OpenCostLedger(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := got.Snapshot()
+	if view.HardCap != 10 || view.Spent != 1.25 || view.Reserved != 0 || len(view.Entries) != 2 {
+		t.Fatalf("ledger = %#v", view)
+	}
+}
+
+func TestCostLedgerRejectsMissingPaidUsageAndKeepsTheReservation(t *testing.T) {
+	ledger, err := OpenCostLedger(filepath.Join(t.TempDir(), "cost-ledger.json"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Reserve("trial-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Reconcile("trial-a", 0, false); !errors.Is(err, ErrEvaluationCostMissing) {
+		t.Fatalf("reconcile error = %v, want missing cost", err)
+	}
+	if got := ledger.Snapshot(); got.Reserved != 1 || got.Spent != 0 {
+		t.Fatalf("missing cost silently changed ledger: %#v", got)
+	}
+}
+
+func TestCostLedgerCannotBeReopenedWithADifferentCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cost-ledger.json")
+	if _, err := OpenCostLedger(path, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenCostLedger(path, 9); err == nil {
+		t.Fatal("ledger cap changed across batches")
+	}
+}

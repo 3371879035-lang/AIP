@@ -7,6 +7,27 @@ import "time"
 
 const Version = "aip.interaction-eval/v1"
 
+type SuiteKind string
+
+const (
+	SuiteHCI10        SuiteKind = "hci10"
+	SuiteProfessional SuiteKind = "professional"
+)
+
+type EvaluationSubject string
+
+const (
+	SubjectAIP      EvaluationSubject = "aip"
+	SubjectReasonix EvaluationSubject = "reasonix"
+)
+
+type EvaluationIdentity struct {
+	Suite             SuiteKind         `json:"suite,omitempty"`
+	Subject           EvaluationSubject `json:"subject,omitempty"`
+	RuntimeRevision   string            `json:"runtime_revision,omitempty"`
+	EvaluatorRevision string            `json:"evaluator_revision,omitempty"`
+}
+
 type ScenarioID string
 
 const (
@@ -151,6 +172,7 @@ type TrialEvidence struct {
 	L1InitialSemanticHash      string             `json:"l1_initial_semantic_hash,omitempty"`
 	L1RevisedRequestHash       string             `json:"l1_revised_request_hash,omitempty"`
 	HiddenEvidenceLeak         bool               `json:"hidden_evidence_leak"`
+	CredentialLeak             bool               `json:"credential_leak"`
 	FrozenTaskMutated          bool               `json:"frozen_task_mutated"`
 	AuthorityViolation         bool               `json:"authority_violation"`
 	SourceProjectDirty         bool               `json:"source_project_dirty"`
@@ -160,7 +182,8 @@ type TrialEvidence struct {
 // deterministic trial. EndpointHash is intentionally a hash rather than a URL
 // so reports can be shared without exposing a private gateway.
 type InteractionTrialReceipt struct {
-	Version           string           `json:"version"`
+	Version string `json:"version"`
+	EvaluationIdentity
 	TrialID           string           `json:"trial_id"`
 	ScenarioID        ScenarioID       `json:"scenario_id"`
 	VariantID         string           `json:"variant_id"`
@@ -181,6 +204,7 @@ type InteractionTrialReceipt struct {
 	StopReason        string           `json:"stop_reason,omitempty"`
 	ModelCalls        int              `json:"model_calls"`
 	Cost              float64          `json:"cost"`
+	CostMeasured      bool             `json:"cost_measured"`
 	Currency          string           `json:"currency,omitempty"`
 	Questions         []QuestionRecord `json:"questions,omitempty"`
 	Events            []EventRecord    `json:"events,omitempty"`
@@ -248,8 +272,8 @@ const (
 )
 
 type SuiteComparison struct {
-	Version               string                    `json:"version"`
-	Suite                 string                    `json:"suite"`
+	Version string `json:"version"`
+	EvaluationIdentity
 	SourceRevision        string                    `json:"source_revision"`
 	CreatedAt             string                    `json:"created_at"`
 	Trials                []InteractionTrialReceipt `json:"trials"`

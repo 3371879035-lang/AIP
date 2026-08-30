@@ -2,6 +2,7 @@ package interactioneval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -17,6 +18,51 @@ import (
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
 )
+
+func TestEvaluationIdentityRoundTripsWithoutBreakingLegacyRevision(t *testing.T) {
+	want := InteractionTrialReceipt{
+		Version: Version,
+		EvaluationIdentity: EvaluationIdentity{
+			Suite: SuiteProfessional, Subject: SubjectAIP,
+			RuntimeRevision: "runtime-commit", EvaluatorRevision: "evaluator-commit",
+		},
+		SourceRevision: "legacy-commit",
+	}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"\"suite\":\"professional\"", "\"subject\":\"aip\"", "\"runtime_revision\":\"runtime-commit\"", "\"evaluator_revision\":\"evaluator-commit\"", "\"source_revision\":\"legacy-commit\""} {
+		if !strings.Contains(string(data), field) {
+			t.Fatalf("receipt JSON omitted %s: %s", field, data)
+		}
+	}
+	var got InteractionTrialReceipt
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.EvaluationIdentity != want.EvaluationIdentity || got.SourceRevision != want.SourceRevision {
+		t.Fatalf("identity round trip = %#v, want %#v", got, want)
+	}
+
+	var legacy InteractionTrialReceipt
+	if err := json.Unmarshal([]byte(`{"version":"aip.interaction-eval/v1","source_revision":"old"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.SourceRevision != "old" || legacy.Suite != "" || legacy.RuntimeRevision != "" {
+		t.Fatalf("legacy receipt changed meaning: %#v", legacy)
+	}
+}
+
+func TestProfessionalLiveRequiresExplicitRuntimeAndEvaluatorRevisions(t *testing.T) {
+	_, err := normalizeRunOptions(RunOptions{
+		Suite: SuiteProfessional, Subject: SubjectAIP, Mode: RunModeLive,
+		OutputRoot: t.TempDir(), Model: "deepseek-v4-flash",
+	})
+	if err == nil || !strings.Contains(err.Error(), "runtime revision") {
+		t.Fatalf("normalize error = %v, want missing runtime revision", err)
+	}
+}
 
 func TestPreflightMaterializesThirtyVariantsWithoutAProvider(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "hci10")

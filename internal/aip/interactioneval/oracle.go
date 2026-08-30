@@ -232,7 +232,10 @@ func deliveryLooksTechnical(value string) bool {
 }
 
 func BuildComparison(revision string, trials []InteractionTrialReceipt, scenarios map[ScenarioID]InteractionScenario) SuiteComparison {
-	comparison := SuiteComparison{Version: Version, Suite: "hci10", SourceRevision: revision, CreatedAt: nowUTC()}
+	comparison := SuiteComparison{
+		Version: Version, EvaluationIdentity: EvaluationIdentity{Suite: SuiteHCI10, Subject: SubjectAIP, RuntimeRevision: revision, EvaluatorRevision: revision},
+		SourceRevision: revision, CreatedAt: nowUTC(),
+	}
 	comparison.Trials = append([]InteractionTrialReceipt(nil), trials...)
 	for _, trial := range trials {
 		scenario, ok := scenarios[trial.ScenarioID]

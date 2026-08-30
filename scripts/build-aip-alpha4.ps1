@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.0-alpha.8",
-    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.8-20260829"
+    [string]$Version = "v1.0.0-alpha.9",
+    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.9-20260830-competition"
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,20 +64,21 @@ if ($LASTEXITCODE -ne 0) {
 if ($trackedSourceDirty) {
     $sourceRevision = "$sourceRevision+dirty"
 }
+$sourceRevisionLDFlag = "-X reasonix/internal/remote/protocol.linkedSourceRevision=$sourceRevision"
 
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 $cliDirectory = Join-Path $outputRoot "cli"
 New-Item -ItemType Directory -Force -Path $cliDirectory | Out-Null
 
 $cliOutput = Join-Path $cliDirectory "aip.exe"
-& $go build -trimpath -ldflags "-s -w -X main.version=$Version" -o $cliOutput "./cmd/aip"
+& $go build -trimpath -ldflags "-s -w -X main.version=$Version $sourceRevisionLDFlag" -o $cliOutput "./cmd/aip"
 if ($LASTEXITCODE -ne 0) {
     throw "AIP CLI build failed with exit code $LASTEXITCODE"
 }
 
 Push-Location $desktopRoot
 try {
-    & $wails build -clean -trimpath -o "AIP" -ldflags "-s -w -X main.version=$Version"
+    & $wails build -clean -trimpath -o "AIP" -ldflags "-s -w -X main.version=$Version $sourceRevisionLDFlag"
     if ($LASTEXITCODE -ne 0) {
         throw "AIP desktop build failed with exit code $LASTEXITCODE"
     }

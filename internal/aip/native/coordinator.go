@@ -576,13 +576,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		// Scope owns isolation: no workspace exists until intent and exact
 		// permissions are stable, and the source remains untouched.
 		scopeStopStage = "isolation"
-		workspacePaths := contract.NormalizeStrings(append(append([]string{}, discovery.Candidate.ReadPaths...), discovery.Candidate.WritePaths...))
 		workspaceRoot := filepath.Join(store.Dir, "workspace")
-		if len(workspacePaths) == 0 {
-			workspace, scopeErr = aipruntime.PrepareEmptyRestrictedIsolatedWorkspace(root, workspaceRoot)
-		} else {
-			workspace, scopeErr = aipruntime.PrepareRestrictedIsolatedWorkspace(root, workspaceRoot, workspacePaths)
-		}
+		workspace, scopeErr = prepareExecutionWorkspace(root, workspaceRoot, authorityEnvelope, inspection, discovery)
 		if scopeErr != nil {
 			scopeStopReason = scopeErr.Error()
 			if aipruntime.IsHumanPrerequisiteStop(scopeStopReason) {
@@ -590,11 +585,6 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 				scopeStopStage = "human-prerequisite"
 				scopeNeedsInput = true
 			}
-			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
-		}
-		if workspace.SourceSnapshot.SHA256 != discovery.Snapshot.SHA256 {
-			scopeStopReason = "project-snapshot-changed"
-			scopeErr = errors.New(scopeStopReason)
 			return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Failed, StopReason: scopeStopReason}, scopeErr
 		}
 		scopeStopStage = "awaiting_scope"

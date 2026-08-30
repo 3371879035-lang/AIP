@@ -269,6 +269,36 @@ func authorityMetadataPaths(inspection aipruntime.ProjectInspection, envelope co
 	return contract.NormalizeStrings(paths)
 }
 
+// prepareExecutionWorkspace preserves the exact approved task snapshot while
+// materializing the full project context already visible through the task's
+// directory-level read authority. The extra files are context only: exact
+// write and create authority remains owned by the ScopeProposal.
+func prepareExecutionWorkspace(
+	sourceRoot string,
+	destination string,
+	envelope contract.AuthorityEnvelope,
+	metadata aipruntime.ProjectInspection,
+	discovery aipruntime.Discovery,
+) (aipruntime.Workspace, error) {
+	exactPaths := make([]string, 0, len(discovery.Snapshot.Files))
+	for _, file := range discovery.Snapshot.Files {
+		exactPaths = append(exactPaths, file.Path)
+	}
+	exactSnapshot, err := aipruntime.SnapshotProject(sourceRoot, contract.NormalizeStrings(exactPaths))
+	if err != nil {
+		return aipruntime.Workspace{}, err
+	}
+	if exactSnapshot.SHA256 != discovery.Snapshot.SHA256 {
+		return aipruntime.Workspace{}, errors.New("project-snapshot-changed")
+	}
+
+	materializedPaths := authorityMetadataPaths(metadata, envelope)
+	if len(materializedPaths) == 0 {
+		return aipruntime.PrepareEmptyRestrictedIsolatedWorkspace(sourceRoot, destination)
+	}
+	return aipruntime.PrepareRestrictedIsolatedWorkspace(sourceRoot, destination, materializedPaths)
+}
+
 // discoveryFromAuthorityEnvelope creates the low-ceremony execution view for
 // a clear A0/A1 task. The user authorized a directory boundary, so the parent
 // Agent may inspect and choose existing source files inside that boundary. It

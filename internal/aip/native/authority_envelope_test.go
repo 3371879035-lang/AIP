@@ -72,6 +72,60 @@ func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *
 	}
 }
 
+func TestExecutionWorkspaceIncludesAuthorizedProjectClosureBeyondExactMethodScope(t *testing.T) {
+	root := t.TempDir()
+	for relative, content := range map[string]string{
+		"go.mod":          "module example.com/project\n\ngo 1.23\n",
+		"pkg/app.go":      "package pkg\n\nfunc Value() int { return 1 }\n",
+		"pkg/app_test.go": "package pkg\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {}\n",
+		".env":            "SECRET=must-not-copy\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envelope := contract.AuthorityEnvelope{
+		ReadRoots:  []string{"."},
+		WriteRoots: []string{"."},
+		DeniedRoots: []string{
+			".env",
+		},
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := discoveryFromMethodScope(root, envelope, contract.MethodScopeProposal{
+		ReadPaths:            []string{"pkg/app.go"},
+		WritePaths:           []string{"pkg/app.go"},
+		VerificationCommands: []string{"go test ./..."},
+		Reason:               "change one package implementation while retaining project-level build context",
+	}, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workspace, err := prepareExecutionWorkspace(root, filepath.Join(t.TempDir(), "workspace"), envelope, metadata, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, relative := range []string{"go.mod", "pkg/app.go", "pkg/app_test.go"} {
+		if _, err := os.Stat(filepath.Join(workspace.Root, filepath.FromSlash(relative))); err != nil {
+			t.Fatalf("authorized project closure omitted %s: %v", relative, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(workspace.Root, ".env")); !os.IsNotExist(err) {
+		t.Fatalf("denied credential file entered execution workspace: %v", err)
+	}
+	if got := strings.Join(discovery.Candidate.WritePaths, ","); got != "pkg/app.go" {
+		t.Fatalf("materialization widened exact write scope: %q", got)
+	}
+}
+
 func TestAuthorityEnvelopeAllowsCheckpointOutputsUnlessUserExplicitlyDeniesThem(t *testing.T) {
 	root := t.TempDir()
 	envelope, err := authorityEnvelopeFromRequest(root, "从零创建本地训练原型，必须保存并重载 checkpoint。")

@@ -32,6 +32,7 @@ const aipConversationPolicy = `<aip-turn-policy>
 You are the AIP parent conversation. Stay read-only during this phase.
 - Answer normally when the user wants information or discussion.
 - Use available read-only tools when inspecting evidence would improve the answer.
+- Call aip_save_interaction_preference when the user explicitly states a stable project preference about future questions or result presentation. A current-turn style request should be honored without saving it.
 - Call aip_enter_task only when the user wants observable state-changing work and the requested outcome is sufficiently clear to begin AIP authority and acceptance checks.
 - If a value, scope, authority, prerequisite, or acceptance decision is genuinely unresolved, ask one useful question instead of entering the task.
 - The admission request describes WHAT and observable outcomes only. Do not prescribe a programming language, algorithm, framework, file list, command list, or claim completion.
@@ -50,12 +51,14 @@ func (p controllerRuntimePort) RunConversation(ctx context.Context, request Conv
 		root = c.workspaceRoot
 	}
 	admission := &aipTaskAdmissionTool{rawRequest: request.RawUserInput}
+	preference := &aipInteractionPreferenceTool{save: c.saveInteractionPreference}
 	registry := agent.ReadOnlySubagentToolRegistry(c.mcp.reg, nil)
 	// The generic read-only subagent profile excludes interactive workflow
 	// tools. AIP's parent is user-facing, so restore only ask under the stricter
 	// one-question adapter below.
 	registry.Add(agent.NewAskTool())
 	registry.Add(admission)
+	registry.Add(preference)
 	gate := NewAIPPermissionGate(root, AIPPolicySpec{
 		ReadRoots: []string{"."}, DeniedRoots: []string{".aip", ".git"},
 		ReadOnly: true, AllowResearch: true, AllowUserQuestions: true,
@@ -208,7 +211,7 @@ func (s *aipConversationSink) Emit(value event.Event) {
 	if value.Kind == event.Message && strings.TrimSpace(value.Text) != "" {
 		s.response = value.Text
 	}
-	if value.Tool.Name == aipTaskAdmissionToolName {
+	if value.Tool.Name == aipTaskAdmissionToolName || value.Tool.Name == aipInteractionPreferenceToolName {
 		return
 	}
 	if value.Kind == event.ToolDispatch || value.Kind == event.ToolResult || value.Kind == event.ToolProgress {

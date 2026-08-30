@@ -1047,28 +1047,6 @@ func TestRememberCommandNote(t *testing.T) {
 	}
 }
 
-func TestInteractionFeedbackNoteRequiresStandaloneFutureFacingPreference(t *testing.T) {
-	tests := []struct {
-		in   string
-		want bool
-	}{
-		{in: "以后按模块详细说明，方便我检查", want: true},
-		{in: "Next time be concise and explain only the result", want: true},
-		{in: "以后结果先告诉我完成了什么，再讲技术细节；不要一次问太多问题", want: true},
-		{in: "之后请先说做成了什么，再补技术说明；一次只问我一个问题", want: true},
-		{in: "这是项目习惯：交付先给完成内容，技术细节放后面，别连续问很多问题", want: true},
-		{in: "下次修复 parser.go", want: false},
-		{in: "请详细解释这个错误", want: false},
-		{in: "以后帮我修复 parser.go\n并跑测试", want: false},
-	}
-	for _, test := range tests {
-		_, ok := InteractionFeedbackNote(test.in)
-		if ok != test.want {
-			t.Fatalf("InteractionFeedbackNote(%q) ok=%v want %v", test.in, ok, test.want)
-		}
-	}
-}
-
 func TestSubmitHashNumberStartsTurn(t *testing.T) {
 	runner := &fakeTurnRunner{}
 	events := make(chan event.Event, 4)
@@ -1236,7 +1214,7 @@ func TestSubmitRememberCommandQuickAddsMemory(t *testing.T) {
 	}
 }
 
-func TestSubmitExplicitInteractionPreferenceSavesFeedbackWithoutModelTurn(t *testing.T) {
+func TestSubmitInteractionPreferenceStartsNormalAIPTurn(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "project")
 	userDir := filepath.Join(root, "user")
@@ -1244,16 +1222,22 @@ func TestSubmitExplicitInteractionPreferenceSavesFeedbackWithoutModelTurn(t *tes
 		t.Fatal(err)
 	}
 	runner := &fakeTurnRunner{}
-	c := New(Options{Runner: runner, Memory: memory.Load(memory.Options{CWD: dir, UserDir: userDir})})
+	events := make(chan event.Event, 4)
+	c := New(Options{
+		Runner: runner,
+		Memory: memory.Load(memory.Options{CWD: dir, UserDir: userDir}),
+		Sink:   event.FuncSink(func(value event.Event) { events <- value }),
+	})
 
 	c.Submit("以后按模块详细说明，方便我检查")
+	waitForTurnDone(t, events)
 
-	if len(runner.inputs) != 0 {
-		t.Fatalf("interaction preference should not start a model turn, inputs=%q", runner.inputs)
+	if len(runner.inputs) != 1 || StripComposePrefixes(runner.inputs[0]) != "以后按模块详细说明，方便我检查" {
+		t.Fatalf("interaction preference bypassed the normal turn, inputs=%q", runner.inputs)
 	}
 	memories := c.Memory().Store.ListAll()
-	if len(memories) != 1 || memories[0].Type != memory.TypeFeedback || memories[0].Name != "aip-interaction-preference" || !memories[0].Locked {
-		t.Fatalf("saved interaction preference = %#v", memories)
+	if len(memories) != 0 {
+		t.Fatalf("controller phrase matching saved a preference before model interpretation: %#v", memories)
 	}
 }
 

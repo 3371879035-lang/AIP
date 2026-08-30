@@ -12,6 +12,8 @@ import (
 
 const aipTaskAdmissionToolName = "aip_enter_task"
 
+const aipInteractionPreferenceToolName = "aip_save_interaction_preference"
+
 // aipTaskAdmissionTool is the single transition from a read-only parent turn
 // into AIP Execute. Its arguments describe WHAT the user wants; they cannot
 // grant tools, paths, commands, algorithms, or a completion state.
@@ -95,3 +97,63 @@ func (t *aipTaskAdmissionTool) Brief() *contract.IdeaBrief {
 	copy.EvidenceRefs = append([]string(nil), t.brief.EvidenceRefs...)
 	return &copy
 }
+
+// aipInteractionPreferenceTool is the parent conversation's only path for
+// persisting a user-confirmed communication preference. It cannot affect task
+// authority, execution, acceptance, or readiness.
+type aipInteractionPreferenceTool struct {
+	save func(string) error
+
+	mu    sync.Mutex
+	saved bool
+}
+
+func (*aipInteractionPreferenceTool) Name() string { return aipInteractionPreferenceToolName }
+
+func (*aipInteractionPreferenceTool) Description() string {
+	return "Save an explicit, stable project preference about how AIP should ask questions or present results in future turns. Do not use this for task requirements, implementation choices, permissions, acceptance criteria, or a style request that applies only to the current turn."
+}
+
+func (*aipInteractionPreferenceTool) Schema() json.RawMessage {
+	return json.RawMessage(`{
+  "type":"object",
+  "properties":{
+    "preference":{"type":"string","description":"The user's stable communication preference, stated without task or implementation instructions."}
+  },
+  "required":["preference"],
+  "additionalProperties":false
+}`)
+}
+
+func (t *aipInteractionPreferenceTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
+	var input struct {
+		Preference string `json:"preference"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return "", err
+	}
+	preference := strings.Join(strings.Fields(input.Preference), " ")
+	if preference == "" {
+		return "", errors.New("AIP interaction preference requires non-empty communication guidance")
+	}
+	if len([]rune(preference)) > 500 {
+		return "", errors.New("AIP interaction preference exceeds 500 characters")
+	}
+	if t == nil || t.save == nil {
+		return "", errors.New("AIP interaction preference store is unavailable")
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.saved {
+		return "AIP already saved an interaction preference in this turn.", nil
+	}
+	if err := t.save(preference); err != nil {
+		return "", err
+	}
+	t.saved = true
+	return "AIP saved the project interaction preference. Continue with a brief confirmation to the user.", nil
+}
+
+func (*aipInteractionPreferenceTool) ReadOnly() bool     { return true }
+func (*aipInteractionPreferenceTool) PlanModeSafe() bool { return true }

@@ -506,38 +506,6 @@ func RememberCommandNote(input string) (note string, ok bool) {
 	}
 }
 
-// InteractionFeedbackNote recognizes an explicit, standalone preference about
-// how the assistant should communicate. It intentionally requires either a
-// future-facing opener or an explicit project-habit opener plus a presentation
-// cue, so a normal engineering request such as "next time fix the parser"
-// still reaches the Agent.
-func InteractionFeedbackNote(input string) (note string, ok bool) {
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" || strings.Contains(trimmed, "\n") || strings.HasPrefix(trimmed, "/") {
-		return "", false
-	}
-	lower := strings.ToLower(trimmed)
-	futureFacing := []string{"以后", "下次", "今后", "之后", "next time", "from now on", "in future"}
-	projectHabit := []string{"这是项目习惯", "项目习惯", "我的习惯是", "我的偏好是", "for this project", "project preference"}
-	presentation := []string{
-		"详细", "简洁", "简短", "按模块", "按文件", "一次问一个", "一次只问", "不要一次问太多问题", "别连续问", "通俗", "解释", "说清楚", "先说完成了什么", "先说做成了什么", "交付先给完成内容", "技术细节", "技术说明",
-		"detailed", "concise", "brief", "by module", "by file", "one question", "plain language", "explain", "what was completed", "technical details",
-	}
-	if (hasAnyPrefix(lower, futureFacing) || hasAnyPrefix(lower, projectHabit)) && containsAnyGoalKeyword(lower, presentation) {
-		return trimmed, true
-	}
-	return "", false
-}
-
-func hasAnyPrefix(value string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(value, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 type GoalCommandAction int
 
 const (

@@ -470,19 +470,30 @@ func TestSharedPreferencePairSharesTheProjectWorkspaceButNotTrialArtifacts(t *te
 	}
 }
 
-type noCallInteractionEvalProvider struct {
+type preferenceInteractionEvalProvider struct {
 	calls int
 }
 
-func (p *noCallInteractionEvalProvider) Name() string { return "interaction-eval-no-call" }
+func (p *preferenceInteractionEvalProvider) Name() string { return "interaction-eval-preference" }
 
-func (p *noCallInteractionEvalProvider) Stream(context.Context, provider.Request) (<-chan provider.Chunk, error) {
+func (p *preferenceInteractionEvalProvider) Stream(context.Context, provider.Request) (<-chan provider.Chunk, error) {
 	p.calls++
-	return nil, errors.New("interaction preference must not call a model")
+	stream := make(chan provider.Chunk, 2)
+	if p.calls == 1 {
+		stream <- provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
+			ID: "preference-1", Name: "aip_save_interaction_preference",
+			Arguments: `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题"}`,
+		}}
+	} else {
+		stream <- provider.Chunk{Type: provider.ChunkText, Text: "已保存为这个项目的交流偏好。"}
+	}
+	stream <- provider.Chunk{Type: provider.ChunkDone}
+	close(stream)
+	return stream, nil
 }
 
-func TestLivePreferenceUsesControllerSubmitWithoutAModelCall(t *testing.T) {
-	model := &noCallInteractionEvalProvider{}
+func TestLivePreferenceUsesAIPParentSemanticTool(t *testing.T) {
+	model := &preferenceInteractionEvalProvider{}
 	resolver := &provider.StaticResolver{
 		Descriptors: []provider.Descriptor{{
 			Ref: "eval/preference", DisplayName: "Evaluation preference", Model: "preference",
@@ -499,14 +510,14 @@ func TestLivePreferenceUsesControllerSubmitWithoutAModelCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if model.calls != 0 {
-		t.Fatalf("preference handling made %d model calls, want zero", model.calls)
+	if model.calls != 2 {
+		t.Fatalf("preference handling made %d model calls, want one semantic tool turn and its continuation", model.calls)
 	}
 	if comparison.Passed != 1 || comparison.Failed != 0 || len(comparison.Trials) != 1 {
 		t.Fatalf("comparison = %+v", comparison)
 	}
 	receipt := comparison.Trials[0]
-	if receipt.State != "preference_saved" || !receipt.Evidence.PreferenceSaved || receipt.Evidence.SourceProjectDirty {
+	if !receipt.Evidence.PreferenceSaved || receipt.Evidence.SourceProjectDirty {
 		t.Fatalf("preference receipt = %+v", receipt)
 	}
 }

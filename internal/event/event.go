@@ -327,6 +327,7 @@ const (
 	NoticeCodeWorkspaceLease  = "workspace_lease"
 	NoticeCodeCancelledTurn   = "cancelled_turn_display"
 	NoticeCodeUnappliedSteer  = "unapplied_steer"
+	NoticeCodeAIPPreference   = "aip_interaction_preference_saved"
 )
 
 type Event struct {

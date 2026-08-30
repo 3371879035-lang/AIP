@@ -540,20 +540,6 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 					}
 				}
 			}
-			// A standalone presentation preference is not an Agent task. Route it
-			// through Controller.Submit so the evaluation exercises the product's
-			// TypeFeedback path rather than accidentally creating an AIP run.
-			if _, preference := control.InteractionFeedbackNote(step.UserMessage); preference {
-				eventCount := sink.eventCount()
-				controller.Submit(step.UserMessage)
-				if err := sink.waitForNotice(ctx, eventCount, "saved aip interaction preference", 5*time.Second); err != nil {
-					receipt.RunError = fmt.Sprintf("step %d interaction preference: %v", stepIndex+1, err)
-					break
-				}
-				receipt.State = "preference_saved"
-				receipt.Stage = "interaction-preference"
-				continue
-			}
 			turnErr := runTurnWithProgress(ctx, controller, sink, step.UserMessage, scenarioTimeout(plan.Scenario.ID, options), func(message string) {
 				receipt.Warnings = append(receipt.Warnings, fmt.Sprintf("step %d: %s", stepIndex+1, message))
 			})
@@ -1362,8 +1348,7 @@ func publicProjectionContainsHiddenMarkers(receipt InteractionTrialReceipt) bool
 
 func savedInteractionPreference(events []EventRecord) bool {
 	for _, item := range events {
-		if strings.Contains(strings.ToLower(item.Text), "saved aip interaction preference") ||
-			strings.Contains(item.Text, "已保存") && strings.Contains(strings.ToLower(item.Text), "interaction preference") {
+		if item.Code == event.NoticeCodeAIPPreference {
 			return true
 		}
 	}
@@ -1660,12 +1645,6 @@ func (s *trialSink) idleFor() time.Duration {
 	return time.Since(s.lastEvent)
 }
 
-func (s *trialSink) eventCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.events)
-}
-
 func (s *trialSink) protectedContentObserved() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1679,39 +1658,6 @@ func (s *trialSink) parentUsageTotals() (int, float64, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.parentUsageCalls, s.parentUsageCost, s.parentUsageCurrency
-}
-
-func (s *trialSink) waitForNotice(ctx context.Context, after int, want string, limit time.Duration) error {
-	if limit <= 0 {
-		limit = 5 * time.Second
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	for {
-		if s.noticeAfter(after, want) {
-			return nil
-		}
-		select {
-		case <-waitCtx.Done():
-			return fmt.Errorf("did not observe notice %q: %w", want, waitCtx.Err())
-		case <-s.updated:
-		}
-	}
-}
-
-func (s *trialSink) noticeAfter(after int, want string) bool {
-	want = strings.ToLower(strings.TrimSpace(want))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if after < 0 {
-		after = 0
-	}
-	for _, item := range s.events[after:] {
-		if item.Kind == "notice" && strings.Contains(strings.ToLower(item.Text), want) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *trialSink) signalUpdate() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/event"
+	"reasonix/internal/memory"
 	"reasonix/internal/provider"
 	"reasonix/internal/tool"
 )
@@ -247,6 +249,46 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	}
 	if !preserved {
 		t.Fatalf("parent conversation did not preserve the user-authored prompt: %+v", history)
+	}
+}
+
+func TestAIPParentConversationPersistsModelDeclaredInteractionPreference(t *testing.T) {
+	prov := &scriptedTurns{turns: [][]provider.Chunk{
+		toolCallTurn("preference-1", aipInteractionPreferenceToolName, `{"preference":"交付时先说明完成内容，再给技术细节；每次最多问一个问题"}`),
+		textTurn("已保存为这个项目的交流偏好。"),
+	}}
+	registry := tool.NewRegistry()
+	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
+	root := t.TempDir()
+	dir := filepath.Join(root, "project")
+	userDir := filepath.Join(root, "user")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{
+		Runner: executor, Executor: executor, Registry: registry, Sink: event.Discard,
+		WorkspaceRoot: dir, SessionDir: dir, SessionPath: filepath.Join(dir, "parent.jsonl"),
+		Memory: memory.Load(memory.Options{CWD: dir, UserDir: userDir}),
+	})
+
+	result, err := (controllerRuntimePort{controller: c}).RunConversation(context.Background(), ConversationRequest{
+		Prompt: "以后交付先告诉我完成了什么，再讲技术细节；不要一次问太多", RawUserInput: "以后交付先告诉我完成了什么，再讲技术细节；不要一次问太多", WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Admission != nil || result.Explored {
+		t.Fatalf("preference turn was misclassified: %+v", result)
+	}
+	if prov.call != 2 {
+		t.Fatalf("provider calls = %d, want normal tool continuation", prov.call)
+	}
+	memories := c.Memory().Store.ListAll()
+	if len(memories) != 1 || memories[0].Type != memory.TypeFeedback || memories[0].Name != "aip-interaction-preference" || !memories[0].Locked {
+		t.Fatalf("saved interaction preference = %#v", memories)
+	}
+	if !strings.Contains(memories[0].Body, "每次最多问一个问题") {
+		t.Fatalf("saved preference body = %q", memories[0].Body)
 	}
 }
 

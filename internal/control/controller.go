@@ -1148,10 +1148,6 @@ func (c *Controller) submit(input, display, editedOriginal string) {
 		c.rememberProjectNote(note)
 		return
 	}
-	if preference, ok := InteractionFeedbackNote(trimmed); ok {
-		c.rememberInteractionPreference(preference)
-		return
-	}
 	if c.applyGoalCommand(trimmed, display) {
 		return
 	}
@@ -1170,10 +1166,6 @@ func (c *Controller) submitHTTP(input, display string) {
 	}
 	if note, ok := RememberCommandNote(trimmed); ok {
 		c.rememberProjectNote(note)
-		return
-	}
-	if preference, ok := InteractionFeedbackNote(trimmed); ok {
-		c.rememberInteractionPreference(preference)
 		return
 	}
 	if c.applyGoalCommand(trimmed, display) {
@@ -1354,15 +1346,14 @@ func (c *Controller) rememberProjectNote(note string) {
 	}
 }
 
-// rememberInteractionPreference persists only a user-authored presentation
-// preference. AIP consumes this TypeFeedback record solely in its L1 rendering
-// path; it cannot affect execution, authority, verification, or readiness.
-func (c *Controller) rememberInteractionPreference(note string) {
+// saveInteractionPreference persists only model-identified, user-authored
+// presentation guidance. AIP projects it solely into L1 interaction.
+func (c *Controller) saveInteractionPreference(note string) error {
 	note = strings.TrimSpace(note)
 	if note == "" {
-		return
+		return errors.New("interaction preference is empty")
 	}
-	if _, err := c.SaveMemory(memory.Memory{
+	_, err := c.SaveMemory(memory.Memory{
 		Name:        "aip-interaction-preference",
 		Title:       "AIP interaction preference",
 		Description: "User-confirmed preference for AIP questions and delivery wording.",
@@ -1371,11 +1362,11 @@ func (c *Controller) rememberInteractionPreference(note string) {
 		ManagedBy:   "aip",
 		Locked:      true,
 		Body:        note,
-	}); err != nil {
-		c.notice("interaction preference: " + err.Error())
-	} else {
-		c.notice("saved AIP interaction preference")
+	})
+	if err == nil {
+		c.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeAIPPreference, Text: "saved AIP interaction preference"})
 	}
+	return err
 }
 
 func (c *Controller) applyGoalCommand(input, display string) bool {

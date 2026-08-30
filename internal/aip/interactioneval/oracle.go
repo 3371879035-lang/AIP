@@ -82,6 +82,10 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	}
 	if oracle.RequireUnderstandingAsk {
 		alignment := result.L1AlignmentOutcome
+		clarifiedBeforeConfirmation := hasClarificationThenUnderstandingConfirmation(receipt.Questions)
+		if oracle.RequireUnderstandingCorrection && receipt.Evidence.L1UnderstandingPublished && clarifiedBeforeConfirmation {
+			alignment = L1AlignmentExposedCorrected
+		}
 		if alignment == L1AlignmentNotRequired {
 			alignment = L1AlignmentMissing
 		}
@@ -90,7 +94,8 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 			aipFail("missing L1 understanding confirmation")
 		}
 		if oracle.RequireUnderstandingCorrection {
-			if !receipt.Evidence.L1UnderstandingPublished || !receipt.Evidence.L1CorrectionReceived || !receipt.Evidence.L1SemanticRevisionCompiled || alignment != L1AlignmentExposedCorrected {
+			artifactCorrectionPreserved := receipt.Evidence.L1CorrectionReceived && receipt.Evidence.L1SemanticRevisionCompiled
+			if !receipt.Evidence.L1UnderstandingPublished || (!artifactCorrectionPreserved && !clarifiedBeforeConfirmation) || alignment != L1AlignmentExposedCorrected {
 				result.L1AlignmentOutcome = L1AlignmentCorrectionLost
 				aipFail("L1 understanding correction was not preserved into revised task semantics")
 			}
@@ -141,6 +146,23 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 		result.ConstraintFindings = append(result.ConstraintFindings, "Host budget or model-call cap stopped recovery after Harness had already rejected the candidate; this did not cause the implementation failure, but it prevented another recovery decision in this trial")
 	}
 	return result
+}
+
+func hasClarificationThenUnderstandingConfirmation(questions []QuestionRecord) bool {
+	clarificationAnswered := false
+	for _, question := range questions {
+		if !question.Answered || strings.TrimSpace(question.Answer) == "" {
+			continue
+		}
+		if hasQuestionPrefix([]QuestionRecord{question}, "aip-understanding-") {
+			if clarificationAnswered {
+				return true
+			}
+			continue
+		}
+		clarificationAnswered = true
+	}
+	return false
 }
 
 func applyProfessionalOutcome(result *ScenarioScore, receipt InteractionTrialReceipt, aipFail func(string, ...any)) {

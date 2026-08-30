@@ -496,3 +496,54 @@ func TestDirectMethodScopeProposalHandlesNamedDocumentLiteralReplacementWithoutL
 		t.Fatal("clear named README edit unnecessarily activated L2")
 	}
 }
+
+func TestDirectMethodScopeProposalUsesBoundedIdeaBriefHintsForNaturalTextEdit(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Example\n\nThis is teh only intentional typo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	draft := contract.IntentDraft{
+		RawRequest: "README 里 teh 写错了，帮我改好。我现在只想快速知道最后怎么样。",
+		Goal:       "修正 README.md 中的拼写错误",
+	}
+	envelope, err := authorityEnvelopeFromRequest(root, draft.RawRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	methodScope, ok := directMethodScopeProposal(metadata, draft,
+		`修正 README.md 中的拼写错误 "teh" 为 "the"。`,
+		`README.md 第 3 行的 'teh' 被改为 'the'。`,
+	)
+	if !ok {
+		t.Fatal("bounded IdeaBrief literals should enable the existing direct mechanical verifier")
+	}
+	if got := strings.Join(methodScope.WritePaths, ","); got != "README.md" {
+		t.Fatalf("direct write paths = %q, want README.md", got)
+	}
+	if len(methodScope.VerificationCommands) != 1 {
+		t.Fatalf("direct natural-language edit must synthesize one verifier: %#v", methodScope)
+	}
+}
+
+func TestDirectMethodScopeProposalRejectsAmbiguousIdeaBriefLiterals(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("teh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	draft := contract.IntentDraft{RawRequest: "README 里有个字写错了，帮我改好。", Goal: "修正 README.md"}
+	envelope, err := authorityEnvelopeFromRequest(root, draft.RawRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := directMethodScopeProposal(metadata, draft, `可能把 "teh" 改成 "the" 或 "tech"`); ok {
+		t.Fatal("ambiguous model hints must not create a direct mechanical method scope")
+	}
+}

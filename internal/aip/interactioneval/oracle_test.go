@@ -186,6 +186,33 @@ func TestScoreTreatsPreservedUnderstandingCorrectionAsAIPPass(t *testing.T) {
 	}
 }
 
+func TestScoreAcceptsClarificationFollowedByUnderstandingConfirmation(t *testing.T) {
+	var scenario InteractionScenario
+	found := false
+	for _, candidate := range ProfessionalScenarios() {
+		if candidate.ID == ScenarioAlignmentCorrection {
+			scenario = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("missing professional alignment-correction scenario")
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "a5", Path: "correction", State: "needs_human_review",
+		Questions: []QuestionRecord{
+			{QuestionID: "q1", Answer: "最终用户入口和交付都必须是 AIP，旧运行时只提供内部执行能力。", Answered: true},
+			{QuestionID: "aip-understanding-final", Answer: "理解一致，继续", Answered: true},
+		},
+		Evidence: TrialEvidence{Route: "execute", L1UnderstandingPublished: true},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed || score.L1AlignmentOutcome != L1AlignmentExposedCorrected {
+		t.Fatalf("ordered clarification and final confirmation were not recognized: %+v", score)
+	}
+}
+
 func TestScoreRejectsLostUnderstandingCorrectionAsAIPFailure(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioComplexTraining)
 	if !ok {

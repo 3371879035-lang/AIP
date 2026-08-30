@@ -594,7 +594,7 @@ func isAllowedMethodScopeVerificationExecutable(executable string) bool {
 // only metadata and path names; it never opens broad source files to guess a
 // scope. Anything ambiguous is deliberately handed to the temporary L2 method
 // planner instead of asking the user to name technical files.
-func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft contract.IntentDraft) (contract.MethodScopeProposal, bool) {
+func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft contract.IntentDraft, methodHints ...string) (contract.MethodScopeProposal, bool) {
 	query := strings.ToLower(strings.Join(append([]string{draft.RawRequest, draft.Goal}, intentRequirementText(draft)...), "\n"))
 	writes := directNamedEditablePaths(inspection, query)
 	if len(writes) == 0 {
@@ -644,7 +644,7 @@ func directMethodScopeProposal(inspection aipruntime.ProjectInspection, draft co
 	}
 	verificationCommands := make([]string, 0, 1)
 	if len(commandIDs) == 0 {
-		command, ok := directLiteralReplacementVerification(draft, writes[0])
+		command, ok := directLiteralReplacementVerification(draft, writes[0], methodHints...)
 		if !ok {
 			return contract.MethodScopeProposal{}, false
 		}
@@ -695,18 +695,24 @@ func pathNamedByRequest(query, path string) bool {
 // replacement into a static pre-change failure oracle. It is deliberately
 // limited to an exact named file and two inline literals so it cannot infer a
 // broader implementation strategy on behalf of the parent Agent Loop.
-func directLiteralReplacementVerification(draft contract.IntentDraft, path string) (string, bool) {
+func directLiteralReplacementVerification(draft contract.IntentDraft, path string, methodHints ...string) (string, bool) {
+	inputs := append([]string{explicitIntentText(draft)}, methodHints...)
 	literals := make([]string, 0, 2)
-	for _, literal := range inlineCodeSegments(explicitIntentText(draft)) {
-		if pathNamedByRequest(strings.ToLower(literal), path) {
-			continue
-		}
-		literal = strings.TrimSpace(literal)
-		if literal != "" {
+	seen := make(map[string]struct{}, 2)
+	for _, input := range inputs {
+		for _, literal := range orderedQuotedLiteralSegments(input) {
+			literal = strings.TrimSpace(literal)
+			if literal == "" || len(literal) > 128 || strings.ContainsAny(literal, "\r\n") || pathNamedByRequest(strings.ToLower(literal), path) {
+				continue
+			}
+			if _, ok := seen[literal]; ok {
+				continue
+			}
+			seen[literal] = struct{}{}
 			literals = append(literals, literal)
 		}
 	}
-	if len(literals) != 2 || literals[0] == literals[1] || strings.ContainsAny(literals[0]+literals[1], "\r\n") {
+	if len(literals) != 2 || literals[0] == literals[1] {
 		return "", false
 	}
 	script := fmt.Sprintf("from pathlib import Path; p=Path(%s); s=p.read_text(encoding='utf-8'); assert %s not in s, %s; assert %s in s, %s", strconv.Quote(path), strconv.Quote(literals[0]), strconv.Quote("expected original literal remains"), strconv.Quote(literals[1]), strconv.Quote("expected replacement literal is missing"))
@@ -715,6 +721,37 @@ func directLiteralReplacementVerification(draft contract.IntentDraft, path strin
 		return "", false
 	}
 	return command, true
+}
+
+func orderedQuotedLiteralSegments(input string) []string {
+	runes := []rune(input)
+	segments := make([]string, 0, 4)
+	for index := 0; index < len(runes); index++ {
+		close, ok := quotedLiteralCloser(runes[index])
+		if !ok {
+			continue
+		}
+		start := index + 1
+		for index = start; index < len(runes) && runes[index] != close; index++ {
+		}
+		if index < len(runes) {
+			segments = append(segments, string(runes[start:index]))
+		}
+	}
+	return segments
+}
+
+func quotedLiteralCloser(open rune) (rune, bool) {
+	switch open {
+	case '`', '\'', '"':
+		return open, true
+	case '‘':
+		return '’', true
+	case '“':
+		return '”', true
+	default:
+		return 0, false
+	}
 }
 
 // directGreenfieldMethodScopeProposal handles the narrow low-ceremony case in

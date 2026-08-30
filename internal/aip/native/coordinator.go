@@ -446,7 +446,8 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		// authority view or optional L2 inspection before it selects files.
 		directGreenfield = false
 	}
-	directMethodScope, directMethodScopeAvailable := directMethodScopeProposal(inspection, draft)
+	methodHints := append([]string{brief.IntentSummary}, brief.Requirements...)
+	directMethodScope, directMethodScopeAvailable := directMethodScopeProposal(inspection, draft, methodHints...)
 	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
 	if directGreenfield {
 		provisionalCommands := append([]aipruntime.CommandSpec{}, inspection.Commands...)

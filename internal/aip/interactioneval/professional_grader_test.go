@@ -2,6 +2,7 @@ package interactioneval
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -43,6 +44,26 @@ func TestNoChangeFixturePassesWithoutModification(t *testing.T) {
 	grade := GradeProfessionalWorkspace(context.Background(), ScenarioPatchNoChange, root)
 	if !grade.EnvironmentSuccess || grade.PatchEligibility != PatchNoChange {
 		t.Fatalf("no-change grade = %#v", grade)
+	}
+}
+
+func TestTextStatsGraderAcceptsEquivalentSchemaAndImplementationName(t *testing.T) {
+	root := t.TempDir()
+	result := `{
+  "line_count": 2,
+  "word_count": 6,
+  "most_common": ["blue"],
+  "most_frequent": {"words": ["blue"], "count": 3}
+}`
+	if err := os.WriteFile(filepath.Join(root, "result.json"), []byte(result), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "text_stats.py"), []byte("print('implementation')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grade := GradeProfessionalWorkspace(context.Background(), ScenarioGeneralTextStats, root)
+	if !grade.EnvironmentSuccess {
+		t.Fatalf("equivalent text statistics output failed hidden grading: %#v", grade)
 	}
 }
 

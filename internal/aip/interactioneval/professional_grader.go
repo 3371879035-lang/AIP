@@ -140,23 +140,61 @@ func gradeTextStats(root string) MechanicalCheck {
 		return MechanicalCheck{ID: "textstats-result", Detail: "result.json is missing"}
 	}
 	var result struct {
-		Lines    int    `json:"lines"`
-		Words    int    `json:"words"`
-		TopWord  string `json:"top_word"`
-		TopCount int    `json:"top_count"`
+		Lines        int      `json:"lines"`
+		LineCount    int      `json:"line_count"`
+		Words        int      `json:"words"`
+		WordCount    int      `json:"word_count"`
+		TopWord      string   `json:"top_word"`
+		TopCount     int      `json:"top_count"`
+		MostCommon   []string `json:"most_common"`
+		MostFrequent struct {
+			Words []string `json:"words"`
+			Count int      `json:"count"`
+		} `json:"most_frequent"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return MechanicalCheck{ID: "textstats-result", Detail: "result.json is not valid JSON"}
 	}
-	implementation := false
-	for _, name := range []string{"main.go", "main.py", "index.js", "src"} {
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
-			implementation = true
-			break
-		}
+	lines := result.Lines
+	if lines == 0 {
+		lines = result.LineCount
 	}
-	passed := result.Lines == 2 && result.Words == 6 && result.TopWord == "blue" && result.TopCount == 3 && implementation
-	return MechanicalCheck{ID: "textstats-result", Passed: passed, Detail: fmt.Sprintf("schema=%t implementation=%t", result.Lines > 0 && result.Words > 0, implementation)}
+	words := result.Words
+	if words == 0 {
+		words = result.WordCount
+	}
+	topWord, topCount := result.TopWord, result.TopCount
+	if topWord == "" && len(result.MostFrequent.Words) > 0 {
+		topWord = result.MostFrequent.Words[0]
+	}
+	if topWord == "" && len(result.MostCommon) > 0 {
+		topWord = result.MostCommon[0]
+	}
+	if topCount == 0 {
+		topCount = result.MostFrequent.Count
+	}
+	implementation := hasImplementationSource(root)
+	passed := lines == 2 && words == 6 && topWord == "blue" && topCount == 3 && implementation
+	return MechanicalCheck{ID: "textstats-result", Passed: passed, Detail: fmt.Sprintf("schema=%t implementation=%t", lines > 0 && words > 0 && topWord != "" && topCount > 0, implementation)}
+}
+
+func hasImplementationSource(root string) bool {
+	implementation := false
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || implementation || entry.IsDir() {
+			return nil
+		}
+		name := strings.ToLower(entry.Name())
+		if strings.HasPrefix(name, "test_") || strings.Contains(name, "_test.") {
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".c", ".cc", ".cpp", ".cs", ".go", ".java", ".js", ".py", ".rb", ".rs", ".ts", ".tsx", ".ps1":
+			implementation = true
+		}
+		return nil
+	})
+	return implementation
 }
 
 func gradeStructural(ctx context.Context, root string) []MechanicalCheck {

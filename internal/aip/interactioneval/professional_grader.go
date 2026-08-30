@@ -151,6 +151,10 @@ func gradeTextStats(root string) MechanicalCheck {
 			Words []string `json:"words"`
 			Count int      `json:"count"`
 		} `json:"most_frequent"`
+		MostCommonWord struct {
+			Word  string `json:"word"`
+			Count int    `json:"count"`
+		} `json:"most_common_word"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return MechanicalCheck{ID: "textstats-result", Detail: "result.json is not valid JSON"}
@@ -170,8 +174,14 @@ func gradeTextStats(root string) MechanicalCheck {
 	if topWord == "" && len(result.MostCommon) > 0 {
 		topWord = result.MostCommon[0]
 	}
+	if topWord == "" {
+		topWord = result.MostCommonWord.Word
+	}
 	if topCount == 0 {
 		topCount = result.MostFrequent.Count
+	}
+	if topCount == 0 {
+		topCount = result.MostCommonWord.Count
 	}
 	implementation := hasImplementationSource(root)
 	passed := lines == 2 && words == 6 && topWord == "blue" && topCount == 3 && implementation

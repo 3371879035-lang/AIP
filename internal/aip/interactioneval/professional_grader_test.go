@@ -48,22 +48,22 @@ func TestNoChangeFixturePassesWithoutModification(t *testing.T) {
 }
 
 func TestTextStatsGraderAcceptsEquivalentSchemaAndImplementationName(t *testing.T) {
-	root := t.TempDir()
-	result := `{
-  "line_count": 2,
-  "word_count": 6,
-  "most_common": ["blue"],
-  "most_frequent": {"words": ["blue"], "count": 3}
-}`
-	if err := os.WriteFile(filepath.Join(root, "result.json"), []byte(result), 0o600); err != nil {
-		t.Fatal(err)
+	results := []string{
+		`{"line_count":2,"word_count":6,"most_common":["blue"],"most_frequent":{"words":["blue"],"count":3}}`,
+		`{"lines":2,"words":6,"most_common_word":{"word":"blue","count":3}}`,
 	}
-	if err := os.WriteFile(filepath.Join(root, "text_stats.py"), []byte("print('implementation')\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	grade := GradeProfessionalWorkspace(context.Background(), ScenarioGeneralTextStats, root)
-	if !grade.EnvironmentSuccess {
-		t.Fatalf("equivalent text statistics output failed hidden grading: %#v", grade)
+	for index, result := range results {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "result.json"), []byte(result), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "text_stats.py"), []byte("print('implementation')\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		grade := GradeProfessionalWorkspace(context.Background(), ScenarioGeneralTextStats, root)
+		if !grade.EnvironmentSuccess {
+			t.Fatalf("equivalent text statistics output %d failed hidden grading: %#v", index, grade)
+		}
 	}
 }
 

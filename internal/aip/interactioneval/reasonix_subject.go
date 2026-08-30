@@ -120,12 +120,14 @@ func runReasonixTrial(ctx context.Context, plan trialPlan, options RunOptions, p
 	_ = os.WriteFile(filepath.Join(plan.Root, "reasonix-events.jsonl"), []byte(redactedStdout), 0o600)
 	_ = os.WriteFile(filepath.Join(plan.Root, "reasonix-stderr.txt"), []byte(redactedStderr), 0o600)
 	receipt.Delivery = tailText(redactedStdout, 2400)
+	var costErr error
 	var metrics reasonixMetrics
 	if readJSON(metricsPath, &metrics) == nil {
 		receipt.ModelCalls = metrics.Steps
 		receipt.Cost = metrics.Cost
 		receipt.Currency = metrics.Currency
 		receipt.CostMeasured = strings.TrimSpace(metrics.Currency) != ""
+		costErr = normalizeMeasuredTrialCost(&receipt, options.CurrencyRatesToCNY)
 	}
 	after, snapshotErr := aipruntime.SnapshotProject(fixtureRoot, nil)
 	if snapshotErr == nil {
@@ -155,11 +157,16 @@ func runReasonixTrial(ctx context.Context, plan trialPlan, options RunOptions, p
 		receipt.State = "failed"
 		receipt.StopReason = "reasonix-command-failed"
 		receipt.RunError = commandErrorSummary(runErr)
+	} else if costErr != nil {
+		receipt.RunError = costErr.Error()
 	}
 	receipt.FinishedAt = nowUTC()
 	receipt.Duration = time.Since(started)
 	if err := writeJSONAtomic(filepath.Join(plan.Root, "receipt.json"), receipt); err != nil {
 		return receipt, err
+	}
+	if costErr != nil && runErr == nil {
+		return receipt, costErr
 	}
 	return receipt, nil
 }

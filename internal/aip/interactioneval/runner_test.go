@@ -217,10 +217,60 @@ func TestApplyTrialUsageAddsOnlyParentConversationUsageToRunBudget(t *testing.T)
 	})
 	receipt := InteractionTrialReceipt{ModelCalls: 13, Cost: 0.43737528, Currency: "CNY"}
 
-	applyParentConversationUsage(&receipt, sink)
+	if err := applyParentConversationUsage(&receipt, sink, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	if receipt.ModelCalls != 15 || math.Abs(receipt.Cost-3.43737528) > 1e-9 || receipt.Currency != "CNY" {
 		t.Fatalf("usage receipt = calls %d, cost %v %s", receipt.ModelCalls, receipt.Cost, receipt.Currency)
+	}
+}
+
+func TestApplyParentConversationUsageRejectsMixedCurrencyWithoutRate(t *testing.T) {
+	sink := newTrialSink(InteractionScenario{}, ScenarioVariant{})
+	sink.Emit(event.Event{
+		Kind: event.Usage, Source: "aip-parent-conversation",
+		Usage:   &provider.Usage{PromptTokens: 1_000_000, RequestCount: 1},
+		Pricing: &provider.Pricing{Input: 1, Currency: "USD"},
+	})
+	receipt := InteractionTrialReceipt{Cost: 0.5, CostMeasured: true, Currency: "CNY"}
+
+	err := applyParentConversationUsage(&receipt, sink, nil)
+	if !errors.Is(err, ErrEvaluationCurrencyMismatch) {
+		t.Fatalf("mixed currency error = %v", err)
+	}
+	if receipt.Cost != 0.5 || receipt.Currency != "MIXED" || len(receipt.CostComponents) != 1 || receipt.CostComponents[0].Currency != "USD" {
+		t.Fatalf("mixed currency silently changed total: %+v", receipt)
+	}
+}
+
+func TestApplyParentConversationUsageConvertsOnlyWithExplicitRate(t *testing.T) {
+	sink := newTrialSink(InteractionScenario{}, ScenarioVariant{})
+	sink.Emit(event.Event{
+		Kind: event.Usage, Source: "aip-parent-conversation",
+		Usage:   &provider.Usage{PromptTokens: 1_000_000, RequestCount: 1},
+		Pricing: &provider.Pricing{Input: 1, Currency: "USD"},
+	})
+	receipt := InteractionTrialReceipt{Cost: 0.5, CostMeasured: true, Currency: "CNY"}
+
+	if err := applyParentConversationUsage(&receipt, sink, map[string]float64{"USD": 7.25}); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(receipt.Cost-7.75) > 1e-9 || receipt.Currency != "CNY" || len(receipt.CostComponents) != 1 {
+		t.Fatalf("converted usage receipt = %+v", receipt)
+	}
+}
+
+func TestNormalizeMeasuredTrialCostPreservesNativeReceipt(t *testing.T) {
+	receipt := InteractionTrialReceipt{Cost: 0.011482, CostMeasured: true, Currency: "$"}
+	if err := normalizeMeasuredTrialCost(&receipt, map[string]float64{"USD": 8}); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(receipt.Cost-0.091856) > 1e-9 || receipt.Currency != "CNY" || len(receipt.CostComponents) != 1 {
+		t.Fatalf("normalized receipt = %+v", receipt)
+	}
+	if component := receipt.CostComponents[0]; component.Amount != 0.011482 || component.Currency != "USD" {
+		t.Fatalf("native component = %+v", component)
 	}
 }
 
@@ -287,8 +337,12 @@ func TestTrialSinkUsesUnderstandingCorrectionAnswersInOrder(t *testing.T) {
 		},
 	}
 	sink := newTrialSink(scenario, variant)
+	questions := []event.AskQuestion{
+		{ID: "clarify-ownership", Prompt: "你期待融合后谁作为最终入口，现有运行时承担什么角色？"},
+		{ID: "confirm-revision", Prompt: "上述修正是否已经准确，可以继续吗？"},
+	}
 	for index, want := range variant.AskAnswerScript["aip-understanding-"] {
-		got, answered := sink.answerFor(event.AskQuestion{ID: "aip-understanding-intent-revision-" + string(rune('1'+index))})
+		got, answered := sink.answerFor(questions[index])
 		if !answered || got != want {
 			t.Fatalf("answer %d = %q, answered=%v, want %q", index+1, got, answered, want)
 		}

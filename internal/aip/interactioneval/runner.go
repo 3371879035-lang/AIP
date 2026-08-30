@@ -46,34 +46,36 @@ const (
 // can inject a ProviderResolver only for free wiring tests; it is not a mock
 // result and is never reported as a real-model trial.
 type RunOptions struct {
-	Mode              RunMode
-	OutputRoot        string
-	SourceRevision    string
-	Suite             SuiteKind
-	Subject           EvaluationSubject
-	RuntimeRevision   string
-	EvaluatorRevision string
-	Model             string
-	ProviderHome      string
-	ToolchainsDir     string
-	ScenarioIDs       []ScenarioID
-	VariantIDs        []string
-	Repeat            int
-	MaxModelCalls     int
-	MaxTrialBudgetCNY float64
-	BatchBudgetCNY    float64
-	GlobalBudgetCNY   float64
-	CostLedgerPath    string
-	SourceRoot        string
-	ReasonixBinary    string
-	Timeout           time.Duration
-	ProviderResolver  provider.Resolver
-	BuildController   func(context.Context, boot.Options) (*control.Controller, error)
+	Mode               RunMode
+	OutputRoot         string
+	SourceRevision     string
+	Suite              SuiteKind
+	Subject            EvaluationSubject
+	RuntimeRevision    string
+	EvaluatorRevision  string
+	Model              string
+	ProviderHome       string
+	ToolchainsDir      string
+	ScenarioIDs        []ScenarioID
+	VariantIDs         []string
+	Repeat             int
+	MaxModelCalls      int
+	MaxTrialBudgetCNY  float64
+	BatchBudgetCNY     float64
+	GlobalBudgetCNY    float64
+	CostLedgerPath     string
+	CurrencyRatesToCNY map[string]float64
+	SourceRoot         string
+	ReasonixBinary     string
+	Timeout            time.Duration
+	ProviderResolver   provider.Resolver
+	BuildController    func(context.Context, boot.Options) (*control.Controller, error)
 }
 
 type suiteManifest struct {
-	Version string  `json:"version"`
-	Mode    RunMode `json:"mode"`
+	Version            string             `json:"version"`
+	Mode               RunMode            `json:"mode"`
+	CurrencyRatesToCNY map[string]float64 `json:"currency_rates_to_cny,omitempty"`
 	EvaluationIdentity
 	SourceRevision string `json:"source_revision"`
 	Model          string `json:"model,omitempty"`
@@ -118,7 +120,7 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 	plans := buildTrialPlans(options.OutputRoot, scenarios, options)
 	manifest := suiteManifest{
 		Version: evaluationSuiteVersion, Mode: options.Mode, EvaluationIdentity: identityFor(options), SourceRevision: options.SourceRevision,
-		Model: options.Model, CreatedAt: nowUTC(), ScenarioCount: len(scenarios), TrialCount: len(plans),
+		Model: options.Model, CreatedAt: nowUTC(), ScenarioCount: len(scenarios), TrialCount: len(plans), CurrencyRatesToCNY: options.CurrencyRatesToCNY,
 	}
 	if err := writeJSONAtomic(filepath.Join(options.OutputRoot, "suite-manifest.json"), manifest); err != nil {
 		return SuiteComparison{}, err
@@ -187,7 +189,7 @@ func RunSuite(ctx context.Context, options RunOptions) (SuiteComparison, error) 
 			return comparison, err
 		}
 		if ledger != nil {
-			if err := ledger.Reconcile(plan.TrialID, receipt.Cost, receipt.ModelCalls == 0 || receipt.CostMeasured); err != nil {
+			if err := ledger.Reconcile(plan.TrialID, receipt.Cost, receipt.Currency, receipt.ModelCalls == 0 || receipt.CostMeasured); err != nil {
 				return comparison, err
 			}
 		}
@@ -218,6 +220,17 @@ func normalizeRunOptions(options RunOptions) (RunOptions, error) {
 	}
 	if options.Suite != SuiteHCI10 && options.Suite != SuiteProfessional {
 		return options, fmt.Errorf("unknown interaction evaluation suite %q", options.Suite)
+	}
+	if len(options.CurrencyRatesToCNY) > 0 {
+		rates := make(map[string]float64, len(options.CurrencyRatesToCNY))
+		for currency, rate := range options.CurrencyRatesToCNY {
+			currency = canonicalCurrency(currency)
+			if currency == "" || rate <= 0 {
+				return options, errors.New("currency conversion rates must have a currency and a positive CNY rate")
+			}
+			rates[currency] = rate
+		}
+		options.CurrencyRatesToCNY = rates
 	}
 	if options.Subject == "" {
 		options.Subject = SubjectAIP
@@ -564,7 +577,10 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		receipt.RunError = runErr.Error()
 	}
 	applyObservations(&receipt, observations)
-	applyParentConversationUsage(&receipt, sink)
+	usageErr := applyParentConversationUsage(&receipt, sink, options.CurrencyRatesToCNY)
+	if usageErr != nil && receipt.RunError == "" {
+		receipt.RunError = usageErr.Error()
+	}
 	events, questions, delivery := trialEventProjection(plan.Root)
 	applyTrialEventProjection(&receipt, events, questions, delivery)
 	if hasQuestionPrefix(receipt.Questions, "aip-understanding-") {
@@ -612,6 +628,9 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 	}
 	if runErr != nil && !bootBuilt {
 		return receipt, runErr
+	}
+	if usageErr != nil {
+		return receipt, usageErr
 	}
 	return receipt, nil
 }
@@ -662,20 +681,65 @@ func applyTrialEventProjection(receipt *InteractionTrialReceipt, events []EventR
 	}
 }
 
-func applyParentConversationUsage(receipt *InteractionTrialReceipt, sink *trialSink) {
+func applyParentConversationUsage(receipt *InteractionTrialReceipt, sink *trialSink, ratesToCNY map[string]float64) error {
 	if receipt == nil || sink == nil {
-		return
+		return nil
 	}
-	calls, cost, currency := sink.parentUsageTotals()
+	calls, components := sink.parentUsageTotals()
 	if calls == 0 {
-		return
+		return nil
 	}
 	receipt.ModelCalls += calls
-	receipt.Cost += cost
-	receipt.CostMeasured = strings.TrimSpace(currency) != ""
-	if strings.TrimSpace(receipt.Currency) == "" && currency != "" {
-		receipt.Currency = currency
+	receipt.CostComponents = append(receipt.CostComponents, components...)
+	target := canonicalCurrency(receipt.Currency)
+	if target == "" {
+		target = "CNY"
 	}
+	delta := 0.0
+	for _, component := range components {
+		currency := canonicalCurrency(component.Currency)
+		if currency == "" {
+			receipt.CostMeasured = false
+			return ErrEvaluationCostMissing
+		}
+		if currency == target {
+			delta += component.Amount
+			continue
+		}
+		if target == "CNY" {
+			if rate := ratesToCNY[currency]; rate > 0 {
+				delta += component.Amount * rate
+				continue
+			}
+		}
+		receipt.Currency = "MIXED"
+		receipt.CostMeasured = false
+		return fmt.Errorf("%w: cannot add %s to %s without an explicit conversion rate", ErrEvaluationCurrencyMismatch, currency, target)
+	}
+	receipt.Cost += delta
+	receipt.Currency = target
+	receipt.CostMeasured = true
+	return nil
+}
+
+func normalizeMeasuredTrialCost(receipt *InteractionTrialReceipt, ratesToCNY map[string]float64) error {
+	if receipt == nil || !receipt.CostMeasured {
+		return nil
+	}
+	currency := canonicalCurrency(receipt.Currency)
+	component := contract.Money{Amount: receipt.Cost, Currency: currency}
+	receipt.CostComponents = append(receipt.CostComponents, component)
+	if currency == "CNY" {
+		receipt.Currency = currency
+		return nil
+	}
+	rate := ratesToCNY[currency]
+	if rate <= 0 {
+		return fmt.Errorf("%w: %s cost requires an explicit CNY conversion rate", ErrEvaluationCurrencyMismatch, currency)
+	}
+	receipt.Cost *= rate
+	receipt.Currency = "CNY"
+	return nil
 }
 
 func expectedHumanPrerequisiteStop(err error, observation runObservation) bool {
@@ -1249,8 +1313,10 @@ func applyObservations(receipt *InteractionTrialReceipt, observations []runObser
 		receipt.ModelCalls += budget.Calls
 		receipt.Cost += budget.Spent.Amount
 		if budget.Spent.Currency != "" {
+			budget.Spent.Currency = canonicalCurrency(budget.Spent.Currency)
 			receipt.Currency = budget.Spent.Currency
 			receipt.CostMeasured = true
+			receipt.CostComponents = append(receipt.CostComponents, budget.Spent)
 		}
 	}
 }
@@ -1462,24 +1528,23 @@ func redactTrialReceipt(receipt *InteractionTrialReceipt, secrets []string) {
 }
 
 type trialSink struct {
-	mu                  sync.Mutex
-	scenario            InteractionScenario
-	variant             ScenarioVariant
-	answer              func(string, []event.AskAnswer)
-	events              []EventRecord
-	questions           []QuestionRecord
-	delivery            string
-	lastEvent           time.Time
-	updated             chan struct{}
-	protected           bool
-	answerOffsets       map[string]int
-	parentUsageCalls    int
-	parentUsageCost     float64
-	parentUsageCurrency string
+	mu               sync.Mutex
+	scenario         InteractionScenario
+	variant          ScenarioVariant
+	answer           func(string, []event.AskAnswer)
+	events           []EventRecord
+	questions        []QuestionRecord
+	delivery         string
+	lastEvent        time.Time
+	updated          chan struct{}
+	protected        bool
+	answerOffsets    map[string]int
+	parentUsageCalls int
+	parentUsageCosts map[string]float64
 }
 
 func newTrialSink(scenario InteractionScenario, variant ScenarioVariant) *trialSink {
-	return &trialSink{scenario: scenario, variant: variant, lastEvent: time.Now(), updated: make(chan struct{}, 1), answerOffsets: make(map[string]int)}
+	return &trialSink{scenario: scenario, variant: variant, lastEvent: time.Now(), updated: make(chan struct{}, 1), answerOffsets: make(map[string]int), parentUsageCosts: make(map[string]float64)}
 }
 
 func (s *trialSink) bindAnswer(answer func(string, []event.AskAnswer)) {
@@ -1502,10 +1567,8 @@ func (s *trialSink) Emit(item event.Event) {
 		}
 		s.parentUsageCalls += requests
 		if item.Pricing != nil {
-			s.parentUsageCost += item.Pricing.Cost(item.Usage)
-			if s.parentUsageCurrency == "" {
-				s.parentUsageCurrency = strings.TrimSpace(item.Pricing.Symbol())
-			}
+			currency := canonicalCurrency(item.Pricing.Symbol())
+			s.parentUsageCosts[currency] += item.Pricing.Cost(item.Usage)
 		}
 	}
 	record := EventRecord{Kind: eventKindName(item.Kind), Source: strings.TrimSpace(item.Source), Code: strings.TrimSpace(item.Code), OccurredAt: nowUTC()}
@@ -1611,14 +1674,27 @@ func (s *trialSink) answerFor(question event.AskQuestion) (string, bool) {
 			return s.scenario.Hidden.ExpectedAnswers[key], true
 		}
 	}
+	if answer, ok := s.answerForTechnicalQuestion(needle); ok {
+		return answer, true
+	}
+	// Scenario scripts describe the hidden user's decisions, not product
+	// question IDs. When there is exactly one allowed decision sequence, let it
+	// answer a semantically valid non-technical clarification even if the model
+	// chose a different question ID or wording.
+	if len(scriptKeys) == 1 && len(s.scenario.Hidden.Knowledge.MayDecide) > 0 {
+		key := scriptKeys[0]
+		answers := s.variant.AskAnswerScript[key]
+		index := s.answerOffsets[key]
+		if index < len(answers) {
+			s.answerOffsets[key] = index + 1
+			return answers[index], true
+		}
+	}
 	if strings.HasPrefix(question.ID, "aip-understanding-") {
 		return "理解一致，继续", true
 	}
 	if strings.HasPrefix(question.ID, "aip-result") {
 		return "保留隔离结果", true
-	}
-	if answer, ok := s.answerForTechnicalQuestion(needle); ok {
-		return answer, true
 	}
 	return "", false
 }
@@ -1651,13 +1727,22 @@ func (s *trialSink) protectedContentObserved() bool {
 	return s.protected
 }
 
-func (s *trialSink) parentUsageTotals() (int, float64, string) {
+func (s *trialSink) parentUsageTotals() (int, []contract.Money) {
 	if s == nil {
-		return 0, 0, ""
+		return 0, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.parentUsageCalls, s.parentUsageCost, s.parentUsageCurrency
+	currencies := make([]string, 0, len(s.parentUsageCosts))
+	for currency := range s.parentUsageCosts {
+		currencies = append(currencies, currency)
+	}
+	sort.Strings(currencies)
+	components := make([]contract.Money, 0, len(currencies))
+	for _, currency := range currencies {
+		components = append(components, contract.Money{Amount: money(s.parentUsageCosts[currency]), Currency: currency})
+	}
+	return s.parentUsageCalls, components
 }
 
 func (s *trialSink) signalUpdate() {

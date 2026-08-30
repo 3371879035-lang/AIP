@@ -3,7 +3,11 @@
 // decide task state; it records what the production controller did.
 package interactioneval
 
-import "time"
+import (
+	"time"
+
+	"reasonix/internal/aip/contract"
+)
 
 const Version = "aip.interaction-eval/v1"
 
@@ -227,6 +231,7 @@ type InteractionTrialReceipt struct {
 	Cost              float64                 `json:"cost"`
 	CostMeasured      bool                    `json:"cost_measured"`
 	Currency          string                  `json:"currency,omitempty"`
+	CostComponents    []contract.Money        `json:"cost_components,omitempty"`
 	Questions         []QuestionRecord        `json:"questions,omitempty"`
 	Events            []EventRecord           `json:"events,omitempty"`
 	Evidence          TrialEvidence           `json:"evidence"`

@@ -14,8 +14,9 @@ import (
 const costLedgerVersion = "aip.professional-eval-cost/v1"
 
 var (
-	ErrEvaluationBudgetExceeded = errors.New("evaluation budget exceeded")
-	ErrEvaluationCostMissing    = errors.New("evaluation cost is missing")
+	ErrEvaluationBudgetExceeded   = errors.New("evaluation budget exceeded")
+	ErrEvaluationCostMissing      = errors.New("evaluation cost is missing")
+	ErrEvaluationCurrencyMismatch = errors.New("evaluation currency mismatch")
 )
 
 type CostLedgerEntry struct {
@@ -102,7 +103,7 @@ func (s *CostLedgerStore) Reserve(trialID string, amount float64) error {
 	return s.persistLocked()
 }
 
-func (s *CostLedgerStore) Reconcile(trialID string, actual float64, measured bool) error {
+func (s *CostLedgerStore) Reconcile(trialID string, actual float64, currency string, measured bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	trialID = strings.TrimSpace(trialID)
@@ -111,6 +112,11 @@ func (s *CostLedgerStore) Reconcile(trialID string, actual float64, measured boo
 		return fmt.Errorf("trial %q has no active budget reservation", trialID)
 	}
 	actual = money(actual)
+	if canonicalCurrency(currency) != "CNY" {
+		s.data.StopReason = "trial-currency-mismatch"
+		_ = s.persistLocked()
+		return ErrEvaluationCurrencyMismatch
+	}
 	if !measured || actual < 0 {
 		s.data.StopReason = "trial-cost-missing"
 		_ = s.persistLocked()
@@ -128,6 +134,17 @@ func (s *CostLedgerStore) Reconcile(trialID string, actual float64, measured boo
 		return ErrEvaluationBudgetExceeded
 	}
 	return s.persistLocked()
+}
+
+func canonicalCurrency(value string) string {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "CNY", "RMB", "¥", "￥":
+		return "CNY"
+	case "USD", "$", "US$":
+		return "USD"
+	default:
+		return strings.ToUpper(strings.TrimSpace(value))
+	}
 }
 
 func (s *CostLedgerStore) Snapshot() CostLedger {

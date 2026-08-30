@@ -32,30 +32,36 @@ func main() {
 	globalBudget := flag.Float64("global-budget-cny", 10, "professional suite hard cap; cannot exceed CNY 10")
 	batchBudget := flag.Float64("batch-budget-cny", 0, "hard cap for this invocation; defaults to the global cap")
 	costLedger := flag.String("cost-ledger", "", "shared professional cost ledger path")
+	usdToCNY := flag.Float64("usd-to-cny", 0, "explicit USD-to-CNY rate for mixed-currency provider receipts")
 	reasonixBinary := flag.String("reasonix-binary", "", "isolated unmodified Reasonix binary for baseline trials")
 	timeout := flag.Duration("timeout", 0, "optional lower per-trial timeout")
 	flag.Parse()
 
+	currencyRates := map[string]float64{}
+	if *usdToCNY > 0 {
+		currencyRates["USD"] = *usdToCNY
+	}
 	comparison, err := interactioneval.RunSuite(context.Background(), interactioneval.RunOptions{
-		Mode:              interactioneval.RunMode(strings.TrimSpace(*mode)),
-		Suite:             interactioneval.SuiteKind(strings.TrimSpace(*suite)),
-		Subject:           interactioneval.EvaluationSubject(strings.TrimSpace(*subject)),
-		OutputRoot:        strings.TrimSpace(*output),
-		SourceRevision:    sourceRevision(),
-		RuntimeRevision:   strings.TrimSpace(*runtimeRevision),
-		EvaluatorRevision: strings.TrimSpace(*evaluatorRevision),
-		Model:             strings.TrimSpace(*model),
-		ProviderHome:      strings.TrimSpace(*providerHome),
-		ScenarioIDs:       scenarioIDs(*scenarios),
-		VariantIDs:        commaValues(*variants),
-		Repeat:            *repeat,
-		MaxModelCalls:     *maxCalls,
-		MaxTrialBudgetCNY: *budgetCap,
-		GlobalBudgetCNY:   *globalBudget,
-		BatchBudgetCNY:    *batchBudget,
-		CostLedgerPath:    strings.TrimSpace(*costLedger),
-		ReasonixBinary:    strings.TrimSpace(*reasonixBinary),
-		Timeout:           *timeout,
+		Mode:               interactioneval.RunMode(strings.TrimSpace(*mode)),
+		Suite:              interactioneval.SuiteKind(strings.TrimSpace(*suite)),
+		Subject:            interactioneval.EvaluationSubject(strings.TrimSpace(*subject)),
+		OutputRoot:         strings.TrimSpace(*output),
+		SourceRevision:     sourceRevision(),
+		RuntimeRevision:    strings.TrimSpace(*runtimeRevision),
+		EvaluatorRevision:  strings.TrimSpace(*evaluatorRevision),
+		Model:              strings.TrimSpace(*model),
+		ProviderHome:       strings.TrimSpace(*providerHome),
+		ScenarioIDs:        scenarioIDs(*scenarios),
+		VariantIDs:         commaValues(*variants),
+		Repeat:             *repeat,
+		MaxModelCalls:      *maxCalls,
+		MaxTrialBudgetCNY:  *budgetCap,
+		GlobalBudgetCNY:    *globalBudget,
+		BatchBudgetCNY:     *batchBudget,
+		CostLedgerPath:     strings.TrimSpace(*costLedger),
+		CurrencyRatesToCNY: currencyRates,
+		ReasonixBinary:     strings.TrimSpace(*reasonixBinary),
+		Timeout:            *timeout,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aip-interaction-eval:", err)

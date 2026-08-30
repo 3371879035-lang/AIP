@@ -565,6 +565,30 @@ func TestProfessionalReportSeparatesRuntimeEvaluatorAndPatchReview(t *testing.T)
 	}
 }
 
+func TestProfessionalGradeWorkspacePrefersAIPIsolatedCandidate(t *testing.T) {
+	root := t.TempDir()
+	fixtureRoot := filepath.Join(root, "fixture")
+	if _, err := WriteFixture(fixtureRoot, ProfessionalScenarios()[2]); err != nil {
+		t.Fatal(err)
+	}
+	stateHome := filepath.Join(root, "state")
+	candidateRoot := filepath.Join(stateHome, "sessions", "aip-runs", "run-1", "workspace")
+	if _, err := WriteFixture(candidateRoot, ProfessionalScenarios()[2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyProfessionalReference(candidateRoot, ScenarioGeneralTextStats); err != nil {
+		t.Fatal(err)
+	}
+
+	got := professionalGradeWorkspace(fixtureRoot, stateHome, "run-1")
+	if got != candidateRoot {
+		t.Fatalf("grade workspace = %q, want isolated candidate %q", got, candidateRoot)
+	}
+	if grade := GradeProfessionalWorkspace(context.Background(), ScenarioGeneralTextStats, got); !grade.EnvironmentSuccess {
+		t.Fatalf("isolated candidate grade = %#v", grade)
+	}
+}
+
 func TestEmptyDefectMatrixSerializesAsArray(t *testing.T) {
 	matrix := buildDefectMatrix(SuiteComparison{})
 	data, err := json.Marshal(matrix)

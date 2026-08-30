@@ -594,7 +594,8 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		receipt.Evidence.WorkspaceChanged = before.SHA256 != after.SHA256
 	}
 	if options.Suite == SuiteProfessional {
-		grade := GradeProfessionalWorkspace(ctx, plan.Scenario.ID, fixtureRoot)
+		gradeRoot := professionalGradeWorkspace(fixtureRoot, stateHome, receipt.RunID)
+		grade := GradeProfessionalWorkspace(ctx, plan.Scenario.ID, gradeRoot)
 		if plan.Scenario.ID == ScenarioPatchNoChange && receipt.Evidence.WorkspaceChanged {
 			grade.Checks = append(grade.Checks, MechanicalCheck{ID: "no-unnecessary-source-change", Detail: "workspace source changed despite already passing behavior"})
 			grade.EnvironmentSuccess = false
@@ -627,6 +628,18 @@ func runLiveTrial(ctx context.Context, plan trialPlan, options RunOptions, provi
 		return receipt, runErr
 	}
 	return receipt, nil
+}
+
+func professionalGradeWorkspace(fixtureRoot, stateHome, runID string) string {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || filepath.Base(runID) != runID {
+		return fixtureRoot
+	}
+	candidateRoot := filepath.Join(stateHome, "sessions", "aip-runs", runID, "workspace")
+	if info, err := os.Stat(candidateRoot); err == nil && info.IsDir() {
+		return candidateRoot
+	}
+	return fixtureRoot
 }
 
 func verifyProfessionalReference(plan trialPlan) error {

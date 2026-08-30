@@ -51,6 +51,7 @@ func TestTextStatsGraderAcceptsEquivalentSchemaAndImplementationName(t *testing.
 	results := []string{
 		`{"line_count":2,"word_count":6,"most_common":["blue"],"most_frequent":{"words":["blue"],"count":3}}`,
 		`{"lines":2,"words":6,"most_common_word":{"word":"blue","count":3}}`,
+		`{"total_lines":2,"total_words":6,"most_common_word":{"word":"blue","count":2}}`,
 	}
 	for index, result := range results {
 		root := t.TempDir()

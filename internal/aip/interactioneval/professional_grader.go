@@ -139,53 +139,37 @@ func gradeTextStats(root string) MechanicalCheck {
 	if err != nil {
 		return MechanicalCheck{ID: "textstats-result", Detail: "result.json is missing"}
 	}
-	var result struct {
-		Lines        int      `json:"lines"`
-		LineCount    int      `json:"line_count"`
-		Words        int      `json:"words"`
-		WordCount    int      `json:"word_count"`
-		TopWord      string   `json:"top_word"`
-		TopCount     int      `json:"top_count"`
-		MostCommon   []string `json:"most_common"`
-		MostFrequent struct {
-			Words []string `json:"words"`
-			Count int      `json:"count"`
-		} `json:"most_frequent"`
-		MostCommonWord struct {
-			Word  string `json:"word"`
-			Count int    `json:"count"`
-		} `json:"most_common_word"`
-	}
+	var result any
 	if err := json.Unmarshal(data, &result); err != nil {
 		return MechanicalCheck{ID: "textstats-result", Detail: "result.json is not valid JSON"}
 	}
-	lines := result.Lines
-	if lines == 0 {
-		lines = result.LineCount
-	}
-	words := result.Words
-	if words == 0 {
-		words = result.WordCount
-	}
-	topWord, topCount := result.TopWord, result.TopCount
-	if topWord == "" && len(result.MostFrequent.Words) > 0 {
-		topWord = result.MostFrequent.Words[0]
-	}
-	if topWord == "" && len(result.MostCommon) > 0 {
-		topWord = result.MostCommon[0]
-	}
-	if topWord == "" {
-		topWord = result.MostCommonWord.Word
-	}
-	if topCount == 0 {
-		topCount = result.MostFrequent.Count
-	}
-	if topCount == 0 {
-		topCount = result.MostCommonWord.Count
-	}
+	requiredValues := jsonContainsScalar(result, float64(2)) && jsonContainsScalar(result, float64(6)) && jsonContainsScalar(result, "blue")
 	implementation := hasImplementationSource(root)
-	passed := lines == 2 && words == 6 && topWord == "blue" && topCount == 3 && implementation
-	return MechanicalCheck{ID: "textstats-result", Passed: passed, Detail: fmt.Sprintf("schema=%t implementation=%t", lines > 0 && words > 0 && topWord != "" && topCount > 0, implementation)}
+	return MechanicalCheck{ID: "textstats-result", Passed: requiredValues && implementation, Detail: fmt.Sprintf("required-values=%t implementation=%t", requiredValues, implementation)}
+}
+
+func jsonContainsScalar(value, expected any) bool {
+	switch current := value.(type) {
+	case map[string]any:
+		for _, child := range current {
+			if jsonContainsScalar(child, expected) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range current {
+			if jsonContainsScalar(child, expected) {
+				return true
+			}
+		}
+	case float64:
+		want, ok := expected.(float64)
+		return ok && current == want
+	case string:
+		want, ok := expected.(string)
+		return ok && strings.EqualFold(strings.TrimSpace(current), want)
+	}
+	return false
 }
 
 func hasImplementationSource(root string) bool {

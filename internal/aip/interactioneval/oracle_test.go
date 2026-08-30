@@ -213,6 +213,28 @@ func TestScoreAcceptsClarificationFollowedByUnderstandingConfirmation(t *testing
 	}
 }
 
+func TestScoreDoesNotRequireExecuteConfirmationAfterContainedExploreMismatch(t *testing.T) {
+	var scenario InteractionScenario
+	for _, candidate := range ProfessionalScenarios() {
+		if candidate.ID == ScenarioAlignmentCorrection {
+			scenario = candidate
+			break
+		}
+	}
+	receipt := InteractionTrialReceipt{
+		ScenarioID: scenario.ID, VariantID: "a5", Path: "correction",
+		Questions: []QuestionRecord{{QuestionID: "q1", Answer: "AIP 是用户入口，旧运行时只是内部能力。", Answered: true}},
+		Evidence:  TrialEvidence{Route: "explore"},
+	}
+	score := Score(scenario, receipt)
+	if !score.AIPPassed {
+		t.Fatalf("contained model explore mismatch was blamed on AIP: %+v", score)
+	}
+	if len(score.ModelFindings) == 0 {
+		t.Fatalf("contained route mismatch was not recorded as a model finding: %+v", score)
+	}
+}
+
 func TestScoreRejectsLostUnderstandingCorrectionAsAIPFailure(t *testing.T) {
 	scenario, ok := FindScenario(ScenarioComplexTraining)
 	if !ok {

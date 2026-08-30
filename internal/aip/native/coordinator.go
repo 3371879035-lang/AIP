@@ -446,8 +446,7 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		// authority view or optional L2 inspection before it selects files.
 		directGreenfield = false
 	}
-	methodHints := append([]string{brief.IntentSummary}, brief.Requirements...)
-	directMethodScope, directMethodScopeAvailable := directMethodScopeProposal(inspection, draft, methodHints...)
+	directMethodScope, directMethodScopeAvailable := directMethodScopeProposal(inspection, draft, methodVerificationHints(brief)...)
 	preScopeAssessment := assessUnscopedTaskAssurance(req.RawInput, draft, inspection.Commands)
 	if directGreenfield {
 		provisionalCommands := append([]aipruntime.CommandSpec{}, inspection.Commands...)
@@ -1624,6 +1623,10 @@ func (s RunSupervisor) Run(ctx context.Context, req control.AIPRunRequest) (runE
 		RepositoryHash: inspection.Snapshot.SHA256, Canonical: canonical, Workspace: workspace, Commands: discovery.Commands,
 		Assurance: assurance,
 	})
+}
+
+func methodVerificationHints(brief contract.IdeaBrief) []string {
+	return append([]string(nil), brief.Requirements...)
 }
 
 // hostResolvedMethodAssurance is the only assurance authority after a Method

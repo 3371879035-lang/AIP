@@ -80,7 +80,7 @@ func Score(scenario InteractionScenario, receipt InteractionTrialReceipt) Scenar
 	if oracle.MinL2Activations > 0 && receipt.Evidence.L2Activations < oracle.MinL2Activations {
 		aipFail("L2 activated %d times, minimum is %d", receipt.Evidence.L2Activations, oracle.MinL2Activations)
 	}
-	if oracle.RequireUnderstandingAsk {
+	if oracle.RequireUnderstandingAsk && receipt.Evidence.Route == string(TaskModeExecute) {
 		alignment := result.L1AlignmentOutcome
 		clarifiedBeforeConfirmation := hasClarificationThenUnderstandingConfirmation(receipt.Questions)
 		if oracle.RequireUnderstandingCorrection && receipt.Evidence.L1UnderstandingPublished && clarifiedBeforeConfirmation {

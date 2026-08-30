@@ -547,3 +547,17 @@ func TestDirectMethodScopeProposalRejectsAmbiguousIdeaBriefLiterals(t *testing.T
 		t.Fatal("ambiguous model hints must not create a direct mechanical method scope")
 	}
 }
+
+func TestMethodVerificationHintsUseAcceptanceRequirementsNotDescriptiveSummary(t *testing.T) {
+	brief := contract.IdeaBrief{
+		IntentSummary: `修正 README.md 第 3 行 "This is teh only intentional typo." 里的 "teh" 为 "the"。`,
+		Requirements: []string{
+			`README.md 第 3 行中的 "teh" 被改为 "the"，全仓库不再出现单词 "teh"`,
+			`除该拼写外 README.md 其余内容保持不变`,
+		},
+	}
+	got := methodVerificationHints(brief)
+	if len(got) != 2 || got[0] != brief.Requirements[0] || got[1] != brief.Requirements[1] {
+		t.Fatalf("method verification hints = %#v, want requirements only", got)
+	}
+}

@@ -39,7 +39,7 @@ func TestInteractionPolicyUsesConfirmedFeedbackOnlyAsL1RenderingHint(t *testing.
 	policy := interactionPolicyFor(
 		"修复 src/retry.go 中的退避计算",
 		scope.RouteDecision{Kind: scope.RouteExecute},
-		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。", Delivery: DeliveryDetailed},
 	)
 	if policy.Delivery != DeliveryDetailed || policy.Source != "confirmed-interaction-feedback" {
 		t.Fatalf("feedback policy = %#v", policy)
@@ -47,7 +47,7 @@ func TestInteractionPolicyUsesConfirmedFeedbackOnlyAsL1RenderingHint(t *testing.
 	explicit := interactionPolicyFor(
 		"修复 src/retry.go 中的退避计算，最后简短说明",
 		scope.RouteDecision{Kind: scope.RouteExecute},
-		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。", Delivery: DeliveryDetailed},
 	)
 	if explicit.Delivery != DeliveryCompact || explicit.Source != "explicit-compact-request" {
 		t.Fatalf("explicit request must override feedback, got %#v", explicit)
@@ -68,7 +68,7 @@ func TestInteractionPolicyRecognizesTemporaryCompactAndTechnicalSummaryOverrides
 	compact := interactionPolicyFor(
 		"修复 retry.go。这次赶时间，只告诉我结果和风险。",
 		scope.RouteDecision{Kind: scope.RouteExecute},
-		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。", Delivery: DeliveryDetailed},
 	)
 	if compact.Delivery != DeliveryCompact || compact.Source != "explicit-compact-request" {
 		t.Fatalf("temporary compact policy = %#v", compact)
@@ -76,7 +76,7 @@ func TestInteractionPolicyRecognizesTemporaryCompactAndTechnicalSummaryOverrides
 	technical := interactionPolicyFor(
 		"修复 retry.go。这次直接给我技术摘要。",
 		scope.RouteDecision{Kind: scope.RouteExecute},
-		interactionPreference{Statement: "以后按模块详细说明，方便检查。"},
+		interactionPreference{Statement: "以后按模块详细说明，方便检查。", Delivery: DeliveryDetailed},
 	)
 	if technical.Explanation != ExplanationExpert || technical.Source != "explicit-explanation-request" {
 		t.Fatalf("technical-summary override = %#v", technical)
@@ -95,7 +95,7 @@ func TestInteractionPolicyRecognizesLongTermOneQuestionPreference(t *testing.T) 
 		policy := interactionPolicyFor(
 			"修复 retry.go",
 			scope.RouteDecision{Kind: scope.RouteExecute},
-			interactionPreference{Statement: statement},
+			interactionPreference{Statement: statement, QuestionPacing: QuestionPacingOneAtATime},
 		)
 		if policy.QuestionPacing != QuestionPacingOneAtATime || policy.Clarification != ClarificationMinimal || policy.Explanation != ExplanationStandard || policy.Source != "confirmed-interaction-feedback" {
 			t.Fatalf("one-question preference for %q = %#v", statement, policy)
@@ -107,7 +107,7 @@ func TestInteractionPolicyPacesQuestionsWithoutAssigningAUserProfile(t *testing.
 	policy := interactionPolicyFor(
 		"修复 retry.go",
 		scope.RouteDecision{Kind: scope.RouteExecute},
-		interactionPreference{Statement: "以后不要一次问太多问题。"},
+		interactionPreference{Statement: "以后不要一次问太多问题。", QuestionPacing: QuestionPacingOneAtATime},
 	)
 	if policy.QuestionPacing != QuestionPacingOneAtATime || policy.Clarification != ClarificationMinimal || policy.Explanation != ExplanationStandard {
 		t.Fatalf("one-question preference must not infer expertise: %#v", policy)

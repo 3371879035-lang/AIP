@@ -8,11 +8,12 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
 	"reasonix/internal/aip/semantic"
+	"reasonix/internal/control"
 )
 
 func TestThinL1UsesUserRequestDirectlyForClearExecution(t *testing.T) {
 	request := "修复 src/retry.go 中指数退避上限的计算"
-	if requiresStructuredL1(request, scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
+	if requiresStructuredL1(scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
 		t.Fatal("clear local repair should not require an extra L1 model call")
 	}
 	brief := directIdeaBrief(request, []string{"src/retry.go"})
@@ -27,10 +28,10 @@ func TestThinL1UsesUserRequestDirectlyForClearExecution(t *testing.T) {
 }
 
 func TestThinL1DoesNotUseTaskPhrasesAndStillHonorsExplicitAssurance(t *testing.T) {
-	if requiresStructuredL1("从零创建一个记忆调用 MoE 训练实验", scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
+	if requiresStructuredL1(scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{}) {
 		t.Fatal("task vocabulary alone must not trigger structured L1")
 	}
-	if !requiresStructuredL1("修复 retry.go", scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{Explicit: true, Requested: graph.AssuranceA2}) {
+	if !requiresStructuredL1(scope.RouteDecision{Kind: scope.RouteExecute}, userAssurancePreference{Explicit: true, Requested: graph.AssuranceA2}) {
 		t.Fatal("explicit planned mode should request structured L1")
 	}
 }
@@ -49,11 +50,11 @@ func TestAdmissionStructuredL1UsesObservableStructureInsteadOfWording(t *testing
 		{name: "unresolved decision", brief: contract.IdeaBrief{Requirements: []string{"prepare the result"}, Unknowns: []string{"whether analysis or execution is wanted"}}, inspection: existingProject, raw: "help with this idea", want: true},
 		{name: "unacceptable outcome", brief: contract.IdeaBrief{Requirements: []string{"integrate the components"}, NonGoals: []string{"the old product must not remain the top-level experience"}}, inspection: existingProject, raw: "combine these into one product", want: true},
 		{name: "empty project", brief: contract.IdeaBrief{Requirements: []string{"produce a working utility"}}, inspection: aipruntime.ProjectInspection{}, raw: "make the utility", want: true},
-		{name: "external write risk", brief: contract.IdeaBrief{Requirements: []string{"publish the release"}}, inspection: existingProject, raw: "publish the release to the external repository", want: true},
+		{name: "wording alone is not an action fact", brief: contract.IdeaBrief{Requirements: []string{"publish the release"}}, inspection: existingProject, raw: "publish the release to the external repository", want: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := admissionRequiresStructuredL1(test.brief, test.inspection, userAssurancePreference{}, test.raw); got != test.want {
+			if got := admissionRequiresStructuredL1(test.brief, test.inspection, userAssurancePreference{}); got != test.want {
 				t.Fatalf("structured L1 = %t, want %t", got, test.want)
 			}
 		})
@@ -72,14 +73,17 @@ func TestIndependentSpecCheckerIsReservedForExplicitHighAssurance(t *testing.T) 
 
 func TestMethodSupportIsOptionalForClearExecution(t *testing.T) {
 	route := scope.RouteDecision{Kind: scope.RouteExecute}
-	if methodSupportRequired("修复 src/retry.go 中的退避计算", route, graph.AssuranceA1) {
+	if methodSupportRequired(control.AIPModeNormal, route) {
 		t.Fatal("clear A1 execution should not create an L2 planning session")
 	}
-	if !methodSupportRequired("修复 src/retry.go 中的退避计算，先调研方案", route, graph.AssuranceA1) {
-		t.Fatal("an explicit research request should activate L2")
+	if !methodSupportRequired(control.AIPModePlan, route) {
+		t.Fatal("Plan mode should activate the read-only L2 method view")
 	}
-	if !methodSupportRequired("修复 src/retry.go 中的退避计算", route, graph.AssuranceA2) {
-		t.Fatal("A2 work should activate L2 method support")
+	if methodSupportRequired(control.AIPModeGoal, route) {
+		t.Fatal("Goal continuity must not turn optional L2 advice into a pre-worker execution gate")
+	}
+	if methodSupportRequired(control.AIPModeNormal, route) != methodSupportRequired(control.AIPModeNormal, scope.RouteDecision{Kind: scope.RouteExecute, Reason: "word-document-api-sdk"}) {
+		t.Fatal("task vocabulary must not select the L2 production route")
 	}
 }
 
@@ -90,7 +94,7 @@ func TestExplicitL2PlanIsCompiledWithoutMakingLowRiskWorkDefaultToL2(t *testing.
 	if !methodPlanCompilationRequired(graph.AssuranceA1, true) {
 		t.Fatal("an explicitly requested L2 plan must remain active for A1 work")
 	}
-	if !methodPlanCompilationRequired(graph.AssuranceA2, false) {
-		t.Fatal("A2 work must retain the required L2 planning path")
+	if methodPlanCompilationRequired(graph.AssuranceA4, false) {
+		t.Fatal("high assurance without an actual L2 plan must not manufacture a mandatory planning path")
 	}
 }

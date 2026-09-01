@@ -82,7 +82,7 @@ func TestVerificationReceiptCannotClaimVerifiedWithoutHarnessEvidence(t *testing
 		t.Fatalf("empty execution evidence produced a verified receipt: %+v", failed)
 	}
 	passed := BuildVerificationReceipt(request, ExecutionResult{
-		State: contract.StateReady, StopReason: "verified", FinalSHA256: "diff-hash",
+		State: contract.StatePostcheck, StopReason: "verification-passed", FinalSHA256: "diff-hash",
 		Attempts: []AttemptResult{{ScopeValid: true, TechnicalPass: true, Commands: []CommandResult{{ID: "test", ExitCode: 0}}}},
 	})
 	if !passed.HarnessVerified || passed.HiddenVerification != HiddenVerificationNotApplicable || passed.SemanticSHA256 != compiled.SemanticSHA256 || passed.PublicTestPatchSHA256 != plan.PublicTestPatchSHA256 {

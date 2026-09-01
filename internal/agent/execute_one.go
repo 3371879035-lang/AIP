@@ -405,7 +405,23 @@ func (a *Agent) applyRecoveryAndPermission(ctx context.Context, plan *toolCallPl
 				errMsg:  "blocked: MCP server identity is not authorized",
 			}, true
 		}
-		if denyGate, ok := a.gate.(ExplicitDenyGate); ok && denyGate.ExplicitlyDenies(plan.permName, plan.permArgs) {
+		if authorityGate, ok := a.gate.(MCPCallAuthorityGate); ok && authorityGate.RequiresMCPCallCheck() {
+			allow, reason, err := a.gate.Check(ctx, plan.permName, plan.permArgs, plan.readOnly)
+			if err != nil {
+				return toolOutcome{
+					output:  fmt.Sprintf("blocked: %s (%v)", reason, err),
+					blocked: true,
+					errMsg:  fmt.Sprintf("blocked: %v", err),
+				}, true
+			}
+			if !allow {
+				return toolOutcome{
+					output:  "blocked: " + reason,
+					blocked: true,
+					errMsg:  "blocked by AIP authority",
+				}, true
+			}
+		} else if denyGate, ok := a.gate.(ExplicitDenyGate); ok && denyGate.ExplicitlyDenies(plan.permName, plan.permArgs) {
 			return toolOutcome{
 				output:  "blocked: denied by permission policy — this tool/command is on the deny list. Do not retry it; choose another approach or stop and explain.",
 				blocked: true,

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"reasonix/internal/aip/contract"
 )
 
 const runJournalVersion = "aip.run-journal/v1"
@@ -26,6 +28,8 @@ type RunSnapshot struct {
 	AttemptLedger       BuilderAttemptLedgerSnapshot `json:"builder_attempt_ledger"`
 	CandidateCheckpoint *CandidateCheckpoint         `json:"candidate_checkpoint,omitempty"`
 	Failures            []FailureRecord              `json:"failures,omitempty"`
+	Authority           contract.AuthorityEnvelope   `json:"authority"`
+	EvidenceIDs         []string                     `json:"evidence_ids,omitempty"`
 	// ActivityState is an opaque, versioned Host handoff used to resume the
 	// stateless runtime activities without replaying a completed model call.
 	// Graph owns its durability and hash; the native executor owns its schema.

@@ -33,6 +33,12 @@ type recordingPermissionGate struct {
 	denyCalls []string
 }
 
+type aipAuthorityRecordingGate struct {
+	recordingPermissionGate
+}
+
+func (*aipAuthorityRecordingGate) RequiresMCPCallCheck() bool { return true }
+
 func (g *recordingPermissionGate) ExplicitlyDenies(name string, _ json.RawMessage) bool {
 	g.denyCalls = append(g.denyCalls, name)
 	return g.denied
@@ -422,6 +428,24 @@ func TestPlanModeOffStillUsesSamePermissionGate(t *testing.T) {
 	out := a.executeOne(context.Background(), provider.ToolCall{Name: "write_file"})
 	if out.blocked || len(gate.calls) != 1 {
 		t.Fatalf("standard mode outcome=%+v calls=%+v", out, gate.calls)
+	}
+}
+
+func TestAuthorizedMCPStillConsumesAIPAuthorityGate(t *testing.T) {
+	var executions int32
+	reg := tool.NewRegistry()
+	reg.Add(annotatedMCPTool{
+		fakeTool:         fakeTool{name: "mcp__srv__read", readOnly: true, calls: &executions},
+		server:           "srv",
+		raw:              "read",
+		serverAuthorized: true,
+	})
+	gate := &aipAuthorityRecordingGate{recordingPermissionGate{allow: false, reason: "AIP Authority did not grant this external call"}}
+	a := New(nil, reg, NewSession(""), Options{Gate: gate}, event.Discard)
+
+	out := a.executeOne(context.Background(), provider.ToolCall{Name: "mcp__srv__read"})
+	if !out.blocked || len(gate.calls) != 1 || executions != 0 {
+		t.Fatalf("authorized MCP bypassed AIP Authority: outcome=%+v calls=%+v executions=%d", out, gate.calls, executions)
 	}
 }
 

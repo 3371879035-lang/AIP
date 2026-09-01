@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+
+	"reasonix/internal/aip/contract"
 )
 
 func TestAIPPermissionGateEnforcesRuntimeScope(t *testing.T) {
@@ -129,36 +131,51 @@ func TestAIPNoToolsGateBlocksEvenReadOnlyTools(t *testing.T) {
 	}
 }
 
-func TestAIPDynamicCommandGateStaysInsideTaskWorkspace(t *testing.T) {
+func TestAIPDynamicCommandGateDelegatesLanguageAndSyntaxToWorkerAndSandbox(t *testing.T) {
 	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{
+		Authority: contract.AuthorityEnvelope{Capabilities: []contract.AuthorityCapability{contract.AuthorityExecuteProcess}},
 		ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"}, AllowDynamicCommands: true,
 	})
-	for _, test := range []struct {
-		command string
-		want    bool
-	}{
-		{command: "go test ./...", want: true},
-		{command: "python3.8 -m unittest discover", want: true},
-		{command: "git diff -- app.go", want: true},
-		{command: "rg TODO .", want: true},
-		{command: "go test ../archive", want: false},
-		{command: "python C:\\Users\\huani\\secret.py", want: false},
-		{command: "git push origin main", want: false},
-		{command: "pip install numpy", want: false},
-		{command: "go test ./... && git status", want: false},
-		{command: "wsl -d Ubuntu -- python3 test.py", want: false},
+	for _, command := range []string{
+		"go test ./...", "python -m unittest discover", "node verify.js", "custom-runtime verify", "tool-a | tool-b",
 	} {
-		encoded, err := json.Marshal(map[string]string{"command": test.command})
+		encoded, err := json.Marshal(map[string]string{"command": command})
 		if err != nil {
 			t.Fatal(err)
 		}
 		allow, _, err := gate.Check(context.Background(), "bash", encoded, false)
 		if err != nil {
-			t.Fatalf("%q: %v", test.command, err)
+			t.Fatalf("%q: %v", command, err)
 		}
-		if allow != test.want {
-			t.Fatalf("dynamic command %q allow=%t, want %t", test.command, allow, test.want)
+		if !allow {
+			t.Fatalf("dynamic command %q was rejected by an AIP language/syntax policy", command)
 		}
+	}
+	denied := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{
+		Authority:            contract.AuthorityEnvelope{Capabilities: []contract.AuthorityCapability{contract.AuthorityReadLocal}},
+		AllowDynamicCommands: true,
+	})
+	allow, _, err := denied.Check(context.Background(), "bash", json.RawMessage(`{"command":"any-runtime test"}`), false)
+	if err != nil || allow {
+		t.Fatalf("process execution without Authority allow=%t err=%v", allow, err)
+	}
+}
+
+func TestAIPReadOnlyRunConsumesReasonixCommandClassification(t *testing.T) {
+	gate := newAIPPermissionGate(t.TempDir(), AIPPolicySpec{
+		Authority: contract.AuthorityEnvelope{Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal, contract.AuthorityDiscloseModel, contract.AuthorityExecuteProcess,
+		}},
+		ReadOnly: true, AllowDynamicCommands: true,
+	})
+	args := json.RawMessage(`{"command":"project-tool inspect"}`)
+	allow, reason, err := gate.Check(context.Background(), "bash", args, true)
+	if err != nil || !allow {
+		t.Fatalf("Reasonix-classified read-only command allow=%t reason=%q err=%v", allow, reason, err)
+	}
+	allow, _, err = gate.Check(context.Background(), "bash", args, false)
+	if err != nil || allow {
+		t.Fatalf("mutating command crossed a read-only AIP Run boundary: allow=%t err=%v", allow, err)
 	}
 }
 

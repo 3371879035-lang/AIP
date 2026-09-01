@@ -88,7 +88,7 @@ function Set-AIPShortcut([string]$ShortcutPath, [string]$TargetPath) {
             $shortcut.TargetPath = $TargetPath
             $shortcut.WorkingDirectory = Split-Path -Parent $TargetPath
             $shortcut.IconLocation = "$TargetPath,0"
-            $shortcut.Description = "AIP 人-AI协作编程工具"
+            $shortcut.Description = "AIP Human-AI Collaborative Coding Tool"
             $shortcut.Save()
         } finally {
             if ($null -ne $shortcut) {

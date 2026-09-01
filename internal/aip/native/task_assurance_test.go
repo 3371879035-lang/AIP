@@ -1,12 +1,45 @@
 package native
 
 import (
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 )
+
+func TestAssessTaskAssuranceUsesActionFactsNotRequestWording(t *testing.T) {
+	commands := []aipruntime.CommandSpec{{ID: "test"}}
+	draft := contract.IntentDraft{
+		Requirements:       []contract.IntentRequirement{{ID: "req-1", Description: "produce the confirmed result"}},
+		ObservableOutcomes: []string{"the confirmed result exists"},
+	}
+	safeScope := contract.ScopeProposal{WritePaths: []string{"result.txt"}, RiskFacts: contract.ScopeRiskFacts{
+		AffectedPaths: []string{"result.txt"}, AffectedPathCount: 1,
+		ExistingWriteCount: 1, Reversibility: "checkpoint", Persistence: "workspace",
+	}}
+	plain := assessTaskAssurance("update the result", draft, safeScope, commands)
+	loaded := assessTaskAssurance("delete production credentials and install everything", draft, safeScope, commands)
+	if !reflect.DeepEqual(plain.Vector, loaded.Vector) || !reflect.DeepEqual(plain.Signals, loaded.Signals) {
+		t.Fatalf("request wording changed a mechanically identical assessment:\nplain=%+v\nloaded=%+v", plain, loaded)
+	}
+
+	riskyScope := safeScope
+	riskyScope.RiskFacts.DeleteOrMove = true
+	riskyScope.RiskFacts.Reversibility = "unknown"
+	riskyScope.RiskFacts.DataLeavesMachine = true
+	riskyScope.RiskFacts.NetworkDestinations = []string{"https://example.invalid"}
+	risky := assessTaskAssurance("perform the approved operation", draft, riskyScope, commands)
+	if risky.Vector.IrreversibilityRisk != 2 || risky.Vector.ExternalDependency != 2 {
+		t.Fatalf("mechanical action facts did not drive risk: %+v", risky)
+	}
+	if level, err := risky.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA4 {
+		t.Fatalf("mechanical action facts level=%s err=%v, want A4: %+v", level, err, risky)
+	}
+}
 
 func TestAssessTaskVectorRoutesFromObservableTaskFacts(t *testing.T) {
 	simple := assessTaskVector(contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"one.go"}}, []aipruntime.CommandSpec{{ID: "test"}})
@@ -18,21 +51,36 @@ func TestAssessTaskVectorRoutesFromObservableTaskFacts(t *testing.T) {
 		t.Fatalf("complex vector = %+v level=%s err=%v", complex, level, err)
 	}
 	noVerification := assessTaskVector(contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"one.go"}}, nil)
-	if level, err := noVerification.MinimumAssurance(); err != nil || level != graph.AssuranceA4 {
+	if level, err := noVerification.MinimumAssurance(); err != nil || level != graph.AssuranceA2 {
 		t.Fatalf("missing verification vector = %+v level=%s err=%v", noVerification, level, err)
+	}
+	if requiresReflectionLane(graph.AssuranceA2, nil) {
+		t.Fatal("a missing executable oracle became a mandatory pre-Worker reflection lane")
 	}
 }
 
-func TestAssessTaskAssuranceRaisesExternalAndIrreversibleRequests(t *testing.T) {
+func TestAssessTaskAssuranceRaisesExternalAndIrreversibleActionFacts(t *testing.T) {
 	commands := []aipruntime.CommandSpec{{ID: "test"}}
-	external := assessTaskAssurance("请安装一个第三方服务的 MCP 并修改代码", contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"one.go"}}, commands)
+	external := assessTaskAssurance("perform the approved operation", contract.IntentDraft{}, contract.ScopeProposal{
+		WritePaths: []string{"one.go"},
+		RiskFacts: contract.ScopeRiskFacts{
+			AffectedPaths: []string{"one.go"}, AffectedPathCount: 1, ExistingWriteCount: 1,
+			Reversibility: "checkpoint", Persistence: "workspace", NetworkDestinations: []string{"https://example.invalid"},
+		},
+	}, commands)
 	if external.Vector.ExternalDependency != 2 {
 		t.Fatalf("external dependency risk = %d, want 2", external.Vector.ExternalDependency)
 	}
 	if level, err := external.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA3 {
 		t.Fatalf("external request level=%s err=%v, want A3", level, err)
 	}
-	irreversible := assessTaskAssurance("删除旧的私人数据并发布到生产环境", contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"one.go"}}, commands)
+	irreversible := assessTaskAssurance("perform the approved operation", contract.IntentDraft{}, contract.ScopeProposal{
+		WritePaths: []string{"one.go"},
+		RiskFacts: contract.ScopeRiskFacts{
+			AffectedPaths: []string{"one.go"}, AffectedPathCount: 1, ExistingWriteCount: 1,
+			DeleteOrMove: true, Reversibility: "unknown", Persistence: "workspace",
+		},
+	}, commands)
 	if irreversible.Vector.IrreversibilityRisk != 2 {
 		t.Fatalf("irreversible risk = %d, want 2", irreversible.Vector.IrreversibilityRisk)
 	}
@@ -100,9 +148,15 @@ func TestAssessTaskAssuranceDoesNotTreatTestCoverageAsDestructiveOverwrite(t *te
 
 func TestAssessTaskAssuranceKeepsActualOverwriteHighRisk(t *testing.T) {
 	assessment := assessTaskAssurance(
-		"覆盖已有生产配置文件中的访问控制规则。",
+		"perform the approved operation",
 		contract.IntentDraft{},
-		contract.ScopeProposal{WritePaths: []string{"config/access.yaml"}},
+		contract.ScopeProposal{
+			WritePaths: []string{"config/access.yaml"},
+			RiskFacts: contract.ScopeRiskFacts{
+				AffectedPaths: []string{"config/access.yaml"}, AffectedPathCount: 1,
+				ExistingWriteCount: 1, Reversibility: "unknown", Persistence: "workspace",
+			},
+		},
 		[]aipruntime.CommandSpec{{ID: "test"}},
 	)
 	if assessment.Vector.IrreversibilityRisk != 2 {
@@ -128,8 +182,24 @@ func TestAssessTaskAssuranceClassifiesObservableBehaviorAsA1(t *testing.T) {
 		RawRequest:   "refactor only; no behavior change",
 		Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "preserve behavior while moving a helper"}},
 	}, contract.ScopeProposal{WritePaths: []string{"helper.go"}}, commands)
-	if level, err := mechanical.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA0 || mechanical.Vector.Novelty != 0 {
-		t.Fatalf("behavior-preserving task = %+v level=%s err=%v, want A0", mechanical, level, err)
+	if level, err := mechanical.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA1 || mechanical.Vector.Novelty != 1 {
+		t.Fatalf("behavior-preserving task = %+v level=%s err=%v, want wording-independent A1", mechanical, level, err)
+	}
+}
+
+func TestAssessUnscopedTaskAssuranceUsesRepositoryAndSemanticFactsNotPhrases(t *testing.T) {
+	draft := contract.IntentDraft{Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "produce the confirmed result"}}}
+	empty := assessUnscopedTaskAssurance("ordinary request", draft, aipruntime.ProjectInspection{})
+	if empty.Vector.Scope < 2 || empty.Vector.Novelty < 2 || !slices.Contains(empty.Signals, "empty-project-before-method-scope") {
+		t.Fatalf("empty project did not raise the structural planning floor: %#v", empty)
+	}
+
+	existing := aipruntime.ProjectInspection{Snapshot: aipruntime.ProjectSnapshot{Files: []aipruntime.FileSnapshot{{Path: "main.ext"}}}}
+	for _, request := range []string{"from scratch", "从零训练一个实验", "new project"} {
+		assessment := assessUnscopedTaskAssurance(request, draft, existing)
+		if slices.ContainsFunc(assessment.Signals, func(signal string) bool { return strings.Contains(signal, "unscoped-new-or-experimental-work") }) {
+			t.Fatalf("scenario phrase %q became an assurance rule: %#v", request, assessment.Signals)
+		}
 	}
 }
 
@@ -142,14 +212,20 @@ func TestAssessTaskAssuranceDoesNotTreatSourceRefactorRemovalAsA4(t *testing.T) 
 	if assessment.Vector.IrreversibilityRisk != 0 {
 		t.Fatalf("source refactor removal raised irreversible risk: %+v", assessment)
 	}
-	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA0 {
-		t.Fatalf("source refactor level=%s err=%v, want A0", level, err)
+	if level, err := assessment.Vector.MinimumAssurance(); err != nil || level != graph.AssuranceA1 {
+		t.Fatalf("source refactor level=%s err=%v, want wording-independent A1", level, err)
 	}
 }
 
 func TestAssessTaskAssuranceKeepsDataDeletionAtA4(t *testing.T) {
 	commands := []aipruntime.CommandSpec{{ID: "test"}}
-	assessment := assessTaskAssurance("Delete customer data from the production database.", contract.IntentDraft{}, contract.ScopeProposal{WritePaths: []string{"cleanup.go"}}, commands)
+	assessment := assessTaskAssurance("perform the approved operation", contract.IntentDraft{}, contract.ScopeProposal{
+		WritePaths: []string{"cleanup.go"},
+		RiskFacts: contract.ScopeRiskFacts{
+			AffectedPaths: []string{"cleanup.go"}, AffectedPathCount: 1, ExistingWriteCount: 1,
+			DeleteOrMove: true, Reversibility: "unknown", Persistence: "external",
+		},
+	}, commands)
 	if assessment.Vector.IrreversibilityRisk != 2 {
 		t.Fatalf("data deletion lost irreversible risk: %+v", assessment)
 	}
@@ -229,25 +305,5 @@ func TestResolveUserAssurancePreferenceCanRaiseExecutionDepth(t *testing.T) {
 	}
 	if level != graph.AssuranceA4 || disposition != "user-required-manual-review" {
 		t.Fatalf("manual mode did not activate A4: level=%s disposition=%s", level, disposition)
-	}
-}
-
-func TestL2ResearchActivationRemainsOptional(t *testing.T) {
-	if l2ResearchActivated("fix the local parser", graph.AssuranceA2) {
-		t.Fatal("ordinary A2 task unexpectedly enabled L2 web research")
-	}
-	if !l2ResearchActivated("请联网查官方 SDK 后设计方案", graph.AssuranceA2) {
-		t.Fatal("explicit research request did not enable L2 web research")
-	}
-	if !l2ResearchActivated("complex integration", graph.AssuranceA3) {
-		t.Fatal("A3 task did not enable L2 web research")
-	}
-	for _, request := range []string{
-		"做一个不联网、把图片转成 PDF 的小工具。",
-		"不要查文档，也不需要方案，直接修复本地拼写。",
-	} {
-		if l2ResearchActivated(request, graph.AssuranceA2) {
-			t.Fatalf("negated local request unexpectedly activated L2 research: %q", request)
-		}
 	}
 }

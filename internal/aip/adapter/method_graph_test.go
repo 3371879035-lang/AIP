@@ -7,6 +7,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	aipruntime "reasonix/internal/aip/runtime"
 )
 
 func TestParseMethodGraphCandidateBuildsOnlyHostBoundedNodes(t *testing.T) {
@@ -164,7 +165,7 @@ func TestMethodScopeCommandIDInstructionsListHostAuthorizedIDs(t *testing.T) {
 	}
 }
 
-func TestParseMethodGraphCandidateNormalizesOneVerificationArgvVector(t *testing.T) {
+func TestMethodScopeRejectsVerificationArgvSplitAcrossArrayEntries(t *testing.T) {
 	raw := `{
   "assurance":"A3",
   "alternatives":[],
@@ -185,8 +186,8 @@ func TestParseMethodGraphCandidateNormalizesOneVerificationArgvVector(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(result.Scope.VerificationCommands, "\x00"), "python3.8 -m compileall experiments/run"; got != want {
-		t.Fatalf("verification commands = %#v, want %q", result.Scope.VerificationCommands, want)
+	if err := validateMethodScopeRepresentation(result.Scope, []string{"README.md"}); !errors.Is(err, ErrMethodGraphFormat) {
+		t.Fatalf("split argv was silently reconstructed: scope=%#v err=%v", result.Scope, err)
 	}
 }
 
@@ -321,8 +322,85 @@ func TestMethodGraphPromptStatesMechanicalAssuranceFloor(t *testing.T) {
 	if !strings.Contains(prompt, "authority_envelope") || !strings.Contains(prompt, "verification_commands") || !strings.Contains(prompt, "before L3 creates production files") {
 		t.Fatalf("method graph prompt omitted the L2 method scope contract: %q", prompt)
 	}
-	if !strings.Contains(prompt, "L2, L3, and critic packages must use tool_requests:[]") || !strings.Contains(prompt, "probe a Python/Node/runtime") {
+	if !strings.Contains(prompt, "L2, L3, and critic packages must use tool_requests:[]") || !strings.Contains(prompt, "path-free execution capability facts") || !strings.Contains(prompt, "probe a local runtime") {
 		t.Fatalf("method graph prompt omitted the read-only tool boundary: %q", prompt)
+	}
+}
+
+func TestMethodGraphPromptDoesNotAnchorAConcreteToolchain(t *testing.T) {
+	prompt, err := methodGraphPrompt(
+		graph.FrozenTask{Goal: "produce a local summary", Requirements: []string{"derive the result from project data"}},
+		graph.TaskVector{VerificationGap: 2},
+		contract.AuthorityEnvelope{ProjectRoot: ".", ReadRoots: []string{"."}, CreateRoots: []string{"output"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{
+		"python3.8", "python -m", "node --", "npm ", "pnpm ", "go test",
+	} {
+		if strings.Contains(strings.ToLower(prompt), forbidden) {
+			t.Fatalf("generic method prompt anchored concrete toolchain %q: %s", forbidden, prompt)
+		}
+	}
+}
+
+func TestMethodScopeRuntimeValidationUsesOnlyObservedCapabilities(t *testing.T) {
+	tests := []struct {
+		name       string
+		executable string
+		command    string
+	}{
+		{name: "python", executable: "python", command: "python verify.py"},
+		{name: "node", executable: "node", command: "node verify.js"},
+		{name: "go", executable: "go", command: "go test ./..."},
+		{name: "pure-file", executable: "powershell", command: "powershell -File verify.ps1"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			capabilities := aipruntime.ExecutionCapabilities{Version: aipruntime.ExecutionCapabilitiesVersion, AvailableExecutables: []string{test.executable}}
+			scope := contract.MethodScopeProposal{VerificationCommands: []string{test.command}}
+			if err := validateMethodScopeRuntime(scope, capabilities); err != nil {
+				t.Fatalf("observed capability was rejected: %v", err)
+			}
+			if err := validateMethodScopeRuntime(scope, aipruntime.ExecutionCapabilities{Version: aipruntime.ExecutionCapabilitiesVersion, AvailableExecutables: []string{"different-tool"}}); !errors.Is(err, ErrMethodRuntimeUnavailable) {
+				t.Fatalf("unobserved capability error = %v", err)
+			}
+		})
+	}
+}
+
+func TestMethodGraphPromptProjectsCapabilitiesAsFactsNotExamples(t *testing.T) {
+	prompt, err := methodGraphPromptWithInputs(
+		graph.FrozenTask{Goal: "produce a local summary", Requirements: []string{"derive the result from project data"}},
+		graph.TaskVector{VerificationGap: 2}, nil,
+		aipruntime.ExecutionCapabilities{Version: aipruntime.ExecutionCapabilitiesVersion, AvailableExecutables: []string{"project-check"}},
+		"",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, `"available_executables":["project-check"]`) {
+		t.Fatalf("observed capability missing from prompt: %s", prompt)
+	}
+	for _, absent := range []string{"python3.8", "python -m", "go test", "node --"} {
+		if strings.Contains(strings.ToLower(prompt), absent) {
+			t.Fatalf("prompt invented capability example %q: %s", absent, prompt)
+		}
+	}
+}
+
+func TestParseMethodGraphCandidateAllowsExclusiveExecutionPrerequisite(t *testing.T) {
+	result, err := parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":[],"capability_need":"","execution_prerequisite":"the confirmed task requires a capability that is not available","scope":{},"work_packages":[],"reason":"no admissible method preserves the frozen task"}`, graph.TaskVector{Scope: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ExecutionPrerequisite == "" || len(result.Plan.WorkPackages) != 0 {
+		t.Fatalf("execution prerequisite = %#v", result)
+	}
+	_, err = parseMethodGraphCandidate(`{"assurance":"A2","alternatives":[],"nodes":[],"execution_prerequisite":"missing capability","scope":{"read_paths":["README.md"]},"work_packages":[],"reason":"conflicting output"}`, graph.TaskVector{Scope: 2})
+	if !errors.Is(err, ErrMethodGraphFormat) {
+		t.Fatalf("prerequisite with an execution scope was accepted: %v", err)
 	}
 }
 

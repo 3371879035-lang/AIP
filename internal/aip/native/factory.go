@@ -12,6 +12,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/adapter"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 	"reasonix/internal/netclient"
@@ -27,14 +28,22 @@ type Factory struct {
 	ContextWindow int
 	SystemPrompt  string
 	ToolNames     []string
-	MaxSteps      int
-	ProxySpec     netclient.ProxySpec
+	// SourceRegistry is the live Reasonix capability source. Workspace-bound
+	// built-ins are always reconstructed against the isolated AIP workspace;
+	// only authorized external tools are reused from this registry.
+	SourceRegistry *tool.Registry
+	MaxSteps       int
+	ProxySpec      netclient.ProxySpec
 	// DisableSandbox and WindowsIsolatedFallback are Host-owned execution
 	// modes. They never come from model output. On Windows the latter keeps
 	// commands inside the disposable AIP workspace when the AppContainer Bash
 	// backend is not the selected confinement mechanism.
 	DisableSandbox          bool
 	WindowsIsolatedFallback bool
+	// SandboxNetwork is the existing Host configuration ceiling. A Run may
+	// use network from sandboxed commands only when this ceiling and the same
+	// AIP Authority both allow it.
+	SandboxNetwork bool
 }
 
 var _ adapter.ControllerFactory = (*Factory)(nil)
@@ -64,32 +73,23 @@ var aipReadToolNames = []string{
 
 const aipComplexCriticReasoningByteLimit = 512 * 1024
 
-var aipBuilderToolNames = []string{
-	"read_file",
-	"grep",
-	"glob",
-	"ls",
-	"code_index",
+var aipWorkspaceMutationToolNames = []string{
 	"edit_file",
 	"multi_edit",
 	"write_file",
+	"move_file",
+	"notebook_edit",
+	"delete_range",
+	"delete_symbol",
 }
+
+var aipBuilderToolNames = append(append([]string{}, aipReadToolNames...), aipWorkspaceMutationToolNames...)
 
 // aipParentExecutionToolNames is the task-local surface temporarily swapped
 // into the parent L1 session. It intentionally excludes subagents, Skills,
 // memory mutation, installers, configuration writers, and network tools. The
 // AIP permission gate and workspace sandbox still validate every call.
-var aipParentExecutionToolNames = []string{
-	"read_file",
-	"grep",
-	"glob",
-	"ls",
-	"code_index",
-	"edit_file",
-	"multi_edit",
-	"write_file",
-	"bash",
-}
+var aipParentExecutionToolNames = append(append(append([]string{}, aipReadToolNames...), aipWorkspaceMutationToolNames...), "bash")
 
 var aipResearchToolNames = []string{
 	"read_file",
@@ -141,7 +141,7 @@ func (f *Factory) workspaceRegistry(root string, policy control.AIPPolicySpec, r
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
-		Bash:       f.aipBashSandbox(writeRoots),
+		Bash:       f.aipBashSandbox(writeRoots, policy.Authority),
 		ProxySpec:  f.ProxySpec,
 	}
 	all := ws.Tools(f.ToolNames...)
@@ -180,7 +180,7 @@ func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy
 	ws := builtin.Workspace{
 		Dir:        root,
 		WriteRoots: writeRoots,
-		Bash:       f.aipBashSandbox(writeRoots),
+		Bash:       f.aipBashSandbox(writeRoots, policy.Authority),
 		ProxySpec:  f.ProxySpec,
 	}
 	all := ws.Tools(f.ToolNames...)
@@ -188,19 +188,77 @@ func (f *Factory) NewAIPExecutionRegistry(_ context.Context, root string, policy
 	for _, item := range all {
 		base.Add(item)
 	}
+	f.addAuthorityExternalTools(base, policy.Authority)
 	if bashTool, ok := base.Get("bash"); ok {
 		base.Add(wslPythonBashTool{base: bashTool, workspaceRoot: root})
 	}
-	exclude := append(agent.SubagentMetaTools(), "web_search", "web_fetch", "install_source", "connect_tool_source", "config_write", "ask", "remember", "forget")
-	return agent.FilterRegistry(base, aipParentExecutionToolNames, exclude...), nil
+	allowed := append(append([]string{}, aipParentExecutionToolNames...), authorityExternalToolNames(base, policy.Authority)...)
+	exclude := append(agent.SubagentMetaTools(), "install_source", "connect_tool_source", "config_write", "ask", "remember", "forget")
+	return agent.FilterRegistry(base, contract.NormalizeStrings(allowed), exclude...), nil
 }
 
-func (f *Factory) aipBashSandbox(writeRoots []string) sandbox.Spec {
+func (f *Factory) addAuthorityExternalTools(base *tool.Registry, authority contract.AuthorityEnvelope) {
+	if f == nil || f.SourceRegistry == nil || base == nil {
+		return
+	}
+	for _, name := range f.SourceRegistry.Names() {
+		if _, exists := base.Get(name); exists {
+			continue
+		}
+		candidate, ok := f.SourceRegistry.Get(name)
+		if !ok || !authorityAllowsExternalTool(candidate, authority) {
+			continue
+		}
+		base.Add(candidate)
+	}
+}
+
+func authorityExternalToolNames(registry *tool.Registry, authority contract.AuthorityEnvelope) []string {
+	if registry == nil {
+		return nil
+	}
+	names := make([]string, 0)
+	for _, name := range registry.Names() {
+		candidate, ok := registry.Get(name)
+		if ok && authorityAllowsExternalTool(candidate, authority) {
+			names = append(names, name)
+		}
+	}
+	return contract.NormalizeStrings(names)
+}
+
+func authorityAllowsExternalTool(candidate tool.Tool, authority contract.AuthorityEnvelope) bool {
+	if candidate == nil {
+		return false
+	}
+	authority = contract.NormalizeAuthorityEnvelope(authority)
+	if !contract.HasAuthorityCapability(authority.Capabilities, contract.AuthoritySendNetwork) {
+		return false
+	}
+	name := candidate.Name()
+	if name == "web_search" || name == "web_fetch" {
+		return candidate.ReadOnly()
+	}
+	if _, _, ok := tool.SplitMCPName(name); !ok {
+		return false
+	}
+	server, ok := candidate.(tool.MCPServerAuthorization)
+	if !ok || !server.MCPServerAuthorized() {
+		return false
+	}
+	return candidate.ReadOnly() || contract.HasAuthorityCapability(authority.Capabilities, contract.AuthorityExternalEffect)
+}
+
+func (f *Factory) aipBashSandbox(writeRoots []string, authority contract.AuthorityEnvelope) sandbox.Spec {
 	mode := "enforce"
 	if f != nil && (f.DisableSandbox || runtime.GOOS == "windows" && f.WindowsIsolatedFallback) {
 		mode = "off"
 	}
-	return sandbox.Spec{Mode: mode, WriteRoots: writeRoots, Network: false}
+	network := f != nil && f.SandboxNetwork && contract.HasAuthorityCapability(
+		contract.NormalizeAuthorityEnvelope(authority).Capabilities,
+		contract.AuthoritySendNetwork,
+	)
+	return sandbox.Spec{Mode: mode, WriteRoots: writeRoots, Network: network}
 }
 
 // NewAIPParentRegistry provides an isolated, role-filtered tool surface to a

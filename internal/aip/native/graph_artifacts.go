@@ -12,20 +12,20 @@ import (
 // records and the graph runtime. The graph is compiled by the host after
 // acceptance is frozen; workers never provide nodes, edges, permissions or
 // success states.
-func buildGraphArtifacts(intent contract.IntentDraft, acceptance contract.AcceptanceBundle, proposal contract.ScopeProposal, complex bool) (graph.FrozenTask, graph.GraphTemplate, error) {
+func buildGraphArtifacts(intent contract.IntentDraft, acceptance contract.AcceptanceBundle, proposal contract.ScopeProposal, complex bool) (graph.FrozenTask, graph.ExecutionContract, graph.GraphTemplate, error) {
 	task := frozenTaskSemantics(intent)
-	task.ReadPaths = proposal.ReadPaths
-	// FrozenTask has one write-authority projection. New files are still
-	// distinct in ScopeProposal/LegacyExecutionProjection, but L1/L2 must not
-	// lose them merely because the task starts from an empty target directory.
-	task.WritePaths = contract.NormalizeStrings(append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...))
-	task.Commands = proposal.CommandIDs
-	task.Acceptance = graphAcceptanceItems(intent, acceptance)
+	execution := graph.ExecutionContract{
+		ReadPaths: proposal.ReadPaths, WritePaths: proposal.WritePaths, CreatePaths: proposal.CreatePaths,
+		Commands: proposal.CommandIDs, Acceptance: graphAcceptanceItems(intent, acceptance),
+	}.Normalize()
 	if err := task.Validate(); err != nil {
-		return graph.FrozenTask{}, graph.GraphTemplate{}, fmt.Errorf("frozen task: %w", err)
+		return graph.FrozenTask{}, graph.ExecutionContract{}, graph.GraphTemplate{}, fmt.Errorf("frozen task: %w", err)
+	}
+	if err := execution.Validate(task.Requirements); err != nil {
+		return graph.FrozenTask{}, graph.ExecutionContract{}, graph.GraphTemplate{}, fmt.Errorf("execution contract: %w", err)
 	}
 	template := buildGraphTemplate(complex)
-	return task, template, nil
+	return task, execution, template, nil
 }
 
 func frozenTaskSemantics(intent contract.IntentDraft) graph.FrozenTask {

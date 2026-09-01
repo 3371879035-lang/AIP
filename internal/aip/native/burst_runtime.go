@@ -100,7 +100,7 @@ func setBurstExpiry(policy graph.BurstPolicy, burst graph.CollaborationBurst, ex
 	return burst, nil
 }
 
-func burstPackets(burst graph.CollaborationBurst, task graph.FrozenTask, hashes burstContextHashes) (map[graph.BurstRole]graph.BurstPacket, map[graph.BurstRole]string, error) {
+func burstPackets(burst graph.CollaborationBurst, task graph.FrozenTask, execution graph.ExecutionContract, hashes burstContextHashes) (map[graph.BurstRole]graph.BurstPacket, map[graph.BurstRole]string, error) {
 	packets := make(map[graph.BurstRole]graph.BurstPacket, len(burst.Recipes))
 	contextHashes := make(map[graph.BurstRole]string, len(burst.Recipes))
 	facts := []string{
@@ -111,8 +111,9 @@ func burstPackets(burst graph.CollaborationBurst, task graph.FrozenTask, hashes 
 		"Frozen task, scope, acceptance, permissions and success state cannot be changed by this burst.",
 		"Only structured facts, constraints and evidence identifiers may cross role boundaries.",
 	}
-	if len(task.WritePaths) > 0 {
-		constraints = append(constraints, "Approved write/create paths: "+strings.Join(task.WritePaths, ", ")+".")
+	writes := append(append([]string{}, execution.WritePaths...), execution.CreatePaths...)
+	if len(writes) > 0 {
+		constraints = append(constraints, "Approved write/create paths: "+strings.Join(writes, ", ")+".")
 	}
 	for _, recipe := range burst.Recipes {
 		packet := graph.BurstPacket{

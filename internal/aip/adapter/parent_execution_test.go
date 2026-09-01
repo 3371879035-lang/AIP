@@ -58,8 +58,9 @@ func TestReasonixWorkerUsesTaskRuntimeInsteadOfChildBuilder(t *testing.T) {
 		Program: contract.Program{Capabilities: []contract.Capability{{
 			ID: "write", ReadPaths: []string{"app.go"}, WritePaths: []string{"app.go"},
 		}}},
-		WorkspaceRoot: t.TempDir(),
-		Attempt:       2,
+		WorkspaceRoot:      t.TempDir(),
+		Attempt:            2,
+		DynamicExecutables: []string{"custom-runtime"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +73,9 @@ func TestReasonixWorkerUsesTaskRuntimeInsteadOfChildBuilder(t *testing.T) {
 	}
 	if parent.span != control.TaskSpanExecute || parent.request.Registry != factory.registry || !parent.request.Policy.AllowDynamicCommands {
 		t.Fatalf("task runtime request lost span, isolated registry, or policy: %+v", parent.request)
+	}
+	if len(parent.request.Policy.DynamicExecutables) != 1 || parent.request.Policy.DynamicExecutables[0] != "custom-runtime" {
+		t.Fatalf("task runtime request lost selected executable facts: %+v", parent.request.Policy)
 	}
 }
 

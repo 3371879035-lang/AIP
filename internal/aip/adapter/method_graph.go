@@ -10,6 +10,7 @@ import (
 
 	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
+	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/control"
 	"reasonix/internal/shellparse"
 )
@@ -22,31 +23,48 @@ type ReasonixMethodPlanner struct {
 	Options           ReasonixOptions
 	ProjectPaths      []string
 	ProjectCommandIDs []string
+	Capabilities      aipruntime.ExecutionCapabilities
+	RejectedExecution string
 	AllowResearch     bool
 }
 
 var ErrMethodGraphFormat = errors.New("method-graph-format-invalid")
+var ErrMethodRuntimeUnavailable = errors.New("method-runtime-unavailable")
+var ErrMethodExecutionPrerequisite = errors.New("method-execution-prerequisite")
+
+type MethodRuntimeUnavailableError struct {
+	Executable string
+	Command    string
+}
+
+func (e *MethodRuntimeUnavailableError) Error() string {
+	return fmt.Sprintf("%s: executable %q is not available to this AIP run", ErrMethodRuntimeUnavailable, e.Executable)
+}
+
+func (e *MethodRuntimeUnavailableError) Unwrap() error { return ErrMethodRuntimeUnavailable }
 
 type MethodGraphResult struct {
-	Proposal          graph.MethodGraphProposal
-	Plan              graph.MethodPlan
-	Scope             contract.MethodScopeProposal
-	Rationale         []string
-	CapabilityNeed    string
-	SessionID         string
-	Transcript        string
-	Degraded          bool
-	DegradationReason string
+	Proposal              graph.MethodGraphProposal
+	Plan                  graph.MethodPlan
+	Scope                 contract.MethodScopeProposal
+	Rationale             []string
+	CapabilityNeed        string
+	ExecutionPrerequisite string
+	SessionID             string
+	Transcript            string
+	Degraded              bool
+	DegradationReason     string
 }
 
 type methodGraphCandidate struct {
-	Assurance      graph.AssuranceLevel         `json:"assurance"`
-	Alternatives   []string                     `json:"alternatives"`
-	Nodes          []graph.NodeKind             `json:"nodes"`
-	CapabilityNeed string                       `json:"capability_need"`
-	Scope          contract.MethodScopeProposal `json:"scope"`
-	WorkPackages   []graph.WorkPackage          `json:"work_packages"`
-	Reason         string                       `json:"reason"`
+	Assurance             graph.AssuranceLevel         `json:"assurance"`
+	Alternatives          []string                     `json:"alternatives"`
+	Nodes                 []graph.NodeKind             `json:"nodes"`
+	CapabilityNeed        string                       `json:"capability_need"`
+	ExecutionPrerequisite string                       `json:"execution_prerequisite"`
+	Scope                 contract.MethodScopeProposal `json:"scope"`
+	WorkPackages          []graph.WorkPackage          `json:"work_packages"`
+	Reason                string                       `json:"reason"`
 }
 
 // Propose receives frozen semantics, bounded project evidence, and an optional
@@ -59,7 +77,7 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 			return MethodGraphResult{}, fmt.Errorf("AIP cannot start method graph planning: %w", err)
 		}
 	}
-	prompt, err := methodGraphPromptWithProjectPaths(task, vector, p.ProjectPaths, authority...)
+	prompt, err := methodGraphPromptWithInputs(task, vector, p.ProjectPaths, p.Capabilities, p.RejectedExecution, authority...)
 	if err != nil {
 		return MethodGraphResult{}, err
 	}
@@ -73,16 +91,26 @@ func (p *ReasonixMethodPlanner) Propose(ctx context.Context, task graph.FrozenTa
 			if parseErr != nil {
 				return MethodGraphResult{}, parseErr
 			}
+			if result.ExecutionPrerequisite != "" {
+				return result, nil
+			}
 			if scopeErr := validateMethodScopeRepresentation(result.Scope, p.ProjectPaths); scopeErr != nil {
 				return MethodGraphResult{}, scopeErr
 			}
-			return normalizeMethodScopeCommandIDs(result, p.ProjectCommandIDs)
+			result, parseErr = normalizeMethodScopeCommandIDs(result, p.ProjectCommandIDs)
+			if parseErr != nil {
+				return MethodGraphResult{}, parseErr
+			}
+			if runtimeErr := validateMethodScopeRuntime(result.Scope, p.Capabilities); runtimeErr != nil {
+				return MethodGraphResult{}, runtimeErr
+			}
+			return result, nil
 		},
 		ShouldRepair: func(err error) bool {
 			return errors.Is(err, ErrMethodGraphFormat)
 		},
 		RepairPrompt: func(raw string, parseErr error) (string, error) {
-			prompt, err := methodGraphFormatRepairPromptWithProjectPaths(raw, parseErr, p.ProjectPaths)
+			prompt, err := methodGraphFormatRepairPromptWithInputs(raw, parseErr, p.ProjectPaths, p.Capabilities, p.RejectedExecution)
 			if err != nil {
 				return "", err
 			}
@@ -159,6 +187,10 @@ func methodGraphFormatRepairPrompt(invalidOutput string, parseErr error) (string
 }
 
 func methodGraphFormatRepairPromptWithProjectPaths(invalidOutput string, parseErr error, projectPaths []string) (string, error) {
+	return methodGraphFormatRepairPromptWithInputs(invalidOutput, parseErr, projectPaths, aipruntime.ExecutionCapabilities{}, "")
+}
+
+func methodGraphFormatRepairPromptWithInputs(invalidOutput string, parseErr error, projectPaths []string, capabilities aipruntime.ExecutionCapabilities, rejectedExecution string) (string, error) {
 	if strings.TrimSpace(invalidOutput) == "" {
 		return "", errors.New("method graph format repair requires the invalid output")
 	}
@@ -170,17 +202,27 @@ func methodGraphFormatRepairPromptWithProjectPaths(invalidOutput string, parseEr
 		}
 		manifest = "\nAuthorized existing project files. Choose read_paths as exact entries from this list; never use directory roots or glob patterns:\n" + string(encoded)
 	}
+	capabilityFacts := ""
+	if strings.TrimSpace(capabilities.Version) != "" {
+		encoded, err := json.Marshal(capabilities.Normalize())
+		if err != nil {
+			return "", err
+		}
+		capabilityFacts = "\nHost-observed execution capabilities. A static verification command must start with an available executable unless it uses an authorized project command ID:\n" + string(encoded)
+	}
+	rejection := ""
+	if reason := strings.TrimSpace(rejectedExecution); reason != "" {
+		rejection = "\nThe previous execution choice was rejected by the Host. Preserve the task semantics and choose a different admissible method from the capability facts; do not merely rename the unavailable command:\n" + reason
+	}
 	return fmt.Sprintf(`You are performing one constrained AIP method graph format repair.
 Convert the invalid output below into the exact JSON contract. Preserve its
 	assurance level, alternatives, requested node kinds, capability need, work
 packages, scope proposal, and reason; do not add
 new node kinds, graph edges, permissions, task requirements, scope, tests, or
 success claims. Each verification_commands item must be one complete command
-string, never one argv token. For example, use
-["python3.8 -m compileall experiments/new_run"] rather than
-["python3.8", "-m", "compileall", "experiments/new_run"]. It must be one
-static argv command and must not contain cd, &&, pipes, redirects, or another
-shell command. Every read_paths, write_paths, and create_paths item must name
+string, never one argv token. It must be one static argv command and must not
+contain cd, &&, pipes, redirects, or another shell command. Every read_paths,
+write_paths, and create_paths item must name
 one exact file; never use a directory root or glob such as src/**. Every L3 work
 package must name at least one verification_refs entry. A read-only L2,
 research, or critic package may use an empty verification_refs array only when
@@ -191,12 +233,16 @@ empty array. It cannot request shell execution. No work package can probe a
 local runtime or install a dependency. If the parse error
 identifies an unavailable L2 or critic tool request, remove that request and
 remove or rewire any package that existed only to run the unavailable probe;
-do not add a replacement permission, command, or scope. Return JSON only.
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
+do not add a replacement permission, command, or scope. If no available method
+can preserve the frozen task, set execution_prerequisite and leave scope and
+work_packages empty. Return JSON only.
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["string"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","execution_prerequisite":"one-line missing required capability or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"string"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"string"}
 Parse error: %s
 %s
+%s
+%s
 Invalid output:
-%s`, parseErr.Error(), manifest, invalidOutput), nil
+%s`, parseErr.Error(), manifest, capabilityFacts, rejection, invalidOutput), nil
 }
 
 func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector, authority ...contract.AuthorityEnvelope) (string, error) {
@@ -204,6 +250,10 @@ func methodGraphPrompt(task graph.FrozenTask, vector graph.TaskVector, authority
 }
 
 func methodGraphPromptWithProjectPaths(task graph.FrozenTask, vector graph.TaskVector, projectPaths []string, authority ...contract.AuthorityEnvelope) (string, error) {
+	return methodGraphPromptWithInputs(task, vector, projectPaths, aipruntime.ExecutionCapabilities{}, "", authority...)
+}
+
+func methodGraphPromptWithInputs(task graph.FrozenTask, vector graph.TaskVector, projectPaths []string, capabilities aipruntime.ExecutionCapabilities, rejectedExecution string, authority ...contract.AuthorityEnvelope) (string, error) {
 	floor, err := vector.MinimumAssurance()
 	if err != nil {
 		return "", err
@@ -213,11 +263,17 @@ func methodGraphPromptWithProjectPaths(task graph.FrozenTask, vector graph.TaskV
 		envelope = contract.NormalizeAuthorityEnvelope(authority[0])
 	}
 	payload, err := contract.CanonicalJSON(struct {
-		Task                    graph.FrozenTask           `json:"frozen_task"`
-		TaskVector              graph.TaskVector           `json:"task_vector"`
-		Authority               contract.AuthorityEnvelope `json:"authority_envelope,omitempty"`
-		AuthorizedExistingFiles []string                   `json:"authorized_existing_files,omitempty"`
-	}{Task: task, TaskVector: vector, Authority: envelope, AuthorizedExistingFiles: contract.NormalizeStrings(projectPaths)})
+		Task                    graph.FrozenTask                 `json:"frozen_task"`
+		TaskVector              graph.TaskVector                 `json:"task_vector"`
+		Authority               contract.AuthorityEnvelope       `json:"authority_envelope,omitempty"`
+		AuthorizedExistingFiles []string                         `json:"authorized_existing_files,omitempty"`
+		ExecutionCapabilities   aipruntime.ExecutionCapabilities `json:"execution_capabilities"`
+		RejectedExecution       string                           `json:"rejected_execution,omitempty"`
+	}{
+		Task: task, TaskVector: vector, Authority: envelope,
+		AuthorizedExistingFiles: contract.NormalizeStrings(projectPaths),
+		ExecutionCapabilities:   capabilities.Normalize(), RejectedExecution: strings.TrimSpace(rejectedExecution),
+	})
 	if err != nil {
 		return "", err
 	}
@@ -244,20 +300,25 @@ Tool boundary: tool_requests has one narrow meaning. A research package may
 use exactly ["web-research"] for read-only external documentation or source
 research. L2, L3, and critic packages must use tool_requests:[] and consume
 only Host-projected repository facts and evidence.
-No work package can run shell commands, probe a Python/Node/runtime
-installation, install a dependency, or change the environment. The Host owns
-static verification command resolution and precheck after planning. Do not
-create a pre-write package merely to probe a local runtime; let the Host
-precheck report a real environment prerequisite instead.
+No work package can run shell commands, probe a local runtime installation,
+install a dependency, or change the environment. The Host has supplied
+path-free execution capability facts below and owns exact command preflight
+after planning. Choose a static verification command only when its executable
+is listed as available, or choose an authorized existing command ID. Do not
+create a pre-write package merely to probe or change the local environment.
+If rejected_execution is present, choose a materially admissible method from
+the supplied facts without changing the user's goal or constraints. If no
+admissible method can preserve every frozen requirement, set one short
+execution_prerequisite and leave scope and work_packages empty. Never replace
+a frozen requirement merely to fit the environment.
 
 You cannot change the task, authority envelope, permissions, acceptance, test commands,
 worker plan, Harness, Checker, delivery, readiness, graph IDs, or graph edges.
 Do not claim that work is verified. When an authority envelope is present,
 propose the exact existing read/write files, new create files, and static
 verification commands needed inside those roots. Each verification_commands
-array entry is one complete command string, not a separate argv token. For
-example: ["python3.8 -m compileall experiments/new_run"]. Do not emit cd, &&,
-pipes, redirects, or multiple shell commands. Select existing read paths from
+array entry is one complete command string, not a separate argv token. Do not
+emit cd, &&, pipes, redirects, or multiple shell commands. Select existing read paths from
 authorized_existing_files and never use directory roots or glob patterns. The Host validates them; a
 path outside the envelope is a hard stop, not a request for broader authority.
 For a pure existing runtime or probe task that must not modify source, use a
@@ -277,7 +338,7 @@ array only when it includes at least one context_refs evidence source; such a
 package produces intermediate evidence and must not claim
 verification.
 Return exactly one JSON object, no prose:
-{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"why these exact paths and commands are needed"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
+{"assurance":"A0|A1|A2|A3|A4","alternatives":["short advisory alternative"],"nodes":["generate-alternative|meta-check"],"capability_need":"string or empty","execution_prerequisite":"one-line missing required capability or empty","scope":{"read_paths":["existing/project/file"],"write_paths":["existing/project/file"],"create_paths":["new/project/file"],"command_ids":["known-command-id"],"verification_commands":["one complete static verification command"],"reason":"why these exact paths and commands are needed"},"work_packages":[{"id":"lowercase-id","goal":"bounded goal","dependencies":["package-id"],"responsibility":"L2|L3|research|critic","context_refs":["evidence ref"],"tool_requests":["web-research"],"write_scope_refs":["frozen-write-scope for L3 only"],"expected_artifacts":["artifact"],"verification_refs":["frozen-acceptance"],"parallel_group":"read-only group or empty"}],"reason":"evidence-based reason"}
 
 The host-computed minimum assurance is %s. Your assurance value must be %s or
 higher. This is a mechanical safety floor, not a suggestion.
@@ -327,8 +388,24 @@ func validateMethodScopeRepresentation(scope contract.MethodScopeProposal, proje
 		if err != nil || len(static.Argv) == 0 {
 			return fmt.Errorf("%w: verification command must be one static argv: %q", ErrMethodGraphFormat, raw)
 		}
-		if !isLikelyMethodVerificationExecutable(static.Argv[0]) {
-			return fmt.Errorf("%w: verification command executable is unsupported: %q", ErrMethodGraphFormat, static.Argv[0])
+		if strings.HasPrefix(strings.TrimSpace(static.Argv[0]), "-") {
+			return fmt.Errorf("%w: verification command executable is invalid: %q", ErrMethodGraphFormat, static.Argv[0])
+		}
+	}
+	return nil
+}
+
+func validateMethodScopeRuntime(scope contract.MethodScopeProposal, capabilities aipruntime.ExecutionCapabilities) error {
+	if strings.TrimSpace(capabilities.Version) == "" {
+		return nil
+	}
+	for _, raw := range contract.NormalizeStrings(scope.VerificationCommands) {
+		executable, err := aipruntime.CommandExecutable(raw)
+		if err != nil || executable == "" {
+			return fmt.Errorf("%w: verification command must be one static argv: %q", ErrMethodGraphFormat, raw)
+		}
+		if !capabilities.SupportsExecutable(executable) {
+			return &MethodRuntimeUnavailableError{Executable: executable, Command: strings.TrimSpace(raw)}
 		}
 	}
 	return nil
@@ -353,6 +430,21 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 	alternatives := contract.NormalizeStrings(candidate.Alternatives)
 	if len(alternatives) > 5 {
 		return MethodGraphResult{}, errors.New("method graph alternative count exceeds 5")
+	}
+	executionPrerequisite := strings.TrimSpace(candidate.ExecutionPrerequisite)
+	if executionPrerequisite != "" {
+		if len([]rune(executionPrerequisite)) > 280 || strings.ContainsAny(executionPrerequisite, "\r\n") {
+			return MethodGraphResult{}, fmt.Errorf("%w: execution prerequisite must be one line and at most 280 characters", ErrMethodGraphFormat)
+		}
+		scope := contract.NormalizeMethodScopeProposal(candidate.Scope)
+		if len(scope.ReadPaths)+len(scope.WritePaths)+len(scope.CreatePaths)+len(scope.CommandIDs)+len(scope.VerificationCommands) != 0 || scope.Reason != "" || len(candidate.WorkPackages) != 0 || len(candidate.Nodes) != 0 || strings.TrimSpace(candidate.CapabilityNeed) != "" {
+			return MethodGraphResult{}, fmt.Errorf("%w: execution prerequisite must not include a method scope, work package, reflection node, or capability research request", ErrMethodGraphFormat)
+		}
+		return MethodGraphResult{
+			Proposal:  graph.MethodGraphProposal{Vector: vector, Assurance: candidate.Assurance, Alternatives: len(alternatives), Delta: graph.GraphDelta{RequestedBy: graph.RoleAligner, Reason: strings.TrimSpace(candidate.Reason)}},
+			Plan:      graph.MethodPlan{Revision: 1, TaskHash: "host-pending", Assurance: candidate.Assurance, Reason: strings.TrimSpace(candidate.Reason)},
+			Rationale: alternatives, ExecutionPrerequisite: executionPrerequisite,
+		}, nil
 	}
 	nodes := make([]graph.NodeTemplate, 0, len(candidate.Nodes))
 	seen := map[graph.NodeKind]bool{}
@@ -412,83 +504,13 @@ func parseMethodGraphCandidate(raw string, vector graph.TaskVector) (MethodGraph
 		}
 		return MethodGraphResult{}, fmt.Errorf("invalid task method plan: %w", err)
 	}
-	verificationCommands, err := normalizeMethodScopeVerificationCommands(candidate.Scope.VerificationCommands)
-	if err != nil {
-		return MethodGraphResult{}, err
-	}
-	candidate.Scope.VerificationCommands = verificationCommands
+	candidate.Scope.VerificationCommands = contract.NormalizeStrings(candidate.Scope.VerificationCommands)
 	result := MethodGraphResult{Proposal: proposal, Plan: plan, Scope: contract.NormalizeMethodScopeProposal(candidate.Scope), Rationale: alternatives, CapabilityNeed: capabilityNeed}
 	if len(delegated) != 0 {
 		result.Degraded = true
 		result.DegradationReason = "Host delegated terminal post-write packages to the outer Harness, outcome Critic, and L1 delivery lane: " + strings.Join(delegated, ", ")
 	}
 	return result, nil
-}
-
-// normalizeMethodScopeVerificationCommands accepts the equivalent vector form
-// some providers emit for one argv. It only reconstructs a command when there
-// is exactly one recognizable executable and every item is a static token;
-// ambiguous or shell-shaped output still goes through the normal format repair.
-func normalizeMethodScopeVerificationCommands(commands []string) ([]string, error) {
-	trimmed := make([]string, 0, len(commands))
-	for _, command := range commands {
-		command = strings.TrimSpace(command)
-		if command != "" {
-			trimmed = append(trimmed, command)
-		}
-	}
-	if len(trimmed) < 2 {
-		return trimmed, nil
-	}
-	for _, command := range trimmed {
-		if strings.ContainsAny(command, " \t") {
-			return trimmed, nil
-		}
-	}
-	executableIndex := -1
-	for index, token := range trimmed {
-		if !isLikelyMethodVerificationExecutable(token) {
-			continue
-		}
-		if executableIndex >= 0 {
-			return nil, fmt.Errorf("%w: verification command argv has multiple executables", ErrMethodGraphFormat)
-		}
-		executableIndex = index
-	}
-	if executableIndex < 0 {
-		return trimmed, nil
-	}
-	argv := make([]string, 0, len(trimmed))
-	argv = append(argv, trimmed[executableIndex])
-	argv = append(argv, trimmed[:executableIndex]...)
-	argv = append(argv, trimmed[executableIndex+1:]...)
-	command := strings.Join(argv, " ")
-	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
-	if err != nil || len(static.Argv) == 0 {
-		return nil, fmt.Errorf("%w: verification command argv is not static", ErrMethodGraphFormat)
-	}
-	return []string{command}, nil
-}
-
-func isLikelyMethodVerificationExecutable(token string) bool {
-	name := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(token))), ".exe")
-	switch name {
-	case "python", "python3", "go", "node", "npm", "pnpm", "powershell", "pwsh":
-		return true
-	}
-	if !strings.HasPrefix(name, "python3.") {
-		return false
-	}
-	version := strings.TrimPrefix(name, "python3.")
-	if version == "" {
-		return false
-	}
-	for _, value := range version {
-		if value < '0' || value > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // delegatePostWriteHostOwnedPackages removes terminal verification, review,

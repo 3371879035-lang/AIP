@@ -21,7 +21,7 @@ func TestCompileMethodPlanBuildsBoundedTaskSpecificGraph(t *testing.T) {
 	template := testTemplate()
 	template.Nodes = append(template.Nodes, NodeTemplate{ID: "precheck", Kind: NodePrecheck, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "precheck"}})
 	template.Edges = []Edge{{From: "inspect", To: "precheck"}, {From: "precheck", To: "builder"}, {From: "builder", To: "harness"}, {From: "harness", To: "checker"}}
-	instance, err := Compile(template, testTask())
+	instance, err := Compile(template, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestCompileMethodPlanKeepsHostPathForReadOnlyRuntime(t *testing.T) {
 	template := testTemplate()
 	template.Nodes = append(template.Nodes, NodeTemplate{ID: "precheck", Kind: NodePrecheck, Role: RoleHarness, Contract: PromptContract{Role: RoleHarness, OutputSchema: "precheck"}})
 	template.Edges = []Edge{{From: "inspect", To: "precheck"}, {From: "precheck", To: "builder"}, {From: "builder", To: "harness"}, {From: "harness", To: "checker"}}
-	instance, err := Compile(template, testTask())
+	instance, err := Compile(template, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}

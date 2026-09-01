@@ -51,6 +51,11 @@ eq(
   "compact previews use named display refs",
 );
 eq(
+  replaceAttachmentRefsForDisplay("see @.aip/attachments/clipboard-20260901-120000.000000-000001.docx。"),
+  "see [file:clipboard-20260901-120000.000000-000001.docx]。",
+  "raw persisted attachment refs hydrate without crashing transcript previews",
+);
+eq(
   restoreAttachmentRefsForSubmit("review @[DS30000.sl2](.aip/attachments/clipboard-20260610-121238.444775-000002.sl2), then @[park.png](.aip/attachments/clipboard-20260610-121238.444775-000001.png)"),
   "review @.aip/attachments/clipboard-20260610-121238.444775-000002.sl2, then @.aip/attachments/clipboard-20260610-121238.444775-000001.png",
   "restores named display refs for submit",

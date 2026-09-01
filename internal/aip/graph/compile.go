@@ -27,12 +27,12 @@ var trustedRoles = map[NodeKind]Role{
 	NodeOutcomeCritic: RoleCritic, NodeOutcomeInspect: RoleHarness, NodeL1Arbitration: RoleAligner, NodeL1Delivery: RoleAligner,
 }
 
-func Compile(template GraphTemplate, task FrozenTask) (GraphInstance, error) {
+func Compile(template GraphTemplate, task FrozenTask, execution ExecutionContract) (GraphInstance, error) {
 	instance, err := Start(template, GraphSeed{})
 	if err != nil {
 		return GraphInstance{}, err
 	}
-	return Seal(instance, task)
+	return Seal(instance, task, execution)
 }
 
 func Start(template GraphTemplate, seed GraphSeed) (GraphInstance, error) {
@@ -97,12 +97,15 @@ func FreezeTask(instance GraphInstance, task FrozenTask) (GraphInstance, error) 
 
 // FreezeAcceptance binds scope, commands, acceptance, and the graph template
 // into the execution identity. Work nodes remain blocked until this succeeds.
-func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
+func FreezeAcceptance(instance GraphInstance, task FrozenTask, execution ExecutionContract) (GraphInstance, error) {
 	if !instance.TaskFrozen || instance.TaskSemanticHash == "" {
 		return GraphInstance{}, errors.New("task must be frozen before acceptance")
 	}
 	if err := task.Validate(); err != nil {
 		return GraphInstance{}, fmt.Errorf("task: %w", err)
+	}
+	if err := execution.Validate(task.Requirements); err != nil {
+		return GraphInstance{}, fmt.Errorf("execution contract: %w", err)
 	}
 	if err := ValidateTemplate(instance.Template); err != nil {
 		return GraphInstance{}, err
@@ -118,8 +121,8 @@ func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, e
 	if taskSemanticHash != instance.TaskSemanticHash || task.RevisionHash != instance.RevisionHash {
 		return GraphInstance{}, errors.New("task semantics changed before acceptance freeze")
 	}
-	scopeHash := hashTaskScope(task)
-	acceptanceHash := hashTaskAcceptance(task)
+	scopeHash := hashExecutionScope(execution)
+	acceptanceHash := hashExecutionAcceptance(execution)
 	executionHash, err := HashJSON(struct {
 		TemplateHash     string `json:"template_hash"`
 		TaskSemanticHash string `json:"task_semantic_hash"`
@@ -154,7 +157,7 @@ func FreezeAcceptance(instance GraphInstance, task FrozenTask) (GraphInstance, e
 
 // Seal is the compatibility helper used by callers that already hold a fully
 // frozen task.
-func Seal(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
+func Seal(instance GraphInstance, task FrozenTask, execution ExecutionContract) (GraphInstance, error) {
 	var err error
 	if !instance.TaskFrozen {
 		instance, err = FreezeTask(instance, task)
@@ -162,13 +165,13 @@ func Seal(instance GraphInstance, task FrozenTask) (GraphInstance, error) {
 			return GraphInstance{}, err
 		}
 	}
-	return FreezeAcceptance(instance, task)
+	return FreezeAcceptance(instance, task, execution)
 }
 
 // ValidateResume prevents a persisted graph from continuing after the
 // frozen task or its revision changed. The caller separately validates the
 // workspace baseline and acceptance snapshot.
-func ValidateResume(instance GraphInstance, task FrozenTask) error {
+func ValidateResume(instance GraphInstance, task FrozenTask, execution ExecutionContract) error {
 	if !instance.AcceptanceFrozen || !instance.Sealed {
 		return errors.New("revision-invalidated: acceptance is not frozen")
 	}
@@ -178,10 +181,13 @@ func ValidateResume(instance GraphInstance, task FrozenTask) error {
 	if instance.TaskSemanticHash != HashTaskSemantics(task) {
 		return fmt.Errorf("revision-invalidated: task semantics changed")
 	}
-	if instance.ScopeHash != hashTaskScope(task) {
+	if err := execution.Validate(task.Requirements); err != nil {
+		return fmt.Errorf("execution contract: %w", err)
+	}
+	if instance.ScopeHash != hashExecutionScope(execution) {
 		return fmt.Errorf("revision-invalidated: scope changed")
 	}
-	if instance.AcceptanceHash != hashTaskAcceptance(task) {
+	if instance.AcceptanceHash != hashExecutionAcceptance(execution) {
 		return fmt.Errorf("revision-invalidated: acceptance changed")
 	}
 	semanticHash := HashTaskSemantics(task)

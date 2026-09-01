@@ -141,7 +141,7 @@ func resolveUserAssurancePreference(vector graph.TaskVector, preference userAssu
 // stronger runtime path even when the initial source scope happens to be small.
 func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal contract.ScopeProposal, commands []aipruntime.CommandSpec) taskAssuranceAssessment {
 	writeCount := len(proposal.WritePaths) + len(proposal.CreatePaths)
-	behaviorRisk := behaviorChangeRisk(rawInput, draft)
+	behaviorRisk := observableChangeRisk(draft, writeCount)
 	createRisk := createPathRisk(len(proposal.CreatePaths))
 	assessment := taskAssuranceAssessment{Vector: graph.TaskVector{
 		Ambiguity:            countRisk(len(draft.Unknowns)),
@@ -150,7 +150,7 @@ func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal c
 		Novelty:              maxRisk(behaviorRisk, createRisk),
 		ExecutionInstability: crossFileRisk(writeCount),
 	}}
-	assessment.Vector.IrreversibilityRisk, assessment.Vector.ExternalDependency, assessment.Signals = requestRiskSignals(rawInput)
+	assessment.Vector.IrreversibilityRisk, assessment.Vector.ExternalDependency, assessment.Signals = actionRiskSignals(proposal.RiskFacts)
 	if research := reflection.AssessResearch(researchSignals(rawInput)); research.Required {
 		// Requested or unstable external knowledge needs the A3 reflection path
 		// even when the eventual code edit is small. It is not a license to add
@@ -169,56 +169,30 @@ func assessTaskAssurance(rawInput string, draft contract.IntentDraft, proposal c
 	return assessment
 }
 
-// assessUnscopedTaskAssurance is used before L2 has selected exact files. A
-// from-zero or explicitly experimental request must not be misclassified as a
-// cheap A0 merely because its eventual CreatePaths are not known yet. It raises
-// only the minimum planning floor; it grants no additional authority.
-func assessUnscopedTaskAssurance(rawInput string, draft contract.IntentDraft, commands []aipruntime.CommandSpec) taskAssuranceAssessment {
-	assessment := assessTaskAssurance(rawInput, draft, contract.ScopeProposal{}, commands)
-	lower := strings.ToLower(rawInput + "\n" + draft.RawRequest)
-	for _, marker := range []string{
-		"from zero", "from scratch", "new experiment", "new project", "create a new", "build a new",
-		"从零", "新实验", "创建实验", "新项目", "从头", "训练", "训练平台",
-	} {
-		if !strings.Contains(lower, marker) {
-			continue
-		}
+// assessUnscopedTaskAssurance is used before L2 has selected exact files. It
+// raises the planning floor only from structured task and repository facts;
+// natural-language examples never become assurance routing rules.
+func assessUnscopedTaskAssurance(rawInput string, draft contract.IntentDraft, inspection aipruntime.ProjectInspection) taskAssuranceAssessment {
+	assessment := assessTaskAssurance(rawInput, draft, contract.ScopeProposal{}, inspection.Commands)
+	if len(inspection.Snapshot.Files) == 0 {
 		assessment.Vector.Scope = maxRisk(assessment.Vector.Scope, 2)
 		assessment.Vector.Novelty = maxRisk(assessment.Vector.Novelty, 2)
-		assessment.Signals = append(assessment.Signals, "unscoped-new-or-experimental-work:"+marker)
-		break
+		assessment.Signals = append(assessment.Signals, "empty-project-before-method-scope")
+	}
+	if len(draft.Requirements) >= 3 || len(draft.ObservableOutcomes) >= 3 {
+		assessment.Vector.Scope = maxRisk(assessment.Vector.Scope, 2)
+		assessment.Signals = append(assessment.Signals, "broad-confirmed-semantics-before-method-scope")
 	}
 	return assessment
 }
 
-// l2ResearchActivated makes browsing an optional L2 capability rather than a
-// permanent part of every programming request. The Host activates it only for
-// an A3-level task or when the user expressly asks for planning or current
-// external research. L2 remains read-only either way.
-func l2ResearchActivated(rawInput string, assurance graph.AssuranceLevel) bool {
-	if graph.AtLeast(assurance, graph.AssuranceA3) {
-		return true
-	}
-	return explicitL2SupportRequested(rawInput)
-}
-
 // explicitResearchRequested recognizes an affirmative request for external
 // research. A boundary such as "不联网" is not a request to browse. This is
-// deliberately shared by the reflection and L2 activation paths so a
-// negated network constraint cannot accidentally turn a local task into a
-// research task.
+// deliberately limited to the research capability; it does not choose the
+// chat/explore/execute route or activate L2.
 func explicitResearchRequested(rawInput string) bool {
 	return requestedOperationMentioned(rawInput,
 		"搜索", "联网", "调研", "github", "research", "look up", "search the web",
-	)
-}
-
-// explicitL2SupportRequested includes the broader planning vocabulary that
-// can justify a read-only L2 method view. It still respects local negations:
-// "不要查文档" and "不需要方案" do not activate L2 by themselves.
-func explicitL2SupportRequested(rawInput string) bool {
-	return requestedOperationMentioned(rawInput,
-		"联网", "搜索", "查找", "查阅", "调研", "研究", "先规划", "详细规划", "方案", "github", "官方文档", "文档", "research", "search", "plan", "documentation", "api", "sdk", "mcp", "skill",
 	)
 }
 
@@ -233,22 +207,12 @@ func requestedOperationMentioned(rawInput string, markers ...string) bool {
 	return false
 }
 
-// behaviorChangeRisk keeps A0 for mechanical, behavior-preserving work. A
-// frozen task that asks for an observable result is at least A1: it requires
-// independent pre-change failure evidence rather than a worker's assertion
-// that the requested behavior was implemented.
-func behaviorChangeRisk(rawInput string, draft contract.IntentDraft) int {
-	if len(draft.Requirements) == 0 && len(draft.ObservableOutcomes) == 0 {
+// observableChangeRisk uses compiled task structure rather than vocabulary.
+// Once a state-changing scope exists, work with observable requirements is at
+// least A1 whether the user calls it a feature, refactor, rename, or cleanup.
+func observableChangeRisk(draft contract.IntentDraft, writeCount int) int {
+	if writeCount == 0 || len(draft.Requirements) == 0 && len(draft.ObservableOutcomes) == 0 {
 		return 0
-	}
-	input := strings.ToLower(strings.TrimSpace(rawInput + "\n" + draft.RawRequest))
-	for _, marker := range []string{
-		"behavior-preserving", "no behavior change", "do not change behavior", "refactor only", "format only", "rename only",
-		"\u4ec5\u91cd\u6784", "\u4ec5\u683c\u5f0f\u5316", "\u4ec5\u91cd\u547d\u540d", "\u4fdd\u6301\u884c\u4e3a\u4e0d\u53d8", "\u4e0d\u6539\u53d8\u884c\u4e3a",
-	} {
-		if strings.Contains(input, marker) {
-			return 0
-		}
 	}
 	return 1
 }
@@ -260,78 +224,45 @@ func maxRisk(left, right int) int {
 	return left
 }
 
-func requestRiskSignals(rawInput string) (irreversibility, externalDependency int, signals []string) {
-	input := strings.ToLower(strings.TrimSpace(rawInput))
-	if input == "" {
-		return 0, 0, nil
-	}
-	for _, phrase := range []string{
-		"删除", "移除", "清空", "迁移数据库", "生产环境", "发布到生产", "drop database",
-		"truncate", "overwrite", "production deploy", "deploy to production",
-		"密钥", "凭据", "私人数据", "个人数据", "secret", "credential", "private data",
-	} {
-		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
+func actionRiskSignals(facts contract.ScopeRiskFacts) (irreversibility, externalDependency int, signals []string) {
+	reversible := strings.EqualFold(strings.TrimSpace(facts.Reversibility), "checkpoint") ||
+		strings.EqualFold(strings.TrimSpace(facts.Reversibility), "remove-created-files")
+	if facts.DeleteOrMove {
+		irreversibility = 1
+		if !reversible {
 			irreversibility = 2
-			signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
-			break
 		}
+		signals = append(signals, "scope-delete-or-move")
 	}
-	// "覆盖" is ambiguous in Chinese: test coverage is a normal acceptance
-	// requirement, while overwriting existing data or configuration is an
-	// irreversible action. Require a destructive target before escalating.
-	if irreversibility == 0 && strings.Contains(input, "覆盖") && operationIsRequested(input, "覆盖") && destructiveTargetRequested(input, "覆盖") {
-		irreversibility = 2
-		signals = append(signals, "requested-irreversible-or-sensitive-operation:覆盖")
+	if facts.ExistingWriteCount > 0 && strings.TrimSpace(facts.Reversibility) != "" && !reversible {
+		irreversibility = maxRisk(irreversibility, 2)
+		signals = append(signals, "scope-existing-write-without-recovery")
 	}
-	if irreversibility == 0 {
-		for _, phrase := range []string{"delete", "remove"} {
-			if strings.Contains(input, phrase) && operationIsRequested(input, phrase) && destructiveTargetRequested(input, phrase) {
-				irreversibility = 2
-				signals = append(signals, "requested-irreversible-or-sensitive-operation:"+phrase)
-				break
-			}
-		}
+	if facts.DataLeavesMachine {
+		irreversibility = maxRisk(irreversibility, 2)
+		externalDependency = maxRisk(externalDependency, 2)
+		signals = append(signals, "scope-data-leaves-machine")
 	}
-	for _, phrase := range []string{
-		"安装", "新增依赖", "添加依赖", "npm install", "pip install", "go get", "mcp", "第三方服务",
-		"外部服务", "外部 api", "远程仓库", "公开发布", "external api", "external repository", "publish externally", "third-party", "install dependency", "add dependency",
-	} {
-		if strings.Contains(input, phrase) && operationIsRequested(input, phrase) {
-			externalDependency = 2
-			signals = append(signals, "requested-external-capability:"+phrase)
-			break
-		}
+	if facts.UsesCredentials {
+		externalDependency = maxRisk(externalDependency, 2)
+		signals = append(signals, "scope-uses-credentials")
 	}
-	return irreversibility, externalDependency, signals
-}
-
-// destructiveTargetRequested keeps source-level refactors reversible inside
-// AIP's isolated worktree. "Remove the class method" should require normal
-// verification, not the same A4 gate as deleting user data or a directory.
-func destructiveTargetRequested(input, phrase string) bool {
-	for offset := 0; ; {
-		index := strings.Index(input[offset:], phrase)
-		if index < 0 {
-			return false
-		}
-		index += offset
-		start := strings.LastIndexAny(input[:index], ".;\n\r\u3002") + 1
-		end := len(input)
-		if next := strings.IndexAny(input[index+len(phrase):], ".;\n\r\u3002"); next >= 0 {
-			end = index + len(phrase) + next
-		}
-		clause := input[start:end]
-		for _, target := range []string{
-			" data", "database", "record", "account", "file", "folder", "directory", "disk", "drive", "workspace",
-			" config", "configuration", "checkpoint", "existing", "original", "content", "output",
-			"数据", "数据库", "文件", "目录", "磁盘", "账户", "配置", "内容", "已有", "原有",
-		} {
-			if strings.Contains(clause, target) {
-				return true
-			}
-		}
-		offset = index + len(phrase)
+	if len(facts.NetworkDestinations) > 0 {
+		externalDependency = maxRisk(externalDependency, 2)
+		signals = append(signals, "scope-network-destination")
 	}
+	if len(facts.ExternalSideEffects) > 0 {
+		externalDependency = maxRisk(externalDependency, 2)
+		if strings.EqualFold(strings.TrimSpace(facts.Persistence), "external") && !reversible {
+			irreversibility = maxRisk(irreversibility, 2)
+		}
+		signals = append(signals, "scope-external-side-effect")
+	}
+	if facts.ResourceCostKnown && facts.ResourceCost.Amount > 0 {
+		externalDependency = maxRisk(externalDependency, 1)
+		signals = append(signals, "scope-resource-cost")
+	}
+	return irreversibility, externalDependency, contract.NormalizeStrings(signals)
 }
 
 // operationIsRequested distinguishes an action the user asks for from the
@@ -405,7 +336,12 @@ func scopeRisk(count int) int {
 
 func verificationRisk(commandCount int) int {
 	if commandCount == 0 {
-		return 3
+		// No pre-existing executable oracle limits the strength of the eventual
+		// completion claim; it does not make the requested work irreversible.
+		// Keep that distinction in the product state: A2 records the material
+		// verification gap, while VerifyActivity retains an unverified candidate
+		// instead of converting the whole Run into an A4 manual-risk workflow.
+		return 2
 	}
 	return 0
 }

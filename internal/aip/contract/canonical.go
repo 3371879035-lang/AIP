@@ -132,6 +132,16 @@ func NormalizeBrief(in IdeaBrief) IdeaBrief {
 	in.ID = strings.TrimSpace(in.ID)
 	in.RawRequest = strings.TrimSpace(in.RawRequest)
 	in.IntentSummary = strings.TrimSpace(in.IntentSummary)
+	stateChangeRequired := true
+	if in.StateChangeRequired != nil {
+		stateChangeRequired = *in.StateChangeRequired
+	}
+	in.StateChangeRequired = &stateChangeRequired
+	runRequired := stateChangeRequired
+	if in.RunRequired != nil {
+		runRequired = *in.RunRequired
+	}
+	in.RunRequired = &runRequired
 	in.Requirements = NormalizeStrings(in.Requirements)
 	in.NonGoals = NormalizeStrings(in.NonGoals)
 	in.Unknowns = NormalizeStrings(in.Unknowns)
@@ -242,6 +252,14 @@ func NormalizeScope(in ScopeProposal) ScopeProposal {
 	in.WritePaths = NormalizeStrings(in.WritePaths)
 	in.CreatePaths = NormalizeStrings(in.CreatePaths)
 	in.CommandIDs = NormalizeStrings(in.CommandIDs)
+	in.RiskFacts.AffectedPaths = NormalizeStrings(in.RiskFacts.AffectedPaths)
+	in.RiskFacts.AffectedPathCount = len(in.RiskFacts.AffectedPaths)
+	in.RiskFacts.NetworkDestinations = NormalizeStrings(in.RiskFacts.NetworkDestinations)
+	in.RiskFacts.ExternalSideEffects = NormalizeStrings(in.RiskFacts.ExternalSideEffects)
+	in.RiskFacts.VersionControl = strings.TrimSpace(in.RiskFacts.VersionControl)
+	in.RiskFacts.Reversibility = strings.TrimSpace(in.RiskFacts.Reversibility)
+	in.RiskFacts.Persistence = strings.TrimSpace(in.RiskFacts.Persistence)
+	in.RiskFacts.ResourceCost.Currency = strings.TrimSpace(in.RiskFacts.ResourceCost.Currency)
 	in.EvidenceRefs = NormalizeStrings(in.EvidenceRefs)
 	in.BlockedReasons = NormalizeStrings(in.BlockedReasons)
 	return in
@@ -249,6 +267,22 @@ func NormalizeScope(in ScopeProposal) ScopeProposal {
 
 func NormalizeAuthorityEnvelope(in AuthorityEnvelope) AuthorityEnvelope {
 	in.Version = Version
+	if in.Profile == "" {
+		in.Profile = AuthorityProfileAutomatic
+	}
+	in.Capabilities = normalizeAuthorityCapabilities(in.Capabilities)
+	for index := range in.Inputs {
+		in.Inputs[index].ID = strings.TrimSpace(in.Inputs[index].ID)
+		in.Inputs[index].LocalPath = strings.TrimSpace(in.Inputs[index].LocalPath)
+		in.Inputs[index].ResourceURI = strings.TrimSpace(in.Inputs[index].ResourceURI)
+		in.Inputs[index].DisplayName = strings.TrimSpace(in.Inputs[index].DisplayName)
+		in.Inputs[index].Capabilities = normalizeAuthorityCapabilities(in.Inputs[index].Capabilities)
+	}
+	sort.Slice(in.Inputs, func(i, j int) bool {
+		left := in.Inputs[i].ID + "\x00" + in.Inputs[i].LocalPath + "\x00" + in.Inputs[i].ResourceURI
+		right := in.Inputs[j].ID + "\x00" + in.Inputs[j].LocalPath + "\x00" + in.Inputs[j].ResourceURI
+		return left < right
+	})
 	in.ProjectRoot = strings.TrimSpace(in.ProjectRoot)
 	in.ReadRoots = NormalizeStrings(in.ReadRoots)
 	in.WriteRoots = NormalizeStrings(in.WriteRoots)
@@ -257,6 +291,33 @@ func NormalizeAuthorityEnvelope(in AuthorityEnvelope) AuthorityEnvelope {
 	in.Permissions = NormalizeStrings(in.Permissions)
 	in.RiskBounds = NormalizeStrings(in.RiskBounds)
 	return in
+}
+
+func normalizeAuthorityCapabilities(values []AuthorityCapability) []AuthorityCapability {
+	seen := make(map[AuthorityCapability]struct{}, len(values))
+	result := make([]AuthorityCapability, 0, len(values))
+	for _, value := range values {
+		value = AuthorityCapability(strings.TrimSpace(string(value)))
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
+	return result
+}
+
+func HasAuthorityCapability(values []AuthorityCapability, capability AuthorityCapability) bool {
+	for _, value := range values {
+		if value == capability {
+			return true
+		}
+	}
+	return false
 }
 
 func NormalizeMethodScopeProposal(in MethodScopeProposal) MethodScopeProposal {

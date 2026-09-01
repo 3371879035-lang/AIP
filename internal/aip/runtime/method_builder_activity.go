@@ -70,7 +70,8 @@ func (r *ActivityRunner) RunBuilderWorkPackage(ctx context.Context, item graph.W
 		Program: r.request.Program, TaskView: r.request.TaskView, WorkPackage: &packageCopy,
 		DecisionContext: decisionContext, Research: r.request.Research,
 		WorkspaceRoot: r.request.Workspace.Root, Attempt: r.methodBuilder.Attempt.Attempt,
-		Feedback: workerFeedback, Commands: r.request.Commands,
+		Feedback: workerFeedback, Commands: r.request.Commands, DynamicExecutables: r.request.DynamicExecutables,
+		AuthorityEnvelope: r.request.AuthorityEnvelope, AuthorizeAction: r.request.AuthorizeAction,
 	})
 	state, err := completeBuilderCandidate(builderCandidateInput{
 		Request: r.request, Result: r.result, FrozenTestHashes: r.precheck.FrozenTestHashes,

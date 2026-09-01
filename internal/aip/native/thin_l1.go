@@ -40,15 +40,11 @@ func directIdeaBrief(request string, evidence []string) contract.IdeaBrief {
 // requiresStructuredL1 identifies cases where a model-authored explanation
 // and explicit confirmation improve the user boundary. It is intentionally a
 // small risk gate, not a personality classifier or a default extra call.
-func requiresStructuredL1(request string, route scope.RouteDecision, preference userAssurancePreference) bool {
+func requiresStructuredL1(route scope.RouteDecision, preference userAssurancePreference) bool {
 	if route.Kind != scope.RouteExecute {
 		return true
 	}
 	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
-		return true
-	}
-	irreversible, external, sensitive := requestRiskSignals(request)
-	if irreversible > 0 || external > 0 || len(sensitive) > 0 {
 		return true
 	}
 	return false

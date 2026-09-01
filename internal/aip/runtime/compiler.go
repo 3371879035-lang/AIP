@@ -49,7 +49,7 @@ func Compile(in CompileInput) (contract.Program, CompileManifest, error) {
 	if err := scope.ValidateApproval(scopeProposal, in.Approval, in.CurrentSnapshot); err != nil {
 		return contract.Program{}, CompileManifest{}, err
 	}
-	if scopeProposal.Risk == contract.ScopeHigh || len(scopeProposal.BlockedReasons) > 0 {
+	if len(scopeProposal.BlockedReasons) > 0 {
 		return contract.Program{}, CompileManifest{}, errors.New("cannot compile blocked scope")
 	}
 	scopeHash, err := contract.SHA256(scopeProposal)

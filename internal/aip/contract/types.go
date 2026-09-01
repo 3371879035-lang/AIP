@@ -28,6 +28,40 @@ const (
 	StateRolledBack       State = "rolled_back"
 )
 
+// RunState records the lifecycle of the user-owned unit of work. It is
+// deliberately independent from delivery and verification: an unfinished
+// verification or an isolated candidate does not, by itself, terminate a Run.
+type RunState string
+
+const (
+	RunStateRunning   RunState = "running"
+	RunStateBlocked   RunState = "blocked"
+	RunStateFailed    RunState = "failed"
+	RunStateCancelled RunState = "cancelled"
+	RunStateCompleted RunState = "completed"
+)
+
+// DeliveryState records whether a candidate has crossed the product delivery
+// boundary. It does not imply any particular verification strength.
+type DeliveryState string
+
+const (
+	DeliveryStateNone      DeliveryState = "none"
+	DeliveryStateCandidate DeliveryState = "candidate"
+	DeliveryStateDelivered DeliveryState = "delivered"
+)
+
+// VerificationState records the strongest evidence AIP can honestly claim.
+// It is separate from Run and Delivery so partially verified work can still be
+// presented without being mislabeled as fully complete.
+type VerificationState string
+
+const (
+	VerificationStateVerified          VerificationState = "verified"
+	VerificationStatePartiallyVerified VerificationState = "partially_verified"
+	VerificationStateUnverified        VerificationState = "unverified"
+)
+
 type Impact string
 
 const (
@@ -122,18 +156,21 @@ type AcceptanceBundle struct {
 }
 
 type AIPRunStatus struct {
-	Version         string       `json:"version"`
-	RunID           string       `json:"run_id"`
-	ParentSessionID string       `json:"parent_session_id"`
-	State           State        `json:"state"`
-	Stage           string       `json:"stage"`
-	Role            string       `json:"role"`
-	Risk            ScopeRisk    `json:"risk"`
-	StopReason      string       `json:"stop_reason"`
-	NeedsInput      bool         `json:"needs_input"`
-	BudgetUSD       float64      `json:"budget_usd"`
-	SpentUSD        float64      `json:"spent_usd"`
-	Budget          BudgetStatus `json:"budget"`
+	Version           string            `json:"version"`
+	RunID             string            `json:"run_id"`
+	ParentSessionID   string            `json:"parent_session_id"`
+	RunState          RunState          `json:"run_state"`
+	DeliveryState     DeliveryState     `json:"delivery_state"`
+	VerificationState VerificationState `json:"verification_state"`
+	State             State             `json:"state"`
+	Stage             string            `json:"stage"`
+	Role              string            `json:"role"`
+	Risk              ScopeRisk         `json:"risk"`
+	StopReason        string            `json:"stop_reason"`
+	NeedsInput        bool              `json:"needs_input"`
+	BudgetUSD         float64           `json:"budget_usd"`
+	SpentUSD          float64           `json:"spent_usd"`
+	Budget            BudgetStatus      `json:"budget"`
 }
 
 // Money keeps provider-native costs honest. Amounts are never converted by
@@ -180,6 +217,7 @@ type IdeaBrief struct {
 	ID                  string     `json:"id"`
 	RawRequest          string     `json:"raw_request"`
 	IntentSummary       string     `json:"intent_summary"`
+	RunRequired         *bool      `json:"run_required,omitempty"`
 	StateChangeRequired *bool      `json:"state_change_required,omitempty"`
 	Requirements        []string   `json:"requirements"`
 	NonGoals            []string   `json:"non_goals"`
@@ -219,18 +257,39 @@ const (
 	ScopeHigh   ScopeRisk = "high"
 )
 
+// ScopeRiskFacts are mechanically derived from the proposed effects. They are
+// evidence for AIP policy and user explanation, not a permission decision made
+// by the Worker.
+type ScopeRiskFacts struct {
+	AffectedPaths       []string `json:"affected_paths"`
+	AffectedPathCount   int      `json:"affected_path_count"`
+	ExistingWriteCount  int      `json:"existing_write_count"`
+	CreateCount         int      `json:"create_count"`
+	DeleteOrMove        bool     `json:"delete_or_move"`
+	VersionControl      string   `json:"version_control"`
+	Reversibility       string   `json:"reversibility"`
+	Persistence         string   `json:"persistence"`
+	NetworkDestinations []string `json:"network_destinations,omitempty"`
+	DataLeavesMachine   bool     `json:"data_leaves_machine"`
+	UsesCredentials     bool     `json:"uses_credentials"`
+	ResourceCost        Money    `json:"resource_cost"`
+	ResourceCostKnown   bool     `json:"resource_cost_known"`
+	ExternalSideEffects []string `json:"external_side_effects,omitempty"`
+}
+
 type ScopeProposal struct {
-	Version        string    `json:"version"`
-	ID             string    `json:"id"`
-	ProjectRoot    string    `json:"project_root"`
-	SnapshotSHA256 string    `json:"snapshot_sha256"`
-	ReadPaths      []string  `json:"read_paths"`
-	WritePaths     []string  `json:"write_paths"`
-	CreatePaths    []string  `json:"create_paths"`
-	CommandIDs     []string  `json:"command_ids"`
-	Risk           ScopeRisk `json:"risk"`
-	EvidenceRefs   []string  `json:"evidence_refs"`
-	BlockedReasons []string  `json:"blocked_reasons"`
+	Version        string         `json:"version"`
+	ID             string         `json:"id"`
+	ProjectRoot    string         `json:"project_root"`
+	SnapshotSHA256 string         `json:"snapshot_sha256"`
+	ReadPaths      []string       `json:"read_paths"`
+	WritePaths     []string       `json:"write_paths"`
+	CreatePaths    []string       `json:"create_paths"`
+	CommandIDs     []string       `json:"command_ids"`
+	Risk           ScopeRisk      `json:"risk"`
+	RiskFacts      ScopeRiskFacts `json:"risk_facts"`
+	EvidenceRefs   []string       `json:"evidence_refs"`
+	BlockedReasons []string       `json:"blocked_reasons"`
 }
 
 type ScopeApproval struct {
@@ -240,6 +299,48 @@ type ScopeApproval struct {
 	Approved       bool   `json:"approved"`
 	ApprovedBy     string `json:"approved_by"`
 	ApprovalNonce  string `json:"approval_nonce"`
+}
+
+type AuthorityProfile string
+
+const (
+	AuthorityProfileProtected AuthorityProfile = "protected"
+	AuthorityProfileAutomatic AuthorityProfile = "automatic"
+	AuthorityProfileFull      AuthorityProfile = "full_access"
+	AuthorityProfileCustom    AuthorityProfile = "custom"
+)
+
+type AuthorityCapability string
+
+const (
+	AuthorityReadLocal      AuthorityCapability = "read_local"
+	AuthorityDiscloseModel  AuthorityCapability = "disclose_to_model"
+	AuthoritySendNetwork    AuthorityCapability = "send_to_network"
+	AuthorityWriteWorkspace AuthorityCapability = "write_workspace"
+	AuthorityExecuteProcess AuthorityCapability = "execute_process"
+	AuthorityUseCredential  AuthorityCapability = "use_credential"
+	AuthorityExternalEffect AuthorityCapability = "external_effect"
+)
+
+type AuthorityInputKind string
+
+const (
+	AuthorityInputFile      AuthorityInputKind = "file"
+	AuthorityInputDirectory AuthorityInputKind = "directory"
+	AuthorityInputImage     AuthorityInputKind = "image"
+	AuthorityInputResource  AuthorityInputKind = "resource"
+)
+
+// AuthorityInput is a user-supplied task input, not a discovered evidence
+// path. Its capabilities are explicit so local reading never silently implies
+// model disclosure or arbitrary network transmission.
+type AuthorityInput struct {
+	ID           string                `json:"id"`
+	Kind         AuthorityInputKind    `json:"kind"`
+	LocalPath    string                `json:"local_path,omitempty"`
+	ResourceURI  string                `json:"resource_uri,omitempty"`
+	DisplayName  string                `json:"display_name,omitempty"`
+	Capabilities []AuthorityCapability `json:"capabilities"`
 }
 
 // AuthorityEnvelope records the user-approved boundary before the model knows
@@ -252,14 +353,17 @@ type ScopeApproval struct {
 // and permission; ScopeProposal is the Host-validated technical projection
 // used for one frozen execution revision.
 type AuthorityEnvelope struct {
-	Version     string   `json:"version"`
-	ProjectRoot string   `json:"project_root"`
-	ReadRoots   []string `json:"read_roots"`
-	WriteRoots  []string `json:"write_roots"`
-	CreateRoots []string `json:"create_roots"`
-	DeniedRoots []string `json:"denied_roots"`
-	Permissions []string `json:"permissions"`
-	RiskBounds  []string `json:"risk_bounds,omitempty"`
+	Version      string                `json:"version"`
+	Profile      AuthorityProfile      `json:"profile"`
+	Capabilities []AuthorityCapability `json:"capabilities"`
+	Inputs       []AuthorityInput      `json:"inputs"`
+	ProjectRoot  string                `json:"project_root"`
+	ReadRoots    []string              `json:"read_roots"`
+	WriteRoots   []string              `json:"write_roots"`
+	CreateRoots  []string              `json:"create_roots"`
+	DeniedRoots  []string              `json:"denied_roots"`
+	Permissions  []string              `json:"permissions"`
+	RiskBounds   []string              `json:"risk_bounds,omitempty"`
 }
 
 // MethodScopeProposal is L2's bounded technical suggestion. It has no

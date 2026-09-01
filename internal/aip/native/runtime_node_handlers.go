@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"reasonix/internal/aip/contract"
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 )
@@ -187,16 +186,16 @@ func (e *runNodeExecutor) executeDeliver(ctx context.Context, node graph.NodeTem
 	if err != nil {
 		return stoppedReceipt(node, firstReason(result.StopReason, err.Error())), err
 	}
-	if result.State != contract.StateReady || !result.Receipt.HarnessVerified || !checkerPassed(result) {
+	if !result.Receipt.HarnessVerified || !checkerPassed(result) {
 		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "delivery-requires-harness-and-checker"}, errors.New("delivery requires harness and checker evidence")
-	}
-	if e.requireManualDelivery {
-		return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Blocked, StopReason: "assurance-a4-manual-acceptance-required"}, errors.New("delivery requires manual acceptance for assurance A4")
 	}
 	artifacts := []string{"verification-receipt.json"}
 	if !result.NoSourceChanges {
 		artifacts = append(artifacts, "delivery.diff")
 	}
 	return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Passed,
-		Signals: map[string]string{"ready": "true"}, Artifacts: artifacts}, nil
+		Signals: map[string]string{
+			"candidate_verified":         "true",
+			"manual_acceptance_required": fmt.Sprintf("%t", e.requireManualDelivery),
+		}, Artifacts: artifacts}, nil
 }

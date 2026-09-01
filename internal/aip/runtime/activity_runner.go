@@ -211,9 +211,12 @@ func (r *ActivityRunner) PrepareDelivery(_ context.Context) (ExecutionResult, er
 	if !delivery.Verified {
 		return r.result, errors.New("delivery activity did not produce a verified candidate")
 	}
+	// The execution substrate seals a candidate and reports verification
+	// facts. Only the AIP graph/finalizer may turn those facts into Run or
+	// Delivery meaning.
 	setNode(&r.result, "deliver", "passed", r.checker.Attempt.Attempt)
-	r.result.State = "ready"
-	r.result.StopReason = "verified"
+	r.result.State = "postcheck"
+	r.result.StopReason = "verification-passed"
 	r.result.Receipt = BuildVerificationReceipt(r.request, r.result)
 	if r.request.ArtifactsDir != "" {
 		if err := writeJSONArtifact(filepath.Join(r.request.ArtifactsDir, "verification-receipt.json"), r.result.Receipt); err != nil {

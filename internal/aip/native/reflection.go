@@ -70,10 +70,25 @@ func requiresAcceptanceCritic(assurance graph.AssuranceLevel, plan contract.Acce
 	if graph.AtLeast(assurance, graph.AssuranceA3) {
 		return true, "assurance-route"
 	}
-	if plan.Mode == contract.VerificationGeneratedFailure && len(plan.Cases) >= broadAcceptanceCaseThreshold {
+	if plan.Mode == contract.VerificationGeneratedFailure && acceptanceBreadth(plan) >= broadAcceptanceCaseThreshold {
 		return true, "broad-acceptance-route"
 	}
 	return false, "complexity-route-simple"
+}
+
+func acceptanceBreadth(plan contract.AcceptancePlan) int {
+	requirements := make(map[string]struct{})
+	for _, behavior := range plan.Cases {
+		for _, requirementID := range behavior.RequirementIDs {
+			if requirementID = strings.TrimSpace(requirementID); requirementID != "" {
+				requirements[requirementID] = struct{}{}
+			}
+		}
+	}
+	if len(requirements) > len(plan.Cases) {
+		return len(requirements)
+	}
+	return len(plan.Cases)
 }
 
 // mayDeferAcceptanceCritic keeps a missing pre-work counterexample attempt

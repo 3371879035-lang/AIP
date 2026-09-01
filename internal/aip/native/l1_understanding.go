@@ -3,7 +3,6 @@ package native
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"reasonix/internal/aip/contract"
@@ -129,13 +128,6 @@ func understandingConfirmationReasons(
 	if len(brief.Unknowns) > 0 || len(frame.Unknowns) > 0 {
 		reasons = append(reasons, "unresolved-user-decision")
 	}
-	irreversible, external, sensitive := requestRiskSignals(frame.RawRequest)
-	if irreversible > 0 || len(sensitive) > 0 {
-		reasons = append(reasons, "irreversible-or-sensitive-work")
-	}
-	if external > 0 {
-		reasons = append(reasons, "external-capability-or-dependency")
-	}
 	// A parent admission may add a routine guard such as "leave other content
 	// unchanged". Keep it visible, but only block for a boundary independently
 	// represented by the semantic frame or compiled draft.
@@ -189,41 +181,16 @@ func formatL1UnderstandingPublication(publication contract.L1UnderstandingPublic
 	return strings.Join(lines, "\n")
 }
 
-// confirmedMeaningFrameFromPublication compiles exactly the ordinary-language
-// meaning the user saw and confirmed. Before confirmation, model decomposition
-// remains advisory; after confirmation it becomes explicit user authority.
-func confirmedMeaningFrameFromPublication(publication contract.L1UnderstandingPublication, rawRequest string) semantic.MeaningFrame {
-	goal := strings.TrimSpace(publication.Goal)
-	if goal == "" {
-		goal = strings.TrimSpace(publication.Interpretation)
-	}
-	requirements := contract.NormalizeStrings(publication.Requirements)
-	if len(requirements) == 0 && goal != "" {
-		requirements = []string{goal}
-	}
-	frame := semantic.MeaningFrame{
-		ID:                 strings.TrimSpace(publication.IntentID),
-		RawRequest:         strings.TrimSpace(rawRequest),
-		Goal:               goal,
-		ObservableOutcomes: contract.NormalizeStrings(publication.ObservableOutcomes),
-		NonGoals:           contract.NormalizeStrings(publication.Boundaries),
-		EvidenceRefs: contract.NormalizeStrings(append(
-			append([]string(nil), publication.EvidenceRefs...),
-			"source:user-confirmed-understanding",
-		)),
-		ExplanationLevel: publication.ExplanationLevel,
-	}
-	if len(frame.ObservableOutcomes) == 0 {
-		frame.ObservableOutcomes = append([]string(nil), requirements...)
-	}
-	for index, description := range requirements {
-		frame.Requirements = append(frame.Requirements, semantic.MeaningRequirement{
-			ID:          fmt.Sprintf("req-%03d", index+1),
-			Description: description,
-			Semantics:   canonicalBehaviorSemantics(description),
-			SourceRefs:  []string{"source:user-confirmed-understanding"},
-		})
-	}
+// confirmMeaningFrame records that the user accepted the displayed
+// interpretation without turning model-authored explanation into new semantic
+// authority. Requirements and boundaries keep their original provenance.
+func confirmMeaningFrame(frame semantic.MeaningFrame, _ contract.L1UnderstandingPublication) semantic.MeaningFrame {
+	frame = semantic.NormalizeMeaningFrame(frame)
+	frame.EvidenceRefs = contract.NormalizeStrings(append(
+		frame.EvidenceRefs,
+		"l1-understanding.json",
+		"source:user-confirmed-understanding",
+	))
 	return semantic.NormalizeMeaningFrame(frame)
 }
 

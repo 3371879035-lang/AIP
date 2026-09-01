@@ -59,12 +59,12 @@ type outcomeResearchPort interface {
 }
 
 type methodWorkPort interface {
-	Run(context.Context, string, graph.FrozenTask, graph.WorkPackage, string) (adapter.MethodWorkResult, error)
+	Run(context.Context, string, graph.FrozenTask, []string, graph.WorkPackage, string) (adapter.MethodWorkResult, error)
 }
 
 type syntheticMethodWorkRunner struct{}
 
-func (syntheticMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, item graph.WorkPackage, _ string) (adapter.MethodWorkResult, error) {
+func (syntheticMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, _ []string, item graph.WorkPackage, _ string) (adapter.MethodWorkResult, error) {
 	evidence := append([]string(nil), item.ContextRefs...)
 	if len(evidence) == 0 {
 		evidence = append(evidence, item.VerificationRefs...)
@@ -238,7 +238,7 @@ func (e *runNodeExecutor) executeMethodWorkPackage(ctx context.Context, node gra
 	if contextErr != nil {
 		return stoppedReceipt(node, "method-work-context-invalid"), contextErr
 	}
-	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, item, contextView)
+	result, err := e.roles.MethodWork.Run(ctx, e.roles.WorkspaceRoot, e.roles.MethodTask, e.request.AuthorityScope.ReadPaths, item, contextView)
 	if err != nil {
 		return stoppedReceipt(node, "method-work-failed"), err
 	}
@@ -602,7 +602,12 @@ func patchMetrics(publication graph.L3OutcomePublication, repeatedFailures int) 
 }
 
 func (e *runNodeExecutor) runSnapshot(instance graph.GraphInstance) (graph.RunSnapshot, error) {
-	snapshot := graph.RunSnapshot{Graph: instance, Failures: append([]graph.FailureRecord(nil), e.failureRecords...)}
+	snapshot := graph.RunSnapshot{
+		Graph:       instance,
+		Failures:    append([]graph.FailureRecord(nil), e.failureRecords...),
+		Authority:   contract.NormalizeAuthorityEnvelope(e.request.AuthorityEnvelope),
+		EvidenceIDs: contract.NormalizeStrings(e.publication.EvidenceIDs),
+	}
 	if e.request.AttemptLedger != nil {
 		snapshot.AttemptLedger = e.request.AttemptLedger.Snapshot()
 	}

@@ -13,7 +13,7 @@ func TestBuildTaskCollaborationBurstUsesDynamicResponsibilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance.FrozenTaskHash = "0123456789abcdef"
-	task := graph.FrozenTask{Goal: "fix", RevisionHash: "revision", WritePaths: []string{"app.go"}}
+	task := graph.FrozenTask{Goal: "fix", RevisionHash: "revision"}
 	burst, err := buildTaskCollaborationBurst(instance, task, graph.AssuranceA0, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestBurstPacketsShareEvidenceWithoutSharingRoleContexts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packets, hashes, err := burstPackets(burst, graph.FrozenTask{Goal: "fix", RevisionHash: "revision", WritePaths: []string{"app.go"}}, burstContextHashes{L1: "l1", L2: "l2", L3: "l3"})
+	packets, hashes, err := burstPackets(burst, graph.FrozenTask{Goal: "fix", RevisionHash: "revision"}, graph.ExecutionContract{WritePaths: []string{"app.go"}}, burstContextHashes{L1: "l1", L2: "l2", L3: "l3"})
 	if err != nil {
 		t.Fatal(err)
 	}

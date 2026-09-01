@@ -38,10 +38,10 @@ eq(next.mode, "auto", "Ctrl+Y restores auto from yolo");
 next = toggleYoloToolApprovalMode("yolo");
 eq(next.mode, "ask", "Ctrl+Y falls back to ask when no restore base exists");
 
-eq(en["composer.accessAskTitle"].includes("not read-only"), true, "English Ask copy is not presented as read-only");
-eq(zh["composer.accessAskTitle"].includes("不是只读"), true, "Simplified Chinese Ask copy is not presented as read-only");
-eq(zhTW["composer.accessAskTitle"].includes("不是唯讀"), true, "Traditional Chinese Ask copy is not presented as read-only");
-eq(en["heartbeat.approvalModeAskHint"].includes("not read-only"), true, "heartbeat Ask hint preserves the same boundary");
+eq(en["composer.accessAskTitle"].startsWith("Protected:"), true, "English Protected copy names the AIP authorization mode");
+eq(zh["composer.accessAskTitle"].startsWith("保护："), true, "Simplified Chinese Protected copy names the AIP authorization mode");
+eq(zhTW["composer.accessAskTitle"].startsWith("保護："), true, "Traditional Chinese Protected copy names the AIP authorization mode");
+eq(en["heartbeat.approvalModeAskHint"].includes("state-changing actions wait for you"), true, "heartbeat Protected hint preserves the same authority boundary");
 eq(en["composer.taskModePlanDesc"].includes("permissions and sandbox"), true, "Plan copy names permissions and sandbox");
 eq(en["composer.accessFullDesc"].includes("ordinary") && en["composer.accessFullDesc"].includes("fresh reviews"), true, "English Full access preserves fresh-review boundary");
 eq(zh["composer.accessFullDesc"].includes("普通") && zh["composer.accessFullDesc"].includes("强制新鲜审查"), true, "Simplified Chinese Full access preserves fresh-review boundary");

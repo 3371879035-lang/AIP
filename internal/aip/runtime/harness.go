@@ -90,18 +90,23 @@ type WorkerRequest struct {
 	// the exact compatibility projection so the continuous parent Agent can
 	// choose files inside an isolated, Host-filtered workspace.
 	AuthorityEnvelope contract.AuthorityEnvelope
+	// AuthorizeAction is the AIP Host decision port for an execution action
+	// whose concrete external effects are known only when the Worker proposes
+	// the tool call. The Worker may request through it but cannot replace it.
+	AuthorizeAction func(context.Context, contract.ScopeRiskFacts) (bool, error)
 	// WorkPackage is present only when L2 compiled this call into a concrete
 	// L3 node. Each package gets a fresh Worker session while the Host keeps the
 	// cumulative candidate and Builder attempt outside model context.
 	WorkPackage *graph.WorkPackage
 	// DecisionContext is an arbitration-produced, role-specific projection of
 	// shared AIP memory. It is advisory and must never alter frozen authority.
-	DecisionContext string
-	Research        []reflection.ResearchRecord // attributed external research, advisory only
-	WorkspaceRoot   string
-	Attempt         int
-	Feedback        *FailureEvidence
-	Commands        []CommandSpec
+	DecisionContext    string
+	Research           []reflection.ResearchRecord // attributed external research, advisory only
+	WorkspaceRoot      string
+	Attempt            int
+	Feedback           *FailureEvidence
+	Commands           []CommandSpec
+	DynamicExecutables []string
 }
 
 type WorkerResult struct {
@@ -133,6 +138,7 @@ type VerifierInput struct {
 	Baseline                []CommandResult
 	Commands                []CommandSpec
 	AllowedTestPaths        []string
+	CommandOracleIDs        []string
 	Greenfield              bool
 	ObservationCapabilities []ObservationCapability
 	ObservationReferences   []ObservationReference
@@ -472,13 +478,15 @@ type ExecutionRequest struct {
 	// L3 attempt without giving the worker any L1/L2 private transcript.
 	DecisionContextProvider func() string
 	FeedbackProvider        func(*FailureEvidence) *FailureEvidence
-	Research                []reflection.ResearchRecord // advisory, attributed external research only
-	Scope                   contract.ScopeProposal      // Delivery scope, including runtime-owned public tests.
-	AcceptanceScope         contract.ScopeProposal      // User-approved scope before Verifier-owned tests become read-only to L3.
-	AuthorityScope          contract.ScopeProposal      // Canonical worker authority before verifier-owned tests.
-	AuthorityEnvelope       contract.AuthorityEnvelope  // User-approved root boundary for the parent Agent loop.
+	Research                []reflection.ResearchRecord                                  // advisory, attributed external research only
+	Scope                   contract.ScopeProposal                                       // Delivery scope, including runtime-owned public tests.
+	AcceptanceScope         contract.ScopeProposal                                       // User-approved scope before Verifier-owned tests become read-only to L3.
+	AuthorityScope          contract.ScopeProposal                                       // Canonical worker authority before verifier-owned tests.
+	AuthorityEnvelope       contract.AuthorityEnvelope                                   // User-approved root boundary for the parent Agent loop.
+	AuthorizeAction         func(context.Context, contract.ScopeRiskFacts) (bool, error) `json:"-"`
 	Workspace               Workspace
 	Commands                []CommandSpec
+	DynamicExecutables      []string
 	Worker                  Worker
 	Checker                 CheckPort
 	CheckerMode             CheckerMode
@@ -1063,10 +1071,9 @@ func runCommand(ctx context.Context, root string, spec CommandSpec) (CommandResu
 }
 
 // runtimeCommandEnvironment applies a narrow, per-process proxy exception only
-// when a trusted command explicitly addresses a local platform endpoint. The
-// previous MoE experiment inherited an HTTP proxy into WSL and turned a local
-// 1v1 probe into a 502. This avoids mutating global proxy settings while
-// retaining inherited proxies for every non-loopback request.
+// when a trusted command explicitly addresses a loopback endpoint. It avoids
+// mutating global proxy settings and retains inherited proxies for every
+// non-loopback request.
 func runtimeCommandEnvironment(base []string, spec CommandSpec) ([]string, []string) {
 	bypass := loopbackEndpointsForCommand(spec)
 	if len(bypass) == 0 {

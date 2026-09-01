@@ -64,6 +64,40 @@ func VerifyActivity(ctx context.Context, input VerifyActivityInput) (state Verif
 		state.HardStop = true
 		return state, nil
 	}
+	if request.AcceptancePlan != nil && request.AcceptancePlan.Mode == contract.VerificationManual && len(request.Commands) == 0 {
+		// The absence of a pre-existing executable oracle is not an implementation
+		// failure. Preserve the Worker candidate and stop automatic completion at
+		// the verification boundary without routing it into another repair attempt.
+		setNode(&result, "run", "skipped", attempt)
+		setNode(&result, "assert", "blocked", attempt)
+		attemptResult.TechnicalPass = false
+		if attemptResult.CandidateCheckpoint != nil {
+			checkpoint := attemptResult.CandidateCheckpoint.Normalize()
+			checkpoint.VerificationStatus = "unverified"
+			attemptResult.CandidateCheckpoint = &checkpoint
+			if request.CandidateStore != nil {
+				request.CandidateStore.Save(checkpoint)
+			}
+			for index := range result.CandidateCheckpoints {
+				if result.CandidateCheckpoints[index].Attempt == checkpoint.Attempt {
+					result.CandidateCheckpoints[index] = checkpoint
+				}
+			}
+		}
+		result.Attempts = append(result.Attempts, attemptResult)
+		result.FinalDiff = append([]byte(nil), input.Diff...)
+		result.FinalSHA256 = attemptResult.PatchSHA256
+		result.State = contract.StateNeedsHumanReview
+		result.StopReason = "verification-unavailable"
+		result.CurrentNode = "verification"
+		result.NodeStopReason = result.StopReason
+		state.Outcome = PhaseOutcome{
+			Phase: PhaseVerify, Attempt: attempt, StopReason: result.StopReason,
+			Evidence: publishAttemptEvidence(attemptResult, nil, input.Diff),
+		}
+		state.HardStop = true
+		return state, nil
+	}
 	setNode(&result, "run", "passed", attempt)
 	technical := commandsPass(commands, input.Baseline)
 	hiddenPatchRequired := len(request.HiddenOverlay.Patch) > 0

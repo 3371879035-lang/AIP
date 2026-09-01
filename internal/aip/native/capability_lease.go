@@ -282,7 +282,7 @@ func (c *Coordinator) taskCapabilityToolchainPath(store *aipruntime.SessionStore
 	if store == nil {
 		return "", fmt.Errorf("capability lease requires a session store")
 	}
-	base := c.managedToolchainsDir(store.Status.ProjectRoot)
+	base := c.toolchainsDir(store.Status.ProjectRoot)
 	base, err := filepath.Abs(filepath.Clean(base))
 	if err != nil || strings.TrimSpace(base) == "" {
 		return "", fmt.Errorf("capability lease requires an absolute isolated toolchain root")

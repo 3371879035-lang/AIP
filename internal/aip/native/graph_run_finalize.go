@@ -16,10 +16,29 @@ import (
 // authority consumed by manifests, memory, and delivery diagnostics.
 func finalizeGraphFailure(request aipruntime.ExecutionRequest, result aipruntime.ExecutionResult, instance graph.GraphInstance, receipt graph.NodeReceipt, runErr error) aipruntime.ExecutionResult {
 	if runErr == nil {
+		// Ready is an AIP product claim, not a Worker return value. A Worker may
+		// report that its activity is done, but without Harness evidence the Run
+		// remains in verification and cannot become completed or deliverable.
+		if result.State == contract.StateReady && !result.Receipt.HarnessVerified {
+			result.State = contract.StateVerifying
+			result.CurrentNode = firstNonEmpty(result.CurrentNode, "verification")
+			result.StopReason = "verification-required"
+			result.NodeStopReason = result.StopReason
+			result.Receipt = aipruntime.BuildVerificationReceipt(request, result)
+		}
 		return result
 	}
 	node, reason := graphFailureDetails(instance, receipt, runErr)
-	result.State = contract.StateNeedsHumanReview
+	// A failed node or Builder attempt is an execution fact. It pauses the
+	// current Run for repair; it is not authority for terminating the Run.
+	switch result.State {
+	case contract.StateNeedsInput, contract.StateNeedsHumanReview, contract.StateRepair, contract.StateVerifying:
+		// Preserve a more specific Host/runtime-owned resumable state. In
+		// particular, a retained unverified candidate is not a failed patch that
+		// should be sent through another Builder attempt.
+	default:
+		result.State = contract.StateRepair
+	}
 	if aipruntime.IsHumanPrerequisiteStop(reason) {
 		result.State = contract.StateNeedsInput
 	}

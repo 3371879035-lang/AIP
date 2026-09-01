@@ -1030,13 +1030,19 @@ func TestRecoverInterruptedAIPExecutePausesForExplicitContinue(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if got := coord.calls.Load(); got != 1 {
-		t.Fatalf("fresh resume host calls = %d, want 1", got)
+		t.Fatalf("same-Run resume host calls = %d, want 1", got)
 	}
-	if coord.request.Mode != AIPModeGoal || coord.request.AdmissionBrief == nil || coord.request.AdmissionBrief.IntentSummary != "build the artifact" {
-		t.Fatalf("fresh resume request = %+v", coord.request)
+	if coord.request.Mode != AIPModeGoal || coord.request.ResumeRunID != "run-1" {
+		t.Fatalf("same-Run resume request = %+v", coord.request)
+	}
+	if coord.request.AdmissionBrief != nil {
+		t.Fatalf("resume reconstructed confirmed meaning from public projection: %+v", coord.request.AdmissionBrief)
+	}
+	for c.AIPResumeRequired() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if c.AIPResumeRequired() {
-		t.Fatal("fresh resume retained the dead turn's execution authority marker")
+		t.Fatal("same-Run resume retained the dead turn's execution authority marker")
 	}
 }
 

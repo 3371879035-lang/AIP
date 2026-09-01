@@ -316,7 +316,7 @@ console.log("\ncomposer goal toggle");
   ok(planButton.textContent?.toLowerCase().includes("read-only") === false, "Plan menu does not present Plan as a read-only permission mode");
   const askApprovalButton = document.querySelector(".composer-modebar__item--ask") as HTMLButtonElement | null;
   if (!askApprovalButton) throw new Error("composer Ask approval button did not render");
-  ok(askApprovalButton.title.includes("Ask is not read-only"), "Ask tooltip distinguishes approval policy from read-only sandboxing");
+  ok(askApprovalButton.title.includes("Protected: confirm before actions that change state"), "Protected tooltip presents AIP authority rather than legacy approval policy");
   const goalButton = taskModeItems[2] as HTMLButtonElement | undefined;
   if (!goalButton) throw new Error("composer goal menu item did not render");
 

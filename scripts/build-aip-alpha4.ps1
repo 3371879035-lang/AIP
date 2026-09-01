@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.0-alpha.9",
-    [string]$OutputDirectory = "D:\AI编程项目\AIP-builds\AIP-v1.0.0-alpha.9-20260830-competition"
+    [string]$Version = "v1.0.0-alpha.11",
+    [string]$OutputDirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,8 +16,36 @@ $windowsVersion = "$($versionMatch.Groups[1].Value).$($versionMatch.Groups[2].Va
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $desktopRoot = Join-Path $repoRoot "desktop"
-$go = "D:\AI编程项目\.toolchains\go1.26.5\go\bin\go.exe"
-$wails = "D:\AI编程项目\.toolchains\wails-v2.12.0\wails.exe"
+$workspaceRoot = Split-Path -Parent $repoRoot
+
+function Resolve-BuildTool([string]$EnvironmentName, [string]$BundledPath, [string]$CommandName) {
+    $configured = [Environment]::GetEnvironmentVariable($EnvironmentName)
+    if (-not [string]::IsNullOrWhiteSpace($configured)) {
+        $configuredPath = [IO.Path]::GetFullPath($configured)
+        if (Test-Path -LiteralPath $configuredPath -PathType Leaf) {
+            return $configuredPath
+        }
+        throw "$EnvironmentName points to a missing executable: $configuredPath"
+    }
+
+    if (Test-Path -LiteralPath $BundledPath -PathType Leaf) {
+        return [IO.Path]::GetFullPath($BundledPath)
+    }
+
+    $command = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $command) {
+        return $command.Source
+    }
+
+    throw "Required build tool '$CommandName' was not found. Install the bundled toolchain, add it to PATH, or set $EnvironmentName."
+}
+
+$go = Resolve-BuildTool "AIP_GO" (Join-Path $workspaceRoot ".toolchains\go1.26.5\go\bin\go.exe") "go"
+$wails = Resolve-BuildTool "AIP_WAILS" (Join-Path $workspaceRoot ".toolchains\wails-v2.12.0\wails.exe") "wails"
+
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $workspaceRoot "AIP-builds\AIP-v1.0.0-alpha.11-20260901-native-artifact-ingestion"
+}
 
 foreach ($required in @($go, $wails, (Join-Path $repoRoot "cmd\aip\main.go"))) {
     if (-not (Test-Path -LiteralPath $required)) {
@@ -104,7 +132,7 @@ try {
         -exe $releaseDesktop `
         -icon (Join-Path $desktopRoot "build\windows\icon.ico") `
         -version $windowsVersion `
-        -description "AIP 人-AI协作编程工具" `
+        -description "AIP Human-AI Collaborative Coding Tool" `
         -internal-name "AIP" `
         -original-filename "AIP.exe"
     if ($LASTEXITCODE -ne 0) {
@@ -181,7 +209,7 @@ $archive = Get-ReleaseMember $outputRoot $archiveName
     }
     build_time = (Get-Date).ToUniversalTime().ToString("o")
     platform = "windows-amd64"
-    product = "AIP 人-AI协作编程工具"
+    product = "AIP Human-AI Collaborative Coding Tool"
     upstream = [ordered]@{
         project = "DeepSeek-Reasonix"
         license = "MIT"

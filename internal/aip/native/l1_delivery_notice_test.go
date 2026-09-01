@@ -39,8 +39,11 @@ func TestBuildL1DeliveryContextUsesInteractionOnlyForL1Presentation(t *testing.T
 func TestFormatL1DeliveryReportWithNoticeMakesIsolatedStateVisible(t *testing.T) {
 	report := graph.L1DeliveryReport{Summary: "README 拼写已在候选工作区修正。"}
 	got := formatL1DeliveryReportWithNotice(report, isolatedDeliveryNotice, string(DeliveryCompact))
-	if !strings.Contains(got, report.Summary) || !strings.Contains(got, isolatedDeliveryNotice) {
+	if !strings.Contains(got, "任务已完成") || !strings.Contains(got, isolatedDeliveryNotice) {
 		t.Fatalf("host delivery notice was not visible: %q", got)
+	}
+	if strings.Contains(got, report.Summary) {
+		t.Fatalf("default presentation must not serialize the worker summary: %q", got)
 	}
 }
 
@@ -85,14 +88,14 @@ func TestFormatL1DeliveryReportSuppressesUnsupportedForecastRange(t *testing.T) 
 		},
 	}
 	got := formatL1DeliveryReport(report, string(DeliveryNormal))
-	for _, want := range []string{"执行前成功预测：暂无可靠区间。", "历史样本量：0", "预测依据：当前任务判断"} {
+	for _, want := range []string{"任务已完成", "验证：当前还没有足够证据确认结果可用"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("unsupported forecast delivery missing %q:\n%s", want, got)
+			t.Fatalf("default presentation missing %q:\n%s", want, got)
 		}
 	}
-	for _, unwanted := range []string{"70%", "95%"} {
+	for _, unwanted := range []string{"执行前成功预测", "历史样本量", "预测依据", "70%", "95%", report.Summary} {
 		if strings.Contains(got, unwanted) {
-			t.Fatalf("unsupported forecast leaked pseudo-precise range %q:\n%s", unwanted, got)
+			t.Fatalf("default presentation leaked audit content %q:\n%s", unwanted, got)
 		}
 	}
 }
@@ -117,14 +120,19 @@ func TestFormatL1DeliveryReportNormalExplainsBehaviorWithoutCodeWalkthrough(t *t
 			t.Fatalf("normal delivery must not require code walkthrough %q:\n%s", unwanted, got)
 		}
 	}
-	for _, want := range []string{"文件 tool.py", "提供温度转换功能", "用户可见影响：可直接调用转换函数", "验收资产 test_tool.py", "验收含义：真实命令已通过"} {
+	for _, want := range []string{"已处理：tool.py：提供温度转换功能", "你能看到：可直接调用转换函数", "验证：当前还没有足够证据确认结果可用"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("normal delivery missing %q:\n%s", want, got)
 		}
 	}
+	for _, unwanted := range []string{"验收资产", "test_tool.py", "验收含义", report.Summary} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("normal delivery leaked technical or worker content %q:\n%s", unwanted, got)
+		}
+	}
 }
 
-func TestFormatL1DeliveryReportCompactKeepsResultEvidenceAndRiskWithoutAuditNarrative(t *testing.T) {
+func TestFormatL1DeliveryReportCompactKeepsProductResultWithoutAuditNarrative(t *testing.T) {
 	report := graph.L1DeliveryReport{
 		Summary: "README.md 中的 teh 已改为 the，且只修改了这一处文档文本。",
 		FileChanges: []graph.DeliveryFileChange{{
@@ -139,17 +147,36 @@ func TestFormatL1DeliveryReportCompactKeepsResultEvidenceAndRiskWithoutAuditNarr
 		Risks:  []string{"机械检查未覆盖未来新增的其他拼写错误。"},
 	}
 	got := formatL1DeliveryReport(report, string(DeliveryCompact))
-	for _, want := range []string{"README.md 中的 teh 已改为 the", "改动：README.md", "验证：mechanical verification passed", "风险：机械检查"} {
+	for _, want := range []string{"任务已完成，候选结果已保留", "已处理：README.md：修正唯一的拼写错误", "你能看到：文档显示正确拼写", "验证：当前交付声明已有完整证据支持"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compact delivery missing %q:\n%s", want, got)
 		}
 	}
-	for _, unwanted := range []string{"方案选择：", "为什么这样做：", "好处：", "缺点：", "替代方案：", "回滚方式："} {
+	for _, unwanted := range []string{report.Summary, "mechanical verification passed", "机械检查未覆盖", "方案选择：", "为什么这样做：", "好处：", "缺点：", "替代方案：", "回滚方式："} {
 		if strings.Contains(got, unwanted) {
 			t.Fatalf("compact delivery leaked audit narrative %q:\n%s", unwanted, got)
 		}
 	}
 	if len([]rune(got)) > 900 {
 		t.Fatalf("compact delivery length = %d, want <= 900:\n%s", len([]rune(got)), got)
+	}
+}
+
+func TestFormatL1DeliveryReportDoesNotOverrideCompletedHostState(t *testing.T) {
+	status := contract.AIPRunStatus{
+		RunState:          contract.RunStateCompleted,
+		DeliveryState:     contract.DeliveryStateDelivered,
+		VerificationState: contract.VerificationStateVerified,
+	}
+	report := graph.L1DeliveryReport{
+		Summary: "worker said a check failed",
+		Claims:  []graph.DeliveryClaim{{Statement: "stale worker claim", Status: graph.ClaimFailed}},
+	}
+	got := formatL1DeliveryReportForStatus(status, report, string(DeliveryNormal))
+	if !strings.Contains(got, "任务已完成并交付") {
+		t.Fatalf("worker evidence overrode AIP Host state:\n%s", got)
+	}
+	if strings.Contains(got, report.Summary) || strings.Contains(got, "stale worker claim") {
+		t.Fatalf("default presentation leaked worker narrative:\n%s", got)
 	}
 }

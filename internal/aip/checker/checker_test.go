@@ -10,8 +10,13 @@ import (
 
 func TestPostcheckPromptUsesFrozenEvidenceWithoutWorkspaceInspection(t *testing.T) {
 	input := Input{
-		Phase:  "postcheck",
-		Intent: contract.IntentDraft{Goal: "normalize labels"},
+		Phase: "postcheck",
+		Intent: contract.IntentDraft{
+			Goal: "normalize labels",
+			Requirements: []contract.IntentRequirement{
+				{ID: "req-1", Description: "the command accepts --label and prints the normalized label"},
+			},
+		},
 		Acceptance: contract.AcceptanceBundle{BehaviorCases: []contract.BehaviorCase{{
 			ID: "behavior-1", Kind: "example", RequirementIDs: []string{"req-1"},
 			Given: "punctuated input", When: "normalize_label runs", Then: "separators collapse",
@@ -20,7 +25,7 @@ func TestPostcheckPromptUsesFrozenEvidenceWithoutWorkspaceInspection(t *testing.
 		TestOutput:    "2 passed",
 	}
 	prompt := BuildPrompt(input)
-	for _, required := range []string{"Frozen acceptance criteria:", "behavior behavior-1", "Canonical diff:", "2 passed", "Do not call tools or inspect workspace files"} {
+	for _, required := range []string{"Confirmed requirements:", "req-1: the command accepts --label", "Frozen acceptance criteria:", "behavior behavior-1", "Canonical diff:", "2 passed", "Do not call tools or inspect workspace files", "must not redefine or narrow"} {
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("postcheck prompt missing %q:\n%s", required, prompt)
 		}

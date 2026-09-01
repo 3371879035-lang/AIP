@@ -230,6 +230,62 @@ func NewNativeBudgetMeter(limit contract.Money, maxCalls int) *BudgetMeter {
 	}
 }
 
+// Restore resumes the same Host-owned budget ledger after a paused Run is
+// reopened. A missing call manifest is represented honestly by retaining the
+// aggregate counters with costKnown=false; it is never repaired by inventing
+// historical model calls.
+func (b *BudgetMeter) Restore(status contract.BudgetStatus, manifest *ModelCallManifest) error {
+	if b == nil {
+		return errors.New("AIP budget meter is required for restore")
+	}
+	records := []ModelCallRecord(nil)
+	provider := ""
+	synthetic := false
+	if manifest != nil {
+		if manifest.Version != "aip.model-calls/v2" {
+			return errors.New("unsupported AIP model call manifest version")
+		}
+		status = manifest.Budget
+		records = append(records, manifest.Calls...)
+		provider = strings.TrimSpace(manifest.Provider)
+		synthetic = manifest.Synthetic
+	}
+	status.Limit.Currency = normalizeCurrency(status.Limit.Currency)
+	status.Spent.Currency = normalizeCurrency(status.Spent.Currency)
+	if status.Limit.Amount <= 0 || status.MaxCalls <= 0 || status.Calls < 0 || status.Calls > status.MaxCalls {
+		return errors.New("invalid persisted AIP budget bounds")
+	}
+	if status.Limit.Currency == "" || status.Spent.Currency != status.Limit.Currency || status.Spent.Amount < 0 {
+		return errors.New("invalid persisted AIP budget currency")
+	}
+	if len(records) > status.Calls {
+		return errors.New("persisted AIP model calls exceed the budget counter")
+	}
+	for index, record := range records {
+		if record.Sequence != index+1 {
+			return errors.New("invalid persisted AIP model call sequence")
+		}
+		if b.identity.IdentitySHA256 != "" && record.Identity.IdentitySHA256 != "" && record.Identity.IdentitySHA256 != b.identity.IdentitySHA256 {
+			return errors.New("persisted AIP model identity does not match the resumed runtime")
+		}
+	}
+	if manifest != nil && manifest.Identity.IdentitySHA256 != "" && b.identity.IdentitySHA256 != "" && manifest.Identity.IdentitySHA256 != b.identity.IdentitySHA256 {
+		return errors.New("persisted AIP model identity does not match the resumed runtime")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.limit = status.Limit
+	b.spent = status.Spent
+	b.maxCalls = status.MaxCalls
+	b.calls = status.Calls
+	b.costKnown = status.CostKnown && len(records) == status.Calls
+	b.stopReason = strings.TrimSpace(status.StopReason)
+	b.callRecords = records
+	b.provider = provider
+	b.synthetic = synthetic
+	return nil
+}
+
 func (b *BudgetMeter) BeginCall() error {
 	return b.BeginRoleCall("unspecified", "")
 }
@@ -1134,11 +1190,17 @@ func workerPolicy(request aipruntime.WorkerRequest) (control.AIPPolicySpec, erro
 		commands = append(commands, command.Command)
 	}
 	capability := request.Program.Capabilities[0]
+	readOnly := len(capability.WritePaths)+len(capability.CreatePaths) == 0 &&
+		!contract.HasAuthorityCapability(request.AuthorityEnvelope.Capabilities, contract.AuthorityWriteWorkspace) &&
+		!contract.HasAuthorityCapability(request.AuthorityEnvelope.Capabilities, contract.AuthorityExternalEffect)
 	return control.AIPPolicySpec{
-		ReadPaths: capability.ReadPaths, WritePaths: capability.WritePaths,
-		CreatePaths: capability.CreatePaths, Commands: commands, AllowDynamicCommands: true,
+		Authority:       request.AuthorityEnvelope,
+		AuthorizeAction: request.AuthorizeAction,
+		ReadPaths:       capability.ReadPaths, WritePaths: capability.WritePaths,
+		CreatePaths: capability.CreatePaths, Commands: commands, DynamicExecutables: request.DynamicExecutables, AllowDynamicCommands: true,
 		ReadRoots: request.AuthorityEnvelope.ReadRoots, WriteRoots: request.AuthorityEnvelope.WriteRoots,
 		CreateRoots: request.AuthorityEnvelope.CreateRoots, DeniedRoots: request.AuthorityEnvelope.DeniedRoots,
+		ReadOnly: readOnly,
 	}, nil
 }
 
@@ -1167,6 +1229,14 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	authorityContext := ""
+	if authority := contract.NormalizeAuthorityEnvelope(request.AuthorityEnvelope); strings.TrimSpace(authority.ProjectRoot) != "" {
+		data, authorityErr := contract.CanonicalJSON(authority)
+		if authorityErr != nil {
+			return "", authorityErr
+		}
+		authorityContext = "\nHost-authorized execution boundary and task inputs (permission facts, not implementation choices):\n" + string(data) + "\n"
+	}
 	var feedback string
 	if request.Feedback != nil {
 		data, err := contract.CanonicalJSON(request.Feedback)
@@ -1189,18 +1259,19 @@ func workerPrompt(request aipruntime.WorkerRequest) (string, error) {
 	}
 	return fmt.Sprintf(`You are the AIP execution loop inside an isolated workspace.
 The AIP runtime, not you, owns permissions, test truth, and final status.
-Read only approved evidence, make the smallest implementation change, and stay inside the approved files.
-You may edit the isolated workspace directly. Do not modify tests unless they are explicitly in create/write scope.
+Use the mature Reasonix tools within the Host-authorized roots. Inspect the project and task inputs, then choose the language, files, commands, and implementation method that best fit the actual evidence.
+You may edit the isolated workspace directly inside the authorized write/create roots. Do not alter frozen acceptance artifacts or Host-denied paths.
 Do not claim tests passed. The harness will reset the workspace, capture the diff, and run trusted commands after you return.
-Stop and explain if the approved evidence is insufficient. Do not use network tools or install dependencies.
-Begin implementation now. Continue the current task by inspecting approved paths, choosing the next useful action, creating or modifying only the listed paths, running only permitted project-local diagnostics, observing their results, and revising your method when evidence changes. Do not spend this turn producing a detached plan or repeating the task. The full frozen task remains an evidence artifact, while this is your deliberately compact execution context view.
+Stop and explain if authorized evidence is insufficient. Network, credentials, external effects, and dependency installation remain governed by the Host and sandbox.
+Begin implementation now. Continue the current task by inspecting authorized project context, choosing the next useful action, running appropriate project-local diagnostics, observing their results, and revising your method when evidence changes. Do not spend this turn producing a detached plan or repeating the task. The full frozen task remains an evidence artifact, while this is your deliberately compact execution context view.
 
 %s:
 %s
 %s
 %s
 %s
-Implement the frozen task now.`, authorityLabel, string(programJSON), feedback, decisionContext, researchContext), nil
+%s
+Implement the frozen task now.`, authorityLabel, string(programJSON), authorityContext, feedback, decisionContext, researchContext), nil
 }
 
 func alignmentPrompt(request string, evidencePaths []string, advisory *reflection.Report) string {
@@ -1216,8 +1287,9 @@ Understand the user's desired outcome without choosing frameworks or starting im
 Separate facts, requirements, non-goals, and unknowns. Do not widen file scope.
 The pre-work reflection is advisory evidence about feasibility, tradeoffs, research, and uncertainty. Use it to notice issues, but do not silently convert an option, approximation, external claim, or model forecast into a confirmed user requirement.
 Return one JSON object only. requirements, non_goals, unknowns, and evidence_refs MUST each be JSON arrays of strings. facts MUST be an array of evidence-backed fact objects. Do not group requirements by headings and do not emit evidence reference objects.
-Set state_change_required to true only when satisfying the request requires creating, modifying, deleting, executing, publishing, or otherwise changing observable state. Set it to false for a read-only explanation, diagnosis, comparison, or analysis.
-Exact schema: {"intent_summary":"string","state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"an available evidence path"}],"unknowns":["string"],"evidence_refs":["source:user-request or an available evidence path"]}.
+Set run_required to true only when the work needs cross-step execution, durable progress, risk governance, or verifiable delivery. A normal answer or brief exploration does not require a Run.
+Set state_change_required independently: true only when the requested outcome creates, modifies, deletes, publishes, or otherwise changes project or external state. Running read-only inspection tools does not by itself make this true.
+Exact schema: {"intent_summary":"string","run_required":true,"state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"an available evidence path"}],"unknowns":["string"],"evidence_refs":["source:user-request or an available evidence path"]}.
 
 User request:
 %s
@@ -1247,7 +1319,7 @@ func alignmentFormatRepairPrompt(request string, evidencePaths []string, invalid
 Do not call tools. Preserve only user-supported intent from authoritative_user_request. Do not invent file scope, commands, frameworks, acceptance criteria, or facts.
 The previous response was rejected because it did not satisfy the exact JSON contract. Flatten any grouped requirements into a single string array, and convert any evidence objects into only their exact allowed path label when possible; otherwise omit the evidence reference.
 Return one JSON object only with this exact schema:
-{"intent_summary":"string","state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"exact allowed path"}],"unknowns":["string"],"evidence_refs":["source:user-request or exact allowed path"]}
+{"intent_summary":"string","run_required":true,"state_change_required":true,"requirements":["string"],"non_goals":["string"],"facts":[{"id":"fact-1","statement":"string","evidence":"exact allowed path"}],"unknowns":["string"],"evidence_refs":["source:user-request or exact allowed path"]}
 Allowed evidence path labels: %s
 Repair input: %s`, string(paths), string(payload)), nil
 }
@@ -1268,7 +1340,7 @@ The independent Specification Checker found transfer defects between the user's 
 Repair only those omissions, inventions, or drift. This is not a request for a new user value decision.
 Every retained or added requirement must be directly supported by the user request or an already recorded decision. Preserve correct constraints and remove inventions.
 Do not choose frameworks, algorithms, file scope, acceptance criteria, or implementation details. Do not declare success.
-Return JSON only with keys: intent_summary, state_change_required, requirements, non_goals, facts, unknowns, evidence_refs.
+Return JSON only with keys: intent_summary, run_required, state_change_required, requirements, non_goals, facts, unknowns, evidence_refs.
 
 Authoritative user request:
 %s
@@ -1367,19 +1439,24 @@ func verifierPrompt(input aipruntime.VerifierInput) (string, error) {
 		Greenfield              bool                               `json:"greenfield"`
 		VerificationCommands    []verifierCommand                  `json:"verification_commands"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		CommandOracleIDs        []string                           `json:"command_oracle_ids,omitempty"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
 		ObservationReferences   []aipruntime.ObservationReference  `json:"observation_references,omitempty"`
-	}{Intent: input.Intent, Scope: input.Scope, Greenfield: input.Greenfield, VerificationCommands: commands, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
+	}{Intent: input.Intent, Scope: input.Scope, Greenfield: input.Greenfield, VerificationCommands: commands, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), CommandOracleIDs: contract.NormalizeStrings(input.CommandOracleIDs), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, ObservationReferences: input.ObservationReferences})
 	if err != nil {
 		return "", err
 	}
 	observationGuidance := "No runtime observation capability is available; interaction_cases and observation_plans must be empty."
 	if len(input.ObservationCapabilities) > 0 {
-		observationGuidance = `Runtime observation is available. When it directly proves the requested user-visible behavior, use that observation as the generated failure and keep public_test_path, public_test_source, and public_test_patch empty. Do not add Node, npm, shell, temporary-file, or other runtime dependencies to a public test merely to duplicate an observable UI case.`
+		observationGuidance = `Runtime observation is available. When it directly proves the requested user-visible behavior, use that observation as the generated failure and keep public_test_path, public_test_source, and public_test_patch empty. Do not add another language runtime, package manager, shell, temporary-file, or other runtime dependency to a public test merely to duplicate an observable UI case.`
 		if verifierObservationRequired(input.ObservationCapabilities) {
 			observationGuidance = `Runtime observation is required by the deterministic AIP route because this task changes user-visible UI behavior and the project declares a trusted observer. You must provide an interaction case and observation plan for every capability marked required. Set public_test_path, public_test_source, and public_test_patch to empty strings; source-level evidence cannot replace or supplement this observation.`
 		}
+	}
+	commandOracleGuidance := "No Host-approved command oracle is available."
+	if ids := contract.NormalizeStrings(input.CommandOracleIDs); len(ids) > 0 {
+		commandOracleGuidance = fmt.Sprintf(`The Host proved that these command_oracle_ids fail on the greenfield baseline without directly executing a file in the frozen write/create scope: %s. You may select one of these IDs with existing_failure and leave public_test_path, public_test_source, and public_test_patch empty. This is the only greenfield route allowed without a public test artifact or runtime observation.`, strings.Join(ids, ", "))
 	}
 	return fmt.Sprintf(`You are the independent AIP Verifier operating before Canonical Program compilation.
 You may use read-only project tools to inspect only the paths authorized by your runtime policy. Do not run commands, modify files, narrate reasoning, or self-verify. The frozen specification, authorized project evidence, approved test source, and baseline are your complete authority. Return one JSON object after inspecting enough relevant evidence to design independent acceptance.
@@ -1388,11 +1465,11 @@ Every requirement ID in intent.requirements must appear in at least one behavior
 Before returning, mechanically compare the complete requirement ID list with all cases. Do not omit non-functional constraints: represent scope, signature, dependency, and preservation constraints as regression cases with observable evidence.
 Choose exactly one verification mode:
 - generated_failure: the original baseline is green; provide a public test artifact that makes the old implementation fail.
-- existing_failure: the trusted baseline already fails for the requested behavior; do not invent another test.
+- existing_failure: the trusted baseline already fails for the requested behavior; do not invent another test. For greenfield work, this mode is legal only for an exact command_oracle_ids entry.
 - regression_only: this is explicitly behavior-preserving and the trusted baseline is green; do not replace the oracle.
-When greenfield is true, the requested production files do not exist yet. The baseline command may therefore fail only because the requested target is absent. You must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
+When greenfield is true, the requested production files do not exist yet. A command that directly executes one of those files is not independent evidence. Unless the Host supplies an exact command_oracle_ids entry, you must use generated_failure and provide an independent public test file within allowed_test_paths. Never classify unapproved target absence as existing_failure or regression_only. The test must exercise the requested production behavior; it must not scan itself, treat its own source text as production evidence, or include itself in a forbidden-token scan.
 In generated_failure mode, add only the smallest practical public test assertion whose failure directly proves the requested new or changed behavior is absent. Do not build a complete test suite, calculate exhaustive examples, or attempt to execute the test yourself. Behavior cases describe the remaining confirmed boundaries; the Harness owns actual execution and all pass-to-pass regression evidence. Do not add a preservation or regression test whose expected value differs from the observed green baseline. Regression cases describe pass-to-pass evidence owned by the Harness and must not be turned into an artificial baseline failure.
-The public test must be collected and executed by the exact selected Harness command in verification_commands; set command_id to that command's ID. The selected command must prove the generated test itself: it is invalid when it still fails for the same missing runner, missing dependency, or setup reason before and after the public test is added. Match that runner's framework and discovery structure; for example, unittest discover does not collect a standalone pytest-style function.
+The public test must be collected and executed by the exact selected Harness command in verification_commands; set command_id to that command's ID. The selected command must prove the generated test itself: it is invalid when it still fails for the same missing runner, missing dependency, or setup reason before and after the public test is added. Match that runner's collection and discovery contract; a test in a syntax or location the selected runner does not collect is invalid.
 The public test must be deterministic from the frozen inputs. Unless the confirmed intent explicitly requires the real current date or wall-clock time, do not call ambient clock APIs such as date.today, datetime.now, time.time, Date.now, Instant.now, System.currentTimeMillis, or Get-Date. Use literal boundary dates, the production API's existing injectable reference date or clock, or another frozen input instead.
 The public diff may touch only allowed_test_paths and must never contain hidden tests.
 Prefer public_test_path plus public_test_source whenever the test source can be returned completely. For an existing file, return the complete resulting file based on allowed_test_sources; for an approved greenfield test path, return the complete new file. The Host will mechanically generate the diff, so leave public_test_patch empty. Use public_test_patch only when an existing selected source is marked truncated. Never set both forms. Preserve literal source bytes and ASCII punctuation from the source snapshot; never substitute typographic quotation marks or retype unchanged content.
@@ -1402,12 +1479,13 @@ Actions execute in array order. Every web interaction must begin with navigate a
 An interaction case has exactly: {"id":"...","requirement_ids":["..."],"behavior_ids":["behavior-case-id"],"plan_id":"plan-id","actions":[{"id":"...","kind":"navigate","path":"/relative"},{"id":"...","kind":"fill","selector":{"role":"textbox","name":"Username"},"value":"..."}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}. It must not contain kind, given, when, then, action, target, type, or steps fields outside those exact nested shapes.
 An observation plan has exactly: {"id":"plan-id","target":"web|windows","start_command_id":"approved-id","case_ids":["interaction-id"],"manual_fallback":false}.
 %s
+%s
 Return JSON only using this exact top-level shape: %s
 
 Frozen specification inputs:
 %s
 Baseline:
-%s`, observationGuidance, verifierOutputSchema, string(specification), formatVerifierBaseline(input.Baseline)), nil
+%s`, observationGuidance, commandOracleGuidance, verifierOutputSchema, string(specification), formatVerifierBaseline(input.Baseline)), nil
 }
 
 const verifierOutputSchema = `{"mode":"generated_failure|existing_failure|regression_only","command_id":"verification-command-id","cases":[{"id":"...","requirement_ids":["..."],"kind":"positive|boundary|negative|regression","given":"...","when":"...","then":"..."}],"interaction_cases":[{"id":"...","requirement_ids":["..."],"behavior_ids":["..."],"plan_id":"...","actions":[{"id":"...","kind":"navigate","path":"/"}],"assertions":[{"id":"...","kind":"contains","selector":{"role":"observed-role"},"property":"text","expected":"..."}]}],"observation_plans":[{"id":"...","target":"web|windows","start_command_id":"...","case_ids":["..."],"manual_fallback":false}],"public_test_path":"","public_test_source":"","public_test_patch":""}`
@@ -1420,10 +1498,11 @@ func verifierRepairPrompt(input aipruntime.VerifierInput, invalidOutput, parseEr
 		Intent                  contract.IntentDraft               `json:"confirmed_intent"`
 		Greenfield              bool                               `json:"greenfield"`
 		AllowedTestPaths        []string                           `json:"allowed_test_paths"`
+		CommandOracleIDs        []string                           `json:"command_oracle_ids,omitempty"`
 		AllowedTestSources      []verifierTestSource               `json:"allowed_test_sources,omitempty"`
 		ObservationCapabilities []aipruntime.ObservationCapability `json:"observation_capabilities,omitempty"`
 		VerificationCommands    []verifierCommand                  `json:"verification_commands"`
-	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, VerificationCommands: verifierCommands(input)})
+	}{ParseError: parseError, InvalidOutput: invalidOutput, Intent: input.Intent, Greenfield: input.Greenfield, AllowedTestPaths: contract.NormalizeStrings(input.AllowedTestPaths), CommandOracleIDs: contract.NormalizeStrings(input.CommandOracleIDs), AllowedTestSources: verifierPublicTestSources(input), ObservationCapabilities: input.ObservationCapabilities, VerificationCommands: verifierCommands(input)})
 	if err != nil {
 		return "", err
 	}
@@ -1978,17 +2057,23 @@ func validateVerifierCandidate(input aipruntime.VerifierInput, candidate verifie
 	default:
 		return fmt.Errorf("unsupported verifier mode %q", candidate.Mode)
 	}
-	if input.Greenfield {
-		if candidate.Mode != contract.VerificationGeneratedFailure {
-			return errors.New("greenfield verifier must use generated_failure")
-		}
-		if strings.TrimSpace(candidate.PublicTestPatch) == "" {
-			return errors.New("greenfield verifier requires an independent public test patch")
-		}
-	}
 	commandID, err := verifierCandidateCommandID(input, candidate)
 	if err != nil {
 		return err
+	}
+	if input.Greenfield {
+		switch candidate.Mode {
+		case contract.VerificationGeneratedFailure:
+			if strings.TrimSpace(candidate.PublicTestPatch) == "" && len(candidate.ObservationPlans) == 0 {
+				return errors.New("greenfield verifier requires an independent public test patch or runtime observation")
+			}
+		case contract.VerificationExistingFailure:
+			if !containsAllStrings(contract.NormalizeStrings(input.CommandOracleIDs), []string{commandID}) {
+				return errors.New("greenfield verifier selected an unapproved command oracle")
+			}
+		default:
+			return errors.New("greenfield verifier must use generated_failure or an approved command oracle")
+		}
 	}
 	requirements := make([]contract.Requirement, 0, len(input.Intent.Requirements))
 	for _, requirement := range input.Intent.Requirements {
@@ -2502,6 +2587,7 @@ func (requirements *ideaBriefRequirements) UnmarshalJSON(data []byte) error {
 func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 	var value struct {
 		IntentSummary       string                `json:"intent_summary"`
+		RunRequired         *bool                 `json:"run_required"`
 		StateChangeRequired *bool                 `json:"state_change_required"`
 		Requirements        ideaBriefRequirements `json:"requirements"`
 		NonGoals            []string              `json:"non_goals"`
@@ -2525,9 +2611,16 @@ func parseIdeaBrief(text, rawRequest string) (contract.IdeaBrief, error) {
 		stateChangeRequired := true
 		value.StateChangeRequired = &stateChangeRequired
 	}
+	if value.RunRequired == nil {
+		// Earlier receipts equated read-only understanding with transient
+		// exploration. Preserve that meaning while allowing new receipts to
+		// represent a durable read-only Run explicitly.
+		runRequired := *value.StateChangeRequired
+		value.RunRequired = &runRequired
+	}
 	return contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-candidate", RawRequest: rawRequest,
-		IntentSummary: value.IntentSummary, StateChangeRequired: value.StateChangeRequired,
+		IntentSummary: value.IntentSummary, RunRequired: value.RunRequired, StateChangeRequired: value.StateChangeRequired,
 		Requirements: []string(value.Requirements), NonGoals: value.NonGoals, Facts: value.Facts,
 		Unknowns: value.Unknowns, EvidenceRefs: value.EvidenceRefs,
 	}), nil

@@ -57,7 +57,7 @@ func TestMethodWorkPromptTreatsPublishedDependenciesAsContextRatherThanFiles(t *
 
 func TestMethodWorkRunnerRejectsWritePackage(t *testing.T) {
 	runner := &ReasonixMethodWorkRunner{}
-	_, err := runner.Run(t.Context(), t.TempDir(), graph.FrozenTask{}, graph.WorkPackage{ID: "write", Responsibility: graph.WorkL3}, "")
+	_, err := runner.Run(t.Context(), t.TempDir(), graph.FrozenTask{}, nil, graph.WorkPackage{ID: "write", Responsibility: graph.WorkL3}, "")
 	if err == nil {
 		t.Fatal("read-only method runner accepted L3 write authority")
 	}

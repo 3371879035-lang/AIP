@@ -12,12 +12,13 @@ func TestBurstAuditRegistryCreatesSeparateFailureBurst(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance.FrozenTaskHash = "task-hash"
-	task := graph.FrozenTask{Goal: "fix", RevisionHash: "revision", WritePaths: []string{"app.go"}}
+	task := graph.FrozenTask{Goal: "fix", RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"app.go"}}
 	initial, err := buildTaskCollaborationBurst(instance, task, graph.AssuranceA0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := newBurstAuditRegistry(instance, task, graph.AssuranceA0, initial, "configured-model", burstContextHashes{L1: "l1", L2: "l2", L3: "l3"}, map[graph.BurstRole]string{graph.BurstL1: "l1", graph.BurstL2: "l2", graph.BurstL3: "l3"})
+	registry := newBurstAuditRegistry(instance, task, execution, graph.AssuranceA0, initial, "configured-model", burstContextHashes{L1: "l1", L2: "l2", L3: "l3"}, map[graph.BurstRole]string{graph.BurstL1: "l1", graph.BurstL2: "l2", graph.BurstL3: "l3"})
 	entry, recorded, created, packets, err := registry.Record("outcome-critic", graph.NodeReceipt{NodeID: "outcome-critic", EvidenceIDs: []string{"harness"}, OutputHash: "critic-output"}, "critic-session", 1, false)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +46,7 @@ func TestBurstAuditRegistryMarksCheckerFailureSeparately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := newBurstAuditRegistry(instance, task, graph.AssuranceA1, initial, "configured-model", burstContextHashes{}, nil)
+	registry := newBurstAuditRegistry(instance, task, graph.ExecutionContract{}, graph.AssuranceA1, initial, "configured-model", burstContextHashes{}, nil)
 	_, recorded, created, _, err := registry.Record("outcome-critic", graph.NodeReceipt{NodeID: "outcome-critic", EvidenceIDs: []string{"checker"}}, "critic-session", 1, true)
 	if err != nil {
 		t.Fatal(err)

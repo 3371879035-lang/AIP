@@ -14,8 +14,11 @@ func testTask() FrozenTask {
 		Goal:               "add a safe button",
 		Requirements:       []string{"button is visible"},
 		ObservableOutcomes: []string{"user can see the button"},
-		Acceptance:         []AcceptanceItem{{ID: "a1", Requirement: "button is visible", Kind: "test", Expected: "visible"}},
 	}
+}
+
+func testExecution() ExecutionContract {
+	return ExecutionContract{Acceptance: []AcceptanceItem{{ID: "a1", Requirement: "button is visible", Kind: "test", Expected: "visible"}}}
 }
 
 func testTemplate() GraphTemplate {
@@ -28,11 +31,11 @@ func testTemplate() GraphTemplate {
 }
 
 func TestCompileIsDeterministic(t *testing.T) {
-	a, err := Compile(testTemplate(), testTask())
+	a, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Compile(testTemplate(), testTask())
+	b, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,11 +48,11 @@ func TestHashesSeparateTemplateTaskAndExecutionIdentity(t *testing.T) {
 	taskA := testTask()
 	taskB := taskA
 	taskB.RevisionHash = "revision-2"
-	a, err := Compile(testTemplate(), taskA)
+	a, err := Compile(testTemplate(), taskA, testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Compile(testTemplate(), taskB)
+	b, err := Compile(testTemplate(), taskB, testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +70,7 @@ func TestHashesSeparateTemplateTaskAndExecutionIdentity(t *testing.T) {
 	}
 	tpl := testTemplate()
 	tpl.Nodes[0].Contract.OutputSchema = "different"
-	c, err := Compile(tpl, taskA)
+	c, err := Compile(tpl, taskA, testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +102,11 @@ func TestFrozenTaskHashIgnoresAuditOnlyTaskAndDecisionDetails(t *testing.T) {
 	if got, want := HashTaskSemantics(second), HashTaskSemantics(first); got != want {
 		t.Fatalf("audit-only detail changed frozen semantics: %s != %s", got, want)
 	}
-	compiledFirst, err := Compile(testTemplate(), first)
+	compiledFirst, err := Compile(testTemplate(), first, testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
-	compiledSecond, err := Compile(testTemplate(), second)
+	compiledSecond, err := Compile(testTemplate(), second, testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +123,7 @@ func TestGraphStartsAtRequestAndSealsOnlyAfterFreeze(t *testing.T) {
 	if seed.RequestHash == "" || seed.Sealed || seed.FrozenTaskHash != "" {
 		t.Fatalf("request graph was prematurely sealed: %#v", seed)
 	}
-	sealed, err := Seal(seed, testTask())
+	sealed, err := Seal(seed, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +146,14 @@ func TestTaskAndAcceptanceFreezeHaveIndependentIdentity(t *testing.T) {
 		t.Fatalf("unexpected task freeze state: %#v", taskFrozen)
 	}
 
-	changedAcceptance := task
+	changedAcceptance := testExecution()
 	changedAcceptance.Acceptance = []AcceptanceItem{{
 		ID: "a1", Requirement: "button is visible", Kind: "test", Expected: "visible with accessible name",
 	}}
-	if got, want := HashTaskSemantics(changedAcceptance), taskFrozen.TaskSemanticHash; got != want {
+	if got, want := HashTaskSemantics(task), taskFrozen.TaskSemanticHash; got != want {
 		t.Fatalf("acceptance changed task semantics: got %s want %s", got, want)
 	}
-	sealed, err := FreezeAcceptance(taskFrozen, changedAcceptance)
+	sealed, err := FreezeAcceptance(taskFrozen, task, changedAcceptance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,22 +173,23 @@ func TestAcceptanceFreezeRejectsTaskSemanticDrift(t *testing.T) {
 	}
 	changed := testTask()
 	changed.Requirements = []string{"button is visible", "button is keyboard accessible"}
-	changed.Acceptance = append(changed.Acceptance, AcceptanceItem{
+	changedExecution := testExecution()
+	changedExecution.Acceptance = append(changedExecution.Acceptance, AcceptanceItem{
 		ID: "a2", Requirement: "button is keyboard accessible", Kind: "test", Expected: "keyboard accessible",
 	})
-	if _, err := FreezeAcceptance(taskFrozen, changed); err == nil || !strings.Contains(err.Error(), "task semantics changed") {
+	if _, err := FreezeAcceptance(taskFrozen, changed, changedExecution); err == nil || !strings.Contains(err.Error(), "task semantics changed") {
 		t.Fatalf("expected semantic drift rejection, got %v", err)
 	}
 }
 
 func TestResumeRejectsFrozenTaskRevisionChange(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := testTask()
 	changed.RevisionHash = "new-revision"
-	if err := ValidateResume(instance, changed); err == nil {
+	if err := ValidateResume(instance, changed, testExecution()); err == nil {
 		t.Fatal("expected revision change to invalidate graph resume")
 	}
 }
@@ -211,7 +215,7 @@ func TestRunnerBlocksWorkBeforeAcceptanceFreeze(t *testing.T) {
 }
 
 func TestRunUntilSchedulesDependenciesRatherThanHostSelectingThem(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +304,7 @@ func (e *testExecutor) Execute(_ context.Context, n NodeTemplate, _ GraphInstanc
 }
 
 func TestRunnerHonorsTopologicalOrderAndStopsOnFailure(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +319,7 @@ func TestRunnerHonorsTopologicalOrderAndStopsOnFailure(t *testing.T) {
 }
 
 func TestRunnerCanAdvanceOneHostSelectedNode(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +355,7 @@ func TestRunnerRunsParallelNodesAndJoins(t *testing.T) {
 		NodeTemplate{ID: "check-b", Kind: NodeCritic, Role: RoleCritic, ParallelKey: "checks", Contract: PromptContract{Role: RoleCritic, OutputSchema: "counterexample", ForbiddenPowers: []string{"modify-task"}}},
 	)
 	tpl.Edges = append(tpl.Edges, Edge{From: "inspect", To: "check-a"}, Edge{From: "inspect", To: "check-b"}, Edge{From: "check-a", To: "builder"}, Edge{From: "check-b", To: "builder"})
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +373,7 @@ func TestRunnerSkipsInactiveConditionalBranch(t *testing.T) {
 	tpl := testTemplate()
 	tpl.Nodes = append(tpl.Nodes, NodeTemplate{ID: "optional", Kind: NodeResearch, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "research", ForbiddenPowers: []string{"modify-task"}}})
 	tpl.Edges = append(tpl.Edges, Edge{From: "inspect", To: "optional", Condition: "complex"})
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +392,7 @@ func TestRunnerStopsBoundedLoopAtLimit(t *testing.T) {
 		{ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect", ForbiddenPowers: []string{"write-production"}}},
 		{ID: "diagnose", Kind: NodeDiagnose, Role: RoleAligner, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleAligner, OutputSchema: "diagnosis", ForbiddenPowers: []string{"modify-task"}}},
 	}, Edges: []Edge{{From: "inspect", To: "diagnose"}}}
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +411,7 @@ func TestRunnerPersistsEachRunningLoopIteration(t *testing.T) {
 		{ID: "inspect", Kind: NodeInspect, Role: RoleAligner, Contract: PromptContract{Role: RoleAligner, OutputSchema: "inspect", ForbiddenPowers: []string{"write-production"}}},
 		{ID: "guidance", Kind: NodeGuidance, Role: RoleAligner, Loop: &LoopPolicy{MaxIterations: 2}, Contract: PromptContract{Role: RoleAligner, OutputSchema: "decision", ForbiddenPowers: []string{"modify-task"}}},
 	}, Edges: []Edge{{From: "inspect", To: "guidance"}}}
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +469,7 @@ func TestRunnerUsesMechanicalRepairLoopBeforeChecker(t *testing.T) {
 		{From: "harness", To: "builder", Condition: "repair", Loop: true},
 		{From: "harness", To: "checker", Condition: "verified"},
 	}}
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +518,7 @@ func TestRunnerLoopEdgeActivatesPreviouslyInactiveTarget(t *testing.T) {
 		{From: "target", To: "checker", Condition: "continue"},
 		{From: "checker", To: "target", Condition: "repair", Loop: true},
 	}}
-	instance, err := Compile(tpl, testTask())
+	instance, err := Compile(tpl, testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}

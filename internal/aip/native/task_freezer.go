@@ -15,19 +15,18 @@ import (
 )
 
 type taskFreezeInput struct {
-	Request              control.AIPRunRequest
-	Assurance            userAssurancePreference
-	Interaction          InteractionPolicy
-	Root                 string
-	Route                scope.RouteDecision
-	ExploreClarification *exploreClarification
-	Inspection           aipruntime.ProjectInspection
-	Budget               *adapter.BudgetMeter
-	Store                *aipruntime.SessionStore
-	Graph                graph.GraphInstance
-	Journal              graph.RunJournal
-	RecordReceipt        func(graph.NodeReceipt) error
-	PersistState         func(graph.GraphInstance) error
+	Request       control.AIPRunRequest
+	Assurance     userAssurancePreference
+	Interaction   InteractionPolicy
+	Root          string
+	Route         scope.RouteDecision
+	Inspection    aipruntime.ProjectInspection
+	Budget        *adapter.BudgetMeter
+	Store         *aipruntime.SessionStore
+	Graph         graph.GraphInstance
+	Journal       graph.RunJournal
+	RecordReceipt func(graph.NodeReceipt) error
+	PersistState  func(graph.GraphInstance) error
 }
 
 type taskFreezeResult struct {
@@ -75,17 +74,11 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	requestGraph := input.Graph
 	evidencePaths := alignmentEvidence(input.Inspection, input.Request.RawInput)
 	semanticSource := input.Request.RawInput
-	structuredL1 := requiresStructuredL1(input.Request.RawInput, input.Route, input.Assurance)
+	structuredL1 := requiresStructuredL1(input.Route, input.Assurance)
 	prealignedAdmission := input.Request.AdmissionBrief != nil
 	if prealignedAdmission {
 		brief := contract.NormalizeBrief(*input.Request.AdmissionBrief)
-		structuredL1 = structuredL1 || admissionRequiresStructuredL1(brief, input.Inspection, input.Assurance, input.Request.RawInput)
-	}
-	if input.ExploreClarification != nil && input.ExploreClarification.ConfirmsTaskIntent {
-		// The one explicit L1 clarification already resolved the value choice
-		// which made this exploration ambiguous. Do not spend a model call or
-		// ask the same user to confirm it again through a second wrapper.
-		structuredL1 = false
+		structuredL1 = structuredL1 || admissionRequiresStructuredL1(brief, input.Inspection, input.Assurance)
 	}
 	var brief contract.IdeaBrief
 	var draft contract.IntentDraft
@@ -113,13 +106,6 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			brief.ID = "idea-" + shortID(semanticSource)
 			brief.RawRequest = semanticSource
 			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
-			var technical []semantic.MeaningRequirement
-			meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
-			if len(technical) > 0 {
-				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", technical); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
-				}
-			}
 			if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
 			}
@@ -133,14 +119,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			if _, writeErr := input.Store.WriteJSON("idea-brief.json", brief); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
 			}
-			meaningFrame = directMeaningFrame(brief, input.Route, input.ExploreClarification)
-			var technical []semantic.MeaningRequirement
-			meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
-			if len(technical) > 0 {
-				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", technical); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
-				}
-			}
+			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
 			if _, writeErr := input.Store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "understand", writeErr.Error(), false, writeErr)
 			}
@@ -172,13 +151,6 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
 		}
 		meaningFrame = meaningFrameFromBrief(brief, input.Route, alignErr != nil)
-		var technical []semantic.MeaningRequirement
-		meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
-		if len(technical) > 0 {
-			if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", technical); writeErr != nil {
-				return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
-			}
-		}
 		if _, writeErr := input.Store.WriteJSON("meaning-frame.json", meaningFrame); writeErr != nil {
 			return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
 		}
@@ -259,13 +231,6 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 			brief.ID = "idea-" + shortID(semanticSource)
 			brief.RawRequest = semanticSource
 			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
-			var technical []semantic.MeaningRequirement
-			meaningFrame, technical = separateVerificationProcessRequirements(meaningFrame)
-			if len(technical) > 0 {
-				if _, writeErr := input.Store.WriteJSON(fmt.Sprintf("technical-verification-constraints-understanding-revision-%02d.json", understandingCorrectionRound), technical); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "aligning", writeErr.Error(), false, writeErr)
-				}
-			}
 			for name, value := range map[string]any{
 				fmt.Sprintf("idea-brief-understanding-revision-%02d.json", understandingCorrectionRound):    brief,
 				fmt.Sprintf("meaning-frame-understanding-revision-%02d.json", understandingCorrectionRound): meaningFrame,
@@ -388,15 +353,8 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
 			}
 			meaningFrame = meaningFrameFromBrief(brief, input.Route, false)
-			var repairedTechnical []semantic.MeaningRequirement
-			meaningFrame, repairedTechnical = separateVerificationProcessRequirements(meaningFrame)
 			if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
 				return fail(node, contract.StateNeedsHumanReview, "semantic-checking", "semantic-repair-invalid", false, validateErr)
-			}
-			if len(repairedTechnical) > 0 {
-				if _, writeErr := input.Store.WriteJSON("technical-verification-constraints.json", repairedTechnical); writeErr != nil {
-					return fail(node, contract.StateNeedsHumanReview, "semantic-checking", writeErr.Error(), false, writeErr)
-				}
 			}
 			for _, artifact := range []string{"meaning-frame-repair-01.json", "meaning-frame.json"} {
 				if _, writeErr := input.Store.WriteJSON(artifact, meaningFrame); writeErr != nil {
@@ -520,7 +478,7 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 					return graph.NodeReceipt{NodeID: node.ID, Role: node.Role, Status: graph.Running, StopReason: "understanding-correction-received", Artifacts: []string{"l1-understanding-initial.json", "l1-understanding-correction-01.json"}}, nil
 				}
 				understanding.ConfirmationStatus = "confirmed"
-				meaningFrame = confirmedMeaningFrameFromPublication(understanding, semanticSource)
+				meaningFrame = confirmMeaningFrame(meaningFrame, understanding)
 				if validateErr := semantic.ValidateMeaningFrame(meaningFrame); validateErr != nil {
 					return fail(node, contract.StateNeedsHumanReview, "understanding", validateErr.Error(), false, validateErr)
 				}
@@ -559,10 +517,10 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 		}
 		return taskFreezeResult{}, c.stop(input.Store, input.Budget, stopState, stopStage, stopReason, needsInput)
 	}
-	if brief.StateChangeRequired != nil && !*brief.StateChangeRequired {
+	if brief.RunRequired != nil && !*brief.RunRequired {
 		if _, writeErr := input.Store.WriteJSON("execution-admission-withdrawn.json", struct {
 			Reason string `json:"reason"`
-		}{Reason: "user-confirmed-read-only-understanding"}); writeErr != nil {
+		}{Reason: "user-confirmed-no-durable-run"}); writeErr != nil {
 			return taskFreezeResult{}, writeErr
 		}
 		return taskFreezeResult{
@@ -593,15 +551,11 @@ func (s TaskFreezer) Freeze(ctx context.Context, input taskFreezeInput) (taskFre
 	return taskFreezeResult{Graph: requestGraph, EvidencePaths: evidencePaths, Brief: brief, Draft: draft}, nil
 }
 
-func admissionRequiresStructuredL1(brief contract.IdeaBrief, inspection aipruntime.ProjectInspection, preference userAssurancePreference, rawRequest string) bool {
+func admissionRequiresStructuredL1(brief contract.IdeaBrief, inspection aipruntime.ProjectInspection, preference userAssurancePreference) bool {
 	if preference.Explicit && graph.AtLeast(preference.Requested, graph.AssuranceA2) {
 		return true
 	}
 	if len(brief.Unknowns) > 0 || len(brief.NonGoals) > 0 || len(brief.Requirements) >= 3 {
-		return true
-	}
-	irreversible, external, sensitive := requestRiskSignals(rawRequest)
-	if irreversible > 0 || external > 0 || len(sensitive) > 0 {
 		return true
 	}
 	// An empty visible project is a structural greenfield fact. Confirm the

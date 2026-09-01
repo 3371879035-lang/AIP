@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,33 @@ type greenfieldVerifier struct {
 func (v greenfieldVerifier) Prepare(ctx context.Context, input VerifierInput) (VerifierResult, error) {
 	*v.sawBoundary = input.Greenfield
 	return (generatedFailureVerifier{patch: v.patch}).Prepare(ctx, input)
+}
+
+type commandOracleVerifier struct {
+	sawOracle *bool
+}
+
+func (v commandOracleVerifier) Prepare(_ context.Context, input VerifierInput) (VerifierResult, error) {
+	*v.sawOracle = slices.Equal(input.CommandOracleIDs, []string{"acceptance"})
+	return VerifierResult{
+		SessionID: "independent-command-oracle-verifier",
+		Plan: contract.AcceptancePlan{
+			IntentID: input.Intent.ID, Mode: contract.VerificationExistingFailure, CommandID: "acceptance",
+			Cases: []contract.BehaviorCase{
+				{ID: "positive", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorPositive, Given: "the requested artifact is absent", When: "the frozen command oracle runs", Then: "the requested artifact contract is not yet satisfied"},
+				{ID: "boundary", RequirementIDs: []string{"req-001"}, Kind: contract.BehaviorBoundary, Given: "the source input remains unchanged", When: "the frozen command oracle runs", Then: "the generated artifact matches the source facts"},
+			},
+		},
+	}, nil
+}
+
+type commandOracleCaptureVerifier struct {
+	oracleIDs *[]string
+}
+
+func (v commandOracleCaptureVerifier) Prepare(_ context.Context, input VerifierInput) (VerifierResult, error) {
+	*v.oracleIDs = append([]string(nil), input.CommandOracleIDs...)
+	return VerifierResult{}, errors.New("capture-stop")
 }
 
 type interactionFailureVerifier struct{}
@@ -292,6 +320,84 @@ func TestPrepareAcceptanceAllowsIndependentGeneratedFailureForGreenfieldTask(t *
 	}
 	if result.OriginalBaseline[0].ExitCode == 0 || result.FrozenBaseline[0].ExitCode == 0 {
 		t.Fatalf("greenfield red evidence was not preserved: original=%+v frozen=%+v", result.OriginalBaseline, result.FrozenBaseline)
+	}
+}
+
+func TestPrepareAcceptanceAllowsIndependentCommandOracleForGreenfieldTask(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := `sh -c "test -f output/summary.json"`
+	if goruntime.GOOS == "windows" {
+		command = `powershell -NoProfile -Command "if (-not (Test-Path 'output/summary.json')) { exit 1 }"`
+	}
+	sawOracle := false
+	result, err := PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "generate a summary artifact from the source data without modifying it"}}},
+		Scope: contract.ScopeProposal{
+			ID: "scope-1", ProjectRoot: workspace.Root,
+			CreatePaths: []string{"summarize_tasks.py", "output/summary.json"}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow,
+		},
+		Workspace: workspace,
+		Commands:  []CommandSpec{{ID: "acceptance", Command: command, EnforceSandbox: false}},
+		Verifier:  commandOracleVerifier{sawOracle: &sawOracle},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawOracle || result.Plan.Mode != contract.VerificationExistingFailure || result.Plan.BaselineFingerprint == "" || len(result.PublicPatch) != 0 {
+		t.Fatalf("greenfield command oracle was not frozen independently: saw=%v result=%+v", sawOracle, result)
+	}
+}
+
+func TestIndependentCommandOracleIDsExcludeDirectCreatedFileExecution(t *testing.T) {
+	root := t.TempDir()
+	scope := contract.ScopeProposal{CreatePaths: []string{"output/result.data"}}
+	commands := []CommandSpec{
+		{ID: "independent", Command: `project-check --condition=requested-state`},
+		{ID: "missing-public-source", Command: "project-check checks/public.case"},
+		{ID: "direct-product", Command: "project-check output/result.data"},
+	}
+	baseline := []CommandResult{
+		{ID: "independent", ExitCode: 1},
+		{ID: "missing-public-source", ExitCode: 1},
+		{ID: "direct-product", ExitCode: 1},
+	}
+	if got := independentCommandOracleIDs(root, scope, commands, baseline, []string{"checks/public.case"}); !slices.Equal(got, []string{"independent"}) {
+		t.Fatalf("independent command oracle IDs = %v, want [independent]", got)
+	}
+}
+
+func TestPrepareAcceptanceDoesNotPromoteMissingPublicSourceFailureToCommandOracle(t *testing.T) {
+	source := makeSourceRepo(t)
+	workspace, err := PrepareIsolatedWorkspace(source, filepath.Join(t.TempDir(), "isolated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPath := "checks/public.case"
+	command := "sh " + testPath
+	if goruntime.GOOS == "windows" {
+		command = "powershell -NoProfile -File " + testPath
+	}
+	oracleIDs := []string{"not-captured"}
+	_, err = PrepareAcceptance(context.Background(), AcceptancePreparationRequest{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-001", Description: "produce the requested observable result"}}},
+		Scope: contract.ScopeProposal{
+			ID: "scope-1", ProjectRoot: workspace.Root,
+			CreatePaths: []string{"output/result.data"}, CommandIDs: []string{"acceptance"}, Risk: contract.ScopeLow,
+		},
+		Workspace:        workspace,
+		Commands:         []CommandSpec{{ID: "acceptance", Command: command}},
+		Verifier:         commandOracleCaptureVerifier{oracleIDs: &oracleIDs},
+		AllowedTestPaths: []string{testPath},
+	})
+	if err == nil || !strings.Contains(err.Error(), "verifier-error: capture-stop") {
+		t.Fatalf("capture verifier did not receive the prepared boundary: %v", err)
+	}
+	if len(oracleIDs) != 0 {
+		t.Fatalf("missing public source failure was promoted to command oracle: %v", oracleIDs)
 	}
 }
 

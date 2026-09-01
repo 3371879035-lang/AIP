@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -42,11 +43,60 @@ type RunFinalizer struct {
 }
 
 func verifiedNoSourceResult(result aipruntime.ExecutionResult) bool {
-	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" && result.Receipt.HarnessVerified
+	return result.NoSourceChanges && len(result.FinalDiff) == 0 && result.FinalSHA256 == "" && executionFullyVerified(result)
 }
 
 func requiresUserDeliveryAcceptance(assurance graph.AssuranceLevel) bool {
 	return assurance == graph.AssuranceA4
+}
+
+func executionDeliveryState(result aipruntime.ExecutionResult) contract.DeliveryState {
+	if len(result.FinalDiff) > 0 || result.FinalSHA256 != "" || len(result.CandidateCheckpoints) > 0 {
+		return contract.DeliveryStateCandidate
+	}
+	return contract.DeliveryStateNone
+}
+
+func executionVerificationState(result aipruntime.ExecutionResult) contract.VerificationState {
+	if executionFullyVerified(result) {
+		return contract.VerificationStateVerified
+	}
+	if result.Receipt.HarnessVerified || hasPartialVerificationEvidence(result) {
+		return contract.VerificationStatePartiallyVerified
+	}
+	return contract.VerificationStateUnverified
+}
+
+func executionFullyVerified(result aipruntime.ExecutionResult) bool {
+	return result.Receipt.HarnessVerified && checkerPassed(result)
+}
+
+func hasPartialVerificationEvidence(result aipruntime.ExecutionResult) bool {
+	for _, attempt := range result.Attempts {
+		if !attempt.ScopeValid {
+			continue
+		}
+		for _, command := range attempt.Commands {
+			if command.ExitCode == 0 && !command.TimedOut {
+				return true
+			}
+		}
+		for _, receipt := range attempt.Observations {
+			if receipt.Passed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resumableExecutionState(state contract.State) bool {
+	switch state {
+	case contract.StateNeedsInput, contract.StateRepair, contract.StateVerifying, contract.StateNeedsHumanReview:
+		return true
+	default:
+		return false
+	}
 }
 
 const isolatedDeliveryNotice = "交付状态：以上修改已在隔离工作区完成验证，源项目尚未写回。"
@@ -107,7 +157,22 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		return err
 	}
 
-	if input.RunError != nil || result.State != contract.StateReady {
+	if input.RunError != nil || !executionFullyVerified(result) {
+		deliveryState := executionDeliveryState(result)
+		verificationState := executionVerificationState(result)
+		if resumableExecutionState(result.State) {
+			stage := firstNonEmpty(result.CurrentNode, "execution")
+			needsInput := result.State == contract.StateNeedsInput || aipruntime.IsHumanPrerequisiteStop(result.StopReason)
+			if needsInput {
+				stage = "human-prerequisite"
+			}
+			if result.StopReason == "manual-observation-required" {
+				stage = "manual-review"
+			}
+			blockErr := c.block(input.Store, input.Budget, result.State, stage, result.StopReason, needsInput, deliveryState, verificationState)
+			snapshotErr := c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
+			return errors.Join(blockErr, snapshotErr)
+		}
 		if err := writeTerminalDelivery(); err != nil {
 			return err
 		}
@@ -122,7 +187,9 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		if result.StopReason == "manual-observation-required" {
 			stage = "manual-review"
 		}
-		stopErr := c.stop(input.Store, input.Budget, stopState, stage, result.StopReason, needsInput)
+		stopErr := c.stopWithAxes(input.Store, input.Budget, stopState, stage, result.StopReason, needsInput, runStatusAxes{
+			Run: contract.RunStateFailed, Delivery: deliveryState, Verification: verificationState,
+		})
 		if err := c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep); err != nil {
 			return err
 		}
@@ -134,18 +201,32 @@ func (f RunFinalizer) Finalize(input runFinalization) error {
 		}
 	}
 	if verifiedNoSourceResult(result) {
-		c.setStatus(contract.StateReady, "ready", "verified task; source project unchanged", false, input.Budget)
+		c.setStatusWithAxes(contract.StateReady, "ready", "verified task; source project unchanged", false, input.Budget, runStatusAxes{
+			Run: contract.RunStateCompleted, Delivery: contract.DeliveryStateDelivered, Verification: contract.VerificationStateVerified,
+		})
 		c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
 	}
 	if !requiresUserDeliveryAcceptance(input.Assurance) {
-		c.setStatus(contract.StateReady, "ready", "verified patch is isolated; source writeback remains user-controlled", false, input.Budget)
+		c.setStatusWithAxes(contract.StateReady, "ready", "verified patch is isolated; source writeback remains user-controlled", false, input.Budget, runStatusAxes{
+			Run: contract.RunStateCompleted, Delivery: contract.DeliveryStateCandidate, Verification: contract.VerificationStateVerified,
+		})
 		c.emitL1DeliveryReportWithNotice(input.Executor.delivery, isolatedDeliveryNotice, input.DeliveryContext.DeliveryStyle)
 		return c.writeRunSnapshot(input.Store, input.Budget, contract.DeliveryKeep)
 	}
-	c.setStatus(contract.StateReady, "ready", "verified patch is isolated; awaiting required user acceptance", false, input.Budget)
+	if err := c.projectBlocked(input.Store, input.Budget, contract.StateNeedsHumanReview, "delivery", "user-delivery-decision-required", true, contract.DeliveryStateCandidate, contract.VerificationStateVerified); err != nil {
+		return err
+	}
 	c.emitL1DeliveryReport(input.Executor.delivery, input.DeliveryContext.DeliveryStyle)
 	delivery, deliveryErr := c.awaitDelivery(input.Context, input.Request, input.Store, input.Budget, input.Workspace, input.Commands, result.FinalDiff)
+	if deliveryErr == nil && delivery.Decision == contract.DeliveryKeep {
+		if err := c.advanceToReady(input.Store, input.Budget, filepath.Base(resultPath)); err != nil {
+			return err
+		}
+		c.setStatusWithAxes(contract.StateReady, "ready", "verified candidate kept isolated", false, input.Budget, runStatusAxes{
+			Run: contract.RunStateCompleted, Delivery: contract.DeliveryStateCandidate, Verification: contract.VerificationStateVerified,
+		})
+	}
 	if err := c.writeRunSnapshot(input.Store, input.Budget, delivery.Decision); err != nil {
 		return err
 	}

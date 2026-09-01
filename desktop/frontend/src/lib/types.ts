@@ -398,6 +398,10 @@ export interface AIPWorkbenchView {
 
 export interface AIPWorkbenchStatus {
   runId?: string;
+  runState?: "running" | "blocked" | "failed" | "cancelled" | "completed";
+  deliveryState?: "none" | "candidate" | "delivered";
+  verificationState?: "verified" | "partially_verified" | "unverified";
+  // Legacy diagnostic state. Product status must use the three explicit axes above.
   state?: string;
   stage?: string;
   stopReason?: string;

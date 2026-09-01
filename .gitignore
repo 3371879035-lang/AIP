@@ -67,6 +67,11 @@ benchmarks/context-maintenance-e2e/run/
 
 # Local scratch
 temp/
+/artifacts/
+/output/
+**/__pycache__/
+*.py[cod]
+/internal/control/session.jsonl.meta
 
 # Official theme art intermediate outputs / caches
 scripts/official-theme-art/out/

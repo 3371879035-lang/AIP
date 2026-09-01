@@ -46,7 +46,10 @@ const view: AIPWorkbenchView = {
   available: true,
   status: {
     runId: "run-42",
-    state: "ready",
+    runState: "completed",
+    deliveryState: "delivered",
+    verificationState: "verified",
+    state: "worker-failed",
     attempt: 2,
     modelCalls: 4,
     maxCalls: 12,
@@ -107,8 +110,26 @@ ok(rootEl.querySelector("[data-testid=aip-workbench-overview]") !== null, "publi
 ok(text.includes("Create the requested local tool.") && text.includes("A working command-line entry point"), "task and observable outcome are shown");
 ok(text.includes("Confirmed") && text.includes("Verified"), "understanding confirmation and verification status are distinct");
 ok(text.includes("AC-1") && text.includes("command:test") && text.includes("checker"), "acceptance and concrete evidence IDs are retained");
+ok(rootEl.querySelector(".aip-workbench__technical-details:not([open])") !== null, "technical evidence is collapsed by default");
 ok(rootEl.querySelector(".aip-workbench__output summary")?.textContent === "Redacted command output", "command output remains opt-in and labelled as redacted");
 ok(!text.includes("GraphRunner") && !text.includes("private transcript"), "internal graph and private transcript labels are not rendered");
+
+const contradictoryView: AIPWorkbenchView = {
+  ...view,
+  status: {
+    ...view.status,
+    runState: "blocked",
+    deliveryState: "candidate",
+    verificationState: "unverified",
+    state: "ready verified passed",
+    needsInput: true,
+  },
+};
+await act(async () => {
+  root.render(<LocaleProvider><OverviewHarness view={contradictoryView} /></LocaleProvider>);
+});
+const contradictoryText = rootEl.textContent || "";
+ok(contradictoryText.includes("Waiting for you") && !contradictoryText.includes("Verified"), "explicit AIP axes override contradictory legacy worker status");
 
 await act(async () => root.unmount());
 dom.window.close();

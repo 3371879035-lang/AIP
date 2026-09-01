@@ -259,7 +259,10 @@ func BuildVerificationReceipt(request ExecutionRequest, result ExecutionResult) 
 		hiddenVerified := !requiresHiddenVerification(request.HiddenOverlay) || last.HiddenVerification == HiddenVerificationPassed
 		observationVerified := len(request.TaskView.ObservationPlans) == 0 || observationsPass(last.Observations)
 		candidateVerified := result.FinalSHA256 != "" || isVerifiedHostReadOnlyRuntime(result, last) || isHostObservedNoSourceCandidate(result, last)
-		receipt.HarnessVerified = result.State == contract.StateReady && candidateVerified && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
+		// Harness verification is an evidence finding, not a Run or Delivery
+		// state. In particular it must not require an execution component to
+		// predeclare the product-level StateReady value.
+		receipt.HarnessVerified = candidateVerified && last.ScopeValid && last.TechnicalPass && hiddenVerified && observationVerified && commandResultsPass(last.Commands)
 	}
 	if receipt.HiddenVerification == "" {
 		if requiresHiddenVerification(request.HiddenOverlay) {

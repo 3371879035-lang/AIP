@@ -14,10 +14,11 @@ import (
 )
 
 func fallbackBrief(request string, evidence []string, alignErr error) contract.IdeaBrief {
+	runRequired := true
 	stateChangeRequired := true
 	brief := contract.IdeaBrief{
 		Version: contract.Version, ID: "idea-" + shortID(request), RawRequest: request,
-		IntentSummary: strings.TrimSpace(request), StateChangeRequired: &stateChangeRequired, Requirements: []string{strings.TrimSpace(request)},
+		IntentSummary: strings.TrimSpace(request), RunRequired: &runRequired, StateChangeRequired: &stateChangeRequired, Requirements: []string{strings.TrimSpace(request)},
 		NonGoals:     []string{"do not modify files outside approved scope", "do not install dependencies"},
 		EvidenceRefs: evidence,
 	}
@@ -105,25 +106,6 @@ func meaningFrameFromBrief(brief contract.IdeaBrief, route scope.RouteDecision, 
 	}}
 	frame.Unknowns = meaningUnknowns(brief.RawRequest, alignmentFailed)
 	return semantic.NormalizeMeaningFrame(frame)
-}
-
-func separateVerificationProcessRequirements(frame semantic.MeaningFrame) (semantic.MeaningFrame, []semantic.MeaningRequirement) {
-	request := strings.ToLower(strings.TrimSpace(frame.RawRequest))
-	verificationSignals := []string{"test", "unittest", "pytest", "coverage", "测试", "测试覆盖", "验收用例"}
-	if containsMeaningSignal(request, verificationSignals) {
-		return semantic.NormalizeMeaningFrame(frame), nil
-	}
-	kept := make([]semantic.MeaningRequirement, 0, len(frame.Requirements))
-	technical := []semantic.MeaningRequirement{}
-	for _, requirement := range frame.Requirements {
-		if containsMeaningSignal(strings.ToLower(requirement.Description), verificationSignals) {
-			technical = append(technical, requirement)
-			continue
-		}
-		kept = append(kept, requirement)
-	}
-	frame.Requirements = kept
-	return semantic.NormalizeMeaningFrame(frame), technical
 }
 
 func canonicalBehaviorSemantics(observableResult string) contract.RequirementSemantics {
@@ -226,13 +208,6 @@ func meaningUnknowns(request string, alignmentFailed bool) []contract.IntentUnkn
 		valueUnknown("unknown-boundary", "首个可验收版本明确不处理什么？", "边界会改变实现范围和验收标准。"),
 		valueUnknown("unknown-acceptance", "你准备用什么看得见的结果判断它真的完成了？", "验收方式决定检查系统需要冻结哪些证据。"),
 	)
-	lower := strings.ToLower(request)
-	if containsMeaningSignal(lower, []string{"文件", "消息", "隐私", "数据", "账号", "file", "message", "privacy", "data"}) {
-		unknowns = append(unknowns, valueUnknown("unknown-privacy", "它可以读取和保存哪些数据，哪些数据绝对不能碰？", "数据边界会改变权限和隐私风险。"))
-	}
-	if containsMeaningSignal(lower, []string{"删除", "移动", "写入", "清理", "delete", "move", "write", "clean"}) {
-		unknowns = append(unknowns, valueUnknown("unknown-reversibility", "哪些动作必须只给建议，哪些动作可以执行并且如何撤销？", "可逆性会改变执行权限和恢复策略。"))
-	}
 	return unknowns
 }
 
@@ -245,15 +220,6 @@ func valueUnknown(id, question, reason string) contract.IntentUnknown {
 			Tradeoff: "多一次确认，但避免由模型代替用户决定价值取舍。",
 		}, {Label: "暂停本次任务", Outcome: "不启动 Builder", Tradeoff: "保留当前证据，之后再继续。"}},
 	}
-}
-
-func containsMeaningSignal(value string, signals []string) bool {
-	for _, signal := range signals {
-		if strings.Contains(value, signal) {
-			return true
-		}
-	}
-	return false
 }
 
 func applyMeaningGuidanceSelection(frame semantic.MeaningFrame, unknown contract.IntentUnknown, selected, source string) (semantic.MeaningFrame, contract.GuidanceDecision, error) {
@@ -381,11 +347,17 @@ func verificationPreflight(commands []aipruntime.CommandSpec, requireSandbox boo
 }
 
 func acceptanceFromIntent(draft contract.IntentDraft, proposal contract.ScopeProposal, commands []aipruntime.CommandSpec) (contract.AcceptanceBundle, error) {
-	if err := verificationPreflight(commands, false); err != nil {
-		return contract.AcceptanceBundle{}, err
-	}
-	criteria := make([]contract.AcceptanceCriterion, 0, len(draft.Requirements)*len(commands))
+	criteria := make([]contract.AcceptanceCriterion, 0, len(draft.Requirements)*max(1, len(commands)))
 	for i, requirement := range draft.Requirements {
+		if len(commands) == 0 {
+			criteria = append(criteria, contract.AcceptanceCriterion{
+				ID: fmt.Sprintf("accept-%03d-manual", i+1), RequirementIDs: []string{requirement.ID},
+				Kind: "manual", Description: requirement.Description,
+				Expected:     "The delivered candidate visibly satisfies this requirement; automatic verification is not yet available.",
+				EvidenceRefs: []string{"candidate-review-required"},
+			})
+			continue
+		}
 		for j, command := range commands {
 			criteria = append(criteria, contract.AcceptanceCriterion{
 				ID: fmt.Sprintf("accept-%03d-%03d", i+1, j+1), RequirementIDs: []string{requirement.ID},
@@ -412,4 +384,32 @@ func acceptanceFromIntent(draft contract.IntentDraft, proposal contract.ScopePro
 		return contract.AcceptanceBundle{}, fmt.Errorf("generated acceptance is not ready: %s", strings.Join(readiness.BlockingReasons, "; "))
 	}
 	return bundle, nil
+}
+
+// manualAcceptancePlan freezes what must be reviewed without pretending that
+// a project already has an executable oracle. It permits the Worker to produce
+// a candidate while mechanically preventing automatic Ready/Completed claims.
+func manualAcceptancePlan(draft contract.IntentDraft) (contract.AcceptancePlan, string, error) {
+	draft = contract.NormalizeIntentDraft(draft)
+	requirements := make([]contract.Requirement, 0, len(draft.Requirements))
+	cases := make([]contract.BehaviorCase, 0, len(draft.Requirements))
+	for index, requirement := range draft.Requirements {
+		requirements = append(requirements, contract.Requirement{ID: requirement.ID, Description: requirement.Description})
+		cases = append(cases, contract.BehaviorCase{
+			ID: fmt.Sprintf("manual-%03d", index+1), RequirementIDs: []string{requirement.ID}, Kind: contract.BehaviorPositive,
+			Given:        "the confirmed task and its authorized inputs",
+			When:         "the candidate is reviewed in an environment capable of exercising the requested result",
+			Then:         requirement.Description,
+			OracleHint:   "manual review is required because no independent executable verifier existed before implementation",
+			EvidenceRefs: []string{"candidate-review-required"},
+		})
+	}
+	intentHash, err := contract.SHA256(draft)
+	if err != nil {
+		return contract.AcceptancePlan{}, "", err
+	}
+	return intent.FreezeAcceptancePlan(requirements, contract.AcceptancePlan{
+		Version: contract.Version, IntentID: draft.ID, IntentSHA256: intentHash,
+		Mode: contract.VerificationManual, Cases: cases,
+	})
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -209,6 +208,45 @@ func TestCoordinatorNormalTurnExecutesOnlyAfterModelAdmission(t *testing.T) {
 	}
 }
 
+func TestCoordinatorAdmitsDurableReadOnlyWorkAsAnAIPRun(t *testing.T) {
+	runRequired := true
+	stateChangeRequired := false
+	brief := contract.IdeaBrief{
+		IntentSummary:       "audit the repository and deliver a durable report",
+		Requirements:        []string{"inspect the repository", "deliver an evidence-backed report"},
+		RunRequired:         &runRequired,
+		StateChangeRequired: &stateChangeRequired,
+	}
+	coordinator := &Coordinator{}
+	executionCalls := 0
+	receipt, err := coordinator.HandleTurn(context.Background(), control.AIPTurnRequest{
+		TurnID: "turn-durable-read-only",
+		Run: control.AIPRunRequest{
+			Mode: control.AIPModeNormal, RawInput: "audit this repository and deliver a report",
+			Runtime: conversationRuntimeStub{result: control.ConversationResult{Admission: &brief}},
+		},
+		RunExecution: func(_ context.Context, run control.AIPRunRequest, _ func(context.Context, control.AIPRunRequest) error) error {
+			executionCalls++
+			if run.AdmissionBrief == nil || run.AdmissionBrief.RunRequired == nil || !*run.AdmissionBrief.RunRequired {
+				t.Fatalf("durable read-only admission was not carried into the Run: %+v", run.AdmissionBrief)
+			}
+			if run.AdmissionBrief.StateChangeRequired == nil || *run.AdmissionBrief.StateChangeRequired {
+				t.Fatalf("read-only work was rewritten as a mutation: %+v", run.AdmissionBrief)
+			}
+			coordinator.mu.Lock()
+			coordinator.status = contract.AIPRunStatus{RunID: "run-read-only-audit", RunState: contract.RunStateRunning}
+			coordinator.mu.Unlock()
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executionCalls != 1 || receipt.Disposition != control.TurnDispositionExecute || receipt.RunID != "run-read-only-audit" {
+		t.Fatalf("durable read-only turn calls=%d receipt=%+v", executionCalls, receipt)
+	}
+}
+
 func TestCoordinatorReportsExploreWhenExecutionAdmissionIsWithdrawn(t *testing.T) {
 	brief := contract.IdeaBrief{IntentSummary: "inspect the cause", Requirements: []string{"report the cause"}}
 	coordinator := &Coordinator{}
@@ -280,7 +318,8 @@ func TestExplicitReadPathsFromNaturalLanguageRestriction(t *testing.T) {
 	}
 }
 
-func TestManagedToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {
+func TestToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {
+	t.Setenv("AIP_TOOLCHAINS_HOME", "")
 	root := t.TempDir()
 	toolchains := filepath.Join(root, ".toolchains")
 	if err := os.MkdirAll(toolchains, 0o755); err != nil {
@@ -290,23 +329,16 @@ func TestManagedToolchainsDirSearchesAncestorsOfTaskRoot(t *testing.T) {
 	if err := os.MkdirAll(taskRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := (&Coordinator{}).managedToolchainsDir(taskRoot); got != toolchains {
-		t.Fatalf("managed toolchains dir = %q, want %q", got, toolchains)
+	if got := (&Coordinator{}).toolchainsDir(taskRoot); got != toolchains {
+		t.Fatalf("toolchains dir = %q, want %q", got, toolchains)
 	}
 }
 
-func TestManagedToolchainsDirSkipsCloserDirectoryWithoutManagedPython(t *testing.T) {
+func TestToolchainsDirPrefersNearestExistingDirectoryWithoutInspectingContents(t *testing.T) {
+	t.Setenv("AIP_TOOLCHAINS_HOME", "")
 	root := t.TempDir()
-	wanted := filepath.Join(root, ".toolchains")
-	pythonName := "python"
-	if runtime.GOOS == "windows" {
-		pythonName += ".exe"
-	}
-	python := filepath.Join(wanted, "python-3.12-standalone", "python", pythonName)
-	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(python, []byte("managed-python"), 0o700); err != nil {
+	outer := filepath.Join(root, ".toolchains")
+	if err := os.MkdirAll(outer, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	taskRoot := filepath.Join(root, "repo", "samples", "fixture")
@@ -317,11 +349,25 @@ func TestManagedToolchainsDirSkipsCloserDirectoryWithoutManagedPython(t *testing
 	if err := os.MkdirAll(closer, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(closer, "aip-reasonix.exe"), []byte("not-python"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(closer, "runtime-manifest.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := (&Coordinator{}).managedToolchainsDir(taskRoot); got != wanted {
-		t.Fatalf("managed toolchains dir = %q, want Python-capable ancestor %q", got, wanted)
+	if got := (&Coordinator{}).toolchainsDir(taskRoot); got != closer {
+		t.Fatalf("toolchains dir = %q, want nearest existing directory %q", got, closer)
+	}
+}
+
+func TestToolchainsDirHonorsExplicitConfigurationBeforeDiscovery(t *testing.T) {
+	root := t.TempDir()
+	discovered := filepath.Join(root, ".toolchains")
+	configured := filepath.Join(t.TempDir(), "configured-toolchains")
+	if err := os.MkdirAll(discovered, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIP_TOOLCHAINS_HOME", configured)
+
+	if got := (&Coordinator{}).toolchainsDir(root); got != configured {
+		t.Fatalf("toolchains dir = %q, want explicit configuration %q", got, configured)
 	}
 }
 
@@ -631,14 +677,14 @@ func TestMeaningFrameGuidancePreservesStructuredRequirements(t *testing.T) {
 	}
 }
 
-func TestFileMeaningFrameBuildsOrderedValueAgenda(t *testing.T) {
-	brief := fallbackBrief("帮我做一个文件清理和分类工具", nil, nil)
+func TestVagueMeaningFrameBuildsDomainNeutralValueAgenda(t *testing.T) {
+	brief := fallbackBrief("我有一个还没想清楚的想法", nil, nil)
 	frame := meaningFrameFromBrief(brief, scope.RouteDecision{Kind: scope.RouteAmbiguousProgramming}, false)
 	agenda, err := semantic.BuildDecisionAgenda(frame, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"unknown-visible-outcome", "unknown-boundary", "unknown-privacy", "unknown-reversibility", "unknown-acceptance"}
+	want := []string{"unknown-visible-outcome", "unknown-boundary", "unknown-acceptance"}
 	if len(agenda.Questions) != len(want) {
 		t.Fatalf("questions = %#v", agenda.Questions)
 	}
@@ -795,26 +841,6 @@ func TestTechnicalModelUnknownsDoNotBecomeUserValueQuestions(t *testing.T) {
 	draft := intentDraftFromBrief(brief, scope.RouteDecision{Kind: scope.RouteProgramming}, false)
 	if len(draft.Unknowns) != 0 {
 		t.Fatalf("technical model unknowns became user questions: %+v", draft.Unknowns)
-	}
-}
-
-func TestProjectTestProcessDoesNotBecomeUserBehaviorRequirement(t *testing.T) {
-	frame := semantic.MeaningFrame{
-		RawRequest: "Build a deterministic file advice function using only supplied metadata.",
-		Requirements: []semantic.MeaningRequirement{
-			{ID: "req-1", Description: "Return deterministic file advice."},
-			{ID: "req-2", Description: "Preserve and extend test_file_advisor.py using Python unittest."},
-		},
-	}
-	filtered, technical := separateVerificationProcessRequirements(frame)
-	if len(filtered.Requirements) != 1 || filtered.Requirements[0].ID != "req-1" || len(technical) != 1 || technical[0].ID != "req-2" {
-		t.Fatalf("verification process was not separated: frame=%#v technical=%#v", filtered, technical)
-	}
-
-	frame.RawRequest = "Add unittest coverage for deterministic file advice."
-	filtered, technical = separateVerificationProcessRequirements(frame)
-	if len(filtered.Requirements) != 2 || len(technical) != 0 {
-		t.Fatalf("an explicit user test requirement was removed: frame=%#v technical=%#v", filtered, technical)
 	}
 }
 

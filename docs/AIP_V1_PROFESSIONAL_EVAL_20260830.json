@@ -1,6 +1,7 @@
 {
   "schema": "aip.professional-eval-summary/v1",
   "generated_on": "2026-08-30",
+  "corrected_on": "2026-08-31",
   "subject": {
     "runtime_revision": "7a998c56c256420b9e28042f64b96333b545d593",
     "evaluator_revision": "7dd92bea579d0b819964b4111d1ffc5d7da59536",
@@ -55,11 +56,19 @@
       "decision": "teach the simulator to answer valid generic clarification requests before attributing any runtime defect"
     },
     {
+      "id": "execution-capability-ordering",
+      "owner": "AIP",
+      "classification": "structural",
+      "local_patch_suitable": false,
+      "evidence": ["A3"],
+      "decision": "separate immutable user semantics from revocable execution choices, project path-free observed capabilities before planning, reject unavailable candidates, and allow at most one generic replan"
+    },
+    {
       "id": "generated-test-and-command-quality",
       "owner": "model",
       "classification": "model-capability",
       "local_patch_suitable": false,
-      "evidence": ["G3", "A1", "A3"],
+      "evidence": ["G3", "A1"],
       "decision": "preserve fail-closed behavior and do not add runtime prompts or language-specific prechecks"
     },
     {
@@ -71,5 +80,23 @@
       "decision": "store native currency and conversion separately"
     }
   ],
+  "corrections": [
+    {
+      "evidence": "A3",
+      "prior_attribution": "model/environment",
+      "corrected_attribution": "AIP defect primary; model anchoring secondary",
+      "candidate_fix_status": "implemented in the current working tree; one real-model candidate trial passed, repeated stability validation pending"
+    }
+  ],
+  "candidate_follow_up": {
+    "date": "2026-08-31",
+    "revision": "5590d917f9e5+diff-22bb423ab37a",
+    "scenario": "g3-text-stats-g3-r01",
+    "status": "passed-one-trial",
+    "cost_cny": 0.20309568,
+    "evidence": "D:\\AI编程项目\\AIP-experiments\\alpha8-general-runtime-20260831-live-r3",
+    "result": "Harness and Checker passed. The model selected Python only after observed capability projection; MeaningFrame, FrozenTask and Canonical Program retained the source-grounded language-neutral user request.",
+    "scope_limit": "This candidate trial does not change the historical report subject revision and is not evidence of three-run stability or release readiness."
+  },
   "artifacts_root": "D:\\AI编程项目\\AIP-experiments\\aip-v1-professional-eval-20260830"
 }

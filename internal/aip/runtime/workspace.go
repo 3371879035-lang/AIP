@@ -35,6 +35,11 @@ type Workspace struct {
 	Root           string
 	BaselineCommit string
 	SourceSnapshot ProjectSnapshot
+	// InputPaths is the Host-created projection of explicitly authorized task
+	// inputs into this isolated workspace. Keys are stable AuthorityInput IDs;
+	// values are absolute paths inside Root. It is execution metadata, not a
+	// second permission policy.
+	InputPaths map[string]string
 }
 
 type WorkspaceChange struct {
@@ -165,8 +170,8 @@ func prepareIsolatedWorkspace(sourceRoot, destination string, files []string) (W
 		return Workspace{}, err
 	}
 	if runtime.GOOS == "windows" {
-		// The official HoK platform contains deeply nested Python sources. This
-		// affects only the disposable AIP repository, never the user source tree.
+		// Windows workspaces may contain deeply nested project paths. This affects
+		// only the disposable AIP repository, never the user source tree.
 		if err := git(dest, "config", "core.longpaths", "true"); err != nil {
 			return Workspace{}, err
 		}
@@ -182,6 +187,187 @@ func prepareIsolatedWorkspace(sourceRoot, destination string, files []string) (W
 		return Workspace{}, err
 	}
 	return Workspace{SourceRoot: source, Root: dest, BaselineCommit: strings.TrimSpace(commit), SourceSnapshot: snapshot}, nil
+}
+
+// MaterializeAuthorizedInputs copies user-supplied local inputs into an
+// existing isolated workspace and commits them into its frozen baseline.
+// Project-local inputs retain their relative path; external inputs receive a
+// generated internal path. The caller still owns disclosure and write policy.
+func MaterializeAuthorizedInputs(workspace Workspace, authority contract.AuthorityEnvelope) (Workspace, error) {
+	if err := ensureIsolationRoot(workspace.Root); err != nil {
+		return Workspace{}, err
+	}
+	workspace.InputPaths = make(map[string]string)
+	changed := false
+	for _, input := range authority.Inputs {
+		if !hasAuthorityCapability(authority.Capabilities, contract.AuthorityReadLocal) ||
+			!hasAuthorityCapability(input.Capabilities, contract.AuthorityReadLocal) ||
+			strings.TrimSpace(input.LocalPath) == "" {
+			continue
+		}
+		source, err := filepath.Abs(input.LocalPath)
+		if err != nil {
+			return Workspace{}, fmt.Errorf("resolve authorized input %q: %w", input.DisplayName, err)
+		}
+		info, err := os.Lstat(source)
+		if err != nil {
+			return Workspace{}, fmt.Errorf("inspect authorized input %q: %w", input.DisplayName, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return Workspace{}, fmt.Errorf("authorized input cannot be a symbolic link: %s", input.DisplayName)
+		}
+		relative, projectLocal := relativeInside(workspace.SourceRoot, source)
+		if !projectLocal {
+			relative = filepath.Join(".aip-inputs", safeInputComponent(input.ID, source), filepath.Base(source))
+		}
+		destination, err := resolveInside(workspace.Root, relative)
+		if err != nil {
+			return Workspace{}, err
+		}
+		copied, err := copyAuthorizedInput(source, destination)
+		if err != nil {
+			return Workspace{}, fmt.Errorf("materialize authorized input %q: %w", input.DisplayName, err)
+		}
+		changed = changed || copied
+		workspace.InputPaths[input.ID] = destination
+	}
+	if changed {
+		if err := git(workspace.Root, "add", "-A"); err != nil {
+			return Workspace{}, err
+		}
+		if err := git(workspace.Root, "commit", "--allow-empty", "-qm", "AIP authorized inputs"); err != nil {
+			return Workspace{}, err
+		}
+		commit, err := gitOutput(workspace.Root, "rev-parse", "HEAD")
+		if err != nil {
+			return Workspace{}, err
+		}
+		workspace.BaselineCommit = strings.TrimSpace(commit)
+	}
+	return workspace, nil
+}
+
+func copyAuthorizedInput(source, destination string) (bool, error) {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("symbolic links are not allowed: %s", source)
+	}
+	if info.IsDir() {
+		changed := false
+		err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("symbolic links are not allowed: %s", path)
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(source, path)
+			if err != nil || !filepath.IsLocal(rel) {
+				return fmt.Errorf("authorized input path escapes its directory: %s", path)
+			}
+			copied, err := copyAuthorizedInputFile(path, filepath.Join(destination, rel))
+			changed = changed || copied
+			return err
+		})
+		return changed, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("authorized input is not a regular file or directory: %s", source)
+	}
+	return copyAuthorizedInputFile(source, destination)
+}
+
+func copyAuthorizedInputFile(source, destination string) (bool, error) {
+	if existing, err := os.Stat(destination); err == nil {
+		if existing.IsDir() {
+			return false, fmt.Errorf("authorized input collides with directory: %s", destination)
+		}
+		same, err := filesEqual(source, destination)
+		if err != nil || !same {
+			return false, fmt.Errorf("authorized input collides with project file: %s", destination)
+		}
+		return false, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return false, err
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return false, err
+	}
+	return true, out.Close()
+}
+
+func filesEqual(left, right string) (bool, error) {
+	leftData, err := os.ReadFile(left)
+	if err != nil {
+		return false, err
+	}
+	rightData, err := os.ReadFile(right)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(leftData, rightData), nil
+}
+
+func relativeInside(root, path string) (string, bool) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, path)
+	return filepath.ToSlash(rel), err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+func safeInputComponent(id, source string) string {
+	var b strings.Builder
+	for _, value := range id {
+		if value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' || value >= '0' && value <= '9' || value == '-' || value == '_' {
+			b.WriteRune(value)
+		}
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	sum := sha256.Sum256([]byte(source))
+	return "input-" + hex.EncodeToString(sum[:6])
+}
+
+func hasAuthorityCapability(values []contract.AuthorityCapability, capability contract.AuthorityCapability) bool {
+	for _, value := range values {
+		if value == capability {
+			return true
+		}
+	}
+	return false
 }
 
 // PrepareReusableIsolatedWorkspace reopens a preflight copy only when it is

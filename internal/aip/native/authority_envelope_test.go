@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/aip/graph"
 	aipruntime "reasonix/internal/aip/runtime"
 	"reasonix/internal/aip/scope"
+	"reasonix/internal/control"
 )
 
 func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *testing.T) {
@@ -30,10 +31,11 @@ func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *
 			t.Fatal(err)
 		}
 	}
-	envelope, err := authorityEnvelopeFromRequest(root, "From zero, create an experiment under experiments/memory_run/. Do not read archive.")
-	if err != nil {
-		t.Fatal(err)
-	}
+	envelope := testAuthorityEnvelope(t, root, func(value *contract.AuthorityEnvelope) {
+		value.WriteRoots = []string{"experiments/memory_run"}
+		value.CreateRoots = []string{"experiments/memory_run"}
+		value.DeniedRoots = append(value.DeniedRoots, "archive", "experiments/previous")
+	})
 	if !authorityAllowsPath(envelope, "experiments/memory_run/train.py", envelope.CreateRoots) {
 		t.Fatal("new experiment path was not authorized")
 	}
@@ -43,17 +45,12 @@ func TestAuthorityEnvelopeLetsL2ChooseExactFilesInsideDirectoryAuthorization(t *
 	if authorityAllowsPath(envelope, "experiments/previous/train.py", envelope.ReadRoots) {
 		t.Fatal("old experiment path was authorized")
 	}
-	for _, denied := range envelope.DeniedRoots {
-		if strings.Contains(denied, "previous") {
-			t.Fatalf("old experiment name leaked into authority envelope: %#v", envelope.DeniedRoots)
-		}
-	}
 	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range metadata.Snapshot.Files {
-		if file.Path == "archive/old.py" || strings.HasPrefix(file.Path, "experiments/") {
+		if file.Path == "archive/old.py" || strings.HasPrefix(file.Path, "experiments/previous/") {
 			t.Fatal("denied source entered metadata inspection")
 		}
 	}
@@ -89,6 +86,10 @@ func TestExecutionWorkspaceIncludesAuthorizedProjectClosureBeyondExactMethodScop
 		}
 	}
 	envelope := contract.AuthorityEnvelope{
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal, contract.AuthorityDiscloseModel,
+			contract.AuthorityWriteWorkspace, contract.AuthorityExecuteProcess,
+		},
 		ReadRoots:  []string{"."},
 		WriteRoots: []string{"."},
 		DeniedRoots: []string{
@@ -136,12 +137,32 @@ func TestAuthorityEnvelopeAllowsCheckpointOutputsUnlessUserExplicitlyDeniesThem(
 		t.Fatalf("checkpoint output was blocked by default: %#v", envelope)
 	}
 
-	restricted, err := authorityEnvelopeFromRequest(root, "aip authority deny roots: checkpoints")
-	if err != nil {
-		t.Fatal(err)
-	}
+	restricted := testAuthorityEnvelope(t, root, func(value *contract.AuthorityEnvelope) {
+		value.DeniedRoots = append(value.DeniedRoots, "checkpoints")
+	})
 	if authorityAllowsPath(restricted, "checkpoints/model.ckpt.json", restricted.CreateRoots) {
 		t.Fatalf("explicit checkpoint restriction was ignored: %#v", restricted)
+	}
+}
+
+func TestAuthorityEnvelopeDoesNotTurnScenarioPhrasesIntoPermissionRules(t *testing.T) {
+	root := t.TempDir()
+	requests := []string{
+		"Create a new experiment under experiments/new_run/ from scratch",
+		"从零创建一个实验，只在新目录中写入",
+		"I have a rough idea and want to explore it first",
+	}
+	for _, request := range requests {
+		envelope, err := authorityEnvelopeFromRequest(root, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(envelope.WriteRoots, ","); got != "." {
+			t.Fatalf("scenario prose %q rewrote write authority to %q", request, got)
+		}
+		if got := strings.Join(envelope.CreateRoots, ","); got != "." {
+			t.Fatalf("scenario prose %q rewrote create authority to %q", request, got)
+		}
 	}
 }
 
@@ -156,10 +177,11 @@ func TestMethodScopeRejectsDeniedAndOutOfRootPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "archive", "old.py"), []byte("pass\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := authorityEnvelopeFromRequest(root, "Create a new experiment under experiments/new_run/ from scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
+	envelope := testAuthorityEnvelope(t, root, func(value *contract.AuthorityEnvelope) {
+		value.WriteRoots = []string{"experiments/new_run"}
+		value.CreateRoots = []string{"experiments/new_run"}
+		value.DeniedRoots = append(value.DeniedRoots, "archive")
+	})
 	metadata, err := aipruntime.InspectProjectMetadata(root, envelope.DeniedRoots)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +244,12 @@ func TestMethodScopeAllowsReadOnlyExistingRuntimeProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	envelope := contract.AuthorityEnvelope{ReadRoots: []string{"."}}
+	envelope := contract.AuthorityEnvelope{
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal, contract.AuthorityDiscloseModel, contract.AuthorityExecuteProcess,
+		},
+		ReadRoots: []string{"."},
+	}
 	metadata, err := aipruntime.InspectProjectMetadata(root, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +277,13 @@ func TestMethodScopeAllowsReadOnlyExistingRuntimeProbe(t *testing.T) {
 	}
 }
 
+func TestReadRootCannotSubstituteForMissingLocalReadCapability(t *testing.T) {
+	envelope := contract.AuthorityEnvelope{ReadRoots: []string{"."}}
+	if authorityAllowsReadPath(envelope, "README.md") {
+		t.Fatal("path metadata silently granted READ_LOCAL")
+	}
+}
+
 func TestStaticVerificationCommandCanAuthorizeOnlyANewExactTestPath(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "existing_test.py"), []byte("# existing\n"), 0o600); err != nil {
@@ -270,49 +304,16 @@ func TestStaticVerificationCommandCanAuthorizeOnlyANewExactTestPath(t *testing.T
 	}
 }
 
-func TestUnittestDiscoveryCommandAuthorizesOneDeterministicGreenfieldVerifierTest(t *testing.T) {
-	root := t.TempDir()
-	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"."}, DeniedRoots: []string{"private"}}
-	commands := []aipruntime.CommandSpec{
-		{ID: "discover", Command: "python -m unittest discover -s tests -p test_*.py"},
-		{ID: "wrong-pattern", Command: "python -m unittest discover -s specs -p spec_*.py"},
-		{ID: "denied-root", Command: "python -m unittest discover -s private/tests -p test_*.py"},
-	}
-	if got, want := verifierTestPathsFromStaticCommands(root, envelope, commands), []string{"tests/test_aip_acceptance.py"}; !slices.Equal(got, want) {
-		t.Fatalf("static verifier discovery paths = %#v, want %#v", got, want)
-	}
-}
-
-func TestDirectGreenfieldMethodScopeUsesExplicitFilesAndCommand(t *testing.T) {
-	draft := contract.IntentDraft{RawRequest: "在当前项目根目录从零创建 `temperature_tools.py`、`test_temperature_tools.py` 和 `README.md`；实际运行 `python -m pytest -q`。"}
-	proposal, commands, ok := directGreenfieldMethodScopeProposal(draft)
-	if !ok {
-		t.Fatal("explicit create-only request did not produce a direct method scope")
-	}
-	if got, want := strings.Join(proposal.CreatePaths, ","), "README.md,temperature_tools.py,test_temperature_tools.py"; got != want {
-		t.Fatalf("create paths = %q, want %q", got, want)
-	}
-	if proposal.Reason == "" || len(commands) != 1 || commands[0].Command != "python -m pytest -q" {
-		t.Fatalf("proposal=%+v commands=%+v", proposal, commands)
-	}
-	assessment := assessTaskAssurance(draft.RawRequest, draft, contract.ScopeProposal{CreatePaths: proposal.CreatePaths}, commands)
-	assurance, err := assessment.Vector.MinimumAssurance()
+func TestMethodScopeCommandsDoesNotUseALanguageAllowlist(t *testing.T) {
+	commands, err := methodScopeCommands(contract.MethodScopeProposal{
+		VerificationCommands: []string{"project-check --manifest verification.json"},
+		Reason:               "use the task-local static verifier selected after capability discovery",
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if methodSupportRequired(draft.RawRequest, scope.RouteDecision{Kind: scope.RouteExecute}, assurance) {
-		t.Fatalf("clear greenfield request unnecessarily activated L2: %+v", assessment)
-	}
-}
-
-func TestDirectGreenfieldMethodScopeRejectsUnclearOrEscapingPaths(t *testing.T) {
-	for _, request := range []string{
-		"从零做一个 Python 工程，之后再决定文件和测试命令。",
-		"创建 `../outside.py` 并运行 `python -m pytest -q`。",
-	} {
-		if _, _, ok := directGreenfieldMethodScopeProposal(contract.IntentDraft{RawRequest: request}); ok {
-			t.Fatalf("unsafe or underspecified request was treated as direct greenfield scope: %q", request)
-		}
+	if len(commands) != 1 || commands[0].Command != "project-check --manifest verification.json" {
+		t.Fatalf("commands = %#v", commands)
 	}
 }
 
@@ -329,85 +330,64 @@ func TestMethodScopeAllowsPinnedPythonMinorVersion(t *testing.T) {
 	}
 }
 
-func TestDirectoryAuthorizedCreateScopeDoesNotBecomeHighRiskFromFileCountAlone(t *testing.T) {
-	envelope := contract.AuthorityEnvelope{
-		CreateRoots: []string{"experiments/memory_run"},
-		DeniedRoots: []string{"archive", "checkpoints"},
-	}
+func TestAuthorityProfilesDecideConfirmationPostureWithoutChangingHardRoots(t *testing.T) {
 	proposal := contract.ScopeProposal{
-		Risk:           contract.ScopeHigh,
-		BlockedReasons: []string{"more_than_8_write_paths"},
-		CreatePaths: []string{
-			"experiments/memory_run/__init__.py",
-			"experiments/memory_run/agent.py",
-			"experiments/memory_run/config.py",
-			"experiments/memory_run/memory.py",
-			"experiments/memory_run/model.py",
-			"experiments/memory_run/platform.py",
-			"experiments/memory_run/processes.py",
-			"experiments/memory_run/schema.py",
-			"experiments/memory_run/train.py",
-		},
+		Risk: contract.ScopeLow, WritePaths: []string{"src/main.go"}, CommandIDs: []string{"test"},
 	}
-
-	got := applyDirectoryAuthorityRisk(proposal, envelope)
-	if got.Risk != contract.ScopeMedium || len(got.BlockedReasons) != 0 {
-		t.Fatalf("proposal = %+v, want bounded medium-risk create scope", got)
+	if !authorityRequiresScopeDecision(contract.AuthorityProfileProtected, proposal) {
+		t.Fatal("protected profile did not require a user decision")
+	}
+	if authorityRequiresScopeDecision(contract.AuthorityProfileAutomatic, proposal) {
+		t.Fatal("automatic profile prompted for a low-risk in-authority action")
+	}
+	proposal.Risk = contract.ScopeHigh
+	if !authorityRequiresScopeDecision(contract.AuthorityProfileAutomatic, proposal) {
+		t.Fatal("automatic profile did not stop for high-impact facts")
+	}
+	if authorityRequiresScopeDecision(contract.AuthorityProfileFull, proposal) {
+		t.Fatal("full-access profile recreated an ordinary approval gate")
 	}
 }
 
-func TestDirectoryAuthorizedFinalScopeCanBeApproved(t *testing.T) {
-	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"experiments/memory_run"}}
-	proposal := contract.ScopeProposal{
-		Version:        contract.Version,
-		ID:             "scope-l2-method",
-		SnapshotSHA256: "snapshot",
-		Risk:           contract.ScopeHigh,
-		BlockedReasons: []string{"more_than_8_write_paths"},
-		CreatePaths: []string{
-			"experiments/memory_run/__init__.py",
-			"experiments/memory_run/agent.py",
-			"experiments/memory_run/config.py",
-			"experiments/memory_run/memory.py",
-			"experiments/memory_run/model.py",
-			"experiments/memory_run/platform.py",
-			"experiments/memory_run/processes.py",
-			"experiments/memory_run/schema.py",
-			"experiments/memory_run/train.py",
-		},
+func TestStandardAuthorityProfilesCompileOneCompleteCapabilitySet(t *testing.T) {
+	want := []contract.AuthorityCapability{
+		contract.AuthorityReadLocal,
+		contract.AuthorityDiscloseModel,
+		contract.AuthoritySendNetwork,
+		contract.AuthorityWriteWorkspace,
+		contract.AuthorityExecuteProcess,
+		contract.AuthorityUseCredential,
+		contract.AuthorityExternalEffect,
 	}
-
-	approvedProposal, approval, err := approveScopeWithinAuthority(proposal, envelope, "authority-envelope", "nonce")
-	if err != nil {
-		t.Fatalf("final directory-authorized scope was rejected: %v", err)
-	}
-	if approvedProposal.Risk != contract.ScopeMedium || !approval.Approved {
-		t.Fatalf("proposal = %+v, approval = %+v", approvedProposal, approval)
-	}
-}
-
-func TestDirectoryAuthorityRiskDoesNotRelaxExistingWritesOrOtherBlockers(t *testing.T) {
-	envelope := contract.AuthorityEnvelope{CreateRoots: []string{"experiments/memory_run"}}
-	tests := []contract.ScopeProposal{
-		{
-			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths"},
-			WritePaths:  []string{"experiments/memory_run/existing.py"},
-			CreatePaths: []string{"experiments/memory_run/new.py"},
-		},
-		{
-			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths", "network_publish"},
-			CreatePaths: []string{"experiments/memory_run/new.py"},
-		},
-		{
-			Risk: contract.ScopeHigh, BlockedReasons: []string{"more_than_8_write_paths"},
-			CreatePaths: []string{"src/outside.py"},
-		},
-	}
-	for i, proposal := range tests {
-		got := applyDirectoryAuthorityRisk(proposal, envelope)
-		if got.Risk != contract.ScopeHigh || len(got.BlockedReasons) == 0 {
-			t.Fatalf("case %d proposal = %+v, high-risk boundary was relaxed", i, got)
+	for _, profile := range []contract.AuthorityProfile{
+		contract.AuthorityProfileProtected,
+		contract.AuthorityProfileAutomatic,
+		contract.AuthorityProfileFull,
+	} {
+		envelope, err := authorityEnvelopeFromProfile(t.TempDir(), profile, nil)
+		if err != nil {
+			t.Fatalf("profile %q: %v", profile, err)
 		}
+		for _, capability := range want {
+			if !contract.HasAuthorityCapability(envelope.Capabilities, capability) {
+				t.Errorf("profile %q lost capability %q: %+v", profile, capability, envelope.Capabilities)
+			}
+		}
+	}
+}
+
+func TestCustomAuthorityCanBeReadOnlyWithoutFakeWriteRoots(t *testing.T) {
+	root := t.TempDir()
+	envelope, err := normalizeAuthorityEnvelope(contract.AuthorityEnvelope{
+		Profile: contract.AuthorityProfileCustom, ProjectRoot: root,
+		Capabilities: []contract.AuthorityCapability{contract.AuthorityReadLocal, contract.AuthorityDiscloseModel},
+		ReadRoots:    []string{"."},
+	})
+	if err != nil {
+		t.Fatalf("read-only custom Authority was rejected: %v", err)
+	}
+	if len(envelope.WriteRoots) != 0 || len(envelope.CreateRoots) != 0 {
+		t.Fatalf("read-only custom Authority gained fake write roots: %+v", envelope)
 	}
 }
 
@@ -428,10 +408,9 @@ func TestAuthorityEnvelopeCanDriveClearExistingSourceTaskWithoutL2FileGuess(t *t
 			t.Fatal(err)
 		}
 	}
-	envelope, err := authorityEnvelopeFromRequest(root, "修复重试计算，不要读取 archive")
-	if err != nil {
-		t.Fatal(err)
-	}
+	envelope := testAuthorityEnvelope(t, root, func(value *contract.AuthorityEnvelope) {
+		value.DeniedRoots = append(value.DeniedRoots, "archive")
+	})
 	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
 	if err != nil {
 		t.Fatal(err)
@@ -440,8 +419,8 @@ func TestAuthorityEnvelopeCanDriveClearExistingSourceTaskWithoutL2FileGuess(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(discovery.Candidate.WritePaths, ","), "src/retry.go") || !strings.Contains(strings.Join(discovery.Candidate.WritePaths, ","), "src/parser.go") {
-		t.Fatalf("directory authority did not expose source candidates: %#v", discovery.Candidate.WritePaths)
+	if len(discovery.Candidate.WritePaths)+len(discovery.Candidate.CreatePaths) != 0 {
+		t.Fatalf("AIP froze model-selected implementation paths before execution: %#v", discovery.Candidate)
 	}
 	if strings.Contains(strings.Join(discovery.Candidate.ReadPaths, ","), "archive/") {
 		t.Fatalf("denied archive leaked into workspace projection: %#v", discovery.Candidate.ReadPaths)
@@ -450,13 +429,115 @@ func TestAuthorityEnvelopeCanDriveClearExistingSourceTaskWithoutL2FileGuess(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposal = applyDirectoryAuthorityRisk(proposal, envelope)
 	if proposal.Risk == contract.ScopeHigh {
 		t.Fatalf("directory-authorized existing source scope stayed blocked: %#v", proposal)
 	}
 }
 
-func TestDirectMethodScopeProposalHandlesNamedDocumentLiteralReplacementWithoutL2(t *testing.T) {
+func TestAuthorityEnvelopeCanStartEmptyProjectWithoutExistingVerifier(t *testing.T) {
+	root := t.TempDir()
+	envelope := testAuthorityEnvelope(t, root, nil)
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := discoveryFromAuthorityEnvelope(root, envelope, metadata)
+	if err != nil {
+		t.Fatalf("directory authority should reach the Worker without guessed files or commands: %v", err)
+	}
+	if len(discovery.Commands) != 0 {
+		t.Fatalf("empty project invented verification commands: %#v", discovery.Commands)
+	}
+	if len(discovery.Candidate.WritePaths)+len(discovery.Candidate.CreatePaths) != 0 {
+		t.Fatalf("empty project froze implementation choices: %#v", discovery.Candidate)
+	}
+}
+
+func TestAuthorityEnvelopeDoesNotPromoteDiscoveredCommandsIntoTaskVerification(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("project context\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envelope := testAuthorityEnvelope(t, root, nil)
+	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata.Commands = []aipruntime.CommandSpec{{
+		ID: "historical-check", Command: "unavailable-runtime --verify legacy-output",
+	}}
+
+	discovery, err := discoveryFromAuthorityEnvelope(root, envelope, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(discovery.Commands) != 0 || len(discovery.Candidate.CommandIDs) != 0 || len(discovery.Trusted.Commands) != 0 {
+		t.Fatalf("project command candidates became task verification authority: discovery=%#v", discovery)
+	}
+}
+
+func TestAcceptanceWithoutExistingCommandsProducesManualCandidateContract(t *testing.T) {
+	draft := contract.NormalizeIntentDraft(contract.IntentDraft{
+		Version: contract.Version,
+		ID:      "intent-manual-candidate",
+		Goal:    "produce the requested project result",
+		ObservableOutcomes: []string{
+			"the requested result exists in the candidate workspace",
+		},
+		Requirements: []contract.IntentRequirement{{
+			ID: "req-001", Description: "produce the requested project result",
+		}},
+	})
+	bundle, err := acceptanceFromIntent(draft, contract.ScopeProposal{Version: contract.Version}, nil)
+	if err != nil {
+		t.Fatalf("missing pre-existing verifier must defer verification instead of blocking execution: %v", err)
+	}
+	if len(bundle.Criteria) != 1 || bundle.Criteria[0].Kind != "manual" || bundle.Criteria[0].CommandID != "" {
+		t.Fatalf("manual candidate acceptance = %#v", bundle.Criteria)
+	}
+}
+
+func testAuthorityEnvelope(t *testing.T, root string, mutate func(*contract.AuthorityEnvelope)) contract.AuthorityEnvelope {
+	t.Helper()
+	envelope, err := authorityEnvelopeFromProfile(root, contract.AuthorityProfileAutomatic, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutate != nil {
+		mutate(&envelope)
+	}
+	envelope, err = normalizeAuthorityEnvelope(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envelope
+}
+
+func TestAuthorityForReadOnlyRunRemovesMutationWithoutChoosingRuntime(t *testing.T) {
+	envelope, err := authorityEnvelopeFromProfile(t.TempDir(), contract.AuthorityProfileFull, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRequired, stateChangeRequired := true, false
+	narrowed, err := authorityForIdeaBrief(envelope, contract.IdeaBrief{
+		RunRequired: &runRequired, StateChangeRequired: &stateChangeRequired,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contract.HasAuthorityCapability(narrowed.Capabilities, contract.AuthorityWriteWorkspace) || len(narrowed.WriteRoots) != 0 || len(narrowed.CreateRoots) != 0 {
+		t.Fatalf("read-only Run retained mutation authority: %+v", narrowed)
+	}
+	for _, capability := range []contract.AuthorityCapability{
+		contract.AuthorityReadLocal, contract.AuthorityDiscloseModel, contract.AuthorityExecuteProcess,
+	} {
+		if !contract.HasAuthorityCapability(narrowed.Capabilities, capability) {
+			t.Fatalf("read-only Run lost generic capability %q: %+v", capability, narrowed)
+		}
+	}
+}
+
+func TestDirectMethodScopeProposalRequiresAProjectOwnedVerifier(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Example\n\nThis is teh only intentional typo.\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -470,15 +551,19 @@ func TestDirectMethodScopeProposalHandlesNamedDocumentLiteralReplacementWithoutL
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := directMethodScopeProposal(metadata, draft); ok {
+		t.Fatal("named document edit synthesized an implementation-specific verifier")
+	}
+	metadata.Commands = []aipruntime.CommandSpec{{ID: "project-check", Command: "project-check README.md"}}
 	methodScope, ok := directMethodScopeProposal(metadata, draft)
 	if !ok {
-		t.Fatal("named README literal replacement should use the direct A1 path")
+		t.Fatal("project-owned verifier did not permit the exact direct scope")
 	}
 	if got := strings.Join(methodScope.WritePaths, ","); got != "README.md" {
 		t.Fatalf("direct write paths = %q, want README.md", got)
 	}
-	if len(methodScope.VerificationCommands) != 1 {
-		t.Fatalf("direct document scope must synthesize one mechanical verifier: %#v", methodScope)
+	if len(methodScope.VerificationCommands) != 0 || !slices.Equal(methodScope.CommandIDs, []string{"project-check"}) {
+		t.Fatalf("direct document scope did not retain only the project-owned verifier: %#v", methodScope)
 	}
 	discovery, err := discoveryFromMethodScope(root, envelope, methodScope, metadata)
 	if err != nil {
@@ -492,72 +577,7 @@ func TestDirectMethodScopeProposalHandlesNamedDocumentLiteralReplacementWithoutL
 	if assurance != graph.AssuranceA1 {
 		t.Fatalf("README typo assurance = %s, want A1 (%+v)", assurance, assessment)
 	}
-	if methodSupportRequired(draft.RawRequest, scope.RouteDecision{Kind: scope.RouteExecute}, assurance) {
+	if methodSupportRequired(control.AIPModeNormal, scope.RouteDecision{Kind: scope.RouteExecute}) {
 		t.Fatal("clear named README edit unnecessarily activated L2")
-	}
-}
-
-func TestDirectMethodScopeProposalUsesBoundedIdeaBriefHintsForNaturalTextEdit(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Example\n\nThis is teh only intentional typo.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	draft := contract.IntentDraft{
-		RawRequest: "README 里 teh 写错了，帮我改好。我现在只想快速知道最后怎么样。",
-		Goal:       "修正 README.md 中的拼写错误",
-	}
-	envelope, err := authorityEnvelopeFromRequest(root, draft.RawRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
-	if err != nil {
-		t.Fatal(err)
-	}
-	methodScope, ok := directMethodScopeProposal(metadata, draft,
-		`修正 README.md 中的拼写错误 "teh" 为 "the"。`,
-		`README.md 第 3 行的 'teh' 被改为 'the'。`,
-	)
-	if !ok {
-		t.Fatal("bounded IdeaBrief literals should enable the existing direct mechanical verifier")
-	}
-	if got := strings.Join(methodScope.WritePaths, ","); got != "README.md" {
-		t.Fatalf("direct write paths = %q, want README.md", got)
-	}
-	if len(methodScope.VerificationCommands) != 1 {
-		t.Fatalf("direct natural-language edit must synthesize one verifier: %#v", methodScope)
-	}
-}
-
-func TestDirectMethodScopeProposalRejectsAmbiguousIdeaBriefLiterals(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("teh\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	draft := contract.IntentDraft{RawRequest: "README 里有个字写错了，帮我改好。", Goal: "修正 README.md"}
-	envelope, err := authorityEnvelopeFromRequest(root, draft.RawRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata, err := aipruntime.InspectProjectMetadata(root, authorityMetadataDeniedRoots(envelope))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := directMethodScopeProposal(metadata, draft, `可能把 "teh" 改成 "the" 或 "tech"`); ok {
-		t.Fatal("ambiguous model hints must not create a direct mechanical method scope")
-	}
-}
-
-func TestMethodVerificationHintsUseAcceptanceRequirementsNotDescriptiveSummary(t *testing.T) {
-	brief := contract.IdeaBrief{
-		IntentSummary: `修正 README.md 第 3 行 "This is teh only intentional typo." 里的 "teh" 为 "the"。`,
-		Requirements: []string{
-			`README.md 第 3 行中的 "teh" 被改为 "the"，全仓库不再出现单词 "teh"`,
-			`除该拼写外 README.md 其余内容保持不变`,
-		},
-	}
-	got := methodVerificationHints(brief)
-	if len(got) != 2 || got[0] != brief.Requirements[0] || got[1] != brief.Requirements[1] {
-		t.Fatalf("method verification hints = %#v, want requirements only", got)
 	}
 }

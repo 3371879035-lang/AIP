@@ -47,7 +47,7 @@ func TestAIPReleaseBuildLinksSharedSourceRevision(t *testing.T) {
 			t.Fatalf("build-aip-alpha4.ps1 does not preserve the shared build identity %q", want)
 		}
 	}
-	if !strings.Contains(script, `[string]$Version = "v1.0.0-alpha.9"`) {
-		t.Fatal("AIP release script does not default to the alpha.9 competition candidate")
+	if !strings.Contains(script, `[string]$Version = "v1.0.0-alpha.10"`) {
+		t.Fatal("AIP release script does not default to the alpha.10 ownership candidate")
 	}
 }

@@ -39,7 +39,7 @@ type recordingMethodWorkRunner struct {
 	contexts map[string]string
 }
 
-func (r *recordingMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, item graph.WorkPackage, contextView string) (adapter.MethodWorkResult, error) {
+func (r *recordingMethodWorkRunner) Run(_ context.Context, _ string, _ graph.FrozenTask, _ []string, item graph.WorkPackage, contextView string) (adapter.MethodWorkResult, error) {
 	if r.contexts == nil {
 		r.contexts = map[string]string{}
 	}
@@ -408,9 +408,10 @@ func TestNativeGraphSeparatesBuilderSuccessAndFailurePaths(t *testing.T) {
 	}
 	task := graph.FrozenTask{
 		TaskID: "task", Goal: "repair a failure", Requirements: []string{"repair"},
-		WritePaths: []string{"main.go"}, Acceptance: []graph.AcceptanceItem{{ID: "accept", Requirement: "repair", Expected: "pass"}}, RevisionHash: "revision",
+		RevisionHash: "revision",
 	}
-	instance, err := graph.Compile(base, task)
+	execution := graph.ExecutionContract{WritePaths: []string{"main.go"}, Acceptance: []graph.AcceptanceItem{{ID: "accept", Requirement: "repair", Expected: "pass"}}}
+	instance, err := graph.Compile(base, task, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +725,7 @@ func TestRunNodeExecutorCheckerAndDeliveryNeedEvidence(t *testing.T) {
 		t.Fatalf("checker evidence was rejected: %#v, %v", checkerReceipt, err)
 	}
 	deliveryReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
-	if err != nil || deliveryReceipt.Signals["ready"] != "true" {
+	if err != nil || deliveryReceipt.Signals["candidate_verified"] != "true" {
 		t.Fatalf("delivery did not require and preserve evidence: %#v, %v", deliveryReceipt, err)
 	}
 
@@ -761,7 +762,7 @@ func TestRunNodeExecutorMechanicalCheckerSkipCanReachDeliveryGate(t *testing.T) 
 		t.Fatalf("mechanical checker receipt = %#v, %v", checkerReceipt, err)
 	}
 	deliveryReceipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
-	if err != nil || deliveryReceipt.Signals["ready"] != "true" {
+	if err != nil || deliveryReceipt.Signals["candidate_verified"] != "true" {
 		t.Fatalf("mechanical checker skip did not preserve the delivery gate: %#v, %v", deliveryReceipt, err)
 	}
 }
@@ -799,7 +800,7 @@ func TestPublishOutcomeCarriesOnlyPublicRuntimeObservationSummary(t *testing.T) 
 	}
 }
 
-func TestRunNodeExecutorRequiresManualAcceptanceForA4(t *testing.T) {
+func TestRunNodeExecutorReportsButDoesNotDecideManualAcceptanceForA4(t *testing.T) {
 	phases := &fakeExecutionPhases{result: aipruntime.ExecutionResult{
 		State:    contract.StateReady,
 		Receipt:  aipruntime.VerificationReceipt{HarnessVerified: true},
@@ -807,8 +808,8 @@ func TestRunNodeExecutorRequiresManualAcceptanceForA4(t *testing.T) {
 	}}
 	adapter := &runNodeExecutor{session: phases, requireManualDelivery: true}
 	receipt, err := adapter.Execute(context.Background(), graph.NodeTemplate{ID: "deliver", Kind: graph.NodeDeliver, Role: graph.RoleHarness}, graph.GraphInstance{})
-	if err == nil || receipt.StopReason != "assurance-a4-manual-acceptance-required" || receipt.Status != graph.Blocked {
-		t.Fatalf("A4 delivery was allowed automatically: receipt=%+v err=%v", receipt, err)
+	if err != nil || receipt.Status != graph.Passed || receipt.Signals["candidate_verified"] != "true" || receipt.Signals["manual_acceptance_required"] != "true" {
+		t.Fatalf("A4 worker did not report its verified candidate and acceptance requirement: receipt=%+v err=%v", receipt, err)
 	}
 }
 
@@ -965,7 +966,7 @@ func TestRunNodeExecutorStopsL2RetryWhenSharedBuilderLedgerIsExhausted(t *testin
 func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	intent := graphFixtureIntent()
 	acceptance := graphFixtureAcceptance()
-	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	task, execution, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -993,7 +994,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, err = graph.FreezeAcceptance(instance, task)
+	instance, err = graph.FreezeAcceptance(instance, task, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1028,7 +1029,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 			t.Fatalf("phase calls=%v want=%v", phases.calls, want)
 		}
 	}
-	if result.State["deliver"].Signals["ready"] != "true" || result.State["builder"].Iterations != 2 {
+	if result.State["deliver"].Signals["candidate_verified"] != "true" || result.State["builder"].Iterations != 2 {
 		t.Fatalf("graph did not preserve repair evidence: %#v", result.State)
 	}
 	if result.State["outcome-critic"].Iterations != 1 || result.State["l1-arbitrate"].Iterations != 1 {
@@ -1042,7 +1043,7 @@ func TestNativeGraphRunsMechanicalRepairBeforeChecker(t *testing.T) {
 func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T) {
 	intent := graphFixtureIntent()
 	acceptance := graphFixtureAcceptance()
-	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	task, execution, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1070,7 +1071,7 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, err = graph.FreezeAcceptance(instance, task)
+	instance, err = graph.FreezeAcceptance(instance, task, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1103,7 +1104,7 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 	if result.State["outcome-critic"].Iterations != 1 || result.State["l1-arbitrate"].Iterations != 1 {
 		t.Fatalf("checker feedback bypassed L2/L1: outcome=%#v l1=%#v", result.State["outcome-critic"], result.State["l1-arbitrate"])
 	}
-	if result.State["builder"].Iterations != 2 || result.State["checker"].Iterations != 2 || result.State["deliver"].Signals["ready"] != "true" {
+	if result.State["builder"].Iterations != 2 || result.State["checker"].Iterations != 2 || result.State["deliver"].Signals["candidate_verified"] != "true" {
 		t.Fatalf("checker feedback recovery did not reach bounded delivery: %#v", result.State)
 	}
 }
@@ -1111,7 +1112,7 @@ func TestNativeGraphRoutesCheckerFeedbackThroughL2AndL1BeforeRetry(t *testing.T)
 func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) {
 	intent := graphFixtureIntent()
 	acceptance := graphFixtureAcceptance()
-	task, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
+	task, execution, template, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1139,7 +1140,7 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, err = graph.FreezeAcceptance(instance, task)
+	instance, err = graph.FreezeAcceptance(instance, task, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1175,7 @@ func TestNativeGraphRunsL2ReplanAsBoundedForwardBranchBeforeRetry(t *testing.T) 
 	if !reflect.DeepEqual(phases.calls, want) {
 		t.Fatalf("phase calls=%v want=%v", phases.calls, want)
 	}
-	if result.State["outcome-critic"].Iterations != 2 || result.State["l2-replan"].Iterations != 1 || result.State["precheck"].Iterations != 3 || result.State["builder"].Iterations != 3 || result.State["deliver"].Signals["ready"] != "true" {
+	if result.State["outcome-critic"].Iterations != 2 || result.State["l2-replan"].Iterations != 1 || result.State["precheck"].Iterations != 3 || result.State["builder"].Iterations != 3 || result.State["deliver"].Signals["candidate_verified"] != "true" {
 		t.Fatalf("replan branch did not retry and deliver: %#v", result.State)
 	}
 }
@@ -1197,10 +1198,10 @@ func TestFailureEvidenceGateInspectsBeforeSpendingAnotherBuilderAttempt(t *testi
 	task := graph.FrozenTask{
 		Goal: "repair a training launch", ObservableOutcomes: []string{"the training command starts"},
 		Requirements: []string{"the training command starts"},
-		Acceptance:   []graph.AcceptanceItem{{ID: "training-start", Requirement: "the training command starts", Kind: "command", Expected: "the command starts"}},
 		RevisionHash: "revision",
 	}
-	instance, err := graph.Compile(tpl, task)
+	execution := graph.ExecutionContract{Acceptance: []graph.AcceptanceItem{{ID: "training-start", Requirement: "the training command starts", Kind: "command", Expected: "the command starts"}}}
+	instance, err := graph.Compile(tpl, task, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1255,7 +1256,11 @@ func TestDynamicMethodWorkPackageRunsWithIsolatedReceipt(t *testing.T) {
 		ID: "work-inspect-api", Kind: graph.NodeResearch, Role: graph.RoleAligner, WorkPackageID: item.ID,
 		Contract: graph.PromptContract{Role: graph.RoleAligner, OutputSchema: "work-package-receipt", ForbiddenPowers: []string{"write-file", "declare-success"}},
 	}}}
-	instance, err := graph.Compile(template, graph.FrozenTask{Goal: "inspect", Requirements: []string{"inspect API"}, RevisionHash: "revision", Acceptance: []graph.AcceptanceItem{{ID: "inspect-api", Requirement: "inspect API", Kind: "artifact", Expected: "api notes"}}})
+	instance, err := graph.Compile(
+		template,
+		graph.FrozenTask{Goal: "inspect", Requirements: []string{"inspect API"}, RevisionHash: "revision"},
+		graph.ExecutionContract{Acceptance: []graph.AcceptanceItem{{ID: "inspect-api", Requirement: "inspect API", Kind: "artifact", Expected: "api notes"}}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

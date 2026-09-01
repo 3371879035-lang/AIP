@@ -10,7 +10,6 @@ import (
 func TestResponsibilityContextsShareOneFrozenTaskAndHideValidationInternals(t *testing.T) {
 	task := graph.FrozenTask{
 		TaskID: "task-1", Goal: "change one thing", Requirements: []string{"the result changes"},
-		Acceptance: []graph.AcceptanceItem{{ID: "accept", Requirement: "the result changes", Expected: "changed"}},
 	}
 	contexts, err := buildResponsibilityContexts(task, graph.Foundational, true)
 	if err != nil {

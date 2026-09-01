@@ -50,17 +50,33 @@ func TestProposeAndApprovalBindSnapshotAndHash(t *testing.T) {
 	}
 }
 
-func TestHighRiskIsBlocked(t *testing.T) {
+func TestRiskFactsDoNotTreatOneDependencyFilenameAsAuthorityViolation(t *testing.T) {
 	trusted := fixture()
 	trusted.WritePaths = append(trusted.WritePaths, "package.json")
 	p, err := Propose(trusted, Candidate{WritePaths: []string{"package.json"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Risk != contract.ScopeHigh || len(p.BlockedReasons) == 0 {
-		t.Fatalf("proposal = %+v, want blocked high risk", p)
+	if p.Risk != contract.ScopeLow || len(p.BlockedReasons) != 0 {
+		t.Fatalf("one authorized file was classified by filename instead of impact facts: %+v", p)
 	}
-	if _, err := Approve(p, "user", "nonce"); err == nil {
-		t.Fatal("high-risk proposal was approved")
+	if p.RiskFacts.AffectedPathCount != 1 || len(p.RiskFacts.AffectedPaths) != 1 {
+		t.Fatalf("risk facts = %+v, want one affected path", p.RiskFacts)
+	}
+}
+
+func TestExternalEffectIsHighRiskFactButScopePackageDoesNotDecideForUser(t *testing.T) {
+	p, err := Propose(fixture(), Candidate{
+		WritePaths: []string{"src/a.go"}, CommandIDs: []string{"test"},
+		NetworkPublish: true, NetworkDestinations: []string{"https://example.invalid/upload"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Risk != contract.ScopeHigh || !p.RiskFacts.DataLeavesMachine || len(p.BlockedReasons) != 0 {
+		t.Fatalf("external effect facts = %+v, proposal = %+v", p.RiskFacts, p)
+	}
+	if _, err := Approve(p, "aip-host", "nonce"); err != nil {
+		t.Fatalf("scope package took product approval ownership: %v", err)
 	}
 }

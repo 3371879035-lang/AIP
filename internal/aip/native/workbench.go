@@ -19,18 +19,23 @@ func (c *Coordinator) Workbench() contract.AIPWorkbenchView {
 	status := c.status
 	dir := c.workbenchDir
 	c.mu.RUnlock()
+	status = normalizeRunStatusAxes(status)
 
 	view := contract.AIPWorkbenchView{
 		Status: contract.AIPWorkbenchStatus{
-			RunID:      strings.TrimSpace(status.RunID),
-			State:      string(status.State),
-			Stage:      strings.TrimSpace(status.Stage),
-			StopReason: strings.TrimSpace(status.StopReason),
-			NeedsInput: status.NeedsInput,
-			ModelCalls: status.Budget.Calls,
-			MaxCalls:   status.Budget.MaxCalls,
-			Cost:       status.Budget.Spent,
-			CostKnown:  status.Budget.CostKnown,
+			RunID:             strings.TrimSpace(status.RunID),
+			RunState:          string(status.RunState),
+			DeliveryState:     string(status.DeliveryState),
+			VerificationState: string(status.VerificationState),
+			State:             string(status.State),
+			Stage:             strings.TrimSpace(status.Stage),
+			StopReason:        strings.TrimSpace(status.StopReason),
+			NeedsInput:        status.NeedsInput,
+			ResumeRequired:    status.RunState == contract.RunStateBlocked,
+			ModelCalls:        status.Budget.Calls,
+			MaxCalls:          status.Budget.MaxCalls,
+			Cost:              status.Budget.Spent,
+			CostKnown:         status.Budget.CostKnown,
 		},
 		Acceptance: []contract.AIPWorkbenchAcceptance{},
 		Evidence:   []contract.AIPWorkbenchEvidence{},
@@ -81,7 +86,9 @@ func (c *Coordinator) Workbench() contract.AIPWorkbenchView {
 		if !view.Understanding.Available {
 			view.Understanding.Goal = view.Task.Goal
 		}
-		for _, item := range frozen.Acceptance {
+		var execution graph.ExecutionContract
+		readWorkbenchArtifact(dir, "frozen-execution-contract.json", &execution)
+		for _, item := range execution.Acceptance {
 			view.Acceptance = append(view.Acceptance, contract.AIPWorkbenchAcceptance{
 				ID:          strings.TrimSpace(item.ID),
 				Description: boundedWorkbenchText(item.Requirement, 420),
@@ -177,7 +184,7 @@ func readWorkbenchArtifact(dir, name string, target any) bool {
 
 func workbenchArtifactNameAllowed(name string) bool {
 	switch name {
-	case "l1-understanding.json", "frozen-task.json", "authority-envelope.json", "acceptance-plan.json", "method-plan.json", "harness.json", "checker.json", "l1-delivery-report.json", "l1-terminal-delivery-report.json":
+	case "l1-understanding.json", "frozen-task.json", "frozen-execution-contract.json", "authority-envelope.json", "acceptance-plan.json", "method-plan.json", "harness.json", "checker.json", "l1-delivery-report.json", "l1-terminal-delivery-report.json":
 		return true
 	default:
 		return false

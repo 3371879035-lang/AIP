@@ -17,13 +17,13 @@ type responsibilityArbitration struct {
 	L3Receipt graph.ContextArbitrationReceipt `json:"l3_receipt"`
 }
 
-func arbitrateResponsibilities(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, capability *capabilityLeaseResolution, preferences ...interactionPreference) (responsibilityArbitration, error) {
+func arbitrateResponsibilities(task graph.FrozenTask, execution graph.ExecutionContract, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, capability *capabilityLeaseResolution, preferences ...interactionPreference) (responsibilityArbitration, error) {
 	taskHash, err := task.Hash()
 	if err != nil {
 		return responsibilityArbitration{}, err
 	}
 	revision := task.RevisionHash
-	items := responsibilityContextItems(task, vector, assurance, method, capability, preferences...)
+	items := responsibilityContextItems(task, execution, vector, assurance, method, capability, preferences...)
 	l1, l1Receipt, err := graph.Arbitrate(graph.ContextRequest{
 		Responsibility: graph.ResponsibilityL1, TaskHash: taskHash, RevisionHash: revision, TokenBudget: responsibilityTokenBudget(items, graph.ResponsibilityL1, 420),
 		BankDemand: map[graph.ContextBank]int{graph.ContextGoal: 3, graph.ContextConstraint: 3, graph.ContextTaskState: 2, graph.ContextMethod: 2},
@@ -84,11 +84,11 @@ func contextVisibleTo(item graph.ContextItem, role graph.Responsibility) bool {
 	return false
 }
 
-func responsibilityContextItems(task graph.FrozenTask, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, capability *capabilityLeaseResolution, preferences ...interactionPreference) []graph.ContextItem {
+func responsibilityContextItems(task graph.FrozenTask, execution graph.ExecutionContract, vector graph.TaskVector, assurance graph.AssuranceLevel, method *adapter.MethodGraphResult, capability *capabilityLeaseResolution, preferences ...interactionPreference) []graph.ContextItem {
 	all := []graph.Responsibility{graph.ResponsibilityL1, graph.ResponsibilityL2, graph.ResponsibilityL3}
 	items := []graph.ContextItem{
 		{ID: "context-goal", Bank: graph.ContextGoal, Summary: frozenGoalContext(task), Ambient: "goal: " + task.Goal, RevisionHash: task.RevisionHash, EvidenceIDs: []string{"frozen-task"}, VisibleTo: all, Relevance: 3},
-		{ID: "context-constraints", Bank: graph.ContextConstraint, Summary: frozenConstraintContext(task), Ambient: "frozen scope and acceptance", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"scope-approval", "acceptance-plan"}, VisibleTo: all, Relevance: 3},
+		{ID: "context-constraints", Bank: graph.ContextConstraint, Summary: frozenConstraintContext(task, execution), Ambient: "frozen scope and acceptance", RevisionHash: task.RevisionHash, EvidenceIDs: []string{"scope-approval", "acceptance-plan"}, VisibleTo: all, Relevance: 3},
 		{ID: "context-state", Bank: graph.ContextTaskState, Summary: fmt.Sprintf("Assurance %s; ambiguity=%d scope=%d novelty=%d verification_gap=%d.", assurance, vector.Ambiguity, vector.Scope, vector.Novelty, vector.VerificationGap), Ambient: "current assurance: " + string(assurance), RevisionHash: task.RevisionHash, EvidenceIDs: []string{"task-vector", "assurance-level"}, VisibleTo: all, Relevance: 2},
 	}
 	if method != nil {
@@ -170,11 +170,12 @@ func frozenGoalContext(task graph.FrozenTask) string {
 	return strings.Join(parts, "\n")
 }
 
-func frozenConstraintContext(task graph.FrozenTask) string {
+func frozenConstraintContext(task graph.FrozenTask, execution graph.ExecutionContract) string {
+	execution = execution.Normalize()
 	parts := []string{
-		fmt.Sprintf("Approved read paths: %s.", strings.Join(task.ReadPaths, ", ")),
-		fmt.Sprintf("Approved write/create paths: %s.", strings.Join(task.WritePaths, ", ")),
-		fmt.Sprintf("Approved commands: %s. Frozen acceptance items: %d.", strings.Join(task.Commands, ", "), len(task.Acceptance)),
+		fmt.Sprintf("Approved read paths: %s.", strings.Join(execution.ReadPaths, ", ")),
+		fmt.Sprintf("Approved write paths: %s. Approved create paths: %s.", strings.Join(execution.WritePaths, ", "), strings.Join(execution.CreatePaths, ", ")),
+		fmt.Sprintf("Approved commands: %s. Frozen acceptance items: %d.", strings.Join(execution.Commands, ", "), len(execution.Acceptance)),
 	}
 	if len(task.NonGoals) > 0 {
 		parts = append(parts, "Frozen non-goals:\n- "+strings.Join(task.NonGoals, "\n- "))

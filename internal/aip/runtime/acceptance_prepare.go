@@ -16,6 +16,7 @@ import (
 	"reasonix/internal/aip/intent"
 	"reasonix/internal/aip/observation"
 	"reasonix/internal/aip/semantic"
+	"reasonix/internal/shellparse"
 )
 
 type AcceptancePreparationRequest struct {
@@ -87,9 +88,17 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 	if err != nil {
 		return AcceptancePreparationResult{}, err
 	}
+	commandOracleIDs := []string(nil)
+	if greenfield {
+		commandOracleIDs = independentCommandOracleIDs(request.Workspace.Root, request.Scope, request.Commands, original, request.AllowedTestPaths)
+		if len(request.AllowedTestPaths) == 0 && len(observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation)) == 0 && len(commandOracleIDs) == 0 {
+			return AcceptancePreparationResult{}, errors.New("verification-unavailable:no-trusted-test-path")
+		}
+	}
 	verified, err := request.Verifier.Prepare(ctx, VerifierInput{
 		Intent: request.Intent, Scope: request.Scope, Baseline: original, Commands: request.Commands,
 		AllowedTestPaths:        request.AllowedTestPaths,
+		CommandOracleIDs:        commandOracleIDs,
 		Greenfield:              greenfield,
 		ObservationCapabilities: observationCapabilities(request.ObservationStarts, request.Observers, request.RequireObservation),
 		ObservationReferences:   references,
@@ -205,7 +214,7 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 			}
 		}
 	case contract.VerificationExistingFailure:
-		if greenfield {
+		if greenfield && !containsNormalized(commandOracleIDs, plan.CommandID) {
 			return AcceptancePreparationResult{}, errors.New("greenfield task cannot use an existing failure")
 		}
 		if !commandFailed(original, plan.CommandID) {
@@ -262,6 +271,81 @@ func PrepareAcceptance(ctx context.Context, request AcceptancePreparationRequest
 		}
 	}
 	return result, nil
+}
+
+// independentCommandOracleIDs identifies Host-approved static commands whose
+// baseline failure can prove a greenfield behavior is absent without directly
+// executing a file the Builder is about to create or modify. The rule is based
+// on command structure and frozen scope, not on a language, framework, or file
+// naming convention. The independent Verifier still decides whether one of
+// these commands actually covers the confirmed requirements.
+func independentCommandOracleIDs(workspaceRoot string, scope contract.ScopeProposal, commands []CommandSpec, baseline []CommandResult, allowedTestPaths []string) []string {
+	failed := make(map[string]bool, len(baseline))
+	for _, result := range baseline {
+		if commandResultFailed(result) && !result.TimedOut {
+			failed[strings.TrimSpace(result.ID)] = true
+		}
+	}
+	changedPaths := contract.NormalizeStrings(append(append([]string{}, scope.WritePaths...), scope.CreatePaths...))
+	unmaterializedTestPaths := unmaterializedRegularPaths(workspaceRoot, allowedTestPaths)
+	ids := make([]string, 0, len(commands))
+	for _, command := range commands {
+		if !failed[strings.TrimSpace(command.ID)] ||
+			commandDirectlyNamesAnyPath(command.Command, changedPaths) ||
+			commandDirectlyNamesAnyPath(command.Command, unmaterializedTestPaths) {
+			continue
+		}
+		ids = append(ids, command.ID)
+	}
+	return contract.NormalizeStrings(ids)
+}
+
+func unmaterializedRegularPaths(root string, paths []string) []string {
+	missing := make([]string, 0, len(paths))
+	for _, value := range contract.NormalizeStrings(paths) {
+		clean := filepath.ToSlash(filepath.Clean(value))
+		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+			missing = append(missing, clean)
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(clean)))
+		if err != nil || !info.Mode().IsRegular() {
+			missing = append(missing, clean)
+		}
+	}
+	return contract.NormalizeStrings(missing)
+}
+
+func commandDirectlyNamesAnyPath(raw string, paths []string) bool {
+	static, err := shellparse.ParseStaticCommand(raw, shellparse.StaticCommandPolicy{})
+	if err != nil || len(static.Argv) == 0 {
+		return true
+	}
+	for _, argument := range static.Argv[1:] {
+		values := []string{strings.TrimSpace(argument)}
+		if _, value, ok := strings.Cut(argument, "="); ok {
+			values = append(values, strings.TrimSpace(value))
+		}
+		for _, value := range values {
+			clean := filepath.ToSlash(filepath.Clean(value))
+			for _, candidate := range paths {
+				if strings.EqualFold(clean, filepath.ToSlash(filepath.Clean(candidate))) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func containsNormalized(values []string, target string) bool {
+	target = strings.TrimSpace(target)
+	for _, value := range values {
+		if strings.TrimSpace(value) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // greenfieldAcceptanceScope recognizes a new deliverable from Host-owned

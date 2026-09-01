@@ -13,7 +13,7 @@ import (
 	aipruntime "reasonix/internal/aip/runtime"
 )
 
-func TestFinalizeGraphFailureProjectsTerminalStateAndReceipt(t *testing.T) {
+func TestFinalizeGraphFailureProjectsResumableRepairAndReceipt(t *testing.T) {
 	request := aipruntime.ExecutionRequest{TaskView: aipruntime.WorkerTaskView{
 		ProgramID: "program-1", SemanticSHA256: "semantic", GraphSHA256: "graph",
 	}}
@@ -33,13 +33,13 @@ func TestFinalizeGraphFailureProjectsTerminalStateAndReceipt(t *testing.T) {
 
 	got := finalizeGraphFailure(request, result, instance, receipt, errors.New("node l1-arbitrate stopped: l1-stop"))
 
-	if got.State != contract.StateNeedsHumanReview || got.CurrentNode != "l1-arbitrate" || got.StopReason != "l1-stop" {
+	if got.State != contract.StateRepair || got.CurrentNode != "l1-arbitrate" || got.StopReason != "l1-stop" {
 		t.Fatalf("graph failure was not finalized: %+v", got)
 	}
 	if got.NodeStopReason != "l1-stop" {
 		t.Fatalf("graph stop was not projected: %+v", got)
 	}
-	if got.Receipt.State != contract.StateNeedsHumanReview || got.Receipt.StopReason != "l1-stop" || got.Receipt.HarnessVerified {
+	if got.Receipt.State != contract.StateRepair || got.Receipt.StopReason != "l1-stop" || got.Receipt.HarnessVerified {
 		t.Fatalf("verification receipt overclaimed graph failure: %+v", got.Receipt)
 	}
 	if len(got.Receipt.WorkerCalls) != 1 || got.Receipt.WorkerCalls[0] != "call-3" {
@@ -64,6 +64,31 @@ func TestFinalizeGraphFailurePreservesHumanPrerequisiteAsResumableInput(t *testi
 	report := buildPreExecutionTerminalL1DeliveryReport(got.State, "human-prerequisite", got.StopReason, "terminal-stop-evidence", true)
 	if len(report.Decisions) != 1 || report.Claims[0].Status != graph.ClaimUnknown || !strings.Contains(report.Decisions[0].Choice, "运行前提") {
 		t.Fatalf("human prerequisite delivery was not actionable and honest: %#v", report)
+	}
+}
+
+func TestFinalizeGraphFailurePreservesRuntimeOwnedUnverifiedCandidateState(t *testing.T) {
+	request := aipruntime.ExecutionRequest{TaskView: aipruntime.WorkerTaskView{ProgramID: "program-1", SemanticSHA256: "semantic", GraphSHA256: "graph"}}
+	result := aipruntime.ExecutionResult{
+		State: contract.StateNeedsHumanReview, CurrentNode: "verification", StopReason: "verification-unavailable",
+		FinalDiff: []byte("candidate"), CandidateCheckpoints: []graph.CandidateCheckpoint{{Attempt: 1, VerificationStatus: "unverified"}},
+	}
+	instance := graph.GraphInstance{
+		Template: graph.GraphTemplate{Nodes: []graph.NodeTemplate{{ID: "harness"}}},
+		State:    map[string]graph.GraphState{"harness": {Status: graph.Blocked, Reason: "verification-unavailable"}},
+	}
+	receipt := graph.NodeReceipt{NodeID: "harness", Status: graph.Blocked, StopReason: "verification-unavailable"}
+
+	got := finalizeGraphFailure(request, result, instance, receipt, errors.New("verification-unavailable"))
+
+	if got.State != contract.StateNeedsHumanReview || got.CurrentNode != "harness" || got.StopReason != "verification-unavailable" {
+		t.Fatalf("unverified candidate state was overwritten as a repair failure: %+v", got)
+	}
+	if len(got.CandidateCheckpoints) != 1 || string(got.FinalDiff) != "candidate" {
+		t.Fatalf("unverified candidate evidence was lost: %+v", got)
+	}
+	if got.Receipt.HarnessVerified {
+		t.Fatalf("manual candidate was falsely marked verified: %+v", got.Receipt)
 	}
 }
 
@@ -220,6 +245,7 @@ func TestVerifiedNoSourceRuntimeRequiresVerifiedNoChangeEvidence(t *testing.T) {
 	result := aipruntime.ExecutionResult{
 		NoSourceChanges: true,
 		Receipt:         aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts:        []aipruntime.AttemptResult{{Checker: contract.CheckResult{Verdict: "pass"}}},
 	}
 	if !verifiedNoSourceResult(result) {
 		t.Fatalf("verified Host no-source runtime was not recognized: %#v", result)
@@ -232,6 +258,33 @@ func TestVerifiedNoSourceRuntimeRequiresVerifiedNoChangeEvidence(t *testing.T) {
 	result.Receipt.HarnessVerified = false
 	if verifiedNoSourceResult(result) {
 		t.Fatalf("unverified runtime was treated as delivered: %#v", result)
+	}
+}
+
+func TestExecutionResultKeepsDeliveryAndVerificationAxesIndependent(t *testing.T) {
+	result := aipruntime.ExecutionResult{
+		FinalDiff: []byte("candidate"),
+		Receipt:   aipruntime.VerificationReceipt{HarnessVerified: true},
+		Attempts: []aipruntime.AttemptResult{{
+			ScopeValid: true,
+			Commands:   []aipruntime.CommandResult{{ID: "test", ExitCode: 0}},
+		}},
+	}
+	if got := executionDeliveryState(result); got != contract.DeliveryStateCandidate {
+		t.Fatalf("delivery state = %q, want candidate", got)
+	}
+	if got := executionVerificationState(result); got != contract.VerificationStatePartiallyVerified {
+		t.Fatalf("Harness-only verification = %q, want partially_verified", got)
+	}
+	result.Attempts[0].Checker.Verdict = "pass"
+	if got := executionVerificationState(result); got != contract.VerificationStateVerified {
+		t.Fatalf("Harness and Checker verification = %q, want verified", got)
+	}
+	result.Receipt.HarnessVerified = false
+	result.Attempts[0].Checker.Verdict = ""
+	result.Attempts[0].Commands = nil
+	if got := executionVerificationState(result); got != contract.VerificationStateUnverified {
+		t.Fatalf("evidence-free verification = %q, want unverified", got)
 	}
 }
 

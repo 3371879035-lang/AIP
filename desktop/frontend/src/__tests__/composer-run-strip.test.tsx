@@ -187,12 +187,22 @@ console.log("\ncomposer run strip");
   ok(document.querySelector(".composer__btn--send") !== null, "idle composer keeps the send button");
   eq(document.querySelector(".composer-toolbar--status-only"), null, "floating status pill is gone");
   const yolo = document.querySelector<HTMLButtonElement>(".composer-modebar__item--yolo");
-  ok(yolo !== null, "approval bar always exposes Yolo alongside Ask and Auto");
+  ok(yolo !== null, "AIP authorization bar exposes Full access alongside Protected and Automatic");
+  eq(
+    Array.from(document.querySelectorAll(".composer-modebar__item span")).map((item) => item.textContent).join("|"),
+    "Protected|Automatic|Full access",
+    "authorization labels describe AIP product policy rather than legacy Reasonix approval modes",
+  );
+  eq(
+    yolo?.getAttribute("title"),
+    "Full access (Ctrl+Y): skip ordinary confirmation without widening AIP authority or sandbox boundaries",
+    "Full access explains that it cannot widen AIP authority or sandbox enforcement",
+  );
   await act(async () => {
     yolo?.click();
     await flushTimers();
   });
-  eq(calls.approvalModes.at(-1), "yolo", "the visible Yolo option selects Yolo approval");
+  eq(calls.approvalModes.at(-1), "yolo", "the visible Full access option preserves the compatible authority-profile value");
 
   await act(async () => {
     root.unmount();
@@ -308,7 +318,7 @@ console.log("\ncomposer run strip");
   const send = document.querySelector<HTMLButtonElement>(".composer__btn--send");
   ok(Boolean(profile?.disabled), "runtime transition disables Delivery profile changes");
   ok(Boolean(task?.disabled), "runtime transition disables Goal mode changes");
-  ok(approvals.length === 3 && approvals.every((button) => button.disabled), "runtime transition disables Ask/Auto/Yolo changes");
+  ok(approvals.length === 3 && approvals.every((button) => button.disabled), "runtime transition disables Protected/Automatic/Full access changes");
   ok(Boolean(send?.disabled), "runtime transition disables submit");
 
   await act(async () => {

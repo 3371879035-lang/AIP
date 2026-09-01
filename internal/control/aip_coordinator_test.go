@@ -88,6 +88,60 @@ func TestControllerRetainsCompletedAIPTurnReceiptForAudit(t *testing.T) {
 	}
 }
 
+func TestControllerBindsDurableRunIdentityToCrashMarker(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parent.jsonl")
+	session := agent.NewSession("system")
+	if err := session.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{SessionDir: dir, SessionPath: path, AIPHost: &aipTestCoordinator{}})
+	claim, err := c.beginAIPTurnClaim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setAIPTurnDisposition(claim.TurnID, TurnDispositionExecute); err != nil {
+		t.Fatal(err)
+	}
+	c.markInFlightTurn(0, true)
+	if err := c.bindAIPRunID("run-durable-1"); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := agent.LoadBranchMeta(path)
+	if err != nil || !ok || meta.InFlightTurn == nil {
+		t.Fatalf("load bound marker ok=%v err=%v meta=%+v", ok, err, meta)
+	}
+	if meta.InFlightTurn.RunID != "run-durable-1" {
+		t.Fatalf("bound RunID = %q", meta.InFlightTurn.RunID)
+	}
+	if got := c.activeAIPTurnClaim().RunID; got != "run-durable-1" {
+		t.Fatalf("active claim RunID = %q", got)
+	}
+}
+
+func TestControllerUsesBlockedAIPRunAsResumeAuthority(t *testing.T) {
+	coord := &aipTestCoordinator{
+		status: contract.AIPRunStatus{RunID: "run-blocked-1", RunState: contract.RunStateBlocked},
+		workbench: contract.AIPWorkbenchView{Available: true, Status: contract.AIPWorkbenchStatus{
+			RunID: "run-blocked-1", RunState: string(contract.RunStateBlocked), ResumeRequired: true,
+		}},
+	}
+	c := New(Options{AIPHost: coord, WorkspaceRoot: t.TempDir()})
+	if !c.AIPResumeRequired() {
+		t.Fatal("blocked AIP Run was not offered for explicit continuation")
+	}
+	if !c.ResumeAIP() {
+		t.Fatal("blocked AIP Run was not admitted for continuation")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for coord.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if coord.request.ResumeRunID != "run-blocked-1" {
+		t.Fatalf("resumed RunID = %q", coord.request.ResumeRunID)
+	}
+}
+
 func TestProductGoalIsInteractionIntentNotLegacyExecutionAuthority(t *testing.T) {
 	c := New(Options{AIPHost: &aipTestCoordinator{}})
 	c.SetGoal("continue the research task")
@@ -213,7 +267,7 @@ func TestTaskRuntimeKeepsExecutionInParentSessionWithoutStreamingPrivateReply(t 
 
 func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{
-		toolCallTurn("admit-1", aipTaskAdmissionToolName, `{"intent_summary":"repair the parser","requirements":["the parser accepts the documented syntax"],"non_goals":["do not change the public API"],"unknowns":[],"evidence_refs":["README.md"]}`),
+		toolCallTurn("admit-1", aipTaskAdmissionToolName, `{"intent_summary":"repair the parser","state_change_required":true,"requirements":["the parser accepts the documented syntax"],"non_goals":["do not change the public API"],"unknowns":[],"evidence_refs":["README.md"]}`),
 		textTurn("this parent turn must stop immediately after admission"),
 	}}
 	registry := tool.NewRegistry()
@@ -233,6 +287,9 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	if result.Admission == nil || result.Admission.IntentSummary != "repair the parser" {
 		t.Fatalf("admission = %+v", result.Admission)
 	}
+	if result.Admission.RunRequired == nil || !*result.Admission.RunRequired || result.Admission.StateChangeRequired == nil || !*result.Admission.StateChangeRequired {
+		t.Fatalf("state-changing admission did not preserve independent Run and mutation facts: %+v", result.Admission)
+	}
 	if prov.call != 1 {
 		t.Fatalf("provider calls = %d, want 1; admission must hand control back to AIP Host", prov.call)
 	}
@@ -249,6 +306,32 @@ func TestAIPParentConversationAdmitsExecutionByModelAction(t *testing.T) {
 	}
 	if !preserved {
 		t.Fatalf("parent conversation did not preserve the user-authored prompt: %+v", history)
+	}
+}
+
+func TestAIPParentConversationAdmitsDurableReadOnlyRun(t *testing.T) {
+	prov := &scriptedTurns{turns: [][]provider.Chunk{
+		toolCallTurn("admit-read-only", aipTaskAdmissionToolName, `{"intent_summary":"audit the repository and deliver an evidence-backed report","state_change_required":false,"requirements":["inspect the repository across multiple steps","preserve progress and deliver cited findings"],"non_goals":["do not modify the project"],"unknowns":[],"evidence_refs":["source:user-request"]}`),
+	}}
+	registry := tool.NewRegistry()
+	executor := agent.New(prov, registry, agent.NewSession("system"), agent.Options{}, event.Discard)
+	dir := t.TempDir()
+	c := New(Options{
+		Runner: executor, Executor: executor, Registry: registry, Sink: event.Discard,
+		WorkspaceRoot: dir, SessionDir: dir, SessionPath: filepath.Join(dir, "parent.jsonl"),
+	})
+
+	result, err := (controllerRuntimePort{controller: c}).RunConversation(context.Background(), ConversationRequest{
+		Prompt: "audit the repository and deliver an evidence-backed report", RawUserInput: "audit the repository and deliver an evidence-backed report", WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Admission == nil || result.Admission.RunRequired == nil || !*result.Admission.RunRequired {
+		t.Fatalf("durable read-only work did not become an AIP Run: %+v", result.Admission)
+	}
+	if result.Admission.StateChangeRequired == nil || *result.Admission.StateChangeRequired {
+		t.Fatalf("durable read-only Run acquired mutation intent: %+v", result.Admission)
 	}
 }
 
@@ -298,7 +381,7 @@ func TestAIPParentConversationPersistsModelDeclaredInteractionPreference(t *test
 
 func TestAIPParentAdmissionSkipsLaterToolsInSameModelBatch(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{{
-		{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{ID: "admit-1", Name: aipTaskAdmissionToolName, Arguments: `{"intent_summary":"repair the parser","requirements":["documented syntax works"]}`}},
+		{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{ID: "admit-1", Name: aipTaskAdmissionToolName, Arguments: `{"intent_summary":"repair the parser","state_change_required":true,"requirements":["documented syntax works"]}`}},
 		{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{ID: "probe-1", Name: "post_admission_probe", Arguments: `{}`}},
 		{Type: provider.ChunkDone},
 	}}}

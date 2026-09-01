@@ -1,8 +1,6 @@
 package runtime
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -14,51 +12,11 @@ import (
 	"reasonix/internal/shellparse"
 )
 
-// PythonToolchainReceipt pins the interpreter that AIP used before any model
-// call. It is evidence, not an authority to change verification behavior.
-type PythonToolchainReceipt struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Source string `json:"source"`
-}
-
-// PinManagedPythonCommands prevents an AIP run from inheriting an arbitrary
-// PATH Python. An explicit absolute AIP_PYTHON selects a project-compatible
-// interpreter; otherwise AIP uses only its isolated managed toolchain.
-func PinManagedPythonCommands(commands []CommandSpec, toolchainsDir string) ([]CommandSpec, []PythonToolchainReceipt, error) {
-	result := append([]CommandSpec(nil), commands...)
-	needsPython := false
-	for _, command := range result {
-		if commandUsesPython(command.Command) {
-			needsPython = true
-			break
-		}
-	}
-	if !needsPython {
-		return result, nil, nil
-	}
-
-	interpreter, err := managedPython(toolchainsDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	receipt, err := pythonReceipt(interpreter.path, interpreter.source)
-	if err != nil {
-		return nil, nil, err
-	}
-	for index := range result {
-		if commandUsesPython(result[index].Command) {
-			result[index].ExecutableOverride = receipt.Path
-		}
-	}
-	return result, []PythonToolchainReceipt{receipt}, nil
-}
-
 // WrapVersionedPythonCommandsForWSL preserves an explicit Python minor-version
 // request when the task's compatible interpreter exists only inside WSL. The
 // Host owns the distro and workspace mapping; the model never supplies a host
 // path or a shell wrapper. Leaving AIP_WSL_DISTRO unset keeps ordinary projects
-// on their normal managed-Python path.
+// on their normal Host-observed runtime path.
 func WrapVersionedPythonCommandsForWSL(commands []CommandSpec, workspaceRoot string) ([]CommandSpec, error) {
 	if runtime.GOOS != "windows" {
 		return append([]CommandSpec(nil), commands...), nil
@@ -225,24 +183,6 @@ func managedPython(toolchainsDir string) (pythonInterpreter, error) {
 		}
 	}
 	return pythonInterpreter{}, errors.New("python-preflight: no managed Python interpreter is available; install one under .toolchains or set AIP_PYTHON")
-}
-
-func commandUsesPython(command string) bool {
-	static, err := shellparse.ParseStaticCommand(command, shellparse.StaticCommandPolicy{})
-	if err != nil || len(static.Argv) == 0 {
-		return false
-	}
-	base := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(filepath.Base(static.Argv[0])), ".exe"), ".com")
-	return base == "python" || base == "python3" || isVersionedPythonExecutable(base)
-}
-
-func pythonReceipt(path, source string) (PythonToolchainReceipt, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return PythonToolchainReceipt{}, fmt.Errorf("python-preflight: read interpreter: %w", err)
-	}
-	sum := sha256.Sum256(data)
-	return PythonToolchainReceipt{Path: filepath.Clean(path), SHA256: hex.EncodeToString(sum[:]), Source: source}, nil
 }
 
 func usableFile(path string) bool {

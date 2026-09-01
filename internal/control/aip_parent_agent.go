@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"strings"
 	"sync"
 
@@ -33,9 +34,9 @@ You are the AIP parent conversation. Stay read-only during this phase.
 - Answer normally when the user wants information or discussion.
 - Use available read-only tools when inspecting evidence would improve the answer.
 - Call aip_save_interaction_preference when the user explicitly states a stable project preference about future questions or result presentation. A current-turn style request should be honored without saving it.
-- Call aip_enter_task only when the user wants observable state-changing work and the requested outcome is sufficiently clear to begin AIP authority and acceptance checks.
+- Call aip_enter_task when the work needs cross-step execution, durable progress, risk governance, or verifiable delivery and the requested outcome is sufficiently clear to begin AIP authority and acceptance checks. A sustained read-only audit or analysis may require a Run; a normal answer or brief exploration does not.
 - If a value, scope, authority, prerequisite, or acceptance decision is genuinely unresolved, ask one useful question instead of entering the task.
-- The admission request describes WHAT and observable outcomes only. Do not prescribe a programming language, algorithm, framework, file list, command list, or claim completion.
+- The admission request describes WHAT and observable outcomes only. Report state_change_required independently from the need for a Run. Do not prescribe a programming language, algorithm, framework, file list, command list, or claim completion.
 </aip-turn-policy>`
 
 func (p controllerRuntimePort) RunConversation(ctx context.Context, request ConversationRequest) (result ConversationResult, runErr error) {
@@ -59,9 +60,12 @@ func (p controllerRuntimePort) RunConversation(ctx context.Context, request Conv
 	registry.Add(agent.NewAskTool())
 	registry.Add(admission)
 	registry.Add(preference)
+	authority := contract.NormalizeAuthorityEnvelope(request.Authority)
 	gate := NewAIPPermissionGate(root, AIPPolicySpec{
-		ReadRoots: []string{"."}, DeniedRoots: []string{".aip", ".git"},
-		ReadOnly: true, AllowResearch: true, AllowUserQuestions: true,
+		Authority: authority, ReadRoots: authority.ReadRoots, DeniedRoots: authority.DeniedRoots,
+		ReadOnly:           true,
+		AllowResearch:      contract.HasAuthorityCapability(authority.Capabilities, contract.AuthoritySendNetwork),
+		AllowUserQuestions: true,
 	})
 	capture := &aipConversationSink{target: c.sink}
 	executor := c.executor.NewTaskSpanAgent(registry, gate, capture, false)
@@ -99,10 +103,56 @@ func (p controllerRuntimePort) RunConversation(ctx context.Context, request Conv
 	c.markInFlightTurn(startMessages, true)
 	defer c.clearInFlightTurn()
 
-	prompt := aipConversationPolicy + "\n\n" + c.Compose(request.Prompt)
+	prompt := aipConversationPolicy
+	if inputs := aipAuthorizedInputBlock(authority); inputs != "" {
+		prompt += "\n\n" + inputs
+	}
+	prompt += "\n\n" + c.Compose(request.Prompt)
 	runErr = executor.Run(ctx, prompt)
 	result = ConversationResult{Response: capture.Response(), Explored: capture.Explored(), Admission: admission.Brief()}
 	return result, runErr
+}
+
+func aipAuthorizedInputBlock(authority contract.AuthorityEnvelope) string {
+	if !contract.HasAuthorityCapability(authority.Capabilities, contract.AuthorityDiscloseModel) {
+		return ""
+	}
+	var b strings.Builder
+	for _, input := range authority.Inputs {
+		if !authorityInputHasCapability(input, contract.AuthorityDiscloseModel) {
+			continue
+		}
+		location := ""
+		switch input.Kind {
+		case contract.AuthorityInputResource:
+			if contract.HasAuthorityCapability(authority.Capabilities, contract.AuthoritySendNetwork) && authorityInputHasCapability(input, contract.AuthoritySendNetwork) {
+				location = input.ResourceURI
+			}
+		default:
+			if contract.HasAuthorityCapability(authority.Capabilities, contract.AuthorityReadLocal) && authorityInputHasCapability(input, contract.AuthorityReadLocal) {
+				location = input.LocalPath
+			}
+		}
+		if strings.TrimSpace(location) == "" {
+			continue
+		}
+		attributes := fmt.Sprintf("id=\"%s\" kind=\"%s\" name=\"%s\" location=\"%s\"",
+			html.EscapeString(input.ID), html.EscapeString(string(input.Kind)),
+			html.EscapeString(input.DisplayName), html.EscapeString(location))
+		body := "[authorized input registered with AIP]"
+		if input.Kind != contract.AuthorityInputResource {
+			if content, _, readErr := readFileRef(location, ""); readErr == nil {
+				body = content
+			} else {
+				body = "[authorized input could not be read: " + readErr.Error() + "]"
+			}
+		}
+		appendRefBlock(&b, "aip-authorized-input", attributes, body)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "<aip-authorized-inputs>\n" + b.String() + "</aip-authorized-inputs>"
 }
 
 // aipSingleQuestionAsker enforces the public L1 contract at the runtime edge.

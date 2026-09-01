@@ -58,10 +58,21 @@ func TestMethodBuilderPackagesShareOneCandidateAttempt(t *testing.T) {
 	viewForHash.SHA256 = ""
 	taskView.SHA256, _ = contract.SHA256(viewForHash)
 	worker := &recordingMethodWorker{}
+	authority := contract.AuthorityEnvelope{
+		ProjectRoot: workspace.Root,
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal,
+			contract.AuthorityDiscloseModel,
+			contract.AuthorityWriteWorkspace,
+		},
+		ReadRoots: []string{"."}, WriteRoots: []string{"."}, CreateRoots: []string{"."},
+	}
+	authorizeAction := func(context.Context, contract.ScopeRiskFacts) (bool, error) { return true, nil }
 	runner := NewActivityRunner(ExecutionRequest{
 		Brief: contract.IdeaBrief{IntentSummary: "create helper then finish app"}, Program: program, Scope: scope, Workspace: workspace,
 		Commands: []CommandSpec{{ID: "test", Command: testCommand(), Timeout: 30 * time.Second}},
 		TaskView: taskView, Worker: worker, Checker: &recordingChecker{}, CheckerSessionID: "checker", BudgetUSD: 0.10,
+		AuthorityEnvelope: authority, AuthorizeAction: authorizeAction,
 	})
 	defer runner.Close()
 	if outcome, err := runner.RunPrecheck(context.Background()); err != nil || !outcome.Passed {
@@ -80,6 +91,11 @@ func TestMethodBuilderPackagesShareOneCandidateAttempt(t *testing.T) {
 	}
 	if len(worker.requests) != 2 || worker.requests[0].WorkPackage.ID != first.ID || worker.requests[1].WorkPackage.ID != second.ID {
 		t.Fatalf("method package calls = %+v", worker.requests)
+	}
+	for _, request := range worker.requests {
+		if request.AuthorityEnvelope.ProjectRoot != workspace.Root || request.AuthorizeAction == nil {
+			t.Fatalf("method package bypassed AIP Authority: %+v", request.AuthorityEnvelope)
+		}
 	}
 	if got := runner.request.AttemptLedger.Snapshot(); len(got.Reservations) != 1 {
 		t.Fatalf("method packages consumed %d Builder attempts: %+v", len(got.Reservations), got)

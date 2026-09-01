@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/permission"
 	"reasonix/internal/tool"
 )
@@ -14,9 +15,17 @@ import (
 // AIPPolicySpec is the runtime-owned authority for one AIP worker or checker.
 // It is deliberately independent of model output and never persists to config.
 type AIPPolicySpec struct {
-	ReadPaths   []string
-	WritePaths  []string
-	CreatePaths []string
+	// Authority is the single product permission decision for this span. The
+	// remaining fields are exact execution projections, not an independent
+	// user-facing policy.
+	Authority contract.AuthorityEnvelope
+	// AuthorizeAction is the AIP Host decision port for concrete effects that
+	// become knowable only at tool-call time. It is not a Worker approver and
+	// does not create a second permission store.
+	AuthorizeAction func(context.Context, contract.ScopeRiskFacts) (bool, error)
+	ReadPaths       []string
+	WritePaths      []string
+	CreatePaths     []string
 	// Roots are an AuthorityEnvelope projection for the parent execution loop.
 	// They are deliberately separate from the exact paths used by legacy
 	// receipts and verifier contracts: a task may authorize a project subtree
@@ -26,6 +35,7 @@ type AIPPolicySpec struct {
 	CreateRoots          []string
 	DeniedRoots          []string
 	Commands             []string
+	DynamicExecutables   []string
 	ReadOnly             bool
 	AllowResearch        bool
 	AllowUserQuestions   bool
@@ -34,27 +44,32 @@ type AIPPolicySpec struct {
 }
 
 type aipPermissionGate struct {
-	root           string
-	read           map[string]struct{}
-	write          map[string]struct{}
-	create         map[string]struct{}
-	readRoots      []string
-	writeRoots     []string
-	createRoots    []string
-	deniedRoots    []string
-	commands       map[string]struct{}
-	readOnly       bool
-	allowResearch  bool
-	allowQuestions bool
-	allowDynamic   bool
-	noTools        bool
-	base           *permission.Gate
+	root            string
+	authority       contract.AuthorityEnvelope
+	read            map[string]struct{}
+	write           map[string]struct{}
+	create          map[string]struct{}
+	readRoots       []string
+	writeRoots      []string
+	createRoots     []string
+	deniedRoots     []string
+	commands        map[string]struct{}
+	readOnly        bool
+	allowResearch   bool
+	allowQuestions  bool
+	allowDynamic    bool
+	noTools         bool
+	authorizeAction func(context.Context, contract.ScopeRiskFacts) (bool, error)
+	base            *permission.Gate
 }
 
-var aipDeniedTools = map[string]struct{}{
-	"install_source": {}, "task": {}, "run_skill": {},
-	"move_file": {}, "delete_file": {}, "delete_range": {}, "delete_symbol": {},
-	"notebook_edit": {}, "config_write": {}, "ask": {}, "remember": {}, "forget": {},
+// These tools alter product configuration, task topology, or durable user
+// memory rather than the authorized task workspace. They remain Host-owned.
+// Workspace mutation tools are governed uniformly by the Authority below and
+// mechanically confined by their bound workspace implementations.
+var aipHostReservedTools = map[string]struct{}{
+	"install_source": {}, "connect_tool_source": {}, "task": {}, "run_skill": {},
+	"config_write": {}, "ask": {}, "remember": {}, "forget": {},
 }
 
 var aipScopedReadTools = map[string]struct{}{
@@ -105,6 +120,20 @@ func (c *Controller) RunAIPReadOnlyTurn(ctx context.Context, input string) error
 }
 
 func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
+	authority := contract.NormalizeAuthorityEnvelope(spec.Authority)
+	readRoots := spec.ReadRoots
+	writeRoots := spec.WriteRoots
+	createRoots := spec.CreateRoots
+	deniedRoots := spec.DeniedRoots
+	if authorityEnvelopePresent(authority) {
+		readRoots = authority.ReadRoots
+		writeRoots = authority.WriteRoots
+		createRoots = authority.CreateRoots
+		deniedRoots = authority.DeniedRoots
+		if strings.TrimSpace(authority.ProjectRoot) != "" && !sameAIPPath(root, authority.ProjectRoot) {
+			readRoots, writeRoots, createRoots = nil, nil, nil
+		}
+	}
 	allow := make([]string, 0, len(spec.WritePaths)+len(spec.CreatePaths)+len(spec.Commands))
 	for _, path := range append(append([]string{}, spec.WritePaths...), spec.CreatePaths...) {
 		if clean, ok := aipRelativePath(root, path); ok {
@@ -118,16 +147,18 @@ func newAIPPermissionGate(root string, spec AIPPolicySpec) *aipPermissionGate {
 		}
 	}
 	return &aipPermissionGate{
-		root: root, read: aipPathSet(root, append(append([]string{}, spec.ReadPaths...), append(spec.WritePaths, spec.CreatePaths...)...)),
+		root: root, authority: authority,
+		read:  aipPathSet(root, append(append([]string{}, spec.ReadPaths...), append(spec.WritePaths, spec.CreatePaths...)...)),
 		write: aipPathSet(root, spec.WritePaths), create: aipPathSet(root, spec.CreatePaths),
-		readRoots: aipRootPaths(root, spec.ReadRoots), writeRoots: aipRootPaths(root, spec.WriteRoots),
-		createRoots: aipRootPaths(root, spec.CreateRoots), deniedRoots: aipRootPaths(root, spec.DeniedRoots),
+		readRoots: aipRootPaths(root, readRoots), writeRoots: aipRootPaths(root, writeRoots),
+		createRoots: aipRootPaths(root, createRoots), deniedRoots: aipRootPaths(root, deniedRoots),
 		commands: aipStringSet(spec.Commands), readOnly: spec.ReadOnly,
-		allowResearch:  spec.AllowResearch,
-		allowQuestions: spec.AllowUserQuestions,
-		allowDynamic:   spec.AllowDynamicCommands,
-		noTools:        spec.NoTools,
-		base:           permission.NewGate(permission.New("deny", allow, nil, nil), nil),
+		allowResearch:   spec.AllowResearch,
+		allowQuestions:  spec.AllowUserQuestions,
+		allowDynamic:    spec.AllowDynamicCommands,
+		noTools:         spec.NoTools,
+		authorizeAction: spec.AuthorizeAction,
+		base:            permission.NewGate(permission.New("deny", allow, nil, nil), nil),
 	}
 }
 
@@ -138,11 +169,46 @@ func NewAIPPermissionGate(root string, spec AIPPolicySpec) agent.Gate {
 	return newAIPPermissionGate(root, spec)
 }
 
+func (*aipPermissionGate) RequiresMCPCallCheck() bool { return true }
+
 func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
 	if g.noTools {
 		return false, "blocked by AIP authority: this role has no tool capability", nil
 	}
+	if _, _, isMCP := tool.SplitMCPName(toolName); isMCP {
+		server, operation, _ := tool.SplitMCPName(toolName)
+		if !g.hasAuthority() || !contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthoritySendNetwork) {
+			return false, "blocked by AIP authority: this Run does not grant external data transfer", nil
+		}
+		if !readOnly && !contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthorityExternalEffect) {
+			return false, "blocked by AIP authority: this Run does not grant external side effects", nil
+		}
+		facts := contract.ScopeRiskFacts{
+			NetworkDestinations: []string{server}, DataLeavesMachine: true,
+			Persistence: "external", Reversibility: "unknown",
+		}
+		if !readOnly {
+			facts.ExternalSideEffects = []string{"mcp:" + server + "/" + operation}
+		}
+		if allow, reason, err := g.authorizeConcreteAction(ctx, facts, readOnly); !allow || err != nil {
+			return false, reason, err
+		}
+		return true, "", nil
+	}
 	if toolName == "web_search" || toolName == "web_fetch" {
+		if g.hasAuthority() {
+			if !readOnly || !contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthoritySendNetwork) {
+				return false, "blocked by AIP authority: network research was not granted", nil
+			}
+			facts := contract.ScopeRiskFacts{
+				NetworkDestinations: []string{"web"}, DataLeavesMachine: true,
+				Persistence: "external", Reversibility: "unknown",
+			}
+			if allow, reason, err := g.authorizeConcreteAction(ctx, facts, true); !allow || err != nil {
+				return false, reason, err
+			}
+			return true, "", nil
+		}
 		if !g.readOnly || !g.allowResearch {
 			return false, "blocked by AIP authority: network research was not granted", nil
 		}
@@ -151,26 +217,29 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 	if toolName == "ask" && g.allowQuestions {
 		return true, "", nil
 	}
-	if _, denied := aipDeniedTools[toolName]; denied {
+	if _, reserved := aipHostReservedTools[toolName]; reserved {
 		return false, "blocked by AIP authority: this operation is outside the approved program", nil
 	}
 	if toolName == "bash" {
 		command := strings.TrimSpace(permission.Subject(args))
-		if g.readOnly {
+		if g.readOnly && !readOnly {
+			return false, "blocked by AIP authority: this Run does not permit state-changing commands", nil
+		}
+		if g.hasAuthority() && !contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthorityExecuteProcess) {
 			return false, "blocked by AIP checker policy: shell execution is not available", nil
 		}
 		if _, ok := g.commands[command]; !ok {
-			if !g.allowDynamic || !aipDynamicCommandAllowed(command) {
+			if !g.allowDynamic {
 				return false, "blocked by AIP authority: shell command is outside the isolated execution policy", nil
 			}
-			// The static permission.Gate only knows exact commands. A dynamic
-			// command has passed the narrower AIP command grammar and is still
-			// confined by the task-local Workspace sandbox used for this run.
+			// Command syntax and executable choice belong to the Worker. AIP
+			// grants process execution as one capability; the existing Reasonix
+			// sandbox enforces filesystem and network effects.
 			return true, "", nil
 		}
 	}
 	if permission.IsFileMutationTool(toolName) {
-		if g.readOnly {
+		if g.readOnly || g.hasAuthority() && !contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthorityWriteWorkspace) {
 			return false, "blocked by AIP checker policy: workspace writes are not available", nil
 		}
 		subjects := permission.Subjects(args)
@@ -181,6 +250,9 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 			path, ok := aipRelativePath(g.root, subject)
 			if !ok || g.denies(path) {
 				return false, "blocked by AIP authority: writer path escapes the workspace", nil
+			}
+			if g.hasAuthority() && !aipPathWithinRoots(path, g.writeRoots) && !aipPathWithinRoots(path, g.createRoots) {
+				return false, "blocked by AIP authority: path is outside the authorized workspace roots", nil
 			}
 			if _, writeOK := g.write[path]; !writeOK {
 				if _, createOK := g.create[path]; !createOK {
@@ -198,63 +270,114 @@ func (g *aipPermissionGate) Check(ctx context.Context, toolName string, args jso
 		}
 	}
 	if _, scoped := aipScopedReadTools[toolName]; scoped {
+		if g.hasAuthority() && (!contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthorityReadLocal) ||
+			!contract.HasAuthorityCapability(g.authority.Capabilities, contract.AuthorityDiscloseModel)) {
+			return false, "blocked by AIP authority: local read or model disclosure was not granted", nil
+		}
 		subjects := permission.Subjects(args)
 		if len(subjects) == 0 {
 			return false, "blocked by AIP authority: broad workspace discovery is not approved", nil
 		}
 		for _, subject := range subjects {
+			if aipAuthorityInputAllowsRead(g.authority, g.root, subject) {
+				continue
+			}
 			path, ok := aipRelativePath(g.root, subject)
-			if !ok || g.denies(path) || !g.readAllowsTool(toolName, path) {
+			if !ok || g.denies(path) || g.hasAuthority() && !aipPathWithinRoots(path, g.readRoots) || !g.readAllowsTool(toolName, path) {
 				return false, "blocked by AIP authority: read path is outside approved evidence", nil
 			}
 		}
-		if len(g.readRoots) > 0 {
-			return true, "", nil
-		}
+		return true, "", nil
 	}
 	return g.base.Check(ctx, toolName, args, readOnly)
 }
 
-// aipDynamicCommandAllowed is deliberately a small, shell-free grammar for
-// the parent Agent execution loop. It gives the model room to choose normal
-// project inspection, build, and test commands without permitting pipes,
-// redirection, global installation, configuration changes, or a second shell
-// that could escape the task-local command boundary.
-func aipDynamicCommandAllowed(command string) bool {
-	command = strings.TrimSpace(command)
-	if command == "" || strings.ContainsAny(command, "\r\n;&|`$><") || strings.Contains(command, "$(") {
-		return false
-	}
-	// A task-local shell must never use path traversal or an absolute path to
-	// turn the candidate workspace into a read bypass for archived projects,
-	// hidden evidence, or user files. Host-authored exact commands remain the
-	// only route for an explicitly contracted external runtime.
-	if strings.Contains(command, "../") || strings.Contains(command, "..\\") || strings.Contains(command, `:\`) || strings.HasPrefix(command, "/") {
-		return false
-	}
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return false
-	}
-	first := strings.TrimSuffix(strings.ToLower(filepath.Base(fields[0])), ".exe")
-	switch first {
-	case "go", "python", "python3", "python3.8", "pytest", "node", "npm", "pnpm", "git", "rg", "find", "ls", "dir":
+func (g *aipPermissionGate) authorizeConcreteAction(ctx context.Context, facts contract.ScopeRiskFacts, readOnly bool) (bool, string, error) {
+	requiresDecision := false
+	switch g.authority.Profile {
+	case contract.AuthorityProfileFull, contract.AuthorityProfileCustom:
+		requiresDecision = false
+	case contract.AuthorityProfileAutomatic:
+		requiresDecision = !readOnly || facts.DeleteOrMove || facts.UsesCredentials || len(facts.ExternalSideEffects) > 0
 	default:
+		requiresDecision = true
+	}
+	if !requiresDecision {
+		return true, "", nil
+	}
+	if g.authorizeAction == nil {
+		return false, "blocked by AIP authority: this action requires a Host decision", nil
+	}
+	allow, err := g.authorizeAction(ctx, facts)
+	if err != nil {
+		return false, "blocked by AIP authority: Host decision failed", err
+	}
+	if !allow {
+		return false, "blocked by AIP authority: the user declined this action", nil
+	}
+	return true, "", nil
+}
+
+func aipAuthorityInputAllowsRead(authority contract.AuthorityEnvelope, workspaceRoot, subject string) bool {
+	if !contract.HasAuthorityCapability(authority.Capabilities, contract.AuthorityReadLocal) ||
+		!contract.HasAuthorityCapability(authority.Capabilities, contract.AuthorityDiscloseModel) {
 		return false
 	}
-	lower := " " + strings.ToLower(command) + " "
-	for _, forbidden := range []string{
-		" --global ", " -g ", " pip install ", " npm install ", " pnpm add ",
-		" python -m pip ", " go get ", " go install ", " go env -w ", " go clean -modcache ",
-		" git config ", " git clone ", " git fetch ", " git pull ", " git push ", " git remote ", " git submodule ",
-		" npm publish ", " pnpm publish ", " curl ", " wget ", " invoke-webrequest ",
-		" start-process ", " remove-item ", " rm -rf ", " del /", " format ",
-	} {
-		if strings.Contains(lower, forbidden) {
-			return false
+	target := strings.TrimSpace(subject)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(workspaceRoot, target)
+	}
+	target, err := filepath.Abs(target)
+	if err != nil || target == "" {
+		return false
+	}
+	target = filepath.Clean(target)
+	for _, input := range authority.Inputs {
+		if !authorityInputHasCapability(input, contract.AuthorityReadLocal) ||
+			!authorityInputHasCapability(input, contract.AuthorityDiscloseModel) {
+			continue
+		}
+		root, err := filepath.Abs(strings.TrimSpace(input.LocalPath))
+		if err != nil || root == "" {
+			continue
+		}
+		root = filepath.Clean(root)
+		if input.Kind != contract.AuthorityInputDirectory {
+			if sameAIPPath(root, target) {
+				return true
+			}
+			continue
+		}
+		rel, err := filepath.Rel(root, target)
+		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+func authorityInputHasCapability(input contract.AuthorityInput, capability contract.AuthorityCapability) bool {
+	for _, candidate := range input.Capabilities {
+		if candidate == capability {
+			return true
+		}
+	}
+	return false
+}
+
+func sameAIPPath(left, right string) bool {
+	if filepath.Clean(left) == filepath.Clean(right) {
+		return true
+	}
+	return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
+}
+
+func (g *aipPermissionGate) hasAuthority() bool {
+	return g != nil && authorityEnvelopePresent(g.authority)
+}
+
+func authorityEnvelopePresent(authority contract.AuthorityEnvelope) bool {
+	return strings.TrimSpace(authority.ProjectRoot) != "" || len(authority.Capabilities) > 0 || len(authority.Inputs) > 0
 }
 
 func (g *aipPermissionGate) readAllowsTool(toolName, path string) bool {

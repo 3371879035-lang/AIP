@@ -1011,8 +1011,8 @@ func TestActivityRunnerRequiresGraphPhaseOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.State != contract.StateReady || !result.Receipt.HarnessVerified {
-		t.Fatalf("delivery result=%+v", result)
+	if result.State != contract.StatePostcheck || !result.Receipt.HarnessVerified {
+		t.Fatalf("execution substrate did not return postcheck verification facts: %+v", result)
 	}
 }
 

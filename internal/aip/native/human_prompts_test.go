@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/contract"
@@ -20,5 +21,29 @@ func TestAskGuidanceUsesUTF8ChineseLabelsAndTradeoffs(t *testing.T) {
 	})
 	if err != nil || answer != "保守方案" {
 		t.Fatalf("guidance answer=%q err=%v", answer, err)
+	}
+}
+
+func TestAskScopeExplainsMechanicalImpactWithoutMakingUserApproveImplementationDetails(t *testing.T) {
+	approved, err := askScope(context.Background(), func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		if len(questions) != 1 {
+			t.Fatalf("questions = %#v, want one decision", questions)
+		}
+		prompt := questions[0].Prompt
+		if !strings.Contains(prompt, "影响 2 个路径") || !strings.Contains(prompt, "运行 1 个本地执行或验证步骤") {
+			t.Fatalf("prompt did not explain mechanical impact: %q", prompt)
+		}
+		for _, internal := range []string{"src/internal.go", "go test ./...", "批准精确范围", "Builder"} {
+			if strings.Contains(prompt, internal) {
+				t.Fatalf("prompt transferred implementation approval to the user via %q: %s", internal, prompt)
+			}
+		}
+		return []event.AskAnswer{{Selected: []string{"继续执行"}}}, nil
+	}, contract.ScopeProposal{
+		WritePaths: []string{"src/internal.go"}, CreatePaths: []string{"src/internal_test.go"}, CommandIDs: []string{"test"},
+		RiskFacts: contract.ScopeRiskFacts{AffectedPaths: []string{"src/internal.go", "src/internal_test.go"}, AffectedPathCount: 2, ExistingWriteCount: 1, CreateCount: 1},
+	})
+	if err != nil || !approved {
+		t.Fatalf("approved=%t err=%v", approved, err)
 	}
 }

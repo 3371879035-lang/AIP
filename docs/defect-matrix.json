@@ -117,6 +117,45 @@
       ]
     },
     {
+      "id": "A8-009",
+      "category": "aip-defect",
+      "status": "fixed-in-candidate",
+      "summary": "Generic planning exposed a fixed interpreter example before real capability facts and froze model-selected paths and commands into task identity",
+      "regression_tests": [
+        "TestMethodGraphPromptDoesNotAnchorAConcreteToolchain",
+        "TestMethodPlannerAcceptsOneLanguageNeutralTaskAcrossCapabilitySets",
+        "TestBuildGraphArtifactsKeepsImplementationChoicesOutOfFrozenTask",
+        "TestCapabilityReplanRunsAtMostOnceWithoutChangingFrozenSemantics",
+        "TestPinSelectedCommandExecutablesUsesOneRuleAcrossRuntimes",
+        "TestPinSelectedCommandExecutablesRejectsUnobservedCandidateWithoutReplacement",
+        "TestAIPDynamicCommandGateStaysInsideTaskWorkspace"
+      ],
+      "real_model_revalidation": {
+        "status": "passed-one-trial",
+        "revision": "5590d917f9e5+diff-22bb423ab37a",
+        "scenario": "g3-text-stats-g3-r01",
+        "evidence": "D:\\AI编程项目\\AIP-experiments\\alpha8-general-runtime-20260831-live-r3",
+        "result": "Harness and Checker passed after the model selected a Python standard-library method from observed capabilities; user semantics remained language-neutral"
+      }
+    },
+    {
+      "id": "A8-010",
+      "category": "aip-defect",
+      "status": "fixed-in-candidate",
+      "summary": "L1 confirmation promoted model-authored explanatory decomposition into user semantic authority",
+      "regression_tests": [
+        "TestConfirmMeaningFramePreservesSourceGroundedAuthority",
+        "TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze"
+      ],
+      "real_model_revalidation": {
+        "status": "passed-one-trial",
+        "revision": "5590d917f9e5+diff-22bb423ab37a",
+        "scenario": "g3-text-stats-g3-r01",
+        "evidence": "D:\\AI编程项目\\AIP-experiments\\alpha8-general-runtime-20260831-live-r3",
+        "result": "MeaningFrame, FrozenTask and Canonical Program retained only source-grounded user semantics while the advisory IdeaBrief remained visible; Harness and Checker passed"
+      }
+    },
+    {
       "id": "E8-001",
       "category": "evidence-gap",
       "status": "fixed",

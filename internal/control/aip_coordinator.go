@@ -38,15 +38,23 @@ const (
 // the native programming coordinator. It deliberately does not expose the
 // Controller or its unrestricted tool registry.
 type AIPRunRequest struct {
-	Input               string
-	RawInput            string
-	Display             string
-	Mode                AIPInteractionMode
-	WorkspaceRoot       string
-	SessionPath         string
-	Interactive         bool
-	UserRecorded        bool
-	AdmissionBrief      *contract.IdeaBrief
+	Input            string
+	RawInput         string
+	Display          string
+	Mode             AIPInteractionMode
+	WorkspaceRoot    string
+	SessionPath      string
+	ResumeRunID      string
+	AuthorityProfile contract.AuthorityProfile
+	Inputs           []contract.AuthorityInput
+	Authority        contract.AuthorityEnvelope
+	Interactive      bool
+	UserRecorded     bool
+	AdmissionBrief   *contract.IdeaBrief
+	// BindRunID lets the AIP Host publish the durable Run identity back to the
+	// foreground-turn crash marker. The marker remains transport recovery data;
+	// it does not become authoritative for Run state.
+	BindRunID           func(string) error
 	RequestPlanApproval func(context.Context, string) (bool, error)
 	ExitPlanMode        func()
 	Ask                 func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)
@@ -117,6 +125,7 @@ type ConversationRequest struct {
 	RawUserInput  string
 	Display       string
 	WorkspaceRoot string
+	Authority     contract.AuthorityEnvelope
 	PlanMode      bool
 }
 
@@ -248,6 +257,45 @@ func (c *Controller) setAIPTurnDisposition(turnID string, disposition TurnDispos
 	return nil
 }
 
+// bindAIPRunID records the Host-created durable Run identity on the active
+// Turn and its crash marker. This is recovery linkage only: GraphRunner and the
+// AIP Run store remain authoritative for all Run semantics.
+func (c *Controller) bindAIPRunID(runID string) error {
+	runID = strings.TrimSpace(runID)
+	if c == nil || runID == "" {
+		return errors.New("AIP Host returned an empty Run identity")
+	}
+	c.mu.Lock()
+	if c.aipTurnClaim == nil || !c.aipTurnClaim.Active || c.aipTurnClaim.Disposition != TurnDispositionExecute {
+		c.mu.Unlock()
+		return errors.New("AIP Run identity arrived without an active Execute Turn")
+	}
+	c.aipTurnClaim.RunID = runID
+	turnID := c.aipTurnClaim.TurnID
+	c.mu.Unlock()
+
+	path := c.SessionPath()
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	meta, ok, err := agent.LoadBranchMeta(path)
+	if err != nil {
+		return fmt.Errorf("load AIP crash marker: %w", err)
+	}
+	if !ok || meta.InFlightTurn == nil {
+		return errors.New("active AIP Execute Turn has no crash marker")
+	}
+	marker := meta.InFlightTurn
+	if marker.Owner != "aip" || marker.TurnID != turnID || marker.Disposition != string(TurnDispositionExecute) {
+		return errors.New("AIP crash marker belongs to a different Turn")
+	}
+	marker.RunID = runID
+	if err := agent.SetSessionInFlightTurn(path, *marker); err != nil {
+		return fmt.Errorf("persist AIP Run identity: %w", err)
+	}
+	return nil
+}
+
 func (c *Controller) activeAIPTurnClaim() AIPTurnClaim {
 	if c == nil {
 		return AIPTurnClaim{}
@@ -292,24 +340,43 @@ func (c *Controller) hasActiveAIPExecutionClaim() bool {
 	return claim.Active && claim.Disposition == TurnDispositionExecute
 }
 
-// AIPResumeRequired reports the durable crash-pause marker for the current
-// session. It is deliberately independent of GraphRunner state: the marker
-// only revokes the dead process's execution authority until the user starts a
-// fresh AIP turn.
-func (c *Controller) AIPResumeRequired() bool {
+func (c *Controller) aipCrashResumeMarker() (agent.InFlightTurnMeta, bool) {
 	if c == nil {
-		return false
+		return agent.InFlightTurnMeta{}, false
 	}
 	path := c.SessionPath()
 	if strings.TrimSpace(path) == "" {
-		return false
+		return agent.InFlightTurnMeta{}, false
 	}
 	meta, ok, err := agent.LoadBranchMeta(path)
 	if err != nil || !ok || meta.InFlightTurn == nil {
-		return false
+		return agent.InFlightTurnMeta{}, false
 	}
 	marker := meta.InFlightTurn
-	return marker.Owner == "aip" && marker.Disposition == string(TurnDispositionExecute) && marker.ResumeRequired
+	if marker.Owner != "aip" || marker.Disposition != string(TurnDispositionExecute) || !marker.ResumeRequired {
+		return agent.InFlightTurnMeta{}, false
+	}
+	return *marker, true
+}
+
+// aipResumableRunID consults the AIP Run authority first. The foreground-turn
+// marker is only a crash-recovery fallback for a process that died before its
+// in-memory Host status could be projected again.
+func (c *Controller) aipResumableRunID() string {
+	status := c.AIPStatus()
+	if status.RunState == contract.RunStateBlocked && strings.TrimSpace(status.RunID) != "" {
+		return strings.TrimSpace(status.RunID)
+	}
+	if marker, ok := c.aipCrashResumeMarker(); ok {
+		return strings.TrimSpace(marker.RunID)
+	}
+	return ""
+}
+
+// AIPResumeRequired reports whether the current AIP Run is blocked and can be
+// continued by a new top-level Turn. The Turn is new; the durable Run is not.
+func (c *Controller) AIPResumeRequired() bool {
+	return c.aipResumableRunID() != ""
 }
 
 // runAIPHostedTurn makes AIP the sole top-level turn owner. The host chooses a
@@ -323,8 +390,17 @@ func (c *Controller) runAIPHostedTurnPrepared(ctx context.Context, input, raw, d
 	if !c.canEnterAIPHost() {
 		return conversation()
 	}
-	if c.AIPResumeRequired() {
-		return errors.New("AIP execution is paused; use the explicit continue action to start a fresh turn")
+	req := c.newAIPRunRequest(input, raw, display, interactive)
+	if prepare != nil {
+		prepare(&req)
+	}
+	if pausedRunID := c.aipResumableRunID(); pausedRunID != "" {
+		if strings.TrimSpace(req.ResumeRunID) == "" {
+			return errors.New("AIP execution is paused; use the explicit continue action to resume the same Run")
+		}
+		if !strings.EqualFold(strings.TrimSpace(req.ResumeRunID), pausedRunID) {
+			return errors.New("AIP resume request does not match the blocked Run")
+		}
 	}
 	claim, err := c.beginAIPTurnClaim()
 	if err != nil {
@@ -334,10 +410,6 @@ func (c *Controller) runAIPHostedTurnPrepared(ctx context.Context, input, raw, d
 	defer func() { c.endAIPTurnClaim(claim.TurnID, receipt) }()
 	if err := c.setAIPTurnDisposition(claim.TurnID, TurnDispositionChat); err != nil {
 		return err
-	}
-	req := c.newAIPRunRequest(input, raw, display, interactive)
-	if prepare != nil {
-		prepare(&req)
 	}
 	receipt, err = c.aipHost.HandleTurn(ctx, AIPTurnRequest{
 		TurnID: claim.TurnID,
@@ -364,9 +436,10 @@ func (c *Controller) runAIPHostedTurnPrepared(ctx context.Context, input, raw, d
 	return err
 }
 
-// ResumeAIP starts a fresh Execute turn from the last public task projection.
-// It never reuses the crashed turn's tool authority, model callback, or graph
-// node. Workspace changes remain available as ordinary environment facts.
+// ResumeAIP starts a new top-level Execute Turn for the same durable AIP Run.
+// RunIntake restores the confirmed meaning, Authority, budget, graph,
+// Attempt ledger, checkpoint and evidence from AIP-owned state; the public
+// workbench projection is never used to reconstruct them.
 func (c *Controller) ResumeAIP() bool {
 	if !c.canEnterAIPHost() || !c.AIPResumeRequired() {
 		return false
@@ -375,34 +448,16 @@ func (c *Controller) ResumeAIP() bool {
 		if !c.AIPResumeRequired() {
 			return errors.New("the paused AIP turn is no longer available")
 		}
-		view := c.AIPWorkbench()
-		goal := strings.TrimSpace(view.Task.Goal)
-		if goal == "" {
-			goal = strings.TrimSpace(view.Understanding.Goal)
+		pausedRunID := c.aipResumableRunID()
+		if pausedRunID == "" {
+			return errors.New("the blocked AIP Run has no durable identity")
 		}
-		requirements := append([]string(nil), view.Task.Outcomes...)
-		if len(requirements) == 0 && goal != "" {
-			requirements = []string{goal}
-		}
-		if goal == "" || len(requirements) == 0 {
-			return errors.New("the paused AIP task has no public goal to resume")
-		}
-		brief := contract.NormalizeBrief(contract.IdeaBrief{
-			Version: contract.Version, RawRequest: goal, IntentSummary: goal,
-			Requirements: requirements, NonGoals: append([]string(nil), view.Task.NonGoals...),
-			EvidenceRefs: []string{"source:paused-aip-run", "source:public-workbench"},
-		})
-		stateChangeRequired := true
-		brief.StateChangeRequired = &stateChangeRequired
-		if err := agent.ClearSessionInFlightTurn(c.SessionPath()); err != nil {
-			return fmt.Errorf("clear paused AIP turn: %w", err)
-		}
-		const resumePrompt = "Continue the paused AIP task from its public goal and current workspace evidence. Re-check the workspace before changing anything."
+		const resumePrompt = "Continue the blocked AIP Run from its durable checkpoint."
 		return c.runAIPHostedTurnPrepared(ctx, resumePrompt, resumePrompt, "继续暂停的 AIP 任务", true, func() error {
 			return errors.New("AIP resume cannot fall back to the legacy conversation loop")
 		}, func(req *AIPRunRequest) {
 			req.Mode = AIPModeGoal
-			req.AdmissionBrief = &brief
+			req.ResumeRunID = pausedRunID
 		})
 	})
 	return result == turnStarted
@@ -417,7 +472,8 @@ func (c *Controller) newAIPRunRequest(input, raw, display string, interactive bo
 	c.mu.Unlock()
 	return AIPRunRequest{
 		Input: input, RawInput: raw, Display: display, Mode: mode, WorkspaceRoot: c.workspaceRoot,
-		SessionPath: c.SessionPath(), Interactive: interactive, Ask: c.Ask,
+		SessionPath: c.SessionPath(), AuthorityProfile: authorityProfileForToolApproval(c.ToolApprovalMode()),
+		Interactive: interactive, Ask: c.Ask, BindRunID: c.bindAIPRunID,
 		Runtime: controllerRuntimePort{controller: c},
 		RequestPlanApproval: func(ctx context.Context, _ string) (bool, error) {
 			allow, _, err := c.requestApproval(ctx, planApprovalTool, "", nil)
@@ -444,6 +500,19 @@ func (c *Controller) newAIPRunRequest(input, raw, display string, interactive bo
 				Role: provider.RoleUser, Content: "AIP 理解纠正：" + reply, CreatedAt: time.Now().UnixMilli(),
 			})
 		},
+	}
+}
+
+func authorityProfileForToolApproval(mode string) contract.AuthorityProfile {
+	switch normalizeToolApprovalMode(mode) {
+	case ToolApprovalYolo:
+		return contract.AuthorityProfileFull
+	case ToolApprovalAuto:
+		return contract.AuthorityProfileAutomatic
+	case ToolApprovalDontAsk:
+		return contract.AuthorityProfileCustom
+	default:
+		return contract.AuthorityProfileProtected
 	}
 }
 
@@ -511,8 +580,9 @@ func (c *Controller) AIPWorkbench() contract.AIPWorkbenchView {
 	}
 	if provider, ok := c.aipHost.(AIPWorkbenchProvider); ok {
 		view := provider.Workbench()
-		if c.AIPResumeRequired() {
+		if _, crashPaused := c.aipCrashResumeMarker(); crashPaused && view.Status.RunState != string(contract.RunStateBlocked) {
 			view.Available = true
+			view.Status.RunState = string(contract.RunStateBlocked)
 			view.Status.State = "paused"
 			view.Status.Stage = "interrupted"
 			view.Status.StopReason = "explicit-resume-required"

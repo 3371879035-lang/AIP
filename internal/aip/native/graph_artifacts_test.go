@@ -17,11 +17,11 @@ func graphFixtureAcceptance() contract.AcceptanceBundle {
 }
 
 func TestGraphArtifactsUseOneTemplateWithConditionalCritic(t *testing.T) {
-	_, simple, err := buildGraphArtifacts(graphFixtureIntent(), graphFixtureAcceptance(), contract.ScopeProposal{}, false)
+	_, _, simple, err := buildGraphArtifacts(graphFixtureIntent(), graphFixtureAcceptance(), contract.ScopeProposal{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, complex, err := buildGraphArtifacts(graphFixtureIntent(), graphFixtureAcceptance(), contract.ScopeProposal{}, true)
+	_, _, complex, err := buildGraphArtifacts(graphFixtureIntent(), graphFixtureAcceptance(), contract.ScopeProposal{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +67,8 @@ func TestFrozenTaskHashIncludesConfirmedGuidanceDecisions(t *testing.T) {
 	}
 }
 
-func TestBuildGraphArtifactsIncludesApprovedCreatePathsInFrozenWriteAuthority(t *testing.T) {
-	task, _, err := buildGraphArtifacts(
+func TestBuildGraphArtifactsKeepsImplementationChoicesOutOfFrozenTask(t *testing.T) {
+	task, execution, _, err := buildGraphArtifacts(
 		graphFixtureIntent(),
 		graphFixtureAcceptance(),
 		contract.ScopeProposal{ReadPaths: []string{"README.md"}, CreatePaths: []string{"experiments/real/train.py"}, CommandIDs: []string{"real-smoke"}},
@@ -77,8 +77,11 @@ func TestBuildGraphArtifactsIncludesApprovedCreatePathsInFrozenWriteAuthority(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(task.WritePaths, []string{"experiments/real/train.py"}) {
-		t.Fatalf("frozen write authority lost create paths: %#v", task.WritePaths)
+	if len(task.Requirements) != 1 || task.Requirements[0] != "the result changes" {
+		t.Fatalf("frozen task lost user semantics: %#v", task)
+	}
+	if !slices.Equal(execution.ReadPaths, []string{"README.md"}) || !slices.Equal(execution.CreatePaths, []string{"experiments/real/train.py"}) || !slices.Equal(execution.Commands, []string{"real-smoke"}) || len(execution.Acceptance) != 1 {
+		t.Fatalf("execution contract lost model/host choices: %#v", execution)
 	}
 }
 
@@ -95,7 +98,7 @@ func TestGraphAcceptanceItemsBindRequirementIDsInsteadOfCriterionDisplayText(t *
 	if len(items) != 2 || items[0].Requirement != "implement the deterministic core" || items[1].Requirement != "report unsupported platform execution honestly" {
 		t.Fatalf("acceptance items = %#v", items)
 	}
-	if _, _, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false); err != nil {
+	if _, _, _, err := buildGraphArtifacts(intent, acceptance, contract.ScopeProposal{}, false); err != nil {
 		t.Fatalf("graph artifacts = %v", err)
 	}
 }

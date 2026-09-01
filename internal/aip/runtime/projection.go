@@ -34,7 +34,7 @@ func ProjectExecution(compiled semantic.CompileResult, approved contract.ScopePr
 		writePaths = change.AllowedPaths
 	}
 	scope := contract.NormalizeScope(approved)
-	if scope.Risk == contract.ScopeHigh || len(scope.BlockedReasons) > 0 {
+	if len(scope.BlockedReasons) > 0 {
 		return contract.Program{}, ProjectionManifest{}, fmt.Errorf("cannot project blocked scope")
 	}
 	if !sameStrings(scope.ReadPaths, change.ReadPaths) || !sameStrings(scope.WritePaths, writePaths) || !sameStrings(scope.CreatePaths, change.CreatePaths) {

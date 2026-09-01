@@ -78,7 +78,8 @@ func BuilderActivity(ctx context.Context, input BuilderActivityInput) (state Bui
 	workerResult, workerErr := request.Worker.Execute(ctx, WorkerRequest{
 		Program: request.Program, TaskView: request.TaskView, DecisionContext: decisionContext,
 		Research: request.Research, WorkspaceRoot: request.Workspace.Root, Attempt: attempt,
-		Feedback: workerFeedback, Commands: request.Commands, AuthorityEnvelope: request.AuthorityEnvelope,
+		Feedback: workerFeedback, Commands: request.Commands, DynamicExecutables: request.DynamicExecutables,
+		AuthorityEnvelope: request.AuthorityEnvelope, AuthorizeAction: request.AuthorizeAction,
 	})
 	return completeBuilderCandidate(builderCandidateInput{
 		Request: request, Result: result, FrozenTestHashes: input.FrozenTestHashes,

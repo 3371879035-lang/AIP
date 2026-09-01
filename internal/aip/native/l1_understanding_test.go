@@ -101,6 +101,39 @@ func TestBuildL1UnderstandingPublicationDoesNotDoubleCountAdmissionRequirements(
 	}
 }
 
+func TestConfirmMeaningFramePreservesSourceGroundedAuthority(t *testing.T) {
+	raw := "Produce the requested observable result; choose the implementation method."
+	source := semantic.MeaningFrame{
+		ID: "idea-confirm", RawRequest: raw, Goal: raw,
+		ObservableOutcomes: []string{raw},
+		Requirements: []semantic.MeaningRequirement{{
+			ID: "req-001", Description: raw,
+			SourceRefs: []string{"source:user-request"},
+		}},
+		EvidenceRefs: []string{"source:user-request"},
+	}
+	publication := contract.L1UnderstandingPublication{
+		IntentID: "idea-confirm", Interpretation: "Produce the requested observable result.",
+		Requirements: []string{"Use candidate method M", "Add an operator guide"},
+		Boundaries:   []string{"Do not use candidate dependency D"},
+		EvidenceRefs: []string{"idea-brief.json"},
+	}
+
+	confirmed := confirmMeaningFrame(source, publication)
+	if len(confirmed.Requirements) != 1 || confirmed.Requirements[0].Description != raw {
+		t.Fatalf("confirmation changed user authority: %+v", confirmed.Requirements)
+	}
+	if len(confirmed.NonGoals) != 0 {
+		t.Fatalf("confirmation elevated advisory boundaries: %+v", confirmed.NonGoals)
+	}
+	if got := strings.Join(confirmed.Requirements[0].SourceRefs, "|"); got != "source:user-request" {
+		t.Fatalf("requirement provenance changed from the user's source: %q", got)
+	}
+	if got := strings.Join(confirmed.EvidenceRefs, "|"); !strings.Contains(got, "source:user-confirmed-understanding") {
+		t.Fatalf("confirmation receipt was not recorded: %q", got)
+	}
+}
+
 func TestBuildL1UnderstandingPublicationConfirmsCorroboratedBoundary(t *testing.T) {
 	raw := "整合两个组件，但最终产品不能只是旧产品里的一个模式"
 	publication := buildL1UnderstandingPublication(

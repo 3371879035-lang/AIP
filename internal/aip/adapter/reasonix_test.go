@@ -654,6 +654,25 @@ func TestRolePoliciesAreDerivedFromFrozenRuntimeEvidence(t *testing.T) {
 	}
 }
 
+func TestOwnershipWorkerPolicyProjectsReadOnlyAuthorityWithoutRuntimeRules(t *testing.T) {
+	request := minimalWorkerRequest()
+	request.Program.Capabilities[0].WritePaths = nil
+	request.AuthorityEnvelope = contract.AuthorityEnvelope{
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal, contract.AuthorityDiscloseModel, contract.AuthorityExecuteProcess,
+		},
+		ReadRoots: []string{"."},
+	}
+	request.Commands = []aipruntime.CommandSpec{{ID: "inspect", Command: "project-tool inspect"}}
+	policy, err := workerPolicy(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.ReadOnly || !policy.AllowDynamicCommands {
+		t.Fatalf("read-only Authority did not reach the Worker gate: %+v", policy)
+	}
+}
+
 func TestVerifierCandidatePreservesMechanicallyRelevantMode(t *testing.T) {
 	candidate, err := parseVerifierCandidate(`{"mode":"existing_failure","cases":[{"id":"positive","requirement_ids":["req-1"],"kind":"positive","given":"45s","when":"parsed","then":"45"}],"public_test_patch":""}`)
 	if err != nil {
@@ -869,6 +888,40 @@ func TestVerifierPromptDoesNotDependOnLegacyProgram(t *testing.T) {
 	}
 }
 
+func TestGenericRolePromptsDoNotAnchorConcreteToolchains(t *testing.T) {
+	methodPrompt, err := methodGraphPromptWithInputs(
+		graph.FrozenTask{Goal: "produce a local result", Requirements: []string{"preserve the confirmed constraints"}},
+		graph.TaskVector{Scope: 2}, nil,
+		aipruntime.ExecutionCapabilities{Version: aipruntime.ExecutionCapabilitiesVersion, AvailableExecutables: []string{"host-check"}},
+		"",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := verifierPrompt(aipruntime.VerifierInput{
+		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "produce the confirmed local result"}}},
+		Scope:  contract.ScopeProposal{ReadPaths: []string{"input.dat"}, CreatePaths: []string{"output/result.dat"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := map[string]string{
+		"alignment": alignmentPrompt("produce a local result", nil, nil),
+		"method":    methodPrompt,
+		"verifier":  verifier,
+	}
+	for name, prompt := range prompts {
+		lower := strings.ToLower(prompt)
+		for _, forbidden := range []string{
+			"python3.8", "python -m", "unittest discover", "pytest-style", "node, npm", "go test", "pytorch", "huggingface", "q-learning", "sarsa",
+		} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("%s prompt anchored concrete toolchain %q:\n%s", name, forbidden, prompt)
+			}
+		}
+	}
+}
+
 func TestVerifierPromptIncludesExactHarnessTestRunnerWithoutExecutablePath(t *testing.T) {
 	prompt, err := verifierPrompt(aipruntime.VerifierInput{
 		Intent: contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "archive old documents"}}},
@@ -979,6 +1032,37 @@ func TestVerifierPromptUsesCompleteSourceForGreenfieldTest(t *testing.T) {
 	for _, want := range []string{"approved greenfield test path", "return the complete new file", "leave public_test_patch empty"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("greenfield verifier prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
+func TestVerifierAcceptsApprovedGreenfieldCommandOracleWithoutTestPatch(t *testing.T) {
+	input := aipruntime.VerifierInput{
+		Intent:     contract.IntentDraft{ID: "intent-1", Requirements: []contract.IntentRequirement{{ID: "req-1", Description: "generate the requested artifact"}}},
+		Commands:   []aipruntime.CommandSpec{{ID: "artifact-oracle", Command: "verify-output"}},
+		Greenfield: true, CommandOracleIDs: []string{"artifact-oracle"},
+	}
+	candidate := verifierCandidate{
+		Mode: contract.VerificationExistingFailure, CommandID: "artifact-oracle",
+		Cases: []contract.BehaviorCase{
+			{ID: "positive", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorPositive, Given: "missing artifact", When: "verified", Then: "fails"},
+			{ID: "boundary", RequirementIDs: []string{"req-1"}, Kind: contract.BehaviorBoundary, Given: "valid source", When: "verified", Then: "matches"},
+		},
+	}
+	if err := validateVerifierCandidate(input, candidate); err != nil {
+		t.Fatalf("approved greenfield command oracle was rejected: %v", err)
+	}
+	candidate.CommandID = "other-command"
+	if err := validateVerifierCandidate(input, candidate); err == nil {
+		t.Fatal("unapproved greenfield command oracle was accepted")
+	}
+	prompt, err := verifierPrompt(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"command_oracle_ids", "artifact-oracle", "without a public test artifact"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("verifier prompt omitted %q: %s", want, prompt)
 		}
 	}
 }

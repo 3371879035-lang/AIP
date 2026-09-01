@@ -4,14 +4,23 @@ import type { AIPWorkbenchEvidence, AIPWorkbenchView } from "../lib/types";
 import type { Locale } from "../lib/i18n";
 import { aipCopy, type AIPCopyKey } from "./AIPCopy";
 
-type WorkbenchTone = "working" | "verified" | "waiting" | "stopped";
+type WorkbenchTone = "working" | "verified" | "completed" | "waiting" | "stopped";
 type WorkbenchText = (key: AIPCopyKey, values?: Record<string, string | number>) => string;
 
 function workbenchState(view: AIPWorkbenchView, t: WorkbenchText): { label: string; tone: WorkbenchTone } {
-  if (view.status.needsInput) return { label: t("workbenchStateWaiting"), tone: "waiting" };
-  const state = (view.status.state || "").trim().toLowerCase();
-  if (/ready|verified|passed/.test(state)) return { label: t("workbenchStateVerified"), tone: "verified" };
-  if (/stop|fail|cancel|budget|review/.test(state)) return { label: t("workbenchStateStopped"), tone: "stopped" };
+  const { runState, deliveryState, verificationState } = view.status;
+  if (runState === "blocked" || view.status.needsInput) {
+    return { label: t("workbenchStateWaiting"), tone: "waiting" };
+  }
+  if (runState === "failed" || runState === "cancelled") {
+    return { label: t("workbenchStateStopped"), tone: "stopped" };
+  }
+  if (runState === "completed" && deliveryState === "delivered" && verificationState === "verified") {
+    return { label: t("workbenchStateVerified"), tone: "verified" };
+  }
+  if (runState === "completed") {
+    return { label: t("workbenchStateCompleted"), tone: "completed" };
+  }
   return { label: t("workbenchStateWorking"), tone: "working" };
 }
 
@@ -166,7 +175,10 @@ export function AIPWorkbenchOverview({ view, locale, onResume }: { view: AIPWork
       )}
 
       <WorkbenchSection title={t("workbenchVerification")}>
-        <EvidenceList evidence={view.evidence} t={t} />
+        <details className="aip-workbench__technical-details">
+          <summary>{t("workbenchTechnicalDetails")}</summary>
+          <EvidenceList evidence={view.evidence} t={t} />
+        </details>
       </WorkbenchSection>
 
       {view.delivery.available && (

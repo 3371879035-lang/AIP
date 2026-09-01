@@ -27,7 +27,7 @@ func TestRecordExperienceSeparatesFactsFromAttributionsAndPersistsFailures(t *te
 		t.Fatal(err)
 	}
 	episode, err := recordExperience(store, graph.FrozenTask{
-		Goal: "preserve retry behavior", Requirements: []string{"retry only retryable errors"}, WritePaths: []string{"retry.go"}, RevisionHash: "frozen-revision",
+		Goal: "preserve retry behavior", Requirements: []string{"retry only retryable errors"}, RevisionHash: "frozen-revision",
 	}, "repository-before", []graph.Evidence{
 		{ID: "fact-baseline", Kind: graph.EvidenceFact, Summary: "baseline test fails", Accepted: true},
 		{ID: "hypothesis-timeout", Kind: graph.EvidenceHypothesis, Summary: "timeout branch is missing", Related: []string{"fact-baseline"}},

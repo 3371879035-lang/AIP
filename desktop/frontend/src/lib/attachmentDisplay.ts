@@ -1,6 +1,10 @@
 import { escapeRefPath, refTokenRe, unescapeRefPath } from "./refToken";
 
-const attachmentRefRe = /@(?:\.aip|\.reasonix)\/attachments\/[^\s]+/g;
+// Keep the attachment path in capture group 1. String.replace callbacks receive
+// the match offset as their second argument when a regexp has no captures; the
+// upstream Reasonix contract and the callback below both expect that argument
+// to be the path token.
+const attachmentRefRe = /@((?:\.aip|\.reasonix)\/attachments\/[^\s]+)/g;
 const namedAttachmentRefRe = /(^|\s)@\[([^\]\r\n]+)\]\(([^)\s]+)\)/g;
 const trailingPunctuationRe = /[.,;!?)\]}，。；！？）】]+$/;
 

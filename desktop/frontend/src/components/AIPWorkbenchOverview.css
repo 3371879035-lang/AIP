@@ -82,6 +82,7 @@
 }
 
 .aip-workbench__state--verified { border-color: color-mix(in srgb, var(--ok) 36%, var(--border-soft)); color: var(--ok); }
+.aip-workbench__state--completed { border-color: color-mix(in srgb, var(--accent) 36%, var(--border-soft)); color: var(--accent); }
 .aip-workbench__state--waiting { border-color: color-mix(in srgb, var(--warn) 38%, var(--border-soft)); color: var(--warn); }
 .aip-workbench__state--stopped { border-color: color-mix(in srgb, var(--err) 38%, var(--border-soft)); color: var(--err); }
 
@@ -229,6 +230,14 @@
 }
 
 .aip-workbench__evidence p { margin-top: 3px; }
+.aip-workbench__technical-details > summary {
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.aip-workbench__technical-details[open] > summary { margin-bottom: 8px; color: var(--fg); }
 .aip-workbench__output { margin-top: 7px; }
 .aip-workbench__output summary { color: var(--fg-dim); cursor: pointer; font-size: 11px; }
 

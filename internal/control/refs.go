@@ -1,27 +1,30 @@
 package control
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	nativepdf "github.com/giraffesyo/pdf"
+
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/fileref"
 	"reasonix/internal/instruction"
-	"reasonix/internal/proc"
-	"reasonix/internal/secrets"
 )
 
 // maxFileRefBytes caps how much of an @-referenced file is injected into a
@@ -30,7 +33,6 @@ import (
 const maxFileRefBytes = 64 * 1024
 
 const pdfExtractTimeout = 8 * time.Second
-const pdfExtractWaitDelay = 1 * time.Second
 
 var extractPDFText = extractPDFTextDefault
 
@@ -828,6 +830,68 @@ func workspaceRel(path, baseDir string) (rel, absPath, absBase string, ok bool) 
 	return rel, absPath, absBase, true
 }
 
+func (c *Controller) collectAIPInputs(line string, scopedOnly bool) (inputs []contract.AuthorityInput, errs []string) {
+	refs := resolveBareNames(c.detectRefsMode(line, scopedOnly), c.workspaceRoot)
+	for _, reference := range refs {
+		input := contract.AuthorityInput{
+			DisplayName: reference.displayPath,
+			Capabilities: []contract.AuthorityCapability{
+				contract.AuthorityDiscloseModel,
+			},
+		}
+		switch reference.kind {
+		case refResource:
+			input.Kind = contract.AuthorityInputResource
+			input.ResourceURI = reference.server + ":" + reference.uri
+			input.Capabilities = append(input.Capabilities, contract.AuthoritySendNetwork)
+		case refFile, refImage:
+			baseDir := c.workspaceRoot
+			if reference.baseDir != "" {
+				baseDir = reference.baseDir
+			}
+			absPath, _, ok := resolveAbsRef(reference.path, baseDir)
+			if !ok {
+				errs = append(errs, "@"+reference.raw+" — input path could not be resolved")
+				continue
+			}
+			info, err := os.Stat(absPath)
+			if err != nil {
+				errs = append(errs, "@"+reference.raw+" — "+err.Error())
+				continue
+			}
+			input.LocalPath = absPath
+			input.Capabilities = append(input.Capabilities, contract.AuthorityReadLocal)
+			if reference.kind == refImage {
+				input.Kind = contract.AuthorityInputImage
+			} else if info.IsDir() {
+				input.Kind = contract.AuthorityInputDirectory
+			} else {
+				input.Kind = contract.AuthorityInputFile
+			}
+		}
+		if input.DisplayName == "" {
+			input.DisplayName = reference.raw
+		}
+		identity := string(input.Kind) + "\x00" + input.LocalPath + "\x00" + input.ResourceURI
+		sum := sha256.Sum256([]byte(identity))
+		input.ID = "input-" + hex.EncodeToString(sum[:6])
+		inputs = append(inputs, input)
+	}
+	return contract.NormalizeAuthorityEnvelope(contract.AuthorityEnvelope{Inputs: inputs}).Inputs, errs
+}
+
+func aipInputReferenceBlock(inputs []contract.AuthorityInput) string {
+	var b strings.Builder
+	for _, input := range inputs {
+		attributes := `id="` + html.EscapeString(input.ID) + `" kind="` + html.EscapeString(string(input.Kind)) + `"`
+		if input.DisplayName != "" {
+			attributes += ` name="` + html.EscapeString(input.DisplayName) + `"`
+		}
+		appendRefBlock(&b, "aip-input", attributes, "[registered with AIP; content is withheld until Host authority is established]")
+	}
+	return b.String()
+}
+
 // ResolveRefs resolves the @references in a line into a single tagged context
 // block (file/dir contents, MCP resource bodies), plus per-reference error
 // strings for any that failed. An empty block means no references resolved.
@@ -843,6 +907,10 @@ func (c *Controller) ResolveScopedRefs(ctx context.Context, line string) (block 
 }
 
 func (c *Controller) resolveRefs(ctx context.Context, line string, scopedOnly bool) (block string, errs []string) {
+	if c.canEnterAIPHost() {
+		inputs, inputErrs := c.collectAIPInputs(line, scopedOnly)
+		return aipInputReferenceBlock(inputs), inputErrs
+	}
 	refs := c.detectRefsMode(line, scopedOnly)
 	refs = resolveBareNames(refs, c.workspaceRoot)
 	var b strings.Builder
@@ -1009,6 +1077,9 @@ func readFileRef(path, baseDir string) (content string, isDir bool, err error) {
 	if strings.EqualFold(filepath.Ext(rel), ".pdf") {
 		return readPDFRef(absPath, info.Size()), false, nil
 	}
+	if strings.EqualFold(filepath.Ext(rel), ".docx") {
+		return readDOCXRef(absPath, info.Size()), false, nil
+	}
 
 	f, err := root.Open(rel)
 	if err != nil {
@@ -1087,6 +1158,9 @@ func readFileRefUnscoped(path string) (content string, isDir bool, err error) {
 
 	if strings.EqualFold(filepath.Ext(path), ".pdf") {
 		return readPDFRef(path, info.Size()), false, nil
+	}
+	if strings.EqualFold(filepath.Ext(path), ".docx") {
+		return readDOCXRef(path, info.Size()), false, nil
 	}
 
 	f, err := os.Open(path)
@@ -1219,126 +1293,202 @@ func readPDFRef(path string, size int64) string {
 	return b.String()
 }
 
-func extractPDFTextDefault(path string) (pdfExtractResult, error) {
-	var firstErr error
-	if pdftotext, err := exec.LookPath("pdftotext"); err == nil {
-		if text, truncated, err := runPDFTextCommand(pdftotext, []string{"-enc", "UTF-8", "-layout", path, "-"}); err == nil {
-			return pdfExtractResult{text: text, tool: "pdftotext", truncated: truncated}, nil
-		} else {
-			firstErr = err
-		}
-	}
-	python, err := findPython()
-	if err != nil {
-		if firstErr != nil {
-			return pdfExtractResult{}, fmt.Errorf("pdftotext failed (%v), and Python PDF libraries are not available", firstErr)
-		}
-		return pdfExtractResult{}, fmt.Errorf("pdftotext and Python PDF libraries are not available")
-	}
-	text, truncated, err := runPDFTextCommand(python, []string{"-c", pythonPDFExtractScript, path})
-	if err != nil {
-		if firstErr != nil {
-			return pdfExtractResult{}, fmt.Errorf("pdftotext failed (%v), Python PDF extraction failed (%w)", firstErr, err)
-		}
-		return pdfExtractResult{}, err
-	}
-	return pdfExtractResult{text: text, tool: "Python PDF library", truncated: truncated}, nil
-}
+const maxOpenXMLPartBytes = 32 * 1024 * 1024
+const maxOpenXMLTotalBytes = 64 * 1024 * 1024
 
-func findPython() (string, error) {
-	for _, name := range []string{"python3", "python", "py"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("python not found")
-}
-
-func runPDFTextCommand(name string, args []string) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), pdfExtractTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = secrets.ProcessEnv()
-	setShellKillTree(cmd)
-	cmd.WaitDelay = pdfExtractWaitDelay
-	proc.HideWindow(cmd)
-	var stdout limitedBuffer
-	var stderr limitedBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	waitErr := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return "", false, fmt.Errorf("PDF text extraction timed out")
-	}
-	if waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			if stderr.Truncated() {
-				msg += "\n…[truncated]…"
-			}
-			return "", false, fmt.Errorf("%w: %s", waitErr, msg)
-		}
-		return "", false, waitErr
-	}
-	return stdout.String(), stdout.Truncated(), nil
-}
-
-type limitedBuffer struct {
-	buf       bytes.Buffer
+type docxExtractResult struct {
+	text      string
 	truncated bool
 }
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := maxFileRefBytes - b.buf.Len()
-	if remaining > 0 {
-		if len(p) > remaining {
-			_, _ = b.buf.Write(p[:remaining])
-			b.truncated = true
-		} else {
-			_, _ = b.buf.Write(p)
-		}
-	} else if len(p) > 0 {
-		b.truncated = true
+// readDOCXRef extracts user-visible text from Office Open XML without asking
+// the model to launch a shell or create temporary files. The same reference
+// path is used by ordinary Reasonix references and AIP-authorized inputs.
+func readDOCXRef(path string, size int64) string {
+	result, err := extractDOCXText(path)
+	if err != nil {
+		return fmt.Sprintf("[Word file %s, %d bytes — text extraction unavailable: %v]", path, size, err)
 	}
-	return len(p), nil
+	text := strings.TrimSpace(result.text)
+	if text == "" {
+		return fmt.Sprintf("[Word file %s, %d bytes — no extractable text found]", path, size)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Word text extracted from %s using the built-in Open XML reader", path)
+	if result.truncated {
+		fmt.Fprintf(&b, "; truncated to the first %d bytes", maxFileRefBytes)
+	}
+	b.WriteString("]\n")
+	b.WriteString(text)
+	return b.String()
 }
 
-func (b *limitedBuffer) String() string { return b.buf.String() }
+func extractDOCXText(path string) (docxExtractResult, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return docxExtractResult{}, err
+	}
+	defer zr.Close()
 
-func (b *limitedBuffer) Truncated() bool { return b.truncated }
+	parts := make([]*zip.File, 0, 8)
+	var total uint64
+	for _, file := range zr.File {
+		if !isDOCXTextPart(file.Name) {
+			continue
+		}
+		if file.UncompressedSize64 > maxOpenXMLPartBytes || total+file.UncompressedSize64 > maxOpenXMLTotalBytes {
+			return docxExtractResult{}, fmt.Errorf("Open XML text parts exceed the extraction limit")
+		}
+		total += file.UncompressedSize64
+		parts = append(parts, file)
+	}
+	if len(parts) == 0 {
+		return docxExtractResult{}, fmt.Errorf("word/document.xml is missing")
+	}
+	sort.SliceStable(parts, func(i, j int) bool {
+		leftRank, rightRank := docxPartRank(parts[i].Name), docxPartRank(parts[j].Name)
+		if leftRank != rightRank {
+			return leftRank < rightRank
+		}
+		return parts[i].Name < parts[j].Name
+	})
 
-const pythonPDFExtractScript = `
-import sys
+	var b strings.Builder
+	truncated := false
+	for _, part := range parts {
+		if b.Len() > 0 && !appendDOCXText(&b, "\n", &truncated) {
+			break
+		}
+		if err := extractDOCXPart(part, &b, &truncated); err != nil {
+			return docxExtractResult{}, fmt.Errorf("%s: %w", part.Name, err)
+		}
+		if truncated {
+			break
+		}
+	}
+	return docxExtractResult{text: b.String(), truncated: truncated}, nil
+}
 
-path = sys.argv[1]
+func isDOCXTextPart(name string) bool {
+	name = filepath.ToSlash(strings.ToLower(name))
+	if name == "word/document.xml" || name == "word/footnotes.xml" || name == "word/endnotes.xml" {
+		return true
+	}
+	return strings.HasPrefix(name, "word/header") && strings.HasSuffix(name, ".xml") ||
+		strings.HasPrefix(name, "word/footer") && strings.HasSuffix(name, ".xml")
+}
 
-try:
-    from pypdf import PdfReader
-except Exception:
-    try:
-        from PyPDF2 import PdfReader
-    except Exception:
-        PdfReader = None
+func docxPartRank(name string) int {
+	name = filepath.ToSlash(strings.ToLower(name))
+	if name == "word/document.xml" {
+		return 0
+	}
+	if name == "word/footnotes.xml" || name == "word/endnotes.xml" {
+		return 1
+	}
+	return 2
+}
 
-if PdfReader is not None:
-    reader = PdfReader(path)
-    for page in reader.pages:
-        text = page.extract_text() or ""
-        if text:
-            print(text)
-    sys.exit(0)
+func extractDOCXPart(part *zip.File, b *strings.Builder, truncated *bool) error {
+	reader, err := part.Open()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	decoder := xml.NewDecoder(reader)
+	inText := false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch value := token.(type) {
+		case xml.StartElement:
+			switch value.Name.Local {
+			case "t":
+				inText = true
+			case "tab":
+				if !appendDOCXText(b, "\t", truncated) {
+					return nil
+				}
+			case "br", "cr":
+				if !appendDOCXText(b, "\n", truncated) {
+					return nil
+				}
+			}
+		case xml.CharData:
+			if inText && !appendDOCXText(b, string(value), truncated) {
+				return nil
+			}
+		case xml.EndElement:
+			switch value.Name.Local {
+			case "t":
+				inText = false
+			case "p":
+				if !appendDOCXText(b, "\n", truncated) {
+					return nil
+				}
+			case "tc":
+				if !appendDOCXText(b, "\t", truncated) {
+					return nil
+				}
+			}
+		}
+	}
+}
 
-try:
-    import pdfplumber
-except Exception as exc:
-    raise SystemExit("no supported Python PDF library found") from exc
+func appendDOCXText(b *strings.Builder, value string, truncated *bool) bool {
+	remaining := maxFileRefBytes - b.Len()
+	if remaining <= 0 {
+		*truncated = true
+		return false
+	}
+	if len(value) <= remaining {
+		b.WriteString(value)
+		return true
+	}
+	value = value[:remaining]
+	for value != "" && !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	b.WriteString(value)
+	*truncated = true
+	return false
+}
 
-with pdfplumber.open(path) as pdf:
-    for page in pdf.pages:
-        text = page.extract_text() or ""
-        if text:
-            print(text)
-`
+func extractPDFTextDefault(path string) (pdfExtractResult, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return pdfExtractResult{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return pdfExtractResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pdfExtractTimeout)
+	defer cancel()
+	doc, err := nativepdf.Extract(ctx, f, info.Size())
+	if err != nil {
+		return pdfExtractResult{}, err
+	}
+	text, truncated := truncateUTF8(doc.Text(), maxFileRefBytes)
+	return pdfExtractResult{text: text, tool: "AIP native PDF reader", truncated: truncated}, nil
+}
+
+func truncateUTF8(value string, limit int) (string, bool) {
+	if limit < 0 || len(value) <= limit {
+		return value, false
+	}
+	cut := limit
+	for cut > 0 && !utf8.ValidString(value[:cut]) {
+		cut--
+	}
+	return value[:cut], true
+}
 
 func imageMime(data []byte, path string) string {
 	mime := http.DetectContentType(data[:min(len(data), 512)])

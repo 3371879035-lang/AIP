@@ -79,17 +79,24 @@ const (
 )
 
 type FrozenTask struct {
-	TaskID             string           `json:"task_id"`
-	Goal               string           `json:"goal"`
-	ObservableOutcomes []string         `json:"observable_outcomes"`
-	Requirements       []string         `json:"requirements"`
-	NonGoals           []string         `json:"non_goals"`
-	Decisions          []Decision       `json:"decisions"`
-	ReadPaths          []string         `json:"read_paths"`
-	WritePaths         []string         `json:"write_paths"`
-	Commands           []string         `json:"commands"`
-	Acceptance         []AcceptanceItem `json:"acceptance"`
-	RevisionHash       string           `json:"revision_hash"`
+	TaskID             string     `json:"task_id"`
+	Goal               string     `json:"goal"`
+	ObservableOutcomes []string   `json:"observable_outcomes"`
+	Requirements       []string   `json:"requirements"`
+	NonGoals           []string   `json:"non_goals"`
+	Decisions          []Decision `json:"decisions"`
+	RevisionHash       string     `json:"revision_hash"`
+}
+
+// ExecutionContract freezes Host-approved implementation authority after the
+// user-visible task semantics are stable. It is intentionally separate from
+// FrozenTask: paths, commands, and acceptance are HOW, not user intent.
+type ExecutionContract struct {
+	ReadPaths   []string         `json:"read_paths"`
+	WritePaths  []string         `json:"write_paths"`
+	CreatePaths []string         `json:"create_paths"`
+	Commands    []string         `json:"commands"`
+	Acceptance  []AcceptanceItem `json:"acceptance"`
 }
 
 type Decision struct {
@@ -237,12 +244,17 @@ func (t FrozenTask) Normalize() FrozenTask {
 	t.ObservableOutcomes = sortedTrim(t.ObservableOutcomes)
 	t.Requirements = sortedTrim(t.Requirements)
 	t.NonGoals = sortedTrim(t.NonGoals)
-	t.ReadPaths = sortedTrim(t.ReadPaths)
-	t.WritePaths = sortedTrim(t.WritePaths)
-	t.Commands = sortedTrim(t.Commands)
 	sort.Slice(t.Decisions, func(i, j int) bool { return t.Decisions[i].Question < t.Decisions[j].Question })
-	sort.Slice(t.Acceptance, func(i, j int) bool { return t.Acceptance[i].ID < t.Acceptance[j].ID })
 	return t
+}
+
+func (c ExecutionContract) Normalize() ExecutionContract {
+	c.ReadPaths = sortedTrim(c.ReadPaths)
+	c.WritePaths = sortedTrim(c.WritePaths)
+	c.CreatePaths = sortedTrim(c.CreatePaths)
+	c.Commands = sortedTrim(c.Commands)
+	sort.Slice(c.Acceptance, func(i, j int) bool { return c.Acceptance[i].ID < c.Acceptance[j].ID })
+	return c
 }
 
 func (t FrozenTask) Hash() (string, error) {
@@ -281,17 +293,18 @@ func HashTaskSemantics(t FrozenTask) string {
 	})
 }
 
-func hashTaskScope(t FrozenTask) string {
-	n := t.Normalize()
+func hashExecutionScope(contract ExecutionContract) string {
+	n := contract.Normalize()
 	return HashJSONOrEmpty(struct {
-		ReadPaths  []string `json:"read_paths"`
-		WritePaths []string `json:"write_paths"`
-		Commands   []string `json:"commands"`
-	}{ReadPaths: n.ReadPaths, WritePaths: n.WritePaths, Commands: n.Commands})
+		ReadPaths   []string `json:"read_paths"`
+		WritePaths  []string `json:"write_paths"`
+		CreatePaths []string `json:"create_paths"`
+		Commands    []string `json:"commands"`
+	}{ReadPaths: n.ReadPaths, WritePaths: n.WritePaths, CreatePaths: n.CreatePaths, Commands: n.Commands})
 }
 
-func hashTaskAcceptance(t FrozenTask) string {
-	n := t.Normalize()
+func hashExecutionAcceptance(contract ExecutionContract) string {
+	n := contract.Normalize()
 	return HashJSONOrEmpty(n.Acceptance)
 }
 
@@ -306,11 +319,13 @@ func (t FrozenTask) ValidateSemantics() error {
 }
 
 func (t FrozenTask) Validate() error {
-	if err := t.ValidateSemantics(); err != nil {
-		return err
-	}
+	return t.ValidateSemantics()
+}
+
+func (c ExecutionContract) Validate(requirements []string) error {
+	c = c.Normalize()
 	seen := map[string]bool{}
-	for _, a := range t.Acceptance {
+	for _, a := range c.Acceptance {
 		if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Requirement) == "" {
 			return errors.New("acceptance item requires id and requirement")
 		}
@@ -319,9 +334,9 @@ func (t FrozenTask) Validate() error {
 		}
 		seen[a.ID] = true
 	}
-	for _, req := range t.Requirements {
+	for _, req := range sortedTrim(requirements) {
 		matched := false
-		for _, a := range t.Acceptance {
+		for _, a := range c.Acceptance {
 			if a.Requirement == req {
 				matched = true
 				break

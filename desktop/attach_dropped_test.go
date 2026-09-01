@@ -421,7 +421,10 @@ func TestAttachDroppedOutsideWorkspaceDirRegistersAfterPinnedOwnerRebuild(t *tes
 	if len(errs) != 0 {
 		t.Fatalf("ResolveScopedRefs errors = %v", errs)
 	}
-	if !strings.Contains(block, "sub/notes.txt") {
-		t.Fatalf("external dropped folder should resolve on rebuilt controller:\n%s", block)
+	if !strings.Contains(block, `kind="directory"`) || !strings.Contains(block, filepath.ToSlash(outside)) {
+		t.Fatalf("external dropped folder registration was lost on rebuilt controller:\n%s", block)
+	}
+	if strings.Contains(block, "sub/notes.txt") || !strings.Contains(block, "content is withheld until Host authority is established") {
+		t.Fatalf("external dropped folder was disclosed before AIP Host authority:\n%s", block)
 	}
 }

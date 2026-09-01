@@ -11,7 +11,7 @@ import (
 )
 
 func TestFileRunJournalCommitsAndLoadsHashChain(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestFileRunJournalRejectsConflictingPendingInvocation(t *testing.T) {
 
 func TestFileRunJournalRejectsTamperedTail(t *testing.T) {
 	dir := t.TempDir()
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func (j failingRunJournal) Load(context.Context) (RunCommit, error) {
 }
 
 func TestRunnerStopsBeforeExecutingWhenJournalWriteFails(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestRunnerStopsBeforeExecutingWhenJournalWriteFails(t *testing.T) {
 }
 
 func TestRunnerCommitsPreparedAuthorityBeforeExecutingNode(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestRunnerCommitsPreparedAuthorityBeforeExecutingNode(t *testing.T) {
 }
 
 func TestRunnerPreparationFailureStopsBeforeNodeExecution(t *testing.T) {
-	instance, err := Compile(testTemplate(), testTask())
+	instance, err := Compile(testTemplate(), testTask(), testExecution())
 	if err != nil {
 		t.Fatal(err)
 	}

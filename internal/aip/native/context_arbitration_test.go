@@ -9,8 +9,9 @@ import (
 )
 
 func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, nil)
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,9 +24,10 @@ func TestArbitrateResponsibilitiesUsesSharedItemsWithRoleSpecificViews(t *testin
 }
 
 func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	preference := interactionPreference{ID: "concise", EvidenceID: "aip-feedback:project:concise", Statement: "keep delivery explanations concise"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA1, nil, nil, preference)
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA1, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +48,10 @@ func TestArbitrateResponsibilitiesKeepsDeliveryPreferenceInsideL1(t *testing.T) 
 }
 
 func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	preference := interactionPreference{ID: "questions", EvidenceID: "aip-feedback:project:questions", Statement: "ask one value question at a time"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, nil, preference)
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA2, nil, nil, preference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,9 +69,10 @@ func TestArbitrateResponsibilitiesKeepsInteractionPreferenceInsideL1(t *testing.
 }
 
 func TestArbitrateResponsibilitiesSharesCapabilityNeedOnlyWithL1AndL2(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	method := &adapter.MethodGraphResult{CapabilityNeed: "compare official documentation for a read-only parser helper"}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, method, nil)
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA3, method, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +93,8 @@ func TestArbitrateResponsibilitiesSharesCapabilityNeedOnlyWithL1AndL2(t *testing
 }
 
 func TestArbitrateResponsibilitiesSharesLeaseStatusOnlyWithL1AndL2(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	taskHash, err := task.Hash()
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +105,7 @@ func TestArbitrateResponsibilitiesSharesLeaseStatusOnlyWithL1AndL2(t *testing.T)
 		ToolchainPath: "D:/toolchains/aip-capability-leases/task/inspector", ExpiresAfterNode: "deliver", Status: graph.CapabilityLeaseActive,
 		Receipt: &graph.CapabilityReceipt{CandidateID: "official-inspector", Version: "abc123", ToolchainPath: "D:/toolchains/aip-capability-leases/task/inspector", ArtifactSHA256: strings.Repeat("a", 64), ContentSHA256: strings.Repeat("b", 64), Files: []string{"SKILL.md"}, Enabled: true, Observed: []string{"metadata-validated"}},
 	}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: taskHash, RevisionHash: "revision"}, Status: "active-read-only", Lease: &lease})
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: taskHash, RevisionHash: "revision"}, Status: "active-read-only", Lease: &lease})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +128,15 @@ func TestArbitrateResponsibilitiesSharesLeaseStatusOnlyWithL1AndL2(t *testing.T)
 }
 
 func TestArbitrateResponsibilitiesRejectsLeaseFromOtherTaskOrRevision(t *testing.T) {
-	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision", WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
+	task := graph.FrozenTask{TaskID: "task", Goal: "fix parser", Requirements: []string{"fix parser"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"parser.go"}, Commands: []string{"go-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "fix parser", Kind: "command", Expected: "pass"}}}
 	lease := graph.CapabilityLease{
 		Version: graph.CapabilityLeaseVersion, ID: "old-lease", TaskHash: "other-task", RevisionHash: "old-revision",
 		Candidate:     graph.CapabilityCandidate{ID: "official-inspector", Source: graph.SourceSkill, Repository: "https://github.com/example/inspector", Commit: "abc123", SHA256: strings.Repeat("a", 64), License: "MIT", Policy: graph.AutoReadOnly},
 		ToolchainPath: "D:/toolchains/aip-capability-leases/other/inspector", ExpiresAfterNode: "deliver", Status: graph.CapabilityLeasePreflight,
 		Receipt: &graph.CapabilityReceipt{CandidateID: "official-inspector", ToolchainPath: "D:/toolchains/aip-capability-leases/other/inspector"},
 	}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: "other-task", RevisionHash: "old-revision"}, Status: "preflight-complete", Lease: &lease})
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA2, nil, &capabilityLeaseResolution{Request: graph.CapabilityLeaseRequest{TaskHash: "other-task", RevisionHash: "old-revision"}, Status: "preflight-complete", Lease: &lease})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +151,9 @@ func TestArbitrateResponsibilitiesRejectsLeaseFromOtherTaskOrRevision(t *testing
 
 func TestArbitrateResponsibilitiesExpandsOnlyForProtectedLongTaskContext(t *testing.T) {
 	goal := strings.Repeat("preserve the bounded experiment contract ", 100)
-	task := graph.FrozenTask{TaskID: "task", Goal: goal, Requirements: []string{"implement the experiment"}, RevisionHash: "revision", WritePaths: []string{"experiment.py"}, Commands: []string{"python-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "implement the experiment", Kind: "command", Expected: "pass"}}}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
+	task := graph.FrozenTask{TaskID: "task", Goal: goal, Requirements: []string{"implement the experiment"}, RevisionHash: "revision"}
+	execution := graph.ExecutionContract{WritePaths: []string{"experiment.py"}, Commands: []string{"python-test"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "implement the experiment", Kind: "command", Expected: "pass"}}}
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +176,10 @@ func TestArbitrateResponsibilitiesKeepsFrozenRequirementsFocalForL1AndL2(t *test
 			"Real training must complete; a synthetic fallback is not acceptable.",
 		},
 		NonGoals:     []string{"Do not install dependencies globally."},
-		RevisionHash: "revision", WritePaths: []string{"experiments/real/train.py"}, Commands: []string{"real-smoke"},
-		Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "real training", Kind: "command", Expected: "pass"}},
+		RevisionHash: "revision",
 	}
-	views, err := arbitrateResponsibilities(task, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
+	execution := graph.ExecutionContract{WritePaths: []string{"experiments/real/train.py"}, Commands: []string{"real-smoke"}, Acceptance: []graph.AcceptanceItem{{ID: "a", Requirement: "real training", Kind: "command", Expected: "pass"}}}
+	views, err := arbitrateResponsibilities(task, execution, graph.TaskVector{}, graph.AssuranceA3, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

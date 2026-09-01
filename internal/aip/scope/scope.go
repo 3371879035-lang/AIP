@@ -19,26 +19,33 @@ type TrustedCommand struct {
 }
 
 type TrustedContract struct {
-	ProjectRoot    string
-	SnapshotSHA256 string
-	ReadPaths      []string
-	WritePaths     []string
-	CreatePaths    []string
-	Commands       []TrustedCommand
-	ProtectedPaths []string
+	ProjectRoot         string
+	SnapshotSHA256      string
+	ReadPaths           []string
+	WritePaths          []string
+	CreatePaths         []string
+	Commands            []TrustedCommand
+	ProtectedPaths      []string
+	VersionControl      string
+	CheckpointAvailable bool
 }
 
 type Candidate struct {
-	ID             string
-	ReadPaths      []string
-	WritePaths     []string
-	CreatePaths    []string
-	CommandIDs     []string
-	EvidenceRefs   []string
-	DeletesOrMoves bool
-	NetworkPublish bool
-	Migration      bool
-	TouchesSecrets bool
+	ID                  string
+	ReadPaths           []string
+	WritePaths          []string
+	CreatePaths         []string
+	CommandIDs          []string
+	EvidenceRefs        []string
+	DeletesOrMoves      bool
+	NetworkPublish      bool
+	Migration           bool
+	TouchesSecrets      bool
+	UsesCredentials     bool
+	NetworkDestinations []string
+	ExternalSideEffects []string
+	ResourceCost        contract.Money
+	ResourceCostKnown   bool
 }
 
 func Propose(trusted TrustedContract, candidate Candidate) (contract.ScopeProposal, error) {
@@ -69,13 +76,14 @@ func Propose(trusted TrustedContract, candidate Candidate) (contract.ScopePropos
 	if err != nil {
 		return contract.ScopeProposal{}, err
 	}
-	proposal.Risk, proposal.BlockedReasons = classifyRisk(proposal, trusted, candidate)
+	proposal.RiskFacts = deriveRiskFacts(proposal, trusted, candidate)
+	proposal.Risk = classifyRisk(proposal.RiskFacts)
 	return contract.NormalizeScope(proposal), nil
 }
 
 func Approve(proposal contract.ScopeProposal, approvedBy, nonce string) (contract.ScopeApproval, error) {
-	if proposal.Risk == contract.ScopeHigh || len(proposal.BlockedReasons) > 0 {
-		return contract.ScopeApproval{}, fmt.Errorf("high-risk scope is blocked: %s", strings.Join(proposal.BlockedReasons, "; "))
+	if len(proposal.BlockedReasons) > 0 {
+		return contract.ScopeApproval{}, fmt.Errorf("scope contains unresolved authority violations: %s", strings.Join(proposal.BlockedReasons, "; "))
 	}
 	hash, err := contract.SHA256(contract.NormalizeScope(proposal))
 	if err != nil {
@@ -177,53 +185,49 @@ func authorizedCommands(requested []string, allowed []TrustedCommand) ([]string,
 	return contract.NormalizeStrings(requested), nil
 }
 
-func classifyRisk(proposal contract.ScopeProposal, trusted TrustedContract, candidate Candidate) (contract.ScopeRisk, []string) {
-	var blocked []string
-	changed := append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...)
-	if candidate.DeletesOrMoves {
-		blocked = append(blocked, "delete_or_move")
+func deriveRiskFacts(proposal contract.ScopeProposal, trusted TrustedContract, candidate Candidate) contract.ScopeRiskFacts {
+	affected := contract.NormalizeStrings(append(append([]string{}, proposal.WritePaths...), proposal.CreatePaths...))
+	external := append([]string{}, candidate.ExternalSideEffects...)
+	if candidate.Migration {
+		external = append(external, "migration")
 	}
 	if candidate.NetworkPublish {
-		blocked = append(blocked, "network_publish")
+		external = append(external, "network_publish")
 	}
-	if candidate.Migration {
-		blocked = append(blocked, "migration")
+	reversibility := "unknown"
+	if trusted.CheckpointAvailable {
+		reversibility = "checkpoint"
+	} else if len(proposal.WritePaths) == 0 && !candidate.DeletesOrMoves {
+		reversibility = "remove-created-files"
 	}
-	if candidate.TouchesSecrets {
-		blocked = append(blocked, "secrets")
+	persistence := "workspace"
+	if len(external) > 0 || candidate.NetworkPublish {
+		persistence = "external"
 	}
-	for _, path := range changed {
-		lower := strings.ToLower(filepath.Base(path))
-		if isDependencyManifest(lower) {
-			blocked = append(blocked, "dependency_manifest:"+path)
-		}
-		for _, protected := range trusted.ProtectedPaths {
-			p := filepath.ToSlash(filepath.Clean(protected))
-			if path == p || strings.HasPrefix(path, strings.TrimSuffix(p, "/")+"/") {
-				blocked = append(blocked, "protected_path:"+path)
-			}
-		}
+	versionControl := strings.TrimSpace(trusted.VersionControl)
+	if versionControl == "" {
+		versionControl = "unknown"
 	}
-	if len(changed) > 8 {
-		blocked = append(blocked, "more_than_8_write_paths")
+	return contract.ScopeRiskFacts{
+		AffectedPaths: affected, ExistingWriteCount: len(proposal.WritePaths), CreateCount: len(proposal.CreatePaths),
+		DeleteOrMove: candidate.DeletesOrMoves, VersionControl: versionControl,
+		Reversibility: reversibility, Persistence: persistence,
+		NetworkDestinations: contract.NormalizeStrings(candidate.NetworkDestinations),
+		DataLeavesMachine:   candidate.NetworkPublish || len(candidate.NetworkDestinations) > 0,
+		UsesCredentials:     candidate.TouchesSecrets || candidate.UsesCredentials,
+		ResourceCost:        candidate.ResourceCost, ResourceCostKnown: candidate.ResourceCostKnown,
+		ExternalSideEffects: contract.NormalizeStrings(external),
 	}
-	blocked = contract.NormalizeStrings(blocked)
-	if len(blocked) > 0 {
-		return contract.ScopeHigh, blocked
-	}
-	if len(changed) > 3 || len(proposal.CreatePaths) > 0 {
-		return contract.ScopeMedium, nil
-	}
-	return contract.ScopeLow, nil
 }
 
-func isDependencyManifest(base string) bool {
-	switch base {
-	case "go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml", "cargo.toml", "cargo.lock":
-		return true
-	default:
-		return false
+func classifyRisk(facts contract.ScopeRiskFacts) contract.ScopeRisk {
+	if facts.DeleteOrMove || facts.DataLeavesMachine || facts.UsesCredentials || len(facts.ExternalSideEffects) > 0 {
+		return contract.ScopeHigh
 	}
+	if facts.CreateCount > 0 || facts.AffectedPathCount > 1 {
+		return contract.ScopeMedium
+	}
+	return contract.ScopeLow
 }
 
 func SortedCommandIDs(commands []TrustedCommand) []string {

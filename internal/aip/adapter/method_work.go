@@ -34,7 +34,7 @@ var (
 
 type ReasonixMethodWorkRunner struct{ Options ReasonixOptions }
 
-func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string, task graph.FrozenTask, item graph.WorkPackage, contextView string) (MethodWorkResult, error) {
+func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string, task graph.FrozenTask, readPaths []string, item graph.WorkPackage, contextView string) (MethodWorkResult, error) {
 	if !item.ReadOnly() {
 		return MethodWorkResult{}, errors.New("method work runner accepts read-only packages only")
 	}
@@ -55,7 +55,7 @@ func (r *ReasonixMethodWorkRunner) Run(ctx context.Context, workspaceRoot string
 		RepairLabel:   "method-work-" + item.ID + "-format-repair",
 		ContractName:  "method work package",
 		Prompt:        prompt,
-		ReadPaths:     contract.NormalizeStrings(task.ReadPaths),
+		ReadPaths:     contract.NormalizeStrings(readPaths),
 		AllowResearch: item.Responsibility == graph.WorkResearch,
 		Timeout:       defaultAIPMethodWorkCallTimeout,
 		Parse: func(raw string) (MethodWorkResult, error) {

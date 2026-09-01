@@ -10,10 +10,29 @@ import (
 
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/adapter"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
+	"reasonix/internal/tool"
 )
+
+type factoryMCPTool struct {
+	name       string
+	readOnly   bool
+	authorized bool
+}
+
+func (t factoryMCPTool) Name() string            { return t.name }
+func (t factoryMCPTool) Description() string     { return "test MCP tool" }
+func (t factoryMCPTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (t factoryMCPTool) ReadOnly() bool          { return t.readOnly }
+func (t factoryMCPTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "ok", nil
+}
+func (t factoryMCPTool) MCPServerName() string     { return "test" }
+func (t factoryMCPTool) MCPRawToolName() string    { return strings.TrimPrefix(t.name, "mcp__test__") }
+func (t factoryMCPTool) MCPServerAuthorized() bool { return t.authorized }
 
 func TestWorkspaceRegistryUsesExactRootedWriteScope(t *testing.T) {
 	root := t.TempDir()
@@ -154,14 +173,14 @@ func TestAIPBuilderRegistryContainsOnlyFocusedWorkspaceTools(t *testing.T) {
 	}
 	registry := factory.workspaceRegistry(root, policy, control.AIPRoleBuilder)
 
-	for _, name := range []string{"read_file", "edit_file", "multi_edit", "write_file"} {
+	for _, name := range []string{"read_file", "edit_file", "multi_edit", "write_file", "delete_range"} {
 		if _, ok := registry.Get(name); !ok {
 			t.Fatalf("builder lost focused tool %q", name)
 		}
 	}
-	for _, name := range []string{"todo_write", "complete_step", "bash", "delete_range"} {
+	for _, name := range []string{"todo_write", "complete_step", "bash"} {
 		if _, ok := registry.Get(name); ok {
-			t.Fatalf("builder received interactive or broad tool %q", name)
+			t.Fatalf("builder received Host-owned or shell tool %q", name)
 		}
 	}
 }
@@ -187,6 +206,107 @@ func TestParentExecutionRegistryRetainsSandboxedExecutionWithoutMetaTools(t *tes
 		if _, ok := registry.Get(name); ok {
 			t.Fatalf("parent execution registry exposed meta capability %q", name)
 		}
+	}
+}
+
+func TestParentExecutionRegistryExposesEveryAuthorityGovernedFileMutation(t *testing.T) {
+	root := t.TempDir()
+	mutationTools := []string{
+		"write_file", "edit_file", "multi_edit", "move_file",
+		"notebook_edit", "delete_range", "delete_symbol",
+	}
+	factory := &Factory{ToolNames: append(append([]string{}, mutationTools...), "read_file", "bash")}
+	registry, err := factory.NewAIPExecutionRegistry(context.Background(), root, control.AIPPolicySpec{
+		ReadRoots: []string{"."}, WriteRoots: []string{"."}, CreateRoots: []string{"."}, AllowDynamicCommands: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range mutationTools {
+		if _, ok := registry.Get(name); !ok {
+			t.Errorf("authority-governed mutation tool %q was hidden by a second product policy", name)
+		}
+	}
+}
+
+func TestAIPBashSandboxConsumesAuthorityNetworkCapabilityAndHostCeiling(t *testing.T) {
+	root := t.TempDir()
+	withoutNetwork := contract.AuthorityEnvelope{
+		ProjectRoot: root,
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal,
+			contract.AuthorityExecuteProcess,
+		},
+	}
+	withNetwork := withoutNetwork
+	withNetwork.Capabilities = append(append([]contract.AuthorityCapability{}, withoutNetwork.Capabilities...), contract.AuthoritySendNetwork)
+
+	factory := &Factory{SandboxNetwork: true}
+	if spec := factory.aipBashSandbox(nil, withoutNetwork); spec.Network {
+		t.Fatal("sandbox enabled network without AIP SEND_TO_NETWORK authority")
+	}
+	if spec := factory.aipBashSandbox(nil, withNetwork); !spec.Network {
+		t.Fatal("sandbox created a second network policy instead of consuming AIP Authority")
+	}
+	factory.SandboxNetwork = false
+	if spec := factory.aipBashSandbox(nil, withNetwork); spec.Network {
+		t.Fatal("AIP Authority bypassed the existing Host/Sandbox hard network ceiling")
+	}
+}
+
+func TestParentExecutionRegistryReusesReasonixMCPThroughAIPAuthority(t *testing.T) {
+	root := t.TempDir()
+	source := tool.NewRegistry()
+	source.Add(factoryMCPTool{name: "mcp__test__read", readOnly: true, authorized: true})
+	source.Add(factoryMCPTool{name: "mcp__test__write", authorized: true})
+	factory := &Factory{SourceRegistry: source, ToolNames: []string{"read_file", "write_file", "bash"}}
+
+	authority := contract.AuthorityEnvelope{
+		ProjectRoot: root,
+		Capabilities: []contract.AuthorityCapability{
+			contract.AuthorityReadLocal,
+			contract.AuthorityDiscloseModel,
+			contract.AuthoritySendNetwork,
+			contract.AuthorityWriteWorkspace,
+			contract.AuthorityExecuteProcess,
+		},
+		ReadRoots: []string{"."}, WriteRoots: []string{"."}, CreateRoots: []string{"."},
+	}
+	policy := control.AIPPolicySpec{Authority: authority, WriteRoots: []string{"."}, CreateRoots: []string{"."}}
+	registry, err := factory.NewAIPExecutionRegistry(context.Background(), root, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.Get("mcp__test__read"); !ok {
+		t.Fatal("AIP execution lost an authorized Reasonix MCP reader")
+	}
+	if _, ok := registry.Get("mcp__test__write"); ok {
+		t.Fatal("AIP execution exposed an MCP writer without EXTERNAL_EFFECT authority")
+	}
+
+	authority.Capabilities = append(authority.Capabilities, contract.AuthorityExternalEffect)
+	policy.Authority = authority
+	registry, err = factory.NewAIPExecutionRegistry(context.Background(), root, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.Get("mcp__test__write"); !ok {
+		t.Fatal("AIP execution did not reuse the authorized MCP writer after the same Authority granted external effects")
+	}
+
+	authority.Capabilities = []contract.AuthorityCapability{
+		contract.AuthorityReadLocal,
+		contract.AuthorityDiscloseModel,
+		contract.AuthorityWriteWorkspace,
+		contract.AuthorityExecuteProcess,
+	}
+	policy.Authority = authority
+	registry, err = factory.NewAIPExecutionRegistry(context.Background(), root, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.Get("mcp__test__read"); ok {
+		t.Fatal("Reasonix MCP presence widened an AIP Run without SEND_TO_NETWORK authority")
 	}
 }
 

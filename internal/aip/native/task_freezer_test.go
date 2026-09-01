@@ -61,9 +61,14 @@ func TestTaskFreezerRecompilesTypedL1CorrectionBeforeFirstFreeze(t *testing.T) {
 		t.Fatalf("frozen draft lost typed correction: %q", result.Draft.RawRequest)
 	}
 	draftJSON, _ := json.Marshal(result.Draft)
-	for _, want := range []string{"只在新实验目录实现训练原型", "checkpoint 必须能够重新加载", "不接入外部平台"} {
+	for _, want := range []string{"只在新实验目录写入", "checkpoint 重载是必须验收", "不要接入外部平台"} {
 		if !strings.Contains(string(draftJSON), want) {
-			t.Fatalf("confirmed L1 meaning was displayed but not compiled into FrozenTask: missing %q in %s", want, draftJSON)
+			t.Fatalf("user-authored meaning was not compiled into FrozenTask: missing %q in %s", want, draftJSON)
+		}
+	}
+	for _, advisory := range []string{"只在新实验目录实现训练原型", "checkpoint 必须能够重新加载"} {
+		if strings.Contains(string(draftJSON), advisory) {
+			t.Fatalf("model-authored paraphrase became frozen authority: %q in %s", advisory, draftJSON)
 		}
 	}
 
@@ -127,7 +132,7 @@ func TestTaskFreezerReturnsToReadOnlyAfterConfirmedCorrection(t *testing.T) {
 }
 
 func TestTaskFreezerWithdrawsExecutionWhenInitialUnderstandingIsReadOnly(t *testing.T) {
-	brief := `{"intent_summary":"只诊断 API 响应慢的原因","state_change_required":false,"requirements":["基于现有证据说明原因"],"non_goals":["不修改工程"],"unknowns":[],"evidence_refs":["source:user-request"]}`
+	brief := `{"intent_summary":"只诊断 API 响应慢的原因","run_required":false,"state_change_required":false,"requirements":["基于现有证据说明原因"],"non_goals":["不修改工程"],"unknowns":[],"evidence_refs":["source:user-request"]}`
 	backend := testutil.NewMock("l1-initial-read-only", testutil.Turn{Text: brief})
 
 	result, intake, err := freezeL1CorrectionFixture(t, backend, func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
@@ -141,6 +146,33 @@ func TestTaskFreezerWithdrawsExecutionWhenInitialUnderstandingIsReadOnly(t *test
 	}
 	if _, statErr := os.Stat(filepath.Join(intake.Store.Dir, "execution-admission-withdrawn.json")); statErr != nil {
 		t.Fatalf("missing withdrawn execution receipt: %v", statErr)
+	}
+}
+
+func TestTaskFreezerFreezesDurableReadOnlyRunWithoutMutationIntent(t *testing.T) {
+	runRequired, stateChangeRequired := true, false
+	admission := contract.NormalizeBrief(contract.IdeaBrief{
+		IntentSummary:       "审计整个项目并交付带证据的报告",
+		RunRequired:         &runRequired,
+		StateChangeRequired: &stateChangeRequired,
+		Requirements:        []string{"跨步骤检查项目", "保留进度", "交付带证据的结论"},
+		NonGoals:            []string{"不修改工程"},
+		EvidenceRefs:        []string{"source:user-request"},
+	})
+	result, intake, err := freezeL1CorrectionFixtureWithAdmission(t, nil, func(_ context.Context, questions []event.AskQuestion) ([]event.AskAnswer, error) {
+		return []event.AskAnswer{{QuestionID: questions[0].ID, Selected: []string{understandingConfirmedLabel}}}, nil
+	}, nil, &admission)
+	if err != nil {
+		t.Fatalf("freeze durable read-only Run: %v", err)
+	}
+	if !result.Graph.TaskFrozen || result.Graph.FrozenTaskHash == "" {
+		t.Fatalf("durable read-only work was reduced to transient exploration: %#v", result.Graph)
+	}
+	if result.Brief.StateChangeRequired == nil || *result.Brief.StateChangeRequired {
+		t.Fatalf("durable read-only Run gained mutation intent: %#v", result.Brief)
+	}
+	if _, statErr := os.Stat(filepath.Join(intake.Store.Dir, "execution-admission-withdrawn.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("durable read-only Run wrote withdrawal receipt: %v", statErr)
 	}
 }
 
@@ -209,6 +241,16 @@ func freezeL1CorrectionFixture(
 	ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error),
 	record func(context.Context, string),
 ) (taskFreezeResult, runIntakeResult, error) {
+	return freezeL1CorrectionFixtureWithAdmission(t, backend, ask, record, nil)
+}
+
+func freezeL1CorrectionFixtureWithAdmission(
+	t *testing.T,
+	backend *testutil.MockProvider,
+	ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error),
+	record func(context.Context, string),
+	admission *contract.IdeaBrief,
+) (taskFreezeResult, runIntakeResult, error) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("local test fixture\n"), 0o600); err != nil {
@@ -226,7 +268,7 @@ func freezeL1CorrectionFixture(
 	}
 	request := control.AIPRunRequest{
 		Input: l1CorrectionRequest, RawInput: l1CorrectionRequest, WorkspaceRoot: root,
-		Interactive: true, Ask: ask, RecordUserSemanticReply: record,
+		Interactive: true, Ask: ask, RecordUserSemanticReply: record, AdmissionBrief: admission,
 	}
 	intake, err := (RunIntake{Coordinator: coordinator, Compiler: GraphCompiler{}}).Start(context.Background(), request)
 	if err != nil {
@@ -247,7 +289,7 @@ func freezeL1CorrectionFixture(
 	}
 	result, freezeErr := (TaskFreezer{Coordinator: coordinator}).Freeze(context.Background(), taskFreezeInput{
 		Request: intake.Request, Assurance: intake.Assurance, Interaction: InteractionPolicy{TaskMode: TaskModeExecute}, Root: intake.Root,
-		Route: intake.Route, ExploreClarification: intake.ExploreClarification, Inspection: inspection,
+		Route: intake.Route, Inspection: inspection,
 		Budget: intake.Budget, Store: intake.Store, Graph: intake.Graph, Journal: intake.Journal,
 	})
 	return result, intake, freezeErr

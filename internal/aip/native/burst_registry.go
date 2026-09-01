@@ -15,6 +15,7 @@ type burstAuditRegistry struct {
 	mu            sync.Mutex
 	instance      graph.GraphInstance
 	task          graph.FrozenTask
+	execution     graph.ExecutionContract
 	assurance     graph.AssuranceLevel
 	modelIdentity string
 	hashes        burstContextHashes
@@ -24,9 +25,9 @@ type burstAuditRegistry struct {
 	receipts      []graph.BurstReceipt
 }
 
-func newBurstAuditRegistry(instance graph.GraphInstance, task graph.FrozenTask, assurance graph.AssuranceLevel, initial graph.CollaborationBurst, modelIdentity string, hashes burstContextHashes, contexts map[graph.BurstRole]string) *burstAuditRegistry {
+func newBurstAuditRegistry(instance graph.GraphInstance, task graph.FrozenTask, execution graph.ExecutionContract, assurance graph.AssuranceLevel, initial graph.CollaborationBurst, modelIdentity string, hashes burstContextHashes, contexts map[graph.BurstRole]string) *burstAuditRegistry {
 	return &burstAuditRegistry{
-		instance: instance, task: task, assurance: assurance, modelIdentity: modelIdentity, hashes: hashes,
+		instance: instance, task: task, execution: execution, assurance: assurance, modelIdentity: modelIdentity, hashes: hashes,
 		initial: newBurstAudit(initial, modelIdentity, contexts), recovery: make(map[string]*burstAudit), delivery: make(map[string]*burstAudit),
 	}
 }
@@ -69,7 +70,7 @@ func (r *burstAuditRegistry) auditFor(nodeID string, receipt graph.NodeReceipt, 
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		packets, hashes, err := burstPackets(burst, r.task, r.hashes)
+		packets, hashes, err := burstPackets(burst, r.task, r.execution, r.hashes)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -86,7 +87,7 @@ func (r *burstAuditRegistry) auditFor(nodeID string, receipt graph.NodeReceipt, 
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		packets, hashes, err := burstPackets(burst, r.task, r.hashes)
+		packets, hashes, err := burstPackets(burst, r.task, r.execution, r.hashes)
 		if err != nil {
 			return nil, nil, nil, err
 		}

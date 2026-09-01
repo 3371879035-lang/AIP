@@ -1323,7 +1323,7 @@ func TestRebindTabToLoadedSessionPersistsAndRestoresSessionProfile(t *testing.T)
 	}
 }
 
-func TestRebindTabToDetachedSessionPreservesRunningSourceRuntime(t *testing.T) {
+func TestRebindTabToDetachedSessionPreservesSourceAndStartsTargetConcurrently(t *testing.T) {
 	isolateDesktopUserDirs(t)
 	root := globalTabWorkspaceRoot()
 	dir := desktopSessionDir(root)
@@ -1345,6 +1345,7 @@ func TestRebindTabToDetachedSessionPreservesRunningSourceRuntime(t *testing.T) {
 	app.readyHook = func() {}
 
 	sourceRunner := &blockingRunner{started: make(chan struct{}), release: make(chan struct{})}
+	targetRunner := &blockingRunner{started: make(chan struct{}), release: make(chan struct{})}
 	sourceSink := &tabEventSink{tabID: "visible", app: app, ctx: app.ctx}
 	targetSink := &tabEventSink{tabID: "detached", app: app}
 	installNoopRuntimeEvents(app, sourceSink, targetSink)
@@ -1353,7 +1354,7 @@ func TestRebindTabToDetachedSessionPreservesRunningSourceRuntime(t *testing.T) {
 		Label: "source", Sink: sourceSink,
 	})
 	targetCtrl := control.New(control.Options{
-		SessionDir: dir, SessionPath: targetPath, Label: "target", Sink: targetSink,
+		Runner: targetRunner, SessionDir: dir, SessionPath: targetPath, Label: "target", Sink: targetSink,
 	})
 	tab := &WorkspaceTab{
 		ID: "visible", Scope: "global", WorkspaceRoot: root,
@@ -1387,9 +1388,13 @@ func TestRebindTabToDetachedSessionPreservesRunningSourceRuntime(t *testing.T) {
 	app.advanceSessionRuntimeEpochLocked(detachedTarget)
 	app.mu.Unlock()
 	sourceReleased := false
+	targetReleased := false
 	t.Cleanup(func() {
 		if !sourceReleased {
 			close(sourceRunner.release)
+		}
+		if !targetReleased {
+			close(targetRunner.release)
 		}
 		sourceCtrl.Close()
 		targetCtrl.Close()
@@ -1431,9 +1436,22 @@ func TestRebindTabToDetachedSessionPreservesRunningSourceRuntime(t *testing.T) {
 		t.Fatalf("target remained detached after reattach: %#v", targetStillDetached)
 	}
 
+	targetCtrl.Submit("start target while source remains active")
+	select {
+	case <-targetRunner.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("target turn did not start while source runtime was detached")
+	}
+	if !sourceCtrl.Running() || !targetCtrl.Running() {
+		t.Fatalf("source/target concurrent status = %t/%t, want both running", sourceCtrl.Running(), targetCtrl.Running())
+	}
+
 	close(sourceRunner.release)
 	sourceReleased = true
+	close(targetRunner.release)
+	targetReleased = true
 	waitNotRunning(t, sourceCtrl)
+	waitNotRunning(t, targetCtrl)
 }
 
 func TestRebindTabToDetachedSessionReleasesIdleSourceSharedHost(t *testing.T) {

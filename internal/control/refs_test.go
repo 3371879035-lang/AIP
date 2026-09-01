@@ -166,7 +166,7 @@ func TestClassifyRef(t *testing.T) {
 	files := map[string]bool{
 		"src/main.go": true,
 		"README.md":   true,
-		".aip/attachments/clipboard-20260601-010203.000000.png": true,
+		".aip/attachments/clipboard-20260601-010203.000000.png":      true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.png": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.yml": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.zip": true,
@@ -373,30 +373,6 @@ func TestReadFileRefPDFExtraction(t *testing.T) {
 	if !strings.Contains(got, "text extraction unavailable") || !strings.Contains(got, "multimodal/vision") {
 		t.Fatalf("failed pdf should mention OCR/vision fallback, got: %s", got)
 	}
-}
-
-func TestRunPDFTextCommandCapsStderr(t *testing.T) {
-	t.Setenv("GO_WANT_PDF_STDERR_HELPER", "1")
-
-	_, _, err := runPDFTextCommand(os.Args[0], []string{"-test.run=TestPDFStderrHelperProcess", "--"})
-	if err == nil {
-		t.Fatal("expected helper command to fail")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "truncated") {
-		t.Fatalf("expected stderr truncation marker, got: %q", msg)
-	}
-	if len(msg) > maxFileRefBytes+1024 {
-		t.Fatalf("stderr error grew too large: len=%d", len(msg))
-	}
-}
-
-func TestPDFStderrHelperProcess(t *testing.T) {
-	if os.Getenv("GO_WANT_PDF_STDERR_HELPER") != "1" {
-		return
-	}
-	_, _ = os.Stderr.WriteString(strings.Repeat("x", maxFileRefBytes+4096))
-	os.Exit(7)
 }
 
 func TestResolveBareNamesDuplicates(t *testing.T) {

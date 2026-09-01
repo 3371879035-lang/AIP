@@ -27,7 +27,7 @@ type aipTaskAdmissionTool struct {
 func (t *aipTaskAdmissionTool) Name() string { return aipTaskAdmissionToolName }
 
 func (t *aipTaskAdmissionTool) Description() string {
-	return "Request AIP task execution only when the user wants observable state-changing work. Describe the goal, outcomes, non-goals, unknowns, and evidence only. Do not choose programming languages, algorithms, files, commands, permissions, or claim success."
+	return "Request an AIP Run when the work needs cross-step execution, durable progress, risk governance, or verifiable delivery. Read-only work may require a Run. State separately whether the requested outcome changes project or external state. Describe WHAT only; do not choose programming languages, algorithms, files, commands, permissions, or claim success."
 }
 
 func (t *aipTaskAdmissionTool) Schema() json.RawMessage {
@@ -35,23 +35,25 @@ func (t *aipTaskAdmissionTool) Schema() json.RawMessage {
   "type":"object",
   "properties":{
     "intent_summary":{"type":"string","description":"Concise statement of what the user wants accomplished."},
+	"state_change_required":{"type":"boolean","description":"Whether the requested outcome itself creates, modifies, deletes, publishes, or otherwise changes project or external state. Running read-only inspection tools does not by itself make this true."},
     "requirements":{"type":"array","items":{"type":"string"},"description":"Observable outcomes and user requirements."},
     "non_goals":{"type":"array","items":{"type":"string"},"description":"Explicit exclusions or boundaries stated by the user."},
     "unknowns":{"type":"array","items":{"type":"string"},"description":"Only unresolved value, scope, authority, prerequisite, or acceptance questions."},
     "evidence_refs":{"type":"array","items":{"type":"string"},"description":"References already supplied by the user or read during this turn."}
   },
-  "required":["intent_summary","requirements"],
+  "required":["intent_summary","state_change_required","requirements"],
   "additionalProperties":false
 }`)
 }
 
 func (t *aipTaskAdmissionTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	var input struct {
-		IntentSummary string   `json:"intent_summary"`
-		Requirements  []string `json:"requirements"`
-		NonGoals      []string `json:"non_goals"`
-		Unknowns      []string `json:"unknowns"`
-		EvidenceRefs  []string `json:"evidence_refs"`
+		IntentSummary       string   `json:"intent_summary"`
+		StateChangeRequired *bool    `json:"state_change_required"`
+		Requirements        []string `json:"requirements"`
+		NonGoals            []string `json:"non_goals"`
+		Unknowns            []string `json:"unknowns"`
+		EvidenceRefs        []string `json:"evidence_refs"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return "", err
@@ -62,10 +64,13 @@ func (t *aipTaskAdmissionTool) Execute(_ context.Context, args json.RawMessage) 
 	if len(contract.NormalizeStrings(input.Requirements)) == 0 {
 		return "", errors.New("AIP task admission requires at least one observable requirement")
 	}
-	stateChangeRequired := true
+	if input.StateChangeRequired == nil {
+		return "", errors.New("AIP task admission requires an explicit state-change fact")
+	}
+	runRequired := true
 	brief := contract.NormalizeBrief(contract.IdeaBrief{
 		Version: contract.Version, RawRequest: t.rawRequest,
-		IntentSummary: input.IntentSummary, StateChangeRequired: &stateChangeRequired, Requirements: input.Requirements,
+		IntentSummary: input.IntentSummary, RunRequired: &runRequired, StateChangeRequired: input.StateChangeRequired, Requirements: input.Requirements,
 		NonGoals: input.NonGoals, Unknowns: input.Unknowns, EvidenceRefs: input.EvidenceRefs,
 	})
 	t.mu.Lock()
@@ -74,7 +79,7 @@ func (t *aipTaskAdmissionTool) Execute(_ context.Context, args json.RawMessage) 
 		return "AIP task admission was already recorded for this turn.", nil
 	}
 	t.brief = &brief
-	return "AIP recorded the requested outcome. The host will now validate authority and acceptance before any write-capable execution.", nil
+	return "AIP recorded the requested outcome. The host will now validate continuity, authority, and acceptance before the Run proceeds.", nil
 }
 
 func (*aipTaskAdmissionTool) ReadOnly() bool            { return true }

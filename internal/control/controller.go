@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/contract"
 	"reasonix/internal/autoresearch"
 	"reasonix/internal/billing"
 	"reasonix/internal/capability"
@@ -1657,30 +1658,58 @@ func (c *Controller) runScopedRefTurn(input, display string) {
 // the user's actual prompt text. This lets compiler diagnostics such as
 // "/path/File.kt:12: error" attach @/path/File.kt without rewriting the error.
 func (c *Controller) runRefTurnWithRefs(input, refLine, display string) {
-	c.runRefTurnWithResolver(input, refLine, display, c.ResolveRefs)
+	c.runRefTurnWithResolverMode(input, refLine, display, false, c.ResolveRefs)
 }
 
 func (c *Controller) runEditedRefTurnWithRefs(input, refLine, display, original string) {
-	c.runEditedRefTurnWithResolver(input, refLine, display, original, c.ResolveRefs)
+	c.runEditedRefTurnWithResolverMode(input, refLine, display, original, false, c.ResolveRefs)
 }
 
 func (c *Controller) runScopedRefTurnWithRefs(input, refLine, display string) {
-	c.runRefTurnWithResolver(input, refLine, display, c.ResolveScopedRefs)
+	c.runRefTurnWithResolverMode(input, refLine, display, true, c.ResolveScopedRefs)
 }
 
 func (c *Controller) runRefTurnWithResolver(input, refLine, display string, resolve func(context.Context, string) (string, []string)) {
+	c.runRefTurnWithResolverMode(input, refLine, display, false, resolve)
+}
+
+func (c *Controller) runRefTurnWithResolverMode(input, refLine, display string, scopedOnly bool, resolve func(context.Context, string) (string, []string)) {
 	c.runGuarded(func(ctx context.Context) error {
-		return c.runRefTurnWithResolverSync(ctx, input, refLine, display, "", resolve)
+		return c.runRefTurnWithResolverSyncMode(ctx, input, refLine, display, "", scopedOnly, resolve)
 	})
 }
 
 func (c *Controller) runEditedRefTurnWithResolver(input, refLine, display, original string, resolve func(context.Context, string) (string, []string)) {
+	c.runEditedRefTurnWithResolverMode(input, refLine, display, original, false, resolve)
+}
+
+func (c *Controller) runEditedRefTurnWithResolverMode(input, refLine, display, original string, scopedOnly bool, resolve func(context.Context, string) (string, []string)) {
 	c.runGuarded(func(ctx context.Context) error {
-		return c.runRefTurnWithResolverSync(ctx, input, refLine, display, original, resolve)
+		return c.runRefTurnWithResolverSyncMode(ctx, input, refLine, display, original, scopedOnly, resolve)
 	})
 }
 
 func (c *Controller) runRefTurnWithResolverSync(ctx context.Context, input, refLine, display, original string, resolve func(context.Context, string) (string, []string)) error {
+	return c.runRefTurnWithResolverSyncMode(ctx, input, refLine, display, original, false, resolve)
+}
+
+func (c *Controller) runRefTurnWithResolverSyncMode(ctx context.Context, input, refLine, display, original string, scopedOnly bool, resolve func(context.Context, string) (string, []string)) error {
+	if c.canEnterAIPHost() {
+		inputs, errs := c.collectAIPInputs(refLine, scopedOnly)
+		for _, e := range errs {
+			c.notice(e)
+		}
+		conversation := func() error {
+			if strings.TrimSpace(original) != "" {
+				return c.runEditedGoalLoopWithRawDisplay(ctx, input, input, display, original)
+			}
+			return c.runGoalLoopWithRawDisplay(ctx, input, input, display)
+		}
+		return c.runAIPHostedTurnPrepared(ctx, input, input, display, true, conversation, func(req *AIPRunRequest) {
+			req.Inputs = append([]contract.AuthorityInput(nil), inputs...)
+		})
+	}
+
 	block, errs := resolve(ctx, refLine)
 	for _, e := range errs {
 		c.notice(e)

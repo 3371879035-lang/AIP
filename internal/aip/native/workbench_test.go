@@ -26,6 +26,8 @@ func TestCoordinatorWorkbenchProjectsOnlyPublicArtifacts(t *testing.T) {
 		Goal:               "创建本地工具",
 		ObservableOutcomes: []string{"生成可打开的输出文件"},
 		NonGoals:           []string{"不联网"},
+	})
+	writeWorkbenchFixture(t, dir, "frozen-execution-contract.json", graph.ExecutionContract{
 		Acceptance: []graph.AcceptanceItem{{
 			ID: "output-opens", Requirement: "输出文件可以打开", Expected: "命令退出码为 0", Kind: "mechanical",
 		}},

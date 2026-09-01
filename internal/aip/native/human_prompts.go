@@ -44,20 +44,33 @@ func (c *Coordinator) awaitDelivery(ctx context.Context, req control.AIPRunReque
 		if err := store.Transition(contract.StateRejected, "delivery.rejected", "", "user rejected result"); err != nil {
 			return deliveryOutcome{}, err
 		}
-		c.setStatus(contract.StateRejected, "rejected", "user rejected result", false, budget)
+		c.setStatusWithAxes(contract.StateRejected, "rejected", "user rejected result", false, budget, runStatusAxes{
+			Run: contract.RunStateCancelled, Delivery: contract.DeliveryStateCandidate, Verification: contract.VerificationStateVerified,
+		})
 		return deliveryOutcome{Decision: contract.DeliveryReject, UserAcceptanceKnown: true}, nil
 	case "接受并写回":
 		receipt, applyErr := aipruntime.ApplyDelivery(ctx, workspace.SourceRoot, workspace.SourceSnapshot, patch, commands, filepath.Join(store.Dir, "delivery-backup"))
 		if applyErr != nil {
-			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", applyErr.Error(), false)
+			return deliveryOutcome{}, c.block(store, budget, contract.StateNeedsHumanReview, "delivery", applyErr.Error(), true, contract.DeliveryStateCandidate, contract.VerificationStateVerified)
 		}
 		if _, err := store.WriteJSON("delivery-receipt.json", receipt); err != nil {
-			return deliveryOutcome{}, c.stop(store, budget, contract.StateNeedsHumanReview, "delivery", err.Error(), false)
+			_ = aipruntime.RollbackDelivery(workspace.SourceRoot, receipt)
+			return deliveryOutcome{}, c.block(store, budget, contract.StateNeedsHumanReview, "delivery", err.Error(), true, contract.DeliveryStateCandidate, contract.VerificationStateVerified)
+		}
+		if store.Status.State != contract.StateReady {
+			if err := store.Transition(contract.StateReady, "delivery.candidate_ready", "verification-receipt.json", "verified candidate accepted for writeback"); err != nil {
+				_ = aipruntime.RollbackDelivery(workspace.SourceRoot, receipt)
+				return deliveryOutcome{}, err
+			}
 		}
 		if err := store.Transition(contract.StateAccepted, "delivery.accepted", "delivery-receipt.json", "verified after writeback"); err != nil {
-			return deliveryOutcome{}, err
+			rollbackErr := aipruntime.RollbackDelivery(workspace.SourceRoot, receipt)
+			blockErr := c.block(store, budget, contract.StateNeedsHumanReview, "delivery", "delivery state could not be saved after writeback", true, contract.DeliveryStateCandidate, contract.VerificationStateVerified)
+			return deliveryOutcome{}, errors.Join(err, rollbackErr, blockErr)
 		}
-		c.setStatus(contract.StateAccepted, "accepted", "", false, budget)
+		c.setStatusWithAxes(contract.StateAccepted, "accepted", "", false, budget, runStatusAxes{
+			Run: contract.RunStateCompleted, Delivery: contract.DeliveryStateDelivered, Verification: contract.VerificationStateVerified,
+		})
 		return deliveryOutcome{Decision: contract.DeliveryAccept, UserAcceptanceKnown: true, UserAccepted: true}, nil
 	default:
 		return deliveryOutcome{}, errors.New("unknown AIP delivery decision")
@@ -80,18 +93,49 @@ func askGuidance(ctx context.Context, ask func(context.Context, []event.AskQuest
 	return answers[0].Selected[0], nil
 }
 
-func askScope(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), proposal contract.ScopeProposal) error {
-	prompt := fmt.Sprintf("是否批准修改 %s，并运行验证命令 %s？", strings.Join(proposal.WritePaths, ", "), strings.Join(proposal.CommandIDs, ", "))
+func askScope(ctx context.Context, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error), proposal contract.ScopeProposal) (bool, error) {
+	facts := proposal.RiskFacts
+	parts := make([]string, 0, 5)
+	if facts.AffectedPathCount > 0 {
+		parts = append(parts, fmt.Sprintf("这次会在当前项目的隔离工作区影响 %d 个路径", facts.AffectedPathCount))
+	}
+	if facts.ExistingWriteCount > 0 {
+		parts = append(parts, fmt.Sprintf("修改 %d 个现有路径", facts.ExistingWriteCount))
+	}
+	if facts.CreateCount > 0 {
+		parts = append(parts, fmt.Sprintf("新增 %d 个路径", facts.CreateCount))
+	}
+	if len(proposal.CommandIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("运行 %d 个本地执行或验证步骤", len(proposal.CommandIDs)))
+	}
+	if facts.DataLeavesMachine {
+		parts = append(parts, "会有数据离开本机")
+	}
+	if facts.UsesCredentials {
+		parts = append(parts, "会使用凭据")
+	}
+	if len(facts.ExternalSideEffects) > 0 {
+		parts = append(parts, "会影响项目外部的系统")
+	}
+	prompt := strings.Join(parts, "；") + "。是否继续？"
 	answers, err := ask(ctx, []event.AskQuestion{{
-		ID: "aip-scope", Header: "AIP 范围", Prompt: prompt,
+		ID: "aip-scope", Header: "AIP 执行确认", Prompt: prompt,
 		Options: []event.AskOption{
-			{Label: "批准精确范围", Description: "只允许列出的文件和验证命令。"},
-			{Label: "保留隔离结果", Description: "不启动 Builder。"},
-			{Label: "拒绝请求", Description: "停止本次任务。"},
+			{Label: "继续执行", Description: "仍受当前 AIP 授权边界和既有沙箱限制，不会因执行器请求而扩大权限。"},
+			{Label: "不执行", Description: "取消本次任务，不修改源项目。"},
 		},
 	}})
-	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 || answers[0].Selected[0] != "批准精确范围" {
-		return errors.New("scope was not approved")
+	if err != nil || len(answers) != 1 || len(answers[0].Selected) != 1 {
+		return false, errors.New("AIP execution decision was not answered")
 	}
-	return nil
+	return answers[0].Selected[0] == "继续执行", nil
+}
+
+func aipActionAuthorizer(interactive bool, ask func(context.Context, []event.AskQuestion) ([]event.AskAnswer, error)) func(context.Context, contract.ScopeRiskFacts) (bool, error) {
+	return func(ctx context.Context, facts contract.ScopeRiskFacts) (bool, error) {
+		if !interactive || ask == nil {
+			return false, errors.New("AIP action decision requires an interactive Host")
+		}
+		return askScope(ctx, ask, contract.ScopeProposal{Risk: contract.ScopeHigh, RiskFacts: facts})
+	}
 }

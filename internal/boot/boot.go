@@ -1837,8 +1837,8 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		capabilityHost := aipnative.NewGitHubReadOnlySkillHost()
 		factory := &aipnative.Factory{
 			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
-			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
-			DisableSandbox: disableSandbox, WindowsIsolatedFallback: windowsFallback,
+			SystemPrompt: sysPrompt, ToolNames: reg.Names(), SourceRegistry: reg, MaxSteps: maxSteps, ProxySpec: proxySpec,
+			DisableSandbox: disableSandbox, WindowsIsolatedFallback: windowsFallback, SandboxNetwork: networkEnabled,
 		}
 		ctrlOpts.AIPHost = &aipnative.Coordinator{
 			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,

@@ -36,7 +36,7 @@ func recordExperience(store *aipruntime.SessionStore, task graph.FrozenTask, rep
 			HarnessVerified: result.Receipt.HarnessVerified,
 			EvidenceIDs:     []string{"verification-receipt"},
 		},
-		Applicability: append(append([]string(nil), task.Requirements...), task.WritePaths...),
+		Applicability: append([]string(nil), task.Requirements...),
 	}
 	for _, item := range evidence {
 		evidenceIDs := item.Related

@@ -208,6 +208,15 @@ type ExplicitDenyGate interface {
 	ExplicitlyDenies(toolName string, args json.RawMessage) bool
 }
 
+// MCPCallAuthorityGate marks a product authority that must be consulted even
+// for an already-installed MCP server. Ordinary Reasonix approval gates do not
+// implement it, so installation remains their authorization boundary. AIP
+// implements it because installation and authority for one Run are different
+// decisions.
+type MCPCallAuthorityGate interface {
+	RequiresMCPCallCheck() bool
+}
+
 const PlanModeReadOnlyCommandApprovalTool = "plan_mode_read_only_command"
 
 // PlanModeReadOnlyTrustRequest describes a bash command that is safe enough to

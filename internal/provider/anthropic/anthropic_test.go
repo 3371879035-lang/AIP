@@ -13,6 +13,17 @@ import (
 	"reasonix/internal/provider"
 )
 
+func TestBuildRequestCompilesNamedRequiredTool(t *testing.T) {
+	c := &client{model: "claude-test"}
+	req := c.buildRequest(provider.Request{
+		Tools:        []provider.ToolSchema{{Name: "aip_submit_turn", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		RequiredTool: "aip_submit_turn",
+	})
+	if req.ToolChoice == nil || req.ToolChoice.Type != "tool" || req.ToolChoice.Name != "aip_submit_turn" || !req.ToolChoice.DisableParallelUse {
+		t.Fatalf("tool_choice = %+v", req.ToolChoice)
+	}
+}
+
 // TestBuildRequest covers the protocol conversion: system lift, tool_use /
 // tool_result blocks, coalescing consecutive tool results into one user turn,
 // cache_control placement, and the max_tokens fallback.

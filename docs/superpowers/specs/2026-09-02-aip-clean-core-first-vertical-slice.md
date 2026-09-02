@@ -191,9 +191,11 @@ limits. Presentation derives no state from model prose.
 
 - Scripted provider returns visible text without a disposition.
 - AIP does not silently treat it as chat.
-- One format-only repair is allowed.
-- A second invalid result produces an honest interaction-format error and no
-  Run.
+- One deterministic local envelope repair is allowed without another model
+  call.
+- An invalid result produces an honest interaction-format error and no Run.
+- A decoded but semantically contradictory result produces an interaction-
+  semantics error and is not retried as formatting.
 
 ### Scenario G: Presentation cannot change facts
 

@@ -148,8 +148,11 @@ does not add a default classification call before ordinary conversation.
 The provider-facing adapter must require one final interaction result. Providers
 with structured output use a required schema. Tool-capable providers may use a
 required internal final-response tool. A provider adapter that cannot guarantee
-an explicit result returns an interaction-format error; it may perform one
-format-only repair, then stops honestly. It never silently defaults to chat.
+an explicit result returns an interaction-format error. One deterministic local
+repair may remove a malformed transport wrapper such as a single JSON code
+fence; it must not make a second model call. Semantic validation failures stop
+honestly and are never relabelled as format repair. The adapter never silently
+defaults to chat.
 
 The disposition is an end-of-turn fact:
 
@@ -339,8 +342,9 @@ For the first persistent task:
 
 ## 8. Error And Continuation Semantics
 
-- Missing or malformed Interaction disposition: one format-only repair, then an
-  honest interaction error; no silent chat fallback.
+- Missing or malformed Interaction disposition: one deterministic local
+  envelope repair is allowed, then an honest interaction error; no second model
+  judgment and no silent chat fallback.
 - Unresolved Task Contract decision: `clarify`; no Run execution.
 - Worker execution error: Attempt records failure; Run remains `running` or
   becomes `blocked` according to typed continuation facts.

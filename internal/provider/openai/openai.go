@@ -476,6 +476,9 @@ var bufPool = sync.Pool{
 }
 
 func (c *client) Stream(ctx context.Context, req provider.Request) (<-chan provider.Chunk, error) {
+	if err := provider.ValidateRequiredTool(req); err != nil {
+		return nil, err
+	}
 	stream, err := c.openStream(ctx, c.chatURL, c.buildRequest(req), req.Tools)
 	if err != nil {
 		return nil, err
@@ -816,6 +819,11 @@ func (c *client) buildRequest(req provider.Request) chatRequest {
 		MaxTokens:       maxOutputTokens,
 		ReasoningEffort: c.effort,
 		ExtraBody:       c.extraBody,
+	}
+	if req.RequiredTool != "" {
+		out.ToolChoice = &chatToolChoice{Type: "function"}
+		out.ToolChoice.Function.Name = strings.TrimSpace(req.RequiredTool)
+		out.ExtraBody = omitExtraBodyFields(out.ExtraBody, "tool_choice")
 	}
 	switch {
 	case c.kimiK3:
@@ -1177,17 +1185,25 @@ func normaliseUsage(u *wireUsage) *provider.Usage {
 // --- OpenAI-compatible wire protocol ---
 
 type chatRequest struct {
-	Model               string         `json:"model"`
-	Messages            []chatMessage  `json:"messages"`
-	Tools               []chatTool     `json:"tools,omitempty"`
-	Stream              bool           `json:"stream"`
-	StreamOptions       *streamOptions `json:"stream_options,omitempty"`
-	Temperature         *float64       `json:"temperature,omitempty"`
-	MaxTokens           int            `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
-	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
-	Thinking            *thinkingMode  `json:"thinking,omitempty"`
-	ExtraBody           map[string]any `json:"-"`
+	Model               string          `json:"model"`
+	Messages            []chatMessage   `json:"messages"`
+	Tools               []chatTool      `json:"tools,omitempty"`
+	ToolChoice          *chatToolChoice `json:"tool_choice,omitempty"`
+	Stream              bool            `json:"stream"`
+	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	MaxTokens           int             `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
+	ReasoningEffort     string          `json:"reasoning_effort,omitempty"`
+	Thinking            *thinkingMode   `json:"thinking,omitempty"`
+	ExtraBody           map[string]any  `json:"-"`
+}
+
+type chatToolChoice struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name string `json:"name"`
+	} `json:"function"`
 }
 
 func omitExtraBodyFields(in map[string]any, names ...string) map[string]any {

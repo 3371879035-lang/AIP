@@ -13,6 +13,27 @@ import (
 	"reasonix/internal/provider"
 )
 
+func TestBuildRequestCompilesNamedRequiredTool(t *testing.T) {
+	c := &client{model: "test-model", extraBody: map[string]any{"tool_choice": "auto"}}
+	req := c.buildRequest(provider.Request{
+		Tools:        []provider.ToolSchema{{Name: "aip_submit_turn", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		RequiredTool: "aip_submit_turn",
+	})
+	if req.ToolChoice == nil || req.ToolChoice.Type != "function" || req.ToolChoice.Function.Name != "aip_submit_turn" {
+		t.Fatalf("tool_choice = %+v", req.ToolChoice)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(body), `"tool_choice":{"type":"function","function":{"name":"aip_submit_turn"}}`) {
+		t.Fatalf("request body missing named tool choice: %s", body)
+	}
+	if strings.Contains(string(body), `"tool_choice":"auto"`) {
+		t.Fatalf("extra_body overrode the required tool choice: %s", body)
+	}
+}
+
 // TestStreamRetriesThenSucceeds drives the real retry path end-to-end: the
 // server returns 503 twice, then a valid SSE stream. The provider must back off,
 // fire the retry-notify callback for each attempt, and ultimately stream the answer.

@@ -187,6 +187,9 @@ func (c *client) ResetContext() {
 }
 
 func (c *client) Stream(ctx context.Context, req provider.Request) (<-chan provider.Chunk, error) {
+	if err := provider.ValidateRequiredTool(req); err != nil {
+		return nil, err
+	}
 	requestCtx := provider.WithRequestAttemptCounter(ctx)
 	body, usedPrevious, wireMessages := c.buildRequestBody(req)
 	resp, err := c.send(requestCtx, body)
@@ -274,6 +277,12 @@ func (c *client) buildRequestBody(req provider.Request) (map[string]any, bool, [
 			})
 		}
 		body["tools"] = tools
+	}
+	if req.RequiredTool != "" {
+		body["tool_choice"] = map[string]any{
+			"type": "function",
+			"name": strings.TrimSpace(req.RequiredTool),
+		}
 	}
 	instructions, rest := splitInstructions(messages)
 	if instructions != "" {

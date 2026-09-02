@@ -3,7 +3,6 @@ package interaction
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"reasonix/internal/agent/testutil"
@@ -35,9 +34,9 @@ func TestProviderDeciderReturnsValidChatInOneCall(t *testing.T) {
 	if model.CallCount() != 1 {
 		t.Fatalf("provider calls = %d, want 1", model.CallCount())
 	}
-	requests := model.Requests()
-	if len(requests) != 1 || len(requests[0].Tools) != 1 || requests[0].Tools[0].Name != submitTurnToolName {
-		t.Fatalf("request tool contract = %+v", requests)
+	request := model.Requests()[0]
+	if len(request.Tools) != 1 || request.Tools[0].Name != submitTurnToolName || request.RequiredTool != submitTurnToolName {
+		t.Fatalf("request tool contract = %+v", request)
 	}
 }
 
@@ -64,68 +63,96 @@ func TestProviderDeciderReturnsValidRunInOneCall(t *testing.T) {
 	}
 }
 
-func TestProviderDeciderPerformsOneFormatOnlyRepair(t *testing.T) {
-	model := testutil.NewMock("interaction",
-		testutil.Turn{Text: "I forgot the required final tool."},
-		submitTurn(`{"disposition":"chat","message":"Repaired answer."}`),
-	)
+func TestProviderDeciderRepairsSingleJSONFenceLocally(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn("```json\n"+
+		`{"disposition":"chat","message":"Repaired without reinterpretation."}`+"\n```"))
 
 	result, err := NewProviderDecider(model).Decide(context.Background(), "Explain this function.")
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if result.Message != "Repaired answer." {
+	if result.Message != "Repaired without reinterpretation." {
 		t.Fatalf("result = %+v", result)
 	}
-	if model.CallCount() != 2 {
-		t.Fatalf("provider calls = %d, want 2", model.CallCount())
-	}
-	second := model.Requests()[1]
-	joined := messagesText(second.Messages)
-	if !strings.Contains(joined, "format") || !strings.Contains(joined, "I forgot the required final tool") {
-		t.Fatalf("repair request does not identify the format failure: %q", joined)
+	if model.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want exactly 1", model.CallCount())
 	}
 }
 
-func TestProviderDeciderStopsAfterSecondInvalidResult(t *testing.T) {
-	model := testutil.NewMock("interaction",
-		testutil.Turn{Text: "missing disposition"},
-		testutil.Turn{Text: "still missing disposition"},
-	)
+func TestProviderDeciderDoesNotRetrySemanticFailure(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"run",
+		"message":"working"
+	}`))
 
 	_, err := NewProviderDecider(model).Decide(context.Background(), "Do persistent work.")
-	if !errors.Is(err, ErrInteractionFormat) {
-		t.Fatalf("error = %v, want ErrInteractionFormat", err)
+	if !errors.Is(err, ErrInteractionSemantics) {
+		t.Fatalf("error = %v, want ErrInteractionSemantics", err)
 	}
-	if model.CallCount() != 2 {
-		t.Fatalf("provider calls = %d, want exactly 2", model.CallCount())
+	if model.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want exactly 1", model.CallCount())
 	}
 }
 
-func TestProviderDeciderRejectsUnknownContractFields(t *testing.T) {
-	model := testutil.NewMock("interaction",
-		submitTurn(`{
-			"disposition":"run",
-			"message":"working",
-			"task_contract":{
-				"goal":"change the configuration",
-				"observable_results":["the configuration changes"],
-				"language":"python"
-			}
-		}`),
-		testutil.Turn{Text: "still invalid"},
-	)
+func TestProviderDeciderRejectsUnknownContractFieldsWithoutRetry(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"run",
+		"message":"working",
+		"task_contract":{
+			"goal":"change the configuration",
+			"observable_results":["the configuration changes"],
+			"language":"python"
+		}
+	}`))
 
 	_, err := NewProviderDecider(model).Decide(context.Background(), "Change the configuration.")
 	if !errors.Is(err, ErrInteractionFormat) {
-		t.Fatalf("error = %v, want strict unknown-field rejection", err)
+		t.Fatalf("error = %v, want ErrInteractionFormat", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want exactly 1", model.CallCount())
 	}
 }
 
-func messagesText(messages []provider.Message) string {
-	var parts []string
-	for _, message := range messages {
-		parts = append(parts, message.Content)
+func TestProviderDeciderRejectsMixedOrIncompleteStreams(t *testing.T) {
+	valid := provider.ToolCall{ID: "submit-1", Name: submitTurnToolName, Arguments: `{"disposition":"chat","message":"ok"}`}
+	unknown := provider.ToolCall{ID: "other-1", Name: "other", Arguments: `{}`}
+	cases := []struct {
+		name string
+		turn testutil.Turn
+	}{
+		{name: "visible text plus tool", turn: testutil.Turn{Text: "also text", ToolCalls: []provider.ToolCall{valid}}},
+		{name: "two required calls", turn: testutil.Turn{ToolCalls: []provider.ToolCall{valid, valid}}},
+		{name: "required plus unknown", turn: testutil.Turn{ToolCalls: []provider.ToolCall{valid, unknown}}},
+		{name: "unknown only", turn: testutil.Turn{ToolCalls: []provider.ToolCall{unknown}}},
+		{name: "missing done", turn: testutil.Turn{Chunks: []provider.Chunk{{Type: provider.ChunkToolCall, ToolCall: &valid}}}},
+		{name: "partial tool only", turn: testutil.Turn{Chunks: []provider.Chunk{{Type: provider.ChunkToolCallStart, ToolCall: &provider.ToolCall{ID: "submit-1", Name: submitTurnToolName}}}}},
+		{name: "data after done", turn: testutil.Turn{Chunks: []provider.Chunk{{Type: provider.ChunkDone}, {Type: provider.ChunkToolCall, ToolCall: &valid}}}},
 	}
-	return strings.Join(parts, "\n")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := testutil.NewMock("interaction", tc.turn)
+			_, err := NewProviderDecider(model).Decide(context.Background(), "hello")
+			if !errors.Is(err, ErrInteractionFormat) {
+				t.Fatalf("error = %v, want ErrInteractionFormat", err)
+			}
+			if model.CallCount() != 1 {
+				t.Fatalf("provider calls = %d, want 1", model.CallCount())
+			}
+		})
+	}
+}
+
+func TestProviderDeciderReturnsStreamFailureWithoutRetry(t *testing.T) {
+	streamErr := errors.New("stream interrupted")
+	model := testutil.NewMock("interaction", testutil.Turn{ChunkError: streamErr})
+
+	_, err := NewProviderDecider(model).Decide(context.Background(), "hello")
+	if !errors.Is(err, streamErr) {
+		t.Fatalf("error = %v, want stream failure", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want 1", model.CallCount())
+	}
 }

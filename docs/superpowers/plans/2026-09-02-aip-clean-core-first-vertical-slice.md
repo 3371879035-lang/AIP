@@ -247,7 +247,7 @@ Test-Path internal/aip
 
 Expected: `False`.
 
-## Task 1: Implement Explicit Interaction Results With One Format Repair
+## Task 1: Implement Explicit Interaction Results With Deterministic Envelope Repair
 
 **Files:**
 - Create: `internal/aip/interaction/interaction.go`
@@ -257,7 +257,7 @@ Expected: `False`.
 - Create: `internal/aip/work/contract.go`
 - Create: `internal/aip/work/contract_test.go`
 
-- [ ] **Step 1: Write failing validation tests**
+- [x] **Step 1: Write failing validation tests**
 
 Cover:
 
@@ -276,20 +276,25 @@ go test ./internal/aip/interaction ./internal/aip/work -run 'TestValidate' -coun
 
 Expected: FAIL because the packages and validators do not exist.
 
-- [ ] **Step 2: Implement the smallest typed result and validators**
+- [x] **Step 2: Implement the smallest typed result and validators**
 
 Add `work.ValidateDraft` and `interaction.Validate`. Do not inspect keywords in the user's text. Validate structure only.
 
-- [ ] **Step 3: Write failing one-call and format-repair tests**
+- [x] **Step 3: Write failing one-call and protocol-enforcement tests**
 
 Use `internal/agent/testutil.MockProvider` with a final tool call named `aip_submit_turn`. The tool arguments contain the entire `interaction.Result`, including the visible `message`. Assert:
 
 - a valid chat consumes exactly one provider call;
 - a valid run consumes exactly one provider call;
-- missing tool call or malformed arguments trigger exactly one format-only repair;
-- a second malformed result returns `ErrInteractionFormat` and creates no work record.
+- the provider request names `aip_submit_turn` as the required tool;
+- mixed text/tool output, unknown or multiple calls, partial streams, and a
+  missing completion marker return `ErrInteractionFormat`;
+- a single surrounding JSON code fence may be repaired locally without another
+  model call;
+- malformed JSON returns `ErrInteractionFormat`, while decoded semantic
+  contradictions return `ErrInteractionSemantics`; neither creates work.
 
-- [ ] **Step 4: Implement `ProviderDecider`**
+- [x] **Step 4: Implement `ProviderDecider`**
 
 Send one `provider.Request` containing the user message and one internal schema:
 
@@ -302,16 +307,21 @@ Send one `provider.Request` containing the user message and one internal schema:
     "properties": {
       "disposition": {"enum": ["chat", "explore", "clarify", "run"]},
       "message": {"type": "string"},
-      "task_contract": {"type": ["object", "null"]}
+      "task_contract": {"type": "object"}
     },
     "required": ["disposition", "message"]
   }
 }
 ```
 
-The first request performs semantic judgment. The optional second request contains only the malformed result and deterministic validation errors, and asks for the required schema. It must not add, delete, or reinterpret task semantics.
+The single request performs semantic judgment and names `aip_submit_turn` as a
+transport-neutral required tool. OpenAI-compatible, Anthropic-compatible, and
+Responses adapters compile this into their native `tool_choice` shapes. AIP
+then requires exactly one completed matching call and a normal stream end. The
+only allowed repair is deterministic local removal of one JSON code fence;
+there is no second provider call.
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
 Run:
 
@@ -724,7 +734,8 @@ Return Presentation of the visible interaction message directly. Do not instanti
 
 - [ ] **Step 3: Write failing Scenario F**
 
-Script missing disposition twice. Assert exactly two provider calls total, `ErrInteractionFormat`, concise visible error, and an empty state root.
+Script one result with a missing disposition. Assert exactly one provider call
+total, `ErrInteractionFormat`, concise visible error, and an empty state root.
 
 - [ ] **Step 4: Implement the format-only stop path**
 
@@ -1019,7 +1030,7 @@ Expected: clean worktree.
 - [ ] Scenario C: Worker success prose cannot override failed Harness.
 - [ ] Scenario D: Worker capability request cannot widen Authority.
 - [ ] Scenario E: chat uses one provider call and creates no Run.
-- [ ] Scenario F: one format repair, then honest stop.
+- [ ] Scenario F: one deterministic local envelope repair at most, then honest stop without another model call.
 - [ ] Scenario G: Presentation is read-only and hides internal runtime labels.
 - [ ] Scenario H: Clean composition excludes the old product lifecycle.
 - [ ] Source fixture is unchanged in every execution scenario.

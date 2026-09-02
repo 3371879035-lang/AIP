@@ -14,9 +14,13 @@ import (
 const submitTurnToolName = "aip_submit_turn"
 
 var (
-	// ErrInteractionFormat means the provider failed to return the explicit turn
-	// contract after the single allowed format-only repair.
+	// ErrInteractionFormat means the provider did not satisfy the explicit turn
+	// result protocol. No second model call is made to reinterpret the turn.
 	ErrInteractionFormat = errors.New("invalid AIP interaction format")
+	// ErrInteractionSemantics means the envelope decoded but contradicted the
+	// disposition contract. Retrying it as a format repair would silently ask the
+	// model to make a different semantic decision.
+	ErrInteractionSemantics = errors.New("invalid AIP interaction semantics")
 
 	submitTurnSchema = provider.ToolSchema{
 		Name:        submitTurnToolName,
@@ -27,7 +31,7 @@ var (
 				"disposition":{"type":"string","enum":["chat","explore","clarify","run"]},
 				"message":{"type":"string"},
 				"task_contract":{
-					"type":["object","null"],
+					"type":"object",
 					"properties":{
 						"goal":{"type":"string"},
 						"observable_results":{"type":"array","items":{"type":"string"}},
@@ -63,8 +67,9 @@ func NewProviderDecider(model provider.Provider) *ProviderDecider {
 	return &ProviderDecider{provider: model}
 }
 
-// Decide allows one format-only repair. Provider transport errors are returned
-// directly because retrying semantic work as a format repair would be false.
+// Decide performs one model call. A narrowly mechanical repair may remove one
+// surrounding JSON code fence, but semantic validation never triggers another
+// provider call or a new interpretation of the user's request.
 func (d *ProviderDecider) Decide(ctx context.Context, userInput string) (Result, error) {
 	if d == nil || d.provider == nil {
 		return Result{}, fmt.Errorf("interaction provider is required")
@@ -74,39 +79,14 @@ func (d *ProviderDecider) Decide(ctx context.Context, userInput string) (Result,
 			{Role: provider.RoleSystem, Content: initialSystemPrompt},
 			{Role: provider.RoleUser, Content: userInput},
 		},
-		Tools: []provider.ToolSchema{submitTurnSchema},
+		Tools:        []provider.ToolSchema{submitTurnSchema},
+		RequiredTool: submitTurnToolName,
 	}
-	firstRaw, err := d.complete(ctx, firstRequest)
+	raw, err := d.complete(ctx, firstRequest)
 	if err != nil {
 		return Result{}, err
 	}
-	result, formatErr := decodeResult(firstRaw)
-	if formatErr == nil {
-		return result, nil
-	}
-
-	repairRequest := provider.Request{
-		Messages: []provider.Message{
-			{
-				Role:    provider.RoleSystem,
-				Content: "Repair only the AIP response format. Preserve the meaning already present in the malformed result. Return exactly one " + submitTurnToolName + " tool call and do not add implementation choices.",
-			},
-			{
-				Role:    provider.RoleUser,
-				Content: fmt.Sprintf("Malformed result:\n%s\n\nMechanical format error:\n%s", firstRaw, formatErr),
-			},
-		},
-		Tools: []provider.ToolSchema{submitTurnSchema},
-	}
-	repairedRaw, err := d.complete(ctx, repairRequest)
-	if err != nil {
-		return Result{}, err
-	}
-	repaired, repairErr := decodeResult(repairedRaw)
-	if repairErr != nil {
-		return Result{}, fmt.Errorf("%w: first: %v; repair: %v", ErrInteractionFormat, formatErr, repairErr)
-	}
-	return repaired, nil
+	return decodeResult(raw)
 }
 
 func (d *ProviderDecider) complete(ctx context.Context, request provider.Request) (string, error) {
@@ -114,32 +94,65 @@ func (d *ProviderDecider) complete(ctx context.Context, request provider.Request
 	if err != nil {
 		return "", err
 	}
-	var text strings.Builder
-	var submissions []provider.ToolCall
+	var visibleText strings.Builder
+	var calls []provider.ToolCall
+	done := false
 	for chunk := range stream {
+		if done {
+			return "", fmt.Errorf("%w: provider emitted data after completion", ErrInteractionFormat)
+		}
 		switch chunk.Type {
 		case provider.ChunkText:
-			text.WriteString(chunk.Text)
+			visibleText.WriteString(chunk.Text)
 		case provider.ChunkToolCall:
-			if chunk.ToolCall != nil && chunk.ToolCall.Name == submitTurnToolName {
-				submissions = append(submissions, *chunk.ToolCall)
+			if chunk.ToolCall == nil {
+				return "", fmt.Errorf("%w: completed tool event has no tool call", ErrInteractionFormat)
 			}
+			calls = append(calls, *chunk.ToolCall)
+		case provider.ChunkDone:
+			done = true
 		case provider.ChunkError:
 			if chunk.Err != nil {
 				return "", chunk.Err
 			}
+			return "", fmt.Errorf("provider stream failed without an error detail")
 		}
 	}
-	if len(submissions) == 1 {
-		return submissions[0].Arguments, nil
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	if len(submissions) > 1 {
-		return fmt.Sprintf("provider returned %d %s calls", len(submissions), submitTurnToolName), nil
+	if !done {
+		return "", fmt.Errorf("%w: provider stream ended without completion", ErrInteractionFormat)
 	}
-	return text.String(), nil
+	if strings.TrimSpace(visibleText.String()) != "" {
+		return "", fmt.Errorf("%w: provider mixed visible text with the required tool result", ErrInteractionFormat)
+	}
+	if len(calls) != 1 {
+		return "", fmt.Errorf("%w: provider returned %d completed tool calls, want exactly one", ErrInteractionFormat, len(calls))
+	}
+	if calls[0].Name != submitTurnToolName {
+		return "", fmt.Errorf("%w: provider returned tool %q, want %q", ErrInteractionFormat, calls[0].Name, submitTurnToolName)
+	}
+	return calls[0].Arguments, nil
 }
 
 func decodeResult(raw string) (Result, error) {
+	result, err := decodeStrictResult(raw)
+	if err != nil {
+		if repaired, ok := unwrapSingleJSONFence(raw); ok {
+			result, err = decodeStrictResult(repaired)
+		}
+	}
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInteractionFormat, err)
+	}
+	if err := Validate(result); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInteractionSemantics, err)
+	}
+	return result, nil
+}
+
+func decodeStrictResult(raw string) (Result, error) {
 	var result Result
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -152,8 +165,25 @@ func decodeResult(raw string) (Result, error) {
 		}
 		return Result{}, fmt.Errorf("decode interaction result: %w", err)
 	}
-	if err := Validate(result); err != nil {
-		return Result{}, err
-	}
 	return result, nil
+}
+
+func unwrapSingleJSONFence(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "```") || !strings.HasSuffix(trimmed, "```") {
+		return "", false
+	}
+	firstLineEnd := strings.IndexByte(trimmed, '\n')
+	if firstLineEnd < 0 {
+		return "", false
+	}
+	header := strings.TrimSpace(strings.TrimPrefix(trimmed[:firstLineEnd], "```"))
+	if header != "" && !strings.EqualFold(header, "json") {
+		return "", false
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(trimmed[firstLineEnd+1:], "```"))
+	if inner == "" || strings.Contains(inner, "```") {
+		return "", false
+	}
+	return inner, true
 }

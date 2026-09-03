@@ -1,0 +1,186 @@
+package work
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+func (g *Governor) FailAttempt(run RunRecord, attempt AttemptRecord, reason string, finishedAt time.Time) (AttemptRecord, error) {
+	if !g.owns(run.owner) || !g.owns(attempt.owner) || run.status != RunRunning || attempt.status != AttemptRunning {
+		return AttemptRecord{}, fmt.Errorf("only the owning Governor can fail a running attempt")
+	}
+	if err := ValidateCurrentAttempt(run, attempt); err != nil {
+		return AttemptRecord{}, err
+	}
+	if strings.TrimSpace(reason) == "" || finishedAt.Before(attempt.startedAt) {
+		return AttemptRecord{}, fmt.Errorf("attempt failure requires a reason and monotonic finish time")
+	}
+	predecessorTag := attempt.authenticationTag()
+	attempt.failure = strings.TrimSpace(reason)
+	attempt.finishedAt = &finishedAt
+	attempt.status = AttemptFailed
+	attempt.predecessorTag = predecessorTag
+	attempt.version++
+	return attempt, validateAttempt(attempt)
+}
+
+func (g *Governor) SucceedAttempt(run RunRecord, attempt AttemptRecord, candidate Candidate, finishedAt time.Time) (AttemptRecord, error) {
+	if !g.owns(run.owner) || !g.owns(attempt.owner) || run.status != RunRunning || attempt.status != AttemptRunning {
+		return AttemptRecord{}, fmt.Errorf("only the owning Governor can finish a running attempt")
+	}
+	if err := ValidateCurrentAttempt(run, attempt); err != nil {
+		return AttemptRecord{}, err
+	}
+	candidateHash, ok := candidate.snapshotIdentity(run, attempt)
+	if !ok || finishedAt.Before(attempt.startedAt) {
+		return AttemptRecord{}, fmt.Errorf("attempt success requires a candidate and monotonic finish time")
+	}
+	predecessorTag := attempt.authenticationTag()
+	attempt.candidateID = candidate.id
+	attempt.candidateHash = candidateHash
+	attempt.finishedAt = &finishedAt
+	attempt.status = AttemptSucceeded
+	attempt.predecessorTag = predecessorTag
+	attempt.version++
+	return attempt, validateAttempt(attempt)
+}
+
+func ValidateRunSuccessor(previous, next RunRecord) error {
+	if err := validateRun(previous); err != nil {
+		return fmt.Errorf("invalid previous Run: %w", err)
+	}
+	if err := validateRun(next); err != nil {
+		return fmt.Errorf("invalid next Run: %w", err)
+	}
+	if previous.owner != next.owner || previous.id != next.id || previous.lineageID != next.lineageID ||
+		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
+		previous.authorityGrantID != next.authorityGrantID ||
+		previous.candidateWorkspaceRoot != next.candidateWorkspaceRoot || !previous.createdAt.Equal(next.createdAt) {
+		return fmt.Errorf("Run successor changed ownership or immutable identity")
+	}
+	if next.version != previous.version+1 || next.updatedAt.Before(previous.updatedAt) {
+		return fmt.Errorf("Run successor must advance exactly one monotonic version")
+	}
+	if next.predecessorTag != previous.authenticationTag() {
+		return fmt.Errorf("Run successor is not linked to its authenticated predecessor")
+	}
+	if !equalStrings(previous.checkpointIDs, next.checkpointIDs) || !equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs) {
+		return fmt.Errorf("Run successor changed links without their owner transition")
+	}
+	if !equalStrings(previous.attemptIDs, next.attemptIDs) {
+		return fmt.Errorf("Run successor replaced its Attempt chain")
+	}
+	return nil
+}
+
+func ValidateAttemptSuccessor(previous, next AttemptRecord) error {
+	if err := validateAttempt(previous); err != nil {
+		return fmt.Errorf("invalid previous Attempt: %w", err)
+	}
+	if err := validateAttempt(next); err != nil {
+		return fmt.Errorf("invalid next Attempt: %w", err)
+	}
+	if previous.owner != next.owner || previous.id != next.id || previous.runLineageID != next.runLineageID ||
+		previous.sequence != next.sequence || previous.runID != next.runID ||
+		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
+		previous.authorityGrantID != next.authorityGrantID || !previous.startedAt.Equal(next.startedAt) {
+		return fmt.Errorf("Attempt successor changed ownership or immutable identity")
+	}
+	if previous.status != AttemptRunning || next.version != previous.version+1 {
+		return fmt.Errorf("Attempt successor must finish one running version")
+	}
+	if next.predecessorTag != previous.authenticationTag() {
+		return fmt.Errorf("Attempt successor is not linked to its authenticated predecessor")
+	}
+	return nil
+}
+
+func ValidateInitialWork(contract TaskContractRevision, run RunRecord, attempt AttemptRecord) error {
+	if err := validateContract(contract); err != nil {
+		return fmt.Errorf("invalid initial Task Contract: %w", err)
+	}
+	if err := validateRun(run); err != nil {
+		return fmt.Errorf("invalid initial Run: %w", err)
+	}
+	if err := validateAttempt(attempt); err != nil {
+		return fmt.Errorf("invalid initial Attempt: %w", err)
+	}
+	if contract.owner != run.owner || run.owner != attempt.owner || contract.runID != run.id ||
+		contract.revision != 1 || run.contractRevisionID != contract.id || run.contractIdentity != contract.identity ||
+		run.version != 1 || run.status != RunRunning ||
+		len(run.attemptIDs) != 1 || run.attemptIDs[0] != attempt.id || attempt.sequence != 1 ||
+		attempt.version != 1 || attempt.status != AttemptRunning || attempt.runID != run.id ||
+		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
+		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID ||
+		attempt.startedAt.Before(run.createdAt) {
+		return fmt.Errorf("initial work records do not form one AIP-owned chain")
+	}
+	return nil
+}
+
+func ValidateCurrentAttempt(run RunRecord, attempt AttemptRecord) error {
+	if err := validateRun(run); err != nil {
+		return fmt.Errorf("invalid Run for new Attempt: %w", err)
+	}
+	if err := validateAttempt(attempt); err != nil {
+		return fmt.Errorf("invalid current Attempt: %w", err)
+	}
+	if run.owner != attempt.owner || run.status != RunRunning || len(run.attemptIDs) == 0 ||
+		run.attemptIDs[len(run.attemptIDs)-1] != attempt.id || attempt.sequence != len(run.attemptIDs) ||
+		attempt.version != 1 || attempt.status != AttemptRunning || attempt.runID != run.id ||
+		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
+		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID ||
+		attempt.startedAt.Before(run.updatedAt) {
+		return fmt.Errorf("Attempt does not belong to the current AIP Run")
+	}
+	return nil
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *Governor) BlockRun(run RunRecord, reason string, updatedAt time.Time) (RunRecord, error) {
+	if err := g.canTransition(run, RunRunning, updatedAt); err != nil {
+		return RunRecord{}, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return RunRecord{}, fmt.Errorf("block reason is required")
+	}
+	run = cloneRun(run)
+	run.predecessorTag = run.authenticationTag()
+	run.status = RunBlocked
+	run.blockReason = strings.TrimSpace(reason)
+	run.updatedAt = updatedAt
+	run.version++
+	return run, validateRun(run)
+}
+
+func (g *Governor) canTransition(run RunRecord, from RunStatus, updatedAt time.Time) error {
+	if !g.owns(run.owner) {
+		return fmt.Errorf("run belongs to another Governor")
+	}
+	if run.status != from {
+		return fmt.Errorf("run %q is %q, not %q", run.id, run.status, from)
+	}
+	if updatedAt.Before(run.updatedAt) {
+		return fmt.Errorf("run update time cannot move backwards")
+	}
+	return nil
+}
+
+func cloneRun(run RunRecord) RunRecord {
+	run.attemptIDs = append([]string(nil), run.attemptIDs...)
+	run.checkpointIDs = append([]string(nil), run.checkpointIDs...)
+	run.deliveryRecordIDs = append([]string(nil), run.deliveryRecordIDs...)
+	return run
+}

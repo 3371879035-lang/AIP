@@ -336,6 +336,13 @@ Expected: PASS; commit contains no Run, Authority, or execution implementation.
 
 ## Task 2: Add Persistent Work Records And Candidate Isolation
 
+**Implementation correction:** persistence is introduced with each record's
+owner, not ahead of it through a generic `any` API. Task 2 therefore persists
+only Task Contract, Run, and Attempt records. Authority persistence is added
+with Task 3 and Evidence, Verification, and Delivery persistence with Task 5.
+This preserves one owner per fact and prevents `state.Store` from becoming an
+alternate authority that accepts arbitrary JSON-shaped state.
+
 **Files:**
 - Create: `internal/aip/work/records.go`
 - Create: `internal/aip/work/transitions.go`
@@ -343,41 +350,73 @@ Expected: PASS; commit contains no Run, Authority, or execution implementation.
 - Create: `internal/aip/work/records_test.go`
 - Create: `internal/aip/work/transitions_test.go`
 - Create: `internal/aip/work/candidate_test.go`
+- Create: `internal/aip/work/candidate_windows_test.go`
 - Create: `internal/aip/state/store.go`
 - Create: `internal/aip/state/store_test.go`
+- Create: `internal/aip/state/store_windows_test.go`
+- Create: `internal/aip/state/atomic_process_test.go`
 
-- [ ] **Step 1: Write failing record-invariant tests**
+- [x] **Step 1: Write failing record-invariant tests**
 
 Prove:
 
 - revision 1 is immutable after persistence;
 - one Run links record IDs instead of embedding mutable copies;
 - Attempt failure does not automatically transition the Run to `failed`;
-- only AIP transition functions can set `blocked` or `completed`;
-- `RunCompleted` requires an AIP acceptance decision, not a string from execution;
+- only AIP transition functions can set `blocked`;
+- a different Governor cannot reclaim persisted records through restore;
+- records restored by the owning Governor are authenticated against JSON tampering;
+- Task Contract identity binds its complete immutable meaning, not only its
+  display revision number;
+- Run lineage is unique and inherited by Attempt and Candidate records;
 - Run, Delivery, and Verification remain separate types.
 
-- [ ] **Step 2: Write failing persistence tests**
+`RunCompleted` is deliberately not implemented in Task 2. The Evidence-backed
+Acceptance owner introduced by Task 5 is the only module allowed to enable that
+transition; `work` must not create a temporary boolean Acceptance authority.
+
+- [x] **Step 2: Write failing persistence tests**
 
 Use a temporary state root and require these paths:
 
 ```text
 runs/<run-id>/task-contract-0001.json
-runs/<run-id>/run.json
-runs/<run-id>/attempt-0001.json
-runs/<run-id>/authority-0001.json
-runs/<run-id>/evidence.jsonl
-runs/<run-id>/verification-0001.json
-runs/<run-id>/delivery-0001.json
+runs/<run-id>/run-v00000000000000000001.json
+runs/<run-id>/attempt-0001-v00000000000000000001.json
 ```
 
-Tests must prove atomic replacement for mutable `run.json`, append-only evidence, and round-trip preservation of unknown-free typed JSON.
+Tests must prove cross-process compare-and-swap through immutable version files,
+immutable create-only persistence for Task Contract, versioned Attempt
+transitions, and round-trip preservation of unknown-free typed JSON through the
+owning AIP Governor. Version discovery must be driven by the actual contiguous
+record files, never by allocating or looping to an unauthenticated maximum
+version parsed from a filename.
 
-- [ ] **Step 3: Implement `state.Store` as persistence only**
+- [x] **Step 3: Implement `state.Store` as persistence only**
 
-`state.Store` may serialize typed records and perform atomic file replacement. It must not decide transitions, compute verification, or present status. Use `os.CreateTemp` in the target directory, `Sync`, `Close`, and `os.Rename` for atomic JSON replacement.
+`state.Store` exposes only typed owner-record operations and performs atomic
+file publication. It must not accept `any`, maps, or caller-selected output
+paths; decide transitions; compute verification; or present status. The initial
+Task Contract, Run, and Attempt are published through one staging boundary.
+Later Run and Attempt updates require the exact prior record, the same Governor and
+immutable links, and exactly one new version. Every version is published once
+through a protected `os.Root`; competing processes race to create the same next
+version and only one can win. Multiple Attempts remain deferred by the frozen
+scope. State-root descendants reject links and Windows Junctions; configured
+root ancestors are treated as trusted AIP configuration so ordinary Windows
+directory mappings are not rejected. Records persist the Governor identity and
+an authentication tag, so another Governor cannot rebind them and same-owner
+JSON editing is rejected. The authentication key remains process-local;
+cross-process restoration is intentionally deferred with Checkpoint and resume
+rather than weakening ownership in this slice.
 
-- [ ] **Step 4: Write failing candidate-copy tests**
+The protected state root is outside every Worker Grant. Direct replacement of
+authenticated state files by another process already able to write AIP's
+private state is an OS enforcement compromise, not a reason to create a second
+product permission or key-management system in `state.Store`. Within the
+supported Store API, immutable create-only publication is the single CAS path.
+
+- [x] **Step 4: Write failing candidate-copy tests**
 
 Prove:
 
@@ -387,11 +426,26 @@ Prove:
 - source tree hash before and after is identical;
 - no shell command or language runtime is used.
 
-- [ ] **Step 5: Implement `work.CandidateFactory`**
+- [x] **Step 5: Implement `work.CandidateFactory`**
 
-Use `os.CopyFS(destination, os.DirFS(source))`. Refuse non-local destination relationships and propagate irregular-file errors instead of silently skipping content.
+Derive the candidate state root from the owning Run, then reject overlapping
+source/state roots, source-tree links, and irregular files.
+Open source, state, staging, and publication directories as `os.Root` handles;
+hash the source before and after copying, hash the candidate, and publish by a
+rename on the captured parent handle. Cleanup errors must be reported rather
+than hidden. No shell, language runtime, or model-selected command participates
+in the copy.
+The snapshot hash covers paths, contents, sizes, and filesystem modes; Windows
+Junction rejection has a real platform test that does not depend on symlink
+developer privileges.
 
-- [ ] **Step 6: Run tests and commit**
+The Candidate workspace remains writable while Runtime executes. Attempt
+success reopens that exact directory object, rechecks its identity through the
+opened handle, hashes the post-execution contents, and seals that digest into
+the immutable Attempt result. Task 5 Harness evidence must compare against this
+sealed digest; the original source hash remains the isolation baseline.
+
+- [x] **Step 6: Run tests and commit**
 
 Run:
 

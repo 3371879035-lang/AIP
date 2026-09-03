@@ -69,6 +69,12 @@ func TestFirstSliceGrantHasOnlyNeededCapabilities(t *testing.T) {
 	if !grant.AllowsDisclosurePath(filepath.Join(readRoot, "input.txt")) {
 		t.Fatal("disclosure root rejected")
 	}
+	if !grant.AllowsReadPath(filepath.Join(writeRoot, "candidate.txt")) {
+		t.Fatal("isolated candidate workspace is not readable by its Worker")
+	}
+	if !grant.AllowsDisclosurePath(filepath.Join(writeRoot, "candidate.txt")) {
+		t.Fatal("isolated candidate workspace cannot be disclosed to its Worker model")
+	}
 	if !grant.AllowsWritePath(filepath.Join(writeRoot, "output.txt")) {
 		t.Fatal("write root rejected")
 	}

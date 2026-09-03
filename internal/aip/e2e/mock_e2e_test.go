@@ -70,6 +70,11 @@ func (s *sequenceIDs) Next(kind string) (string, error) {
 }
 
 func TestScenarioA_MockSuccessIsOwnedByAIP(t *testing.T) {
+	assertScenarioASuccessIsOwnedByAIP(t, configRuntime{})
+}
+
+func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime) {
+	t.Helper()
 	ctx := context.Background()
 	source := copyFixture(t)
 	sourceBefore, err := treeHash(source)
@@ -91,7 +96,7 @@ func TestScenarioA_MockSuccessIsOwnedByAIP(t *testing.T) {
 	}
 	turnHost, err := host.New(host.Dependencies{
 		Decider:           fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft}},
-		Runtime:           configRuntime{},
+		Runtime:           runtime,
 		Harness:           newAppConfigHarness(t, source),
 		Store:             store,
 		WorkGovernor:      workGovernor,

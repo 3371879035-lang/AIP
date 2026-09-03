@@ -678,7 +678,7 @@ git commit -m "feat(aip): complete mock vertical slice"
 - Create: `internal/aip/execution/reasonix/runtime_test.go`
 - Create: `internal/aip/e2e/reasonix_e2e_test.go`
 
-- [ ] **Step 1: Write a failing adapter contract test**
+- [x] **Step 1: Write a failing adapter contract test**
 
 Script `internal/agent/testutil.MockProvider` with these turns:
 
@@ -688,7 +688,7 @@ Script `internal/agent/testutil.MockProvider` with these turns:
 
 Run the shared Runtime contract suite. Assert registry names are exactly `read_file`, `write_file`, and `edit_file`; shell, web, plugin, task, and completion tools are absent.
 
-- [ ] **Step 2: Implement `reasonix.Runtime` using existing deep modules**
+- [x] **Step 2: Implement `reasonix.Runtime` using existing deep modules**
 
 Construct only:
 
@@ -717,11 +717,11 @@ After `runner.Run`, collect:
 
 Do not import `internal/control`, `internal/recovery`, old Delivery policy, or Desktop packages.
 
-- [ ] **Step 3: Write and pass Scenario B**
+- [x] **Step 3: Write and pass Scenario B**
 
 Run the exact Scenario A ownership assertions with the Reasonix adapter. Permit only adapter-specific Fact differences.
 
-- [ ] **Step 4: Run focused existing Agent Loop regressions**
+- [x] **Step 4: Run focused existing Agent Loop regressions**
 
 Run:
 
@@ -732,7 +732,7 @@ go test ./internal/aip/execution/... ./internal/aip/e2e -run 'TestRuntimeContrac
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git diff --check

@@ -101,11 +101,12 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 }
 
 func (g *Governor) NewFirstSliceGrant(id string, run work.RunRecord, readRoot string) (Grant, error) {
+	candidateRoot := run.CandidateWorkspaceRoot()
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
 		Capabilities: []Capability{ReadLocal, DiscloseToModel, WriteOrDelete},
-		ReadRoots:    []string{readRoot}, DisclosureRoots: []string{readRoot},
-		WriteRoots: []string{run.CandidateWorkspaceRoot()},
+		ReadRoots:    []string{readRoot, candidateRoot}, DisclosureRoots: []string{readRoot, candidateRoot},
+		WriteRoots: []string{candidateRoot},
 	})
 }
 

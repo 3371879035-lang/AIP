@@ -1,0 +1,8 @@
+{
+  "name": "sample",
+  "export": {
+    "enabled": false,
+    "directory": "draft"
+  },
+  "retention_days": 14
+}

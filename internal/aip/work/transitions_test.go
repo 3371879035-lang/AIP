@@ -23,6 +23,24 @@ func TestAttemptFailureDoesNotFailRun(t *testing.T) {
 	}
 }
 
+func TestRunCompletionRequiresOwnedAcceptanceReference(t *testing.T) {
+	governor := work.NewGovernor()
+	run := newRun(t, governor, "run-1")
+	completed, err := governor.CompleteRun(run, "acceptance-1", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Status() != work.RunCompleted || completed.AcceptanceID() != "acceptance-1" {
+		t.Fatalf("completed Run = %s/%q", completed.Status(), completed.AcceptanceID())
+	}
+	if _, err := governor.CompleteRun(run, "", time.Unix(101, 0).UTC()); err == nil {
+		t.Fatal("Run completed without an Acceptance reference")
+	}
+	if _, err := work.NewGovernor().CompleteRun(run, "acceptance-1", time.Unix(101, 0).UTC()); err == nil {
+		t.Fatal("foreign Governor completed the Run")
+	}
+}
+
 func TestAttemptMayStartAfterRunAndStillFinish(t *testing.T) {
 	governor := work.NewGovernor()
 	run := newRun(t, governor, "run-1")

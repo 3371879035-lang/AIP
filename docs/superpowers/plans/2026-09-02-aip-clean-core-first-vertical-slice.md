@@ -621,12 +621,14 @@ git commit -m "feat(aip): separate evidence verification and delivery"
 - Create: `internal/aip/e2e/mock_e2e_test.go`
 - Create: `internal/aip/e2e/testdata/app-config/source/config/app.json`
 - Create: `internal/aip/e2e/testdata/app-config/source/expected/unchanged.json`
+- Modify: `internal/aip/work/transitions.go`
+- Modify: `internal/aip/work/transitions_test.go`
 
-- [ ] **Step 1: Write fixture Harness tests**
+- [x] **Step 1: Write fixture Harness tests**
 
 The test-only Harness must parse candidate `config/app.json`, compare each observable result, hash the complete source tree before/after, and report one Finding per criterion. Add failure cases for wrong values, missing file, invalid JSON, unrelated field change, and source mutation.
 
-- [ ] **Step 2: Write Scenario A as a failing black-box test**
+- [x] **Step 2: Write Scenario A as a failing black-box test**
 
 Invoke only `host.HandleTurn`. Assert:
 
@@ -643,7 +645,7 @@ Invoke only `host.HandleTurn`. Assert:
 - Delivery `candidate`;
 - user view does not contain internal runtime names.
 
-- [ ] **Step 3: Implement `TurnHost` as an orchestrator**
+- [x] **Step 3: Implement `TurnHost` as an orchestrator**
 
 `TurnHost` stores no duplicate state. Its run path is exactly:
 
@@ -656,7 +658,7 @@ Decide -> validate Contract -> allocate IDs -> persist revision
 
 Inject `Clock` and `IDSource` so tests use deterministic IDs. Do not add retry, resume, attachment, parallelism, or background scheduling.
 
-- [ ] **Step 4: Run Scenario A and commit**
+- [x] **Step 4: Run Scenario A and commit**
 
 Run:
 

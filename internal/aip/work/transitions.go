@@ -165,6 +165,25 @@ func (g *Governor) BlockRun(run RunRecord, reason string, updatedAt time.Time) (
 	return run, validateRun(run)
 }
 
+// CompleteRun records that AIP accepted the current candidate. The caller must
+// supply the authenticated Acceptance record ID; Worker output is never an
+// input to this transition.
+func (g *Governor) CompleteRun(run RunRecord, acceptanceID string, updatedAt time.Time) (RunRecord, error) {
+	if err := g.canTransition(run, RunRunning, updatedAt); err != nil {
+		return RunRecord{}, err
+	}
+	if !validRecordID(acceptanceID) {
+		return RunRecord{}, fmt.Errorf("valid Acceptance id is required")
+	}
+	run = cloneRun(run)
+	run.predecessorTag = run.authenticationTag()
+	run.status = RunCompleted
+	run.acceptanceID = acceptanceID
+	run.updatedAt = updatedAt
+	run.version++
+	return run, validateRun(run)
+}
+
 func (g *Governor) canTransition(run RunRecord, from RunStatus, updatedAt time.Time) error {
 	if !g.owns(run.owner) {
 		return fmt.Errorf("run belongs to another Governor")

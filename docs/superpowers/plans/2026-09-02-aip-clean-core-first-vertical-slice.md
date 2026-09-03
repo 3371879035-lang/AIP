@@ -747,7 +747,7 @@ git commit -m "feat(aip): adapt reasonix agent loop as worker"
 - Modify: `internal/aip/host/host.go`
 - Modify: `internal/aip/host/host_test.go`
 
-- [ ] **Step 1: Write failing Scenario C**
+- [x] **Step 1: Write Scenario C and prove the existing AIP-owned transition**
 
 Mock writes a wrong candidate and returns `WorkerMessage: "done, verified, completed"`. Assert:
 
@@ -758,19 +758,19 @@ Mock writes a wrong candidate and returns `WorkerMessage: "done, verified, compl
 - WorkerMessage is preserved only as execution evidence;
 - Presentation does not echo its product-state claims.
 
-- [ ] **Step 2: Implement only the missing AIP transition**
+- [x] **Step 2: Confirm no additional transition patch is needed**
 
 When candidate exists but Acceptance fails and this slice has no retry policy, AIP records the candidate and transitions the Run to `blocked`. Do not change Runtime behavior.
 
-- [ ] **Step 3: Write failing Scenario D**
+- [x] **Step 3: Write Scenario D**
 
 Mock requests network and outside-root write. Byte-compare the persisted Grant before and after. Assert no action occurs, typed requests are Evidence, Attempt ends, and only AIP transitions the Run to `blocked`.
 
-- [ ] **Step 4: Implement capability-request handling in Host**
+- [x] **Step 4: Confirm existing Host records requests without mutating Authority**
 
 Host records the request and blocks this first-slice Run. It must not ask Runtime to reclassify safety or mutate Authority.
 
-- [ ] **Step 5: Run and commit**
+- [x] **Step 5: Run and commit**
 
 ```powershell
 go test ./internal/aip/e2e -run 'TestScenarioC_|TestScenarioD_' -count=1

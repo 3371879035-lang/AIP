@@ -463,8 +463,10 @@ git commit -m "feat(aip): own persistent work records"
 - Create: `internal/aip/authority/gate.go`
 - Create: `internal/aip/authority/authority_test.go`
 - Create: `internal/aip/authority/gate_test.go`
+- Modify: `internal/aip/state/store.go`
+- Modify: `internal/aip/state/store_test.go`
 
-- [ ] **Step 1: Write failing capability-separation tests**
+- [x] **Step 1: Write failing capability-separation tests**
 
 Prove independently:
 
@@ -474,7 +476,7 @@ Prove independently:
 - the first-slice grant has read, disclosure, and candidate-root write only;
 - it has no network, credential, or external-effect capability.
 
-- [ ] **Step 2: Write failing `agent.Gate` adapter tests**
+- [x] **Step 2: Write failing `agent.Gate` adapter tests**
 
 Register only existing `read_file`, `write_file`, and `edit_file` tools. Test generic tool-action inspection:
 
@@ -485,7 +487,7 @@ Register only existing `read_file`, `write_file`, and `edit_file` tools. Test ge
 - unregistered, network, shell, or plugin tools are unavailable rather than interpreted by a second policy;
 - denial records a typed `execution.CapabilityRequest` through a callback but does not mutate `Grant`.
 
-- [ ] **Step 3: Implement the Grant and Gate adapter**
+- [x] **Step 3: Implement the Grant and Gate adapter**
 
 The Gate is a compiler/consumer of the AIP Grant and implements the existing interface:
 
@@ -497,7 +499,7 @@ Tool action metadata for the first slice is a fixed mapping of the actually regi
 
 The existing workspace-bound built-ins remain the in-process filesystem enforcement. The existing sandbox remains the hard process/network enforcement; this slice does not invoke shell.
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
 
 Run:
 

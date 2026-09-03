@@ -23,8 +23,8 @@ func TestStoreRejectsWindowsJunctionRunDirectory(t *testing.T) {
 	if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
 		t.Skipf("cannot create Junction fixture: %v: %s", err, output)
 	}
-	_, contract, run, attempt := newRecords(t, "run-1")
-	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt); err == nil {
+	_, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt, grant); err == nil {
 		t.Fatal("Store followed a Windows Junction outside its state root")
 	}
 	entries, err := os.ReadDir(outside)
@@ -43,8 +43,8 @@ func TestStoreRejectsWindowsJunctionStateRoot(t *testing.T) {
 	if output, err := exec.Command("cmd", "/c", "mklink", "/J", root, outside).CombinedOutput(); err != nil {
 		t.Skipf("cannot create Junction fixture: %v: %s", err, output)
 	}
-	_, contract, run, attempt := newRecords(t, "run-1")
-	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt); err == nil {
+	_, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt, grant); err == nil {
 		t.Fatal("Store accepted a Junction as its state root")
 	}
 }

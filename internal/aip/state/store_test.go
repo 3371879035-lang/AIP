@@ -5,21 +5,23 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/work"
 )
 
 func TestStorePersistsOnlyTypedOwnerRecordsAtStablePaths(t *testing.T) {
 	root := t.TempDir()
-	governor, contract, run, attempt := newRecords(t, "run-1")
+	governor, authorityGovernor, contract, run, attempt, grant := newRecords(t, "run-1")
 	store := state.NewStore(root)
-	if err := store.SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
 		t.Fatalf("SaveInitialWork: %v", err)
 	}
-	for _, name := range []string{"task-contract-0001.json", "attempt-0001-v00000000000000000001.json", "run-v00000000000000000001.json"} {
+	for _, name := range []string{"task-contract-0001.json", "authority.json", "attempt-0001-v00000000000000000001.json", "run-v00000000000000000001.json"} {
 		if _, err := os.Stat(filepath.Join(root, "runs", "run-1", name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
 		}
@@ -36,25 +38,59 @@ func TestStorePersistsOnlyTypedOwnerRecordsAtStablePaths(t *testing.T) {
 	if err != nil || loadedRun.Status() != work.RunRunning || loadedRun.Version() != 1 {
 		t.Fatalf("LoadRun = %#v, %v", loadedRun, err)
 	}
+	loadedGrant, err := store.LoadAuthority(authorityGovernor, governor, "run-1")
+	if err != nil || loadedGrant.ID() != "authority-0001" || loadedGrant.RunLineageID() != run.LineageID() {
+		t.Fatalf("LoadAuthority = %#v, %v", loadedGrant, err)
+	}
 }
 
 func TestImmutableRecordsCannotBeOverwritten(t *testing.T) {
-	_, contract, run, attempt := newRecords(t, "run-1")
+	_, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	store := state.NewStore(t.TempDir())
-	if err := store.SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveInitialWork(context.Background(), contract, run, attempt); err == nil {
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err == nil {
 		t.Fatal("initial work overwrite succeeded")
+	}
+}
+
+func TestLoadAuthorityRejectsTampering(t *testing.T) {
+	root := t.TempDir()
+	workGovernor, authorityGovernor, contract, run, attempt, grant := newRecords(t, "run-1")
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "runs", "run-1", "authority.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "READ_LOCAL", "SEND_TO_NETWORK", 1))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadAuthority(authorityGovernor, workGovernor, "run-1"); err == nil {
+		t.Fatal("LoadAuthority accepted a modified capability")
+	}
+}
+
+func TestInitialPersistenceRejectsAuthorityFromAnotherRunLineage(t *testing.T) {
+	_, _, contract, run, attempt, _ := newRecords(t, "run-1")
+	_, _, _, _, _, foreignGrant := newRecords(t, "run-1")
+	store := state.NewStore(t.TempDir())
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, foreignGrant); err == nil {
+		t.Fatal("initial work accepted an Authority Grant from another Run lineage")
 	}
 }
 
 func TestRunPersistenceRejectsStaleAndSkippedVersionsAcrossStores(t *testing.T) {
 	root := t.TempDir()
-	governor, contract, run, attempt := newRecords(t, "run-1")
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	first := state.NewStore(root)
 	second := state.NewStore(root)
-	if err := first.SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+	if err := first.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
 		t.Fatal(err)
 	}
 	blocked, err := governor.BlockRun(run, "waiting for user", time.Unix(101, 0).UTC())
@@ -71,9 +107,9 @@ func TestRunPersistenceRejectsStaleAndSkippedVersionsAcrossStores(t *testing.T) 
 
 func TestAttemptTransitionRequiresLatestRunningRun(t *testing.T) {
 	ctx := context.Background()
-	governor, contract, run, attempt := newRecords(t, "run-1")
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	store := state.NewStore(t.TempDir())
-	if err := store.SaveInitialWork(ctx, contract, run, attempt); err != nil {
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := governor.FailAttempt(run, attempt, "worker failed", time.Unix(101, 0).UTC())
@@ -97,10 +133,10 @@ func TestAttemptTransitionRequiresLatestRunningRun(t *testing.T) {
 }
 
 func TestLoadsRejectAuthenticatedRecordReplayUnderHigherVersionName(t *testing.T) {
-	governor, contract, run, attempt := newRecords(t, "run-1")
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	root := t.TempDir()
 	store := state.NewStore(root)
-	if err := store.SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+	if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
 		t.Fatal(err)
 	}
 	runDir := filepath.Join(root, "runs", "run-1")
@@ -130,10 +166,10 @@ func TestLoadsRejectUntrustedSparseVersionWithoutScalingWork(t *testing.T) {
 		"attempt-0001-v18446744073709551615.json",
 	} {
 		t.Run(recordName, func(t *testing.T) {
-			governor, contract, run, attempt := newRecords(t, "run-1")
+			governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 			root := t.TempDir()
 			store := state.NewStore(root)
-			if err := store.SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+			if err := store.SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(root, "runs", "run-1", recordName), []byte("not authenticated"), 0o600); err != nil {
@@ -149,8 +185,9 @@ func TestLoadsRejectUntrustedSparseVersionWithoutScalingWork(t *testing.T) {
 func TestLoadsRejectSameGovernorRecordsFromAnotherRunLineage(t *testing.T) {
 	ctx := context.Background()
 	governor := work.NewGovernor()
+	authorityGovernor := authority.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
-	newLineage := func(root, goal string) (work.TaskContractRevision, work.RunRecord, work.AttemptRecord) {
+	newLineage := func(root, goal string) (work.TaskContractRevision, work.RunRecord, work.AttemptRecord, authority.Grant) {
 		contract, err := governor.NewTaskContractRevision("run-1", 1, work.ContractDraft{
 			Goal: goal, ObservableResults: []string{"the result exists"},
 		}, createdAt)
@@ -168,21 +205,25 @@ func TestLoadsRejectSameGovernorRecordsFromAnotherRunLineage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return contract, run, attempt
+		grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contract, run, attempt, grant
 	}
 
 	candidateRoot := t.TempDir()
 	firstRoot := t.TempDir()
 	firstStore := state.NewStore(firstRoot)
-	firstContract, firstRun, firstAttempt := newLineage(candidateRoot, "produce a report")
-	if err := firstStore.SaveInitialWork(ctx, firstContract, firstRun, firstAttempt); err != nil {
+	firstContract, firstRun, firstAttempt, firstGrant := newLineage(candidateRoot, "produce a report")
+	if err := firstStore.SaveInitialWork(ctx, firstContract, firstRun, firstAttempt, firstGrant); err != nil {
 		t.Fatal(err)
 	}
 
 	secondRoot := t.TempDir()
 	secondStore := state.NewStore(secondRoot)
-	secondContract, secondRun, secondAttempt := newLineage(candidateRoot, "delete the project")
-	if err := secondStore.SaveInitialWork(ctx, secondContract, secondRun, secondAttempt); err != nil {
+	secondContract, secondRun, secondAttempt, secondGrant := newLineage(candidateRoot, "delete the project")
+	if err := secondStore.SaveInitialWork(ctx, secondContract, secondRun, secondAttempt, secondGrant); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := governor.FailAttempt(secondRun, secondAttempt, "alternate branch", time.Unix(101, 0).UTC())
@@ -225,11 +266,11 @@ func TestLoadsRejectSameGovernorRecordsFromAnotherRunLineage(t *testing.T) {
 func TestStoreRejectsForeignGovernorSuccessors(t *testing.T) {
 	ctx := context.Background()
 	store := state.NewStore(t.TempDir())
-	owner, contract, run, attempt := newRecords(t, "run-1")
-	if err := store.SaveInitialWork(ctx, contract, run, attempt); err != nil {
+	owner, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
 		t.Fatal(err)
 	}
-	foreign, _, foreignRun, foreignAttempt := newRecords(t, "run-1")
+	foreign, _, _, foreignRun, foreignAttempt, _ := newRecords(t, "run-1")
 	foreignBlocked, err := foreign.BlockRun(foreignRun, "forged block", time.Unix(101, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -252,10 +293,10 @@ func TestStoreRejectsForeignGovernorSuccessors(t *testing.T) {
 
 func TestInitialPersistenceRejectsMixedGovernors(t *testing.T) {
 	ctx := context.Background()
-	owner, contract, run, _ := newRecords(t, "run-1")
-	_, _, _, foreignAttempt := newRecords(t, "run-1")
+	owner, _, contract, run, _, grant := newRecords(t, "run-1")
+	_, _, _, _, foreignAttempt, _ := newRecords(t, "run-1")
 	store := state.NewStore(t.TempDir())
-	if err := store.SaveInitialWork(ctx, contract, run, foreignAttempt); err == nil {
+	if err := store.SaveInitialWork(ctx, contract, run, foreignAttempt, grant); err == nil {
 		t.Fatal("initial work accepted an Attempt from another Governor")
 	}
 	if _, err := store.LoadRun(owner, "run-1"); err == nil {
@@ -272,8 +313,8 @@ func TestStoreRejectsLinkedRunDirectory(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "runs", "run-1")); err != nil {
 		t.Skipf("symbolic links are unavailable on this host: %v", err)
 	}
-	_, contract, run, attempt := newRecords(t, "run-1")
-	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt); err == nil {
+	_, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	if err := state.NewStore(root).SaveInitialWork(context.Background(), contract, run, attempt, grant); err == nil {
 		t.Fatal("Store followed a linked Run directory")
 	}
 	entries, err := os.ReadDir(outside)
@@ -297,7 +338,7 @@ func TestStoreHasNoGenericPersistenceBackdoor(t *testing.T) {
 	}
 }
 
-func newRecords(t *testing.T, runID string) (*work.Governor, work.TaskContractRevision, work.RunRecord, work.AttemptRecord) {
+func newRecords(t *testing.T, runID string) (*work.Governor, *authority.Governor, work.TaskContractRevision, work.RunRecord, work.AttemptRecord, authority.Grant) {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
@@ -318,5 +359,10 @@ func newRecords(t *testing.T, runID string) (*work.Governor, work.TaskContractRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	return governor, contract, run, attempt
+	authorityGovernor := authority.NewGovernor()
+	grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, run.CandidateWorkspaceRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return governor, authorityGovernor, contract, run, attempt, grant
 }

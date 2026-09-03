@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 )
 
@@ -74,8 +75,13 @@ func TestSaveInitialWorkHasOneCrossProcessWinner(t *testing.T) {
 		if err != nil {
 			os.Exit(4)
 		}
-		if err := NewStore(os.Getenv("AIP_INITIAL_STATE_ROOT")).SaveInitialWork(context.Background(), contract, run, attempt); err != nil {
+		authorityGovernor := authority.NewGovernor()
+		grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, os.Getenv("AIP_INITIAL_CANDIDATE_ROOT"))
+		if err != nil {
 			os.Exit(5)
+		}
+		if err := NewStore(os.Getenv("AIP_INITIAL_STATE_ROOT")).SaveInitialWork(context.Background(), contract, run, attempt, grant); err != nil {
+			os.Exit(6)
 		}
 		os.Exit(0)
 	}
@@ -108,7 +114,7 @@ func TestSaveInitialWorkHasOneCrossProcessWinner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 3 {
-		t.Fatalf("published initial work contains %d records, want 3", len(entries))
+	if len(entries) != 4 {
+		t.Fatalf("published initial work contains %d records, want 4", len(entries))
 	}
 }

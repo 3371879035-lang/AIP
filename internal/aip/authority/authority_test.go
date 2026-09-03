@@ -1,0 +1,157 @@
+package authority_test
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/work"
+)
+
+func TestCapabilitiesDoNotImplyOneAnother(t *testing.T) {
+	root := t.TempDir()
+	run := newRun(t, "authority-1", t.TempDir())
+	governor := authority.NewGovernor()
+	readOnly, err := governor.NewGrant(authority.GrantSpec{
+		ID: "authority-1", RunID: run.ID(), RunLineageID: run.LineageID(),
+		Capabilities: []authority.Capability{authority.ReadLocal}, ReadRoots: []string{root},
+	})
+	if err != nil {
+		t.Fatalf("NewGrant: %v", err)
+	}
+	if !readOnly.Allows(authority.ReadLocal) {
+		t.Fatal("READ_LOCAL missing")
+	}
+	for _, denied := range []authority.Capability{
+		authority.DiscloseToModel, authority.SendToNetwork, authority.WriteOrDelete,
+		authority.UseCredential, authority.ExternalEffect,
+	} {
+		if readOnly.Allows(denied) {
+			t.Fatalf("READ_LOCAL implied %s", denied)
+		}
+	}
+
+	disclosure, err := governor.NewGrant(authority.GrantSpec{
+		ID: "authority-2", RunID: run.ID(), RunLineageID: run.LineageID(),
+		Capabilities: []authority.Capability{authority.DiscloseToModel}, DisclosureRoots: []string{root},
+	})
+	if err != nil {
+		t.Fatalf("NewGrant: %v", err)
+	}
+	if disclosure.Allows(authority.SendToNetwork) {
+		t.Fatal("DISCLOSE_TO_MODEL implied SEND_TO_NETWORK")
+	}
+}
+
+func TestFirstSliceGrantHasOnlyNeededCapabilities(t *testing.T) {
+	readRoot := t.TempDir()
+	writeRoot := t.TempDir()
+	run := newRun(t, "authority-1", writeRoot)
+	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, readRoot)
+	if err != nil {
+		t.Fatalf("NewFirstSliceGrant: %v", err)
+	}
+	for _, allowed := range []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete} {
+		if !grant.Allows(allowed) {
+			t.Fatalf("missing capability %s", allowed)
+		}
+	}
+	for _, denied := range []authority.Capability{authority.SendToNetwork, authority.UseCredential, authority.ExternalEffect} {
+		if grant.Allows(denied) {
+			t.Fatalf("first-slice grant unexpectedly allows %s", denied)
+		}
+	}
+	if !grant.AllowsReadPath(filepath.Join(readRoot, "input.txt")) {
+		t.Fatal("read root rejected")
+	}
+	if !grant.AllowsDisclosurePath(filepath.Join(readRoot, "input.txt")) {
+		t.Fatal("disclosure root rejected")
+	}
+	if !grant.AllowsWritePath(filepath.Join(writeRoot, "output.txt")) {
+		t.Fatal("write root rejected")
+	}
+	if grant.AllowsWritePath(filepath.Join(readRoot, "input.txt")) {
+		t.Fatal("read root was treated as a write root")
+	}
+}
+
+func TestGrantIsAuthenticatedAndBoundToExactRunLineage(t *testing.T) {
+	governor := authority.NewGovernor()
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := governor.NewFirstSliceGrant("authority-1", run, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := governor.RestoreGrant(data)
+	if err != nil {
+		t.Fatalf("RestoreGrant: %v", err)
+	}
+	if err := authority.ValidateForRun(restored, run); err != nil {
+		t.Fatalf("ValidateForRun: %v", err)
+	}
+
+	var wire map[string]any
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	wire["run_id"] = "run-2"
+	tampered, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := governor.RestoreGrant(tampered); err == nil {
+		t.Fatal("RestoreGrant accepted a tampered Run binding")
+	}
+	if _, err := authority.NewGovernor().RestoreGrant(data); err == nil {
+		t.Fatal("a foreign Authority Governor restored the Grant")
+	}
+
+	other := newRun(t, "authority-1", run.CandidateWorkspaceRoot())
+	if err := authority.ValidateForRun(restored, other); err == nil {
+		t.Fatal("Grant was replayed into another Run lineage")
+	}
+}
+
+func TestGrantAccessorsCannotMutateAuthority(t *testing.T) {
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities := grant.Capabilities()
+	roots := grant.WriteRoots()
+	capabilities[0] = authority.SendToNetwork
+	roots[0] = t.TempDir()
+	if grant.Allows(authority.SendToNetwork) {
+		t.Fatal("capability accessor mutated Grant")
+	}
+	if !grant.AllowsWritePath(filepath.Join(run.CandidateWorkspaceRoot(), "result.txt")) {
+		t.Fatal("root accessor mutated Grant")
+	}
+}
+
+func newRun(t *testing.T, authorityID, candidateRoot string) work.RunRecord {
+	t.Helper()
+	governor := work.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := governor.NewTaskContractRevision("run-1", 1, work.ContractDraft{
+		Goal: "produce a report", ObservableResults: []string{"the report exists"},
+	}, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := governor.NewRun(work.NewRunParams{
+		ID: "run-1", ContractRevision: contract, AuthorityGrantID: authorityID,
+		CandidateWorkspaceRoot: candidateRoot, CreatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}

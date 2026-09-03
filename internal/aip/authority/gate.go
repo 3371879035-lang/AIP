@@ -1,0 +1,114 @@
+package authority
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"reasonix/internal/tool"
+)
+
+type requestSink func(Request)
+
+type Gate struct {
+	grant   Grant
+	tools   *tool.Registry
+	workDir string
+	onDeny  requestSink
+}
+
+func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Request)) (*Gate, error) {
+	if err := validateGrant(grant); err != nil {
+		return nil, err
+	}
+	if tools == nil {
+		return nil, fmt.Errorf("tool registry is required")
+	}
+	resolved, err := resolvePathWithExistingParent(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve execution workspace: %w", err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("inspect execution workspace: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("execution workspace is not a directory")
+	}
+	return &Gate{grant: grant, tools: tools, workDir: resolved, onDeny: onDeny}, nil
+}
+
+type actionPolicy struct {
+	readOnly bool
+	required []Capability
+}
+
+var fileActionPolicies = map[string]actionPolicy{
+	"read_file":  {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"write_file": {required: []Capability{WriteOrDelete}},
+	"edit_file":  {required: []Capability{WriteOrDelete}},
+}
+
+// Check implements agent.Gate. The mapping describes only generic file tools
+// exposed by this vertical slice; it is not a task, language, or safety router.
+func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
+	if err := ctx.Err(); err != nil {
+		return false, "authority check cancelled", err
+	}
+	if g == nil || g.tools == nil {
+		return false, "tool is unavailable in this AIP runtime", nil
+	}
+	registered, exists := g.tools.Get(toolName)
+	policy, supported := fileActionPolicies[toolName]
+	if !exists || !supported {
+		reason := "tool is unavailable in this AIP runtime"
+		return g.deny(toolName, "", nil, reason), reason, nil
+	}
+	if readOnly != policy.readOnly || registered.ReadOnly() != policy.readOnly {
+		reason := "registered tool metadata does not match the AIP file action"
+		return g.deny(toolName, "", policy.required, reason), reason, nil
+	}
+	var parameters struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &parameters); err != nil || strings.TrimSpace(parameters.Path) == "" {
+		reason := "tool path is missing or malformed"
+		return g.deny(toolName, "", policy.required, reason), reason, nil
+	}
+	path := strings.TrimSpace(parameters.Path)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(g.workDir, path)
+	}
+	for _, capability := range policy.required {
+		if !g.grant.Allows(capability) {
+			reason := fmt.Sprintf("current Authority does not grant %s", capability)
+			return g.deny(toolName, path, policy.required, reason), reason, nil
+		}
+	}
+	allowed := false
+	switch toolName {
+	case "read_file":
+		allowed = g.grant.AllowsReadPath(path) && g.grant.AllowsDisclosurePath(path)
+	case "write_file", "edit_file":
+		allowed = g.grant.AllowsWritePath(path)
+	}
+	if !allowed {
+		reason := "path is outside the roots authorized for this action"
+		return g.deny(toolName, path, policy.required, reason), reason, nil
+	}
+	return true, "", nil
+}
+
+func (g *Gate) deny(toolName, path string, required []Capability, reason string) bool {
+	if g.onDeny != nil {
+		g.onDeny(Request{
+			GrantID: g.grant.ID(), RunID: g.grant.RunID(), RunLineageID: g.grant.RunLineageID(),
+			ToolName: toolName, Path: path,
+			RequiredCapabilities: append([]Capability(nil), required...), Reason: reason,
+		})
+	}
+	return false
+}

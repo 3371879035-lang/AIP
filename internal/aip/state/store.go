@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 )
 
@@ -27,13 +28,16 @@ func NewStore(root string) *Store {
 }
 
 // SaveInitialWork publishes one complete authoritative work chain. Contract,
-// Attempt, and Run records become visible under the final Run directory only
+// Run, Attempt, and Authority become visible under the final Run directory only
 // after every record has been durably staged.
-func (s *Store) SaveInitialWork(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord) error {
+func (s *Store) SaveInitialWork(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant) error {
 	if err := contextError(ctx); err != nil {
 		return err
 	}
 	if err := work.ValidateInitialWork(contract, run, attempt); err != nil {
+		return err
+	}
+	if err := authority.ValidateForRun(grant, run); err != nil {
 		return err
 	}
 	root, err := s.openRoot(true)
@@ -73,6 +77,7 @@ func (s *Store) SaveInitialWork(ctx context.Context, contract work.TaskContractR
 		record any
 	}{
 		{contract.ID() + ".json", contract},
+		{"authority.json", grant},
 		{attemptFile(attempt.Sequence(), attempt.Version()), attempt},
 		{runFile(run.Version()), run},
 	} {
@@ -93,6 +98,34 @@ func (s *Store) SaveInitialWork(ctx context.Context, contract work.TaskContractR
 		return cleanup(fmt.Errorf("publish initial work: %w", err))
 	}
 	return nil
+}
+
+func (s *Store) LoadAuthority(authorityGovernor *authority.Governor, workGovernor *work.Governor, runID string) (authority.Grant, error) {
+	root, err := s.openRoot(false)
+	if err != nil {
+		return authority.Grant{}, err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, runID, false)
+	if err != nil {
+		return authority.Grant{}, err
+	}
+	runs, err := loadRunChain(root, workGovernor, runDir, runID)
+	if err != nil {
+		return authority.Grant{}, err
+	}
+	data, err := root.ReadFile(filepath.Join(runDir, "authority.json"))
+	if err != nil {
+		return authority.Grant{}, fmt.Errorf("read Authority Grant: %w", err)
+	}
+	grant, err := authorityGovernor.RestoreGrant(data)
+	if err != nil {
+		return authority.Grant{}, fmt.Errorf("restore Authority Grant: %w", err)
+	}
+	if err := authority.ValidateForRun(grant, runs[len(runs)-1]); err != nil {
+		return authority.Grant{}, fmt.Errorf("validate Authority Grant: %w", err)
+	}
+	return grant, nil
 }
 
 func (s *Store) LoadTaskContract(governor *work.Governor, runID string, revision int) (work.TaskContractRevision, error) {

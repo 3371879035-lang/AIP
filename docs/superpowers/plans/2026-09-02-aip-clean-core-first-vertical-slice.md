@@ -821,7 +821,7 @@ git commit -m "test(aip): prove chat and format semantics"
 - Modify: `internal/aip/host/host.go`
 - Create: `internal/aip/e2e/presentation_e2e_test.go`
 
-- [ ] **Step 1: Write failing projection tests**
+- [x] **Step 1: Write failing projection tests**
 
 Define `presentation.View` with only:
 
@@ -839,15 +839,15 @@ type View struct {
 
 The default View must not contain raw stack traces, tool arguments, Worker prose, or the terms `Host`, `Harness`, `Candidate`, `Checker`, and `method-work-failed` as copied internal labels.
 
-- [ ] **Step 2: Write failing Scenario G**
+- [x] **Step 2: Write failing Scenario G**
 
 Create blocked/unverified typed records and hostile Worker prose containing `done`, `verified`, and every old runtime term. Serialize all input records before projection and compare after projection. Assert the View remains blocked/unverified and records are byte-for-byte unchanged.
 
-- [ ] **Step 3: Implement pure `presentation.Project`**
+- [x] **Step 3: Implement pure `presentation.Project`**
 
 Accept only typed Run, Verification, Delivery, and user-decision summaries. Do not accept a mutable store, model/provider, Runtime, or Worker message as a source of state. Technical details are referenced by Evidence IDs, not rendered by default.
 
-- [ ] **Step 4: Run and commit**
+- [x] **Step 4: Run and commit**
 
 ```powershell
 go test ./internal/aip/presentation ./internal/aip/e2e -run 'TestProject|TestScenarioG_' -count=1

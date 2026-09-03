@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/presentation"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/work"
 )
@@ -66,6 +67,7 @@ type Receipt struct {
 	RunStatus    work.RunStatus
 	Verification outcome.VerificationStrength
 	Delivery     outcome.DeliveryStatus
+	View         *presentation.View
 }
 
 func New(dependencies Dependencies) (*TurnHost, error) {
@@ -236,14 +238,18 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err := h.dependencies.Store.SaveDeliveryCandidate(ctx, finalRun, finishedAttempt, acceptance, delivery); err != nil {
 		return Receipt{}, fmt.Errorf("persist candidate Delivery: %w", err)
 	}
+	view, err := presentation.Project(finalRun, acceptance.Strength(), &delivery, evidenceIDs(evidence))
+	if err != nil {
+		return Receipt{}, fmt.Errorf("project user view: %w", err)
+	}
 
 	draft := contract.Draft()
 	interactionResult.Contract = &draft
 	return Receipt{
-		Disposition: interactionResult.Disposition, Message: interactionResult.Message,
+		Disposition: interactionResult.Disposition, Message: view.Summary,
 		RunID: run.ID(), AttemptID: finishedAttempt.ID(), EvidenceIDs: evidenceIDs(evidence),
 		AcceptanceID: acceptance.ID(), DeliveryID: delivery.ID(), RunStatus: finalRun.Status(),
-		Verification: acceptance.Strength(), Delivery: delivery.Status(),
+		Verification: acceptance.Strength(), Delivery: delivery.Status(), View: &view,
 	}, nil
 }
 

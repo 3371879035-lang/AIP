@@ -1,0 +1,57 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/execution"
+	"reasonix/internal/aip/host"
+	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/state"
+	"reasonix/internal/aip/work"
+	"reasonix/internal/provider"
+)
+
+type ComposeOptions struct {
+	Provider      provider.Provider
+	Runtime       execution.Runtime
+	Harness       outcome.Harness
+	StateRoot     string
+	CandidateRoot string
+	Clock         host.Clock
+	IDs           host.IDSource
+}
+
+func Compose(options ComposeOptions) (*host.TurnHost, error) {
+	if options.Provider == nil || options.Runtime == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
+		return nil, fmt.Errorf("Provider, Runtime, Harness, Clock, and ID source are required")
+	}
+	stateRoot, err := absoluteRoot("state", options.StateRoot)
+	if err != nil {
+		return nil, err
+	}
+	candidateRoot, err := absoluteRoot("candidate", options.CandidateRoot)
+	if err != nil {
+		return nil, err
+	}
+	return host.New(host.Dependencies{
+		Decider: interaction.NewProviderDecider(options.Provider), Runtime: options.Runtime, Harness: options.Harness,
+		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
+		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,
+	})
+}
+
+func absoluteRoot(kind, path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("%s root is required", kind)
+	}
+	root, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s root: %w", kind, err)
+	}
+	return filepath.Clean(root), nil
+}

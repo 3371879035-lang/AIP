@@ -864,7 +864,7 @@ git commit -m "feat(aip): project user state from owned records"
 - Create: `cmd/aip/compose_test.go`
 - Create: `internal/aip/e2e/dependency_test.go`
 
-- [ ] **Step 1: Write failing Scenario H dependency tests**
+- [x] **Step 1: Write failing Scenario H dependency tests**
 
 From Go tests, execute:
 
@@ -886,17 +886,17 @@ reasonix/desktop
 
 Also parse imports for every `reasonix/internal/aip/...` package and enforce the same rule. Use Go tooling output, not source-text grep, as the primary gate.
 
-- [ ] **Step 2: Implement `cmd/aip` composition**
+- [x] **Step 2: Implement `cmd/aip` composition**
 
 `compose.go` wires injected Provider, Runtime, Harness, state root, Clock, and ID source into `TurnHost`. It may import the Reasonix execution adapter but no old product lifecycle.
 
 The first-slice `main` is explicitly development-only and is not installed over Alpha.11. It may expose version/help and refuse unsupported product launch with a clear message. Do not add fixture-specific production flags or pretend this slice is a complete CLI.
 
-- [ ] **Step 3: Add structural adapter checks**
+- [x] **Step 3: Add structural adapter checks**
 
 Use `go/types` or AST inspection to fail if `internal/aip/execution/reasonix` imports `internal/control` or declares a field/constructor parameter whose type resolves to `*control.Controller`.
 
-- [ ] **Step 4: Prove Alpha.11 lifecycle was not copied**
+- [x] **Step 4: Prove Alpha.11 lifecycle was not copied**
 
 Fail if Clean Core contains these production directories:
 
@@ -908,7 +908,7 @@ internal/aip/graph
 
 This is an exact path assertion, not a broad ban on future concepts.
 
-- [ ] **Step 5: Run and commit**
+- [x] **Step 5: Run and commit**
 
 ```powershell
 go test ./cmd/aip ./internal/aip/e2e -run 'TestCompose|TestScenarioH_' -count=1

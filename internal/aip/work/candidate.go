@@ -39,6 +39,19 @@ func (c Candidate) SourcePath() string    { return c.sourcePath }
 func (c Candidate) WorkspacePath() string { return c.workspacePath }
 func (c Candidate) SourceHash() string    { return c.sourceHash }
 
+// ValidateSealedCandidate confirms that the current candidate bytes still
+// match the snapshot that ended this Attempt.
+func ValidateSealedCandidate(run RunRecord, attempt AttemptRecord, candidate Candidate) error {
+	if attempt.Status() != AttemptSucceeded || attempt.CandidateID() != candidate.ID() {
+		return fmt.Errorf("Attempt does not identify this succeeded candidate")
+	}
+	hash, ok := candidate.snapshotIdentity(run, attempt)
+	if !ok || hash != attempt.CandidateHash() {
+		return fmt.Errorf("candidate no longer matches the sealed Attempt snapshot")
+	}
+	return nil
+}
+
 type CandidateFactory struct{}
 
 func NewCandidateFactory() CandidateFactory {

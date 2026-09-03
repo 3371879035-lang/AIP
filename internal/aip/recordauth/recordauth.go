@@ -3,11 +3,14 @@
 package recordauth
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -60,4 +63,16 @@ func (o *Owner) Verify(tag string, data []byte) bool {
 	mac := hmac.New(sha256.New, o.key[:])
 	_, _ = mac.Write(data)
 	return hmac.Equal(want, mac.Sum(nil))
+}
+
+func DecodeStrict(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return fmt.Errorf("record must contain exactly one JSON value")
+	}
+	return nil
 }

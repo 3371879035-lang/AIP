@@ -1,13 +1,11 @@
 package work
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -115,7 +113,7 @@ func (g *Governor) RestoreTaskContractRevision(data []byte) (TaskContractRevisio
 		return TaskContractRevision{}, fmt.Errorf("work governor is required")
 	}
 	var wire contractWire
-	if err := decodeStrict(data, &wire); err != nil {
+	if err := recordauth.DecodeStrict(data, &wire); err != nil {
 		return TaskContractRevision{}, err
 	}
 	if wire.GovernorID != g.identity.ID() {
@@ -260,7 +258,7 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 		return RunRecord{}, fmt.Errorf("work governor is required")
 	}
 	var wire runWire
-	if err := decodeStrict(data, &wire); err != nil {
+	if err := recordauth.DecodeStrict(data, &wire); err != nil {
 		return RunRecord{}, err
 	}
 	if wire.GovernorID != g.identity.ID() {
@@ -393,7 +391,7 @@ func (g *Governor) RestoreAttempt(data []byte) (AttemptRecord, error) {
 		return AttemptRecord{}, fmt.Errorf("work governor is required")
 	}
 	var wire attemptWire
-	if err := decodeStrict(data, &wire); err != nil {
+	if err := recordauth.DecodeStrict(data, &wire); err != nil {
 		return AttemptRecord{}, err
 	}
 	if wire.GovernorID != g.identity.ID() {
@@ -513,21 +511,6 @@ func wireWithoutAuthTag(wire any) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unsupported authenticated record %T", wire)
 	}
-}
-
-func decodeStrict(data []byte, destination any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("trailing JSON value")
-		}
-		return err
-	}
-	return nil
 }
 
 func validRecordID(id string) bool {

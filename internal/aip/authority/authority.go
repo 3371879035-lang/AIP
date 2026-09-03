@@ -4,10 +4,8 @@
 package authority
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,7 +194,7 @@ func (g *Governor) RestoreGrant(data []byte) (Grant, error) {
 		return Grant{}, fmt.Errorf("Authority Governor is required")
 	}
 	var wire grantWire
-	if err := decodeStrict(data, &wire); err != nil {
+	if err := recordauth.DecodeStrict(data, &wire); err != nil {
 		return Grant{}, err
 	}
 	if wire.GovernorID != g.identity.ID() {
@@ -366,18 +364,6 @@ func verifyWire(identity *recordauth.Owner, tag string, wire grantWire) bool {
 		return false
 	}
 	return identity.Verify(tag, data)
-}
-
-func decodeStrict(data []byte, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return fmt.Errorf("record must contain exactly one JSON value")
-	}
-	return nil
 }
 
 func safeID(value string) bool {

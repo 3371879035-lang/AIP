@@ -565,10 +565,14 @@ git commit -m "feat(aip): define execution runtime seam"
 - Create: `internal/aip/outcome/acceptance.go`
 - Create: `internal/aip/outcome/delivery.go`
 - Create: `internal/aip/outcome/outcome_test.go`
-- Create: `internal/aip/outcome/ledger_test.go`
 - Create: `internal/aip/outcome/acceptance_test.go`
+- Create: `internal/aip/outcome/delivery_test.go`
+- Create: `internal/aip/state/outcome.go`
+- Create: `internal/aip/state/outcome_test.go`
+- Modify: `internal/aip/work/candidate.go`
+- Modify: `internal/aip/recordauth/recordauth.go`
 
-- [ ] **Step 1: Write failing independent-evidence tests**
+- [x] **Step 1: Write failing independent-evidence tests**
 
 Prove:
 
@@ -580,7 +584,7 @@ Prove:
 - Delivery cannot upgrade Verification strength;
 - Acceptance consumes only the current Task Contract revision and typed Evidence.
 
-- [ ] **Step 2: Implement append-only Evidence and deterministic acceptance**
+- [x] **Step 2: Implement append-only Evidence and deterministic acceptance**
 
 Define `Harness` as:
 
@@ -592,11 +596,11 @@ type Harness interface {
 
 The general production policy maps complete passing required findings to `verified`, mixed available findings to `partially_verified`, and no passing required proof or failed required findings to `unverified`. It does not understand the app-config fixture itself.
 
-- [ ] **Step 3: Implement Delivery records separate from Run**
+- [x] **Step 3: Implement Delivery records separate from Run**
 
 Candidate creation records `DeliveryCandidate`. Only an explicit later delivery action may record `Delivered`; the first slice E2E stops at candidate unless a test explicitly calls that action.
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
 
 Run:
 

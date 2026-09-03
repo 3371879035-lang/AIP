@@ -147,6 +147,9 @@ func decodeResult(raw string) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %v", ErrInteractionFormat, err)
 	}
 	if err := Validate(result); err != nil {
+		if result.Disposition == "" {
+			return Result{}, fmt.Errorf("%w: %v", ErrInteractionFormat, err)
+		}
 		return Result{}, fmt.Errorf("%w: %v", ErrInteractionSemantics, err)
 	}
 	return result, nil

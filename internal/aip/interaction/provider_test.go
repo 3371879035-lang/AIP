@@ -94,6 +94,18 @@ func TestProviderDeciderDoesNotRetrySemanticFailure(t *testing.T) {
 	}
 }
 
+func TestProviderDeciderTreatsMissingDispositionAsFormatFailure(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn(`{"message":"missing disposition"}`))
+
+	_, err := NewProviderDecider(model).Decide(context.Background(), "Hello.")
+	if !errors.Is(err, ErrInteractionFormat) {
+		t.Fatalf("error = %v, want ErrInteractionFormat", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("provider calls = %d, want exactly 1", model.CallCount())
+	}
+}
+
 func TestProviderDeciderRejectsUnknownContractFieldsWithoutRetry(t *testing.T) {
 	model := testutil.NewMock("interaction", submitTurn(`{
 		"disposition":"run",

@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,15 +88,22 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 	}
 	result, err := h.dependencies.Decider.Decide(ctx, request.UserInput)
 	if err != nil {
+		if errors.Is(err, interaction.ErrInteractionFormat) {
+			return Receipt{Message: "AIP could not form a valid turn. No work was started."}, err
+		}
 		return Receipt{}, err
 	}
 	if err := interaction.Validate(result); err != nil {
 		return Receipt{}, err
 	}
-	if result.Disposition != interaction.Run {
+	switch result.Disposition {
+	case interaction.Chat:
+		return Receipt{Disposition: interaction.Chat, Message: result.Message}, nil
+	case interaction.Run:
+		return h.handleRun(ctx, request, result)
+	default:
 		return Receipt{}, fmt.Errorf("disposition %q is not part of the first persistent-work slice", result.Disposition)
 	}
-	return h.handleRun(ctx, request, result)
 }
 
 func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result) (Receipt, error) {

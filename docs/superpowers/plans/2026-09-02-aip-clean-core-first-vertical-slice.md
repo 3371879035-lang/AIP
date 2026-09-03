@@ -786,24 +786,24 @@ git commit -m "test(aip): enforce worker ownership limits"
 - Modify: `internal/aip/host/host.go`
 - Modify: `internal/aip/interaction/provider.go`
 
-- [ ] **Step 1: Write failing Scenario E**
+- [x] **Step 1: Write failing Scenario E**
 
 Script one valid `chat` result. Assert provider call count is one and state root contains no Run, Contract, Authority, Evidence, Harness, Verification, or Delivery record.
 
-- [ ] **Step 2: Implement the chat path**
+- [x] **Step 2: Implement the chat path**
 
 Return Presentation of the visible interaction message directly. Do not instantiate Runtime, Harness, candidate workspace, or persistent state.
 
-- [ ] **Step 3: Write failing Scenario F**
+- [x] **Step 3: Write failing Scenario F**
 
 Script one result with a missing disposition. Assert exactly one provider call
 total, `ErrInteractionFormat`, concise visible error, and an empty state root.
 
-- [ ] **Step 4: Implement the format-only stop path**
+- [x] **Step 4: Implement the format-only stop path**
 
 Do not silently map invalid interaction to chat, explore, clarify, or run.
 
-- [ ] **Step 5: Run and commit**
+- [x] **Step 5: Run and commit**
 
 ```powershell
 go test ./internal/aip/e2e -run 'TestScenarioE_|TestScenarioF_' -count=1

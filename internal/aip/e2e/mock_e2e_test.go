@@ -73,7 +73,7 @@ func TestScenarioA_MockSuccessIsOwnedByAIP(t *testing.T) {
 	assertScenarioASuccessIsOwnedByAIP(t, configRuntime{})
 }
 
-func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime) {
+func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime) host.Receipt {
 	t.Helper()
 	ctx := context.Background()
 	source := copyFixture(t)
@@ -166,4 +166,5 @@ func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime)
 	if err != nil || sourceAfter != sourceBefore {
 		t.Fatalf("source changed: %s -> %s, %v", sourceBefore, sourceAfter, err)
 	}
+	return receipt
 }

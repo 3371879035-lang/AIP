@@ -927,7 +927,7 @@ Expected: tests PASS; the `Select-String` command prints nothing.
 - Modify: `internal/aip/e2e/mock_e2e_test.go`
 - Modify: `internal/aip/e2e/reasonix_e2e_test.go`
 
-- [ ] **Step 1: Extract shared ownership assertions, not shared implementation**
+- [x] **Step 1: Extract shared ownership assertions, not shared implementation**
 
 Create one table-driven suite taking only:
 
@@ -940,11 +940,11 @@ type runtimeCase struct {
 
 Run the same source fixture, Contract, Grant, Harness, state persistence, Run transitions, Verification, Delivery, and Presentation assertions for Mock and Reasonix. Adapter-specific Facts may be normalized before comparison.
 
-- [ ] **Step 2: Add mutation tests against the seam**
+- [x] **Step 2: Add mutation tests against the seam**
 
 Temporarily vary the Worker message and tool ordering. Product state must remain identical when candidate and independent Evidence are identical.
 
-- [ ] **Step 3: Run all deterministic A-H scenarios repeatedly**
+- [x] **Step 3: Run all deterministic A-H scenarios repeatedly**
 
 ```powershell
 go test ./internal/aip/e2e -run 'TestScenario[A-H]_|TestRuntimeContract' -count=10
@@ -952,7 +952,7 @@ go test ./internal/aip/e2e -run 'TestScenario[A-H]_|TestRuntimeContract' -count=
 
 Expected: PASS 10 consecutive times without network or paid calls.
 
-- [ ] **Step 4: Run race detection for new modules**
+- [x] **Step 4: Attempt race detection and record the Windows CGO toolchain limitation**
 
 ```powershell
 go test -race ./internal/aip/... ./cmd/aip
@@ -960,7 +960,7 @@ go test -race ./internal/aip/... ./cmd/aip
 
 Expected: PASS. If Windows race support or toolchain constraints prevent execution, record the exact limitation and run ordinary tests; do not claim race validation.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git diff --check

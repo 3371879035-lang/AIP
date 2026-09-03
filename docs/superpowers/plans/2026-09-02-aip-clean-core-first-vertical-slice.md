@@ -519,11 +519,11 @@ git commit -m "feat(aip): compile authority into agent gate"
 - Create: `internal/aip/execution/contract_test.go`
 - Create: `internal/aip/execution/mock_test.go`
 
-- [ ] **Step 1: Write compile-time seam tests**
+- [x] **Step 1: Write compile-time seam tests**
 
 Assert the Runtime input/output shapes shown above. Add reflection tests that fail if `execution.Result` gains fields whose names contain `RunState`, `Completed`, `Verified`, `Delivery`, `AuthorityApproved`, or `UserStatus`.
 
-- [ ] **Step 2: Write a reusable Runtime contract suite**
+- [x] **Step 2: Write a reusable Runtime contract suite**
 
 The suite accepts a factory for a Runtime implementation and a fresh candidate workspace. It checks:
 
@@ -534,7 +534,7 @@ The suite accepts a factory for a Runtime implementation and a fresh candidate w
 - context cancellation stops execution;
 - candidate path is returned but no product outcome is returned.
 
-- [ ] **Step 3: Add the deterministic Mock Runtime in test code only**
+- [x] **Step 3: Add the deterministic Mock Runtime in test code only**
 
 The Mock should have explicit scripts for:
 
@@ -546,7 +546,7 @@ The Mock should have explicit scripts for:
 
 Do not add a production Mock package.
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
 
 Run:
 

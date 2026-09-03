@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"reasonix/internal/aip/recordauth"
 )
 
 type Candidate struct {
-	owner              *governorIdentity
+	owner              *recordauth.Owner
 	id                 string
 	runID              string
 	runLineageID       string

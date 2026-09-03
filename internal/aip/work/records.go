@@ -2,7 +2,6 @@ package work
 
 import (
 	"bytes"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"reasonix/internal/aip/recordauth"
 )
 
 type RunStatus string
@@ -36,32 +37,19 @@ const (
 // records. A Run created by one Governor cannot be transitioned by another.
 // Execution runtimes receive record snapshots and IDs, never this object.
 type Governor struct {
-	identity *governorIdentity
-}
-
-type governorIdentity struct {
-	id  string
-	key [32]byte
+	identity *recordauth.Owner
 }
 
 func NewGovernor() *Governor {
-	var token [32]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		panic(fmt.Sprintf("create AIP Governor identity: %v", err))
-	}
-	identity := &governorIdentity{id: hex.EncodeToString(token[:])}
-	if _, err := rand.Read(identity.key[:]); err != nil {
-		panic(fmt.Sprintf("create AIP Governor authentication key: %v", err))
-	}
-	return &Governor{identity: identity}
+	return &Governor{identity: recordauth.NewOwner()}
 }
 
-func (g *Governor) owns(identity *governorIdentity) bool {
-	return g != nil && g.identity != nil && identity == g.identity
+func (g *Governor) owns(identity *recordauth.Owner) bool {
+	return g != nil && g.identity != nil && g.identity.Owns(identity)
 }
 
 type TaskContractRevision struct {
-	owner     *governorIdentity
+	owner     *recordauth.Owner
 	id        string
 	identity  string
 	runID     string
@@ -111,7 +99,7 @@ func (r TaskContractRevision) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	wire := contractWire{
-		GovernorID: r.owner.id, ID: r.id, Identity: r.identity, RunID: r.runID, Revision: r.revision,
+		GovernorID: r.owner.ID(), ID: r.id, Identity: r.identity, RunID: r.runID, Revision: r.revision,
 		Draft: cloneContractDraft(r.draft), CreatedAt: r.createdAt,
 	}
 	wire.AuthTag = signWire(r.owner, wire)
@@ -130,7 +118,7 @@ func (g *Governor) RestoreTaskContractRevision(data []byte) (TaskContractRevisio
 	if err := decodeStrict(data, &wire); err != nil {
 		return TaskContractRevision{}, err
 	}
-	if wire.GovernorID != g.identity.id {
+	if wire.GovernorID != g.identity.ID() {
 		return TaskContractRevision{}, fmt.Errorf("task contract belongs to another Governor")
 	}
 	if !verifyWire(g.identity, wire.AuthTag, wire) {
@@ -155,7 +143,7 @@ type NewRunParams struct {
 }
 
 type RunRecord struct {
-	owner                  *governorIdentity
+	owner                  *recordauth.Owner
 	id                     string
 	lineageID              string
 	contractRevisionID     string
@@ -250,7 +238,7 @@ func (r RunRecord) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	wire := runWire{
-		GovernorID: r.owner.id, ID: r.id, LineageID: r.lineageID,
+		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID,
 		AttemptIDs:       r.AttemptIDs(), CheckpointIDs: r.CheckpointIDs(),
@@ -275,7 +263,7 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 	if err := decodeStrict(data, &wire); err != nil {
 		return RunRecord{}, err
 	}
-	if wire.GovernorID != g.identity.id {
+	if wire.GovernorID != g.identity.ID() {
 		return RunRecord{}, fmt.Errorf("run belongs to another Governor")
 	}
 	if !verifyWire(g.identity, wire.AuthTag, wire) {
@@ -299,7 +287,7 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 }
 
 type AttemptRecord struct {
-	owner              *governorIdentity
+	owner              *recordauth.Owner
 	id                 string
 	runLineageID       string
 	sequence           int
@@ -386,7 +374,7 @@ func (a AttemptRecord) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	wire := attemptWire{
-		GovernorID: a.owner.id, ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
+		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
 		Failure: a.failure, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
@@ -408,7 +396,7 @@ func (g *Governor) RestoreAttempt(data []byte) (AttemptRecord, error) {
 	if err := decodeStrict(data, &wire); err != nil {
 		return AttemptRecord{}, err
 	}
-	if wire.GovernorID != g.identity.id {
+	if wire.GovernorID != g.identity.ID() {
 		return AttemptRecord{}, fmt.Errorf("attempt belongs to another Governor")
 	}
 	if !verifyWire(g.identity, wire.AuthTag, wire) {
@@ -446,7 +434,7 @@ type contractIdentityWire struct {
 
 func contractIdentity(record TaskContractRevision) string {
 	payload := contractIdentityWire{
-		GovernorID: record.owner.id,
+		GovernorID: record.owner.ID(),
 		RunID:      record.runID,
 		Revision:   record.revision,
 		Draft:      cloneContractDraft(record.draft),
@@ -470,7 +458,7 @@ func newOpaqueID(prefix string) string {
 
 func (r RunRecord) authenticationTag() string {
 	wire := runWire{
-		GovernorID: r.owner.id, ID: r.id, LineageID: r.lineageID,
+		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID, AttemptIDs: r.AttemptIDs(),
 		CheckpointIDs: r.CheckpointIDs(), DeliveryRecordIDs: r.DeliveryRecordIDs(),
@@ -483,7 +471,7 @@ func (r RunRecord) authenticationTag() string {
 
 func (a AttemptRecord) authenticationTag() string {
 	wire := attemptWire{
-		GovernorID: a.owner.id, ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
+		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
 		Failure: a.failure, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
@@ -492,31 +480,23 @@ func (a AttemptRecord) authenticationTag() string {
 	return signWire(a.owner, wire)
 }
 
-func signWire(identity *governorIdentity, wire any) string {
+func signWire(identity *recordauth.Owner, wire any) string {
 	data, err := wireWithoutAuthTag(wire)
 	if err != nil {
 		panic(fmt.Sprintf("encode authenticated AIP record: %v", err))
 	}
-	mac := hmac.New(sha256.New, identity.key[:])
-	_, _ = mac.Write(data)
-	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
+	return identity.Sign(data)
 }
 
-func verifyWire(identity *governorIdentity, tag string, wire any) bool {
+func verifyWire(identity *recordauth.Owner, tag string, wire any) bool {
 	if !validDigest(tag) {
-		return false
-	}
-	want, err := hex.DecodeString(strings.TrimPrefix(tag, "sha256:"))
-	if err != nil {
 		return false
 	}
 	data, err := wireWithoutAuthTag(wire)
 	if err != nil {
 		return false
 	}
-	mac := hmac.New(sha256.New, identity.key[:])
-	_, _ = mac.Write(data)
-	return hmac.Equal(want, mac.Sum(nil))
+	return identity.Verify(tag, data)
 }
 
 func wireWithoutAuthTag(wire any) ([]byte, error) {
@@ -565,7 +545,7 @@ func validRecordID(id string) bool {
 }
 
 func validateContract(record TaskContractRevision) error {
-	if record.owner == nil || record.owner.id == "" || !validRecordID(record.id) || !validRecordID(record.runID) ||
+	if record.owner == nil || record.owner.ID() == "" || !validRecordID(record.id) || !validRecordID(record.runID) ||
 		record.revision <= 0 || record.id != fmt.Sprintf("task-contract-%04d", record.revision) || record.createdAt.IsZero() ||
 		record.identity != contractIdentity(record) {
 		return fmt.Errorf("invalid task contract revision")
@@ -574,7 +554,7 @@ func validateContract(record TaskContractRevision) error {
 }
 
 func validateRun(run RunRecord) error {
-	if run.owner == nil || run.owner.id == "" || !validRecordID(run.id) || !validRecordID(run.lineageID) ||
+	if run.owner == nil || run.owner.ID() == "" || !validRecordID(run.id) || !validRecordID(run.lineageID) ||
 		!validRecordID(run.contractRevisionID) || !validDigest(run.contractIdentity) ||
 		!validRecordID(run.authorityGrantID) ||
 		len(run.attemptIDs) == 0 || !filepath.IsAbs(run.candidateWorkspaceRoot) ||
@@ -612,7 +592,7 @@ func validateRun(run RunRecord) error {
 }
 
 func validateAttempt(attempt AttemptRecord) error {
-	if attempt.owner == nil || attempt.owner.id == "" || !validRecordID(attempt.id) ||
+	if attempt.owner == nil || attempt.owner.ID() == "" || !validRecordID(attempt.id) ||
 		!validRecordID(attempt.runLineageID) || attempt.sequence <= 0 ||
 		attempt.id != fmt.Sprintf("attempt-%04d", attempt.sequence) || !validRecordID(attempt.runID) ||
 		!validRecordID(attempt.contractRevisionID) || !validDigest(attempt.contractIdentity) ||

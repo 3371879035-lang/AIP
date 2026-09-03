@@ -5,10 +5,6 @@ package authority
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/work"
 )
 
@@ -33,25 +30,11 @@ const (
 // Governor is the sole issuer and restorer of Authority Grants. Execution
 // runtimes receive Grants, never the Governor.
 type Governor struct {
-	identity *governorIdentity
-}
-
-type governorIdentity struct {
-	id  string
-	key [32]byte
+	identity *recordauth.Owner
 }
 
 func NewGovernor() *Governor {
-	identity := &governorIdentity{}
-	var id [32]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		panic(fmt.Sprintf("create Authority Governor identity: %v", err))
-	}
-	identity.id = hex.EncodeToString(id[:])
-	if _, err := rand.Read(identity.key[:]); err != nil {
-		panic(fmt.Sprintf("create Authority Governor authentication key: %v", err))
-	}
-	return &Governor{identity: identity}
+	return &Governor{identity: recordauth.NewOwner()}
 }
 
 type GrantSpec struct {
@@ -67,7 +50,7 @@ type GrantSpec struct {
 // Grant is immutable after construction. Collections are private and
 // accessors return copies, so a Worker request cannot enlarge Authority.
 type Grant struct {
-	owner           *governorIdentity
+	owner           *recordauth.Owner
 	id              string
 	runID           string
 	runLineageID    string
@@ -196,7 +179,7 @@ func (g Grant) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	wire := grantWire{
-		GovernorID: g.owner.id, ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
+		GovernorID: g.owner.ID(), ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
 		Capabilities: g.Capabilities(), ReadRoots: g.ReadRoots(),
 		DisclosureRoots: g.DisclosureRoots(), WriteRoots: g.WriteRoots(),
 	}
@@ -216,7 +199,7 @@ func (g *Governor) RestoreGrant(data []byte) (Grant, error) {
 	if err := decodeStrict(data, &wire); err != nil {
 		return Grant{}, err
 	}
-	if wire.GovernorID != g.identity.id {
+	if wire.GovernorID != g.identity.ID() {
 		return Grant{}, fmt.Errorf("Authority Grant belongs to another Governor")
 	}
 	if !verifyWire(g.identity, wire.AuthTag, wire) {
@@ -255,7 +238,7 @@ func validCapability(capability Capability) bool {
 }
 
 func validateGrant(grant Grant) error {
-	if grant.owner == nil || !safeID(grant.owner.id) || !safeID(grant.id) ||
+	if grant.owner == nil || !safeID(grant.owner.ID()) || !safeID(grant.id) ||
 		!safeID(grant.runID) || !safeID(grant.runLineageID) {
 		return fmt.Errorf("invalid Authority Grant identity")
 	}
@@ -367,30 +350,22 @@ func within(path, root string) bool {
 		!strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func signWire(identity *governorIdentity, wire grantWire) string {
+func signWire(identity *recordauth.Owner, wire grantWire) string {
 	wire.AuthTag = ""
 	data, err := json.Marshal(wire)
 	if err != nil {
 		panic(fmt.Sprintf("marshal Authority Grant for authentication: %v", err))
 	}
-	mac := hmac.New(sha256.New, identity.key[:])
-	_, _ = mac.Write(data)
-	return hex.EncodeToString(mac.Sum(nil))
+	return identity.Sign(data)
 }
 
-func verifyWire(identity *governorIdentity, tag string, wire grantWire) bool {
-	want, err := hex.DecodeString(tag)
-	if err != nil {
-		return false
-	}
+func verifyWire(identity *recordauth.Owner, tag string, wire grantWire) bool {
 	wire.AuthTag = ""
 	data, err := json.Marshal(wire)
 	if err != nil {
 		return false
 	}
-	mac := hmac.New(sha256.New, identity.key[:])
-	_, _ = mac.Write(data)
-	return hmac.Equal(want, mac.Sum(nil))
+	return identity.Verify(tag, data)
 }
 
 func decodeStrict(data []byte, target any) error {

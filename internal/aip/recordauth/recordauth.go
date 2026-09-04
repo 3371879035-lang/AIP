@@ -20,16 +20,61 @@ type Owner struct {
 }
 
 func NewOwner() *Owner {
+	owner, _, err := NewPersistableOwner()
+	if err != nil {
+		panic(err)
+	}
+	return owner
+}
+
+type ownerMaterial struct {
+	Version int    `json:"version"`
+	ID      string `json:"id"`
+	Key     string `json:"key"`
+}
+
+// NewPersistableOwner creates one authentication identity and its opaque
+// persistence representation. Product modules receive only Owner; State is
+// responsible for storing the returned material.
+func NewPersistableOwner() (*Owner, []byte, error) {
 	owner := &Owner{}
 	var id [32]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		panic(fmt.Sprintf("create AIP record owner identity: %v", err))
+		return nil, nil, fmt.Errorf("create AIP record owner identity: %w", err)
 	}
 	owner.id = hex.EncodeToString(id[:])
 	if _, err := rand.Read(owner.key[:]); err != nil {
-		panic(fmt.Sprintf("create AIP record authentication key: %v", err))
+		return nil, nil, fmt.Errorf("create AIP record authentication key: %w", err)
 	}
-	return owner
+	material, err := json.Marshal(ownerMaterial{Version: 1, ID: owner.id, Key: hex.EncodeToString(owner.key[:])})
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode AIP record owner: %w", err)
+	}
+	return owner, material, nil
+}
+
+// RestoreOwner reconstructs an authentication identity from State-owned
+// material. It does not grant product authority; Governors remain the only
+// owners of typed AIP transitions.
+func RestoreOwner(material []byte) (*Owner, error) {
+	var wire ownerMaterial
+	if err := DecodeStrict(material, &wire); err != nil {
+		return nil, fmt.Errorf("decode AIP record owner: %w", err)
+	}
+	if wire.Version != 1 {
+		return nil, fmt.Errorf("unsupported AIP record owner version %d", wire.Version)
+	}
+	id, err := hex.DecodeString(wire.ID)
+	if err != nil || len(id) != 32 || hex.EncodeToString(id) != wire.ID {
+		return nil, fmt.Errorf("invalid AIP record owner id")
+	}
+	key, err := hex.DecodeString(wire.Key)
+	if err != nil || len(key) != 32 || hex.EncodeToString(key) != wire.Key {
+		return nil, fmt.Errorf("invalid AIP record owner key")
+	}
+	owner := &Owner{id: wire.ID}
+	copy(owner.key[:], key)
+	return owner, nil
 }
 
 func (o *Owner) ID() string {

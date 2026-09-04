@@ -102,6 +102,42 @@ func TestCandidateFactoryContinuesFailedAttemptIntoDistinctWorkspace(t *testing.
 	}
 }
 
+func TestCandidateFactoryContinuesInterruptedAttempt(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "progress.txt"), []byte("preserved before crash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	governor, run, attempt := newRunningAttempt(t, "run-1")
+	factory := work.NewCandidateFactory()
+	first, err := factory.Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(first.WorkspacePath(), "progress.txt"), []byte("preserved during execution"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := governor.InterruptAttempt(run, attempt, "process stopped", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "execution was interrupted", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, err := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued, err := factory.Continue(resumed, interrupted, next)
+	if err != nil {
+		t.Fatalf("Continue interrupted Attempt: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(continued.WorkspacePath(), "progress.txt"))
+	if err != nil || string(data) != "preserved during execution" {
+		t.Fatalf("continued bytes = %q, %v", data, err)
+	}
+}
+
 func TestAttemptSuccessRequiresItsOwnedCandidate(t *testing.T) {
 	source := t.TempDir()
 	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("input"), 0o644); err != nil {

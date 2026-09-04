@@ -24,6 +24,25 @@ func TestAttemptFailureDoesNotFailRun(t *testing.T) {
 	}
 }
 
+func TestInterruptedAttemptPausesWithoutBecomingFailure(t *testing.T) {
+	governor := work.NewGovernor()
+	run := newRun(t, governor, "run-1")
+	attempt, err := governor.NewAttempt(run, 1, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := governor.InterruptAttempt(run, attempt, "process ended before execution completed", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatalf("InterruptAttempt: %v", err)
+	}
+	if interrupted.Status() != work.AttemptInterrupted || interrupted.Interruption() == "" || interrupted.Failure() != "" {
+		t.Fatalf("interrupted Attempt = status %q, interruption %q, failure %q", interrupted.Status(), interrupted.Interruption(), interrupted.Failure())
+	}
+	if err := work.ValidateAttemptSuccessor(attempt, interrupted); err != nil {
+		t.Fatalf("interruption is not a valid Attempt successor: %v", err)
+	}
+}
+
 func TestResumeRunAppendsOneAttemptWithoutChangingIdentity(t *testing.T) {
 	owner := work.NewGovernor()
 	run := newRun(t, owner, "run-1")

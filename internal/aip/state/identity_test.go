@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"reasonix/internal/aip/state"
@@ -43,6 +44,42 @@ func TestStorePersistsDistinctOwnerIdentitiesAcrossInstances(t *testing.T) {
 	}
 	if _, err := second.LoadOrCreateOwner(ctx, state.OwnerKind("worker")); err == nil {
 		t.Fatal("unknown owner domain was accepted")
+	}
+}
+
+func TestConcurrentStoresConvergeOnOneOwnerIdentity(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	const count = 16
+	ids := make(chan string, count)
+	errs := make(chan error, count)
+	var group sync.WaitGroup
+	for index := 0; index < count; index++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			owner, err := state.NewStore(root).LoadOrCreateOwner(ctx, state.WorkOwner)
+			if err != nil {
+				errs <- err
+				return
+			}
+			ids <- owner.ID()
+		}()
+	}
+	group.Wait()
+	close(ids)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent LoadOrCreateOwner: %v", err)
+	}
+	var want string
+	for id := range ids {
+		if want == "" {
+			want = id
+		}
+		if id != want {
+			t.Fatalf("concurrent owners diverged: %q != %q", id, want)
+		}
 	}
 }
 

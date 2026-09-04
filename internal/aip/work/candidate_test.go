@@ -87,6 +87,19 @@ func TestCandidateFactoryContinuesFailedAttemptIntoDistinctWorkspace(t *testing.
 	if got := treeHash(t, source); got != before {
 		t.Fatalf("source changed: before %s after %s", before, got)
 	}
+	recovered, err := factory.Continue(resumed, failed, next)
+	if err != nil {
+		t.Fatalf("matching interrupted continuation was not reusable: %v", err)
+	}
+	if recovered.WorkspacePath() != continued.WorkspacePath() || recovered.SourceHash() != continued.SourceHash() {
+		t.Fatalf("recovered candidate = %+v, want %+v", recovered, continued)
+	}
+	if err := os.WriteFile(filepath.Join(continued.WorkspacePath(), "progress.txt"), []byte("different continuation"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factory.Continue(resumed, failed, next); err == nil {
+		t.Fatal("mismatched interrupted continuation was reused")
+	}
 }
 
 func TestAttemptSuccessRequiresItsOwnedCandidate(t *testing.T) {

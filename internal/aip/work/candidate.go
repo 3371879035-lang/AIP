@@ -102,7 +102,52 @@ func (f CandidateFactory) Continue(run RunRecord, previous, next AttemptRecord) 
 		return Candidate{}, fmt.Errorf("open previous Attempt candidate: %w", err)
 	}
 	defer sourceRoot.Close()
-	return f.createSnapshot(run, next, filepath.Join(statePath, sourceName), sourceRoot, statePath, stateRoot)
+	sourcePath := filepath.Join(statePath, sourceName)
+	if candidate, exists, err := existingContinuation(run, next, sourcePath, sourceRoot, statePath, stateRoot); err != nil || exists {
+		return candidate, err
+	}
+	return f.createSnapshot(run, next, sourcePath, sourceRoot, statePath, stateRoot)
+}
+
+func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (Candidate, bool, error) {
+	parentName := filepath.Join("candidates", attempt.runID, attempt.id)
+	workspaceName := filepath.Join(parentName, "workspace")
+	info, err := stateRoot.Lstat(workspaceName)
+	if os.IsNotExist(err) {
+		return Candidate{}, false, nil
+	}
+	if err != nil {
+		return Candidate{}, true, fmt.Errorf("inspect existing continuation: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return Candidate{}, true, fmt.Errorf("existing continuation is a link or non-directory")
+	}
+	if err := requireDirectDirectories(stateRoot, "candidates", filepath.Join("candidates", attempt.runID), parentName, workspaceName); err != nil {
+		return Candidate{}, true, err
+	}
+	workspaceRoot, err := stateRoot.OpenRoot(workspaceName)
+	if err != nil {
+		return Candidate{}, true, fmt.Errorf("open existing continuation: %w", err)
+	}
+	defer workspaceRoot.Close()
+	sourceHashBefore, err := stableTreeHashFS(sourceRoot.FS())
+	if err != nil {
+		return Candidate{}, true, fmt.Errorf("inspect continuation source: %w", err)
+	}
+	existingHash, err := stableTreeHashFS(workspaceRoot.FS())
+	if err != nil {
+		return Candidate{}, true, fmt.Errorf("inspect existing continuation: %w", err)
+	}
+	sourceHashAfter, err := stableTreeHashFS(sourceRoot.FS())
+	if err != nil || sourceHashBefore != sourceHashAfter || existingHash != sourceHashBefore {
+		return Candidate{}, true, fmt.Errorf("existing continuation does not match the previous Attempt snapshot")
+	}
+	opened, err := workspaceRoot.Stat(".")
+	absolute, absoluteErr := os.Stat(filepath.Join(statePath, workspaceName))
+	if err != nil || absoluteErr != nil || !os.SameFile(info, opened) || !os.SameFile(info, absolute) {
+		return Candidate{}, true, fmt.Errorf("existing continuation is not visible at its authorized path")
+	}
+	return candidateFromSnapshot(run, attempt, sourcePath, statePath, filepath.Join(statePath, workspaceName), sourceHashBefore, info), true, nil
 }
 
 func validateContinuation(run RunRecord, previous, next AttemptRecord) error {
@@ -188,15 +233,19 @@ func (f CandidateFactory) createSnapshot(run RunRecord, attempt AttemptRecord, s
 		_ = parentRoot.RemoveAll("workspace")
 		return Candidate{}, fmt.Errorf("published candidate is not visible at its authorized path")
 	}
+	return candidateFromSnapshot(run, attempt, sourcePath, statePath, filepath.Join(statePath, parentName, "workspace"), sourceHashBefore, published), nil
+}
+
+func candidateFromSnapshot(run RunRecord, attempt AttemptRecord, sourcePath, candidateRoot, workspacePath, sourceHash string, info fs.FileInfo) Candidate {
 	return Candidate{
 		owner: attempt.owner, id: "candidate-" + attempt.runID + "-" + attempt.id,
 		runID: attempt.runID, runLineageID: attempt.runLineageID, attemptID: attempt.id,
 		contractRevisionID: attempt.contractRevisionID, contractIdentity: attempt.contractIdentity,
 		authorityGrantID: attempt.authorityGrantID, requestedRoot: run.candidateWorkspaceRoot,
-		candidateRoot: statePath, sourcePath: sourcePath,
-		workspacePath: filepath.Join(statePath, parentName, "workspace"), sourceHash: sourceHashBefore,
-		workspaceInfo: published,
-	}, nil
+		candidateRoot: candidateRoot, sourcePath: sourcePath,
+		workspacePath: workspacePath, sourceHash: sourceHash,
+		workspaceInfo: info,
+	}
 }
 
 // snapshotIdentity binds Attempt success to the exact candidate contents that

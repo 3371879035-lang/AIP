@@ -9,19 +9,20 @@ import (
 )
 
 type evidenceWire struct {
-	OwnerID            string          `json:"owner_id"`
-	ID                 string          `json:"id"`
-	RunID              string          `json:"run_id"`
-	RunLineageID       string          `json:"run_lineage_id"`
-	AttemptID          string          `json:"attempt_id"`
-	ContractRevisionID string          `json:"contract_revision_id"`
-	ContractIdentity   string          `json:"contract_identity"`
-	CandidateID        string          `json:"candidate_id,omitempty"`
-	CandidateHash      string          `json:"candidate_hash,omitempty"`
-	Source             EvidenceSource  `json:"source"`
-	ExecutionFact      *execution.Fact `json:"execution_fact,omitempty"`
-	Finding            *Finding        `json:"finding,omitempty"`
-	AuthTag            string          `json:"auth_tag"`
+	OwnerID            string           `json:"owner_id"`
+	ID                 string           `json:"id"`
+	RunID              string           `json:"run_id"`
+	RunLineageID       string           `json:"run_lineage_id"`
+	AttemptID          string           `json:"attempt_id"`
+	ContractRevisionID string           `json:"contract_revision_id"`
+	ContractIdentity   string           `json:"contract_identity"`
+	CandidateID        string           `json:"candidate_id,omitempty"`
+	CandidateHash      string           `json:"candidate_hash,omitempty"`
+	Source             EvidenceSource   `json:"source"`
+	ExecutionFact      *execution.Fact  `json:"execution_fact,omitempty"`
+	Finding            *Finding         `json:"finding,omitempty"`
+	RepairDiagnosis    *RepairDiagnosis `json:"repair_diagnosis,omitempty"`
+	AuthTag            string           `json:"auth_tag"`
 }
 
 func (r EvidenceRecord) MarshalJSON() ([]byte, error) {
@@ -41,6 +42,10 @@ func (r EvidenceRecord) MarshalJSON() ([]byte, error) {
 	if r.finding != nil {
 		value := *r.finding
 		wire.Finding = &value
+	}
+	if r.repairDiagnosis != nil {
+		value := cloneRepairDiagnosis(*r.repairDiagnosis)
+		wire.RepairDiagnosis = &value
 	}
 	wire.AuthTag = sign(r.owner, wireWithoutEvidenceTag(wire))
 	return json.Marshal(wire)
@@ -74,6 +79,10 @@ func (g *Governor) RestoreEvidence(data []byte) (EvidenceRecord, error) {
 	if wire.Finding != nil {
 		value := *wire.Finding
 		record.finding = &value
+	}
+	if wire.RepairDiagnosis != nil {
+		value := cloneRepairDiagnosis(*wire.RepairDiagnosis)
+		record.repairDiagnosis = &value
 	}
 	if err := validateEvidence(record); err != nil {
 		return EvidenceRecord{}, err
@@ -232,11 +241,14 @@ func validateEvidence(record EvidenceRecord) error {
 	if (record.candidateID == "") != (record.candidateHash == "") {
 		return fmt.Errorf("Evidence candidate identity is incomplete")
 	}
-	if record.source == SourceExecution && record.executionFact != nil && record.finding == nil {
+	if record.source == SourceExecution && record.executionFact != nil && record.finding == nil && record.repairDiagnosis == nil {
 		return record.executionFact.Validate()
 	}
-	if record.source == SourceHarness && record.finding != nil && record.executionFact == nil {
+	if record.source == SourceHarness && record.finding != nil && record.executionFact == nil && record.repairDiagnosis == nil {
 		return record.finding.Validate()
+	}
+	if record.source == SourceDiagnosis && record.repairDiagnosis != nil && record.executionFact == nil && record.finding == nil {
+		return record.repairDiagnosis.Validate()
 	}
 	return fmt.Errorf("Evidence source does not match its payload")
 }

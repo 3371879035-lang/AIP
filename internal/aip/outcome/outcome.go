@@ -82,6 +82,7 @@ type EvidenceSource string
 const (
 	SourceExecution EvidenceSource = "execution"
 	SourceHarness   EvidenceSource = "harness"
+	SourceDiagnosis EvidenceSource = "diagnosis"
 )
 
 type EvidenceRecord struct {
@@ -97,6 +98,7 @@ type EvidenceRecord struct {
 	source             EvidenceSource
 	executionFact      *execution.Fact
 	finding            *Finding
+	repairDiagnosis    *RepairDiagnosis
 }
 
 func (r EvidenceRecord) ID() string                 { return r.id }
@@ -119,6 +121,12 @@ func (r EvidenceRecord) Finding() (Finding, bool) {
 		return Finding{}, false
 	}
 	return *r.finding, true
+}
+func (r EvidenceRecord) RepairDiagnosis() (RepairDiagnosis, bool) {
+	if r.repairDiagnosis == nil {
+		return RepairDiagnosis{}, false
+	}
+	return cloneRepairDiagnosis(*r.repairDiagnosis), true
 }
 
 func (g *Governor) RecordExecutionFact(id string, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, fact execution.Fact) (EvidenceRecord, error) {
@@ -144,6 +152,19 @@ func (g *Governor) RecordHarnessFinding(id string, contract work.TaskContractRev
 	}
 	copy := finding
 	record.finding = &copy
+	return record, nil
+}
+
+func (g *Governor) RecordRepairDiagnosis(id string, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, diagnosis RepairDiagnosis) (EvidenceRecord, error) {
+	if err := diagnosis.Validate(); err != nil {
+		return EvidenceRecord{}, err
+	}
+	record, err := g.newEvidence(id, contract, run, attempt, SourceDiagnosis)
+	if err != nil {
+		return EvidenceRecord{}, err
+	}
+	copy := cloneRepairDiagnosis(diagnosis)
+	record.repairDiagnosis = &copy
 	return record, nil
 }
 

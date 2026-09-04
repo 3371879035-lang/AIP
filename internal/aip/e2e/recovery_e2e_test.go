@@ -252,6 +252,87 @@ func TestInitialRunIsNotPublishedBeforeCandidateExists(t *testing.T) {
 	}
 }
 
+func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T) {
+	ctx := context.Background()
+	stateRoot := t.TempDir()
+	candidateRoot := t.TempDir()
+	source := copyFixture(t)
+	store := state.NewStore(stateRoot)
+	workGovernor, authorityGovernor, _ := persistentGovernors(t, ctx, store)
+	contract, err := workGovernor.NewTaskContractRevision("run-verify", 1, work.ContractDraft{
+		Goal: "enable export", ObservableResults: []string{"export is enabled", "export directory is output"},
+	}, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRoot := filepath.Join(candidateRoot, "run-verify")
+	if err := os.MkdirAll(runRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run, err := workGovernor.NewRun(work.NewRunParams{
+		ID: "run-verify", ContractRevision: contract, AuthorityGrantID: "authority-verify",
+		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := workGovernor.NewAttempt(run, 1, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authorityGovernor.NewFirstSliceGrant("authority-verify", run, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := work.NewCandidateFactory().Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), "config", "app.json"), []byte(correctConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	succeeded, err := workGovernor.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAttempt(ctx, run, attempt, succeeded); err != nil {
+		t.Fatal(err)
+	}
+
+	restartedStore := state.NewStore(stateRoot)
+	restartedWork, restartedAuthority, restartedOutcome := persistentGovernors(t, ctx, restartedStore)
+	model := testutil.NewMock("must-not-rerun-worker")
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Chat, Message: "unused"}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: restartedStore,
+		WorkGovernor: restartedWork, AuthorityGovernor: restartedAuthority, OutcomeGovernor: restartedOutcome,
+		CandidateRoot: candidateRoot, Clock: &sequenceClock{next: time.Unix(200, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipts, err := turnHost.RecoverInterruptedRuns(ctx); err != nil || len(receipts) != 1 || receipts[0].RunStatus != work.RunBlocked {
+		t.Fatalf("RecoverInterruptedRuns = %+v, %v", receipts, err)
+	}
+	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: run.ID()})
+	if err != nil {
+		t.Fatalf("continue verification: %v", err)
+	}
+	if continued.RunStatus != work.RunCompleted || continued.AttemptID != attempt.ID() || continued.Verification != outcome.Verified {
+		t.Fatalf("continued verification receipt = %+v", continued)
+	}
+	if len(model.Requests()) != 0 {
+		t.Fatal("verification recovery reran the Worker")
+	}
+}
+
 func persistentGovernors(t *testing.T, ctx context.Context, store *state.Store) (*work.Governor, *authority.Governor, *outcome.Governor) {
 	t.Helper()
 	workOwner, err := store.LoadOrCreateOwner(ctx, state.WorkOwner)

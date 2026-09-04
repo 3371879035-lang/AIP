@@ -41,14 +41,14 @@ exit proof:
   invalid diagnosis fails closed without a write
 ```
 
-## Task 1: Pin The Anti-Patch Gate
+## Task 1: Pin The Anti-Patch Gate [completed]
 
 - Add an E2E script with two matching failures and a third successful write turn.
 - Prove the current Host reaches the third execution without diagnosis.
 - Add a negative assertion that a non-local or malformed diagnosis leaves the Run blocked and does not call the execution Provider again.
 - Commit the failing tests before production code.
 
-## Task 2: Form The Narrow Diagnosis Capability
+## Task 2: Form The Narrow Diagnosis Capability [completed]
 
 - Create `internal/aip/diagnosis/diagnosis.go` with `RepairScope`, `PatchMetrics`, input construction from filtered Evidence, and strict validation.
 - Create `internal/aip/diagnosis/provider.go` with one required `aip_submit_repair_diagnosis` tool call.
@@ -56,21 +56,21 @@ exit proof:
 - Reject visible text, mixed/multiple tool calls, unknown fields, invalid scope, empty explanation, incomplete streams, and stream errors without retry.
 - Tests must inspect the outbound request and prove it contains Contract, failure facts, public diffs, metrics, and Evidence IDs while excluding Worker output and unrelated tool output.
 
-## Task 3: Load Authenticated Attempt Evidence
+## Task 3: Load Authenticated Attempt Evidence [completed]
 
 - Add `state.Store.LoadAttemptEvidence` that loads only an Attempt linked by the latest authoritative Run.
 - Enumerate authenticated Evidence records in deterministic ID order, filter by Attempt ID, and validate each against the same Contract/Run/Attempt lineage.
 - Reject unlinked Attempts, modified Evidence, duplicate IDs, and path tricks.
 - Do not add a second evidence index or persistence format.
 
-## Task 4: Persist Diagnosis As Evidence
+## Task 4: Persist Diagnosis As Evidence [completed]
 
 - Extend the existing Outcome Evidence union with `SourceDiagnosis` and one diagnosis payload.
 - Add `OutcomeGovernor.RecordDiagnosis`; it binds the result to the current blocked Run and failed Attempt just like other Evidence.
 - Update authenticated wire encoding, restoration, validation, and clone behavior.
 - Diagnosis Evidence must not count as Harness verification and cannot be consumed as an Acceptance pass.
 
-## Task 5: Gate Third-Write Continuation
+## Task 5: Gate Third-Write Continuation [completed]
 
 - Add the diagnosis capability as a narrow Host dependency and compose it directly from the existing Execution Provider.
 - In `handleContinuation`, load the last two failed Attempts before calling `ResumeRun` or `CandidateFactory.Continue`.
@@ -79,7 +79,7 @@ exit proof:
 - Continue only for `local`; otherwise return the existing blocked Run with `unverified` and `DeliveryNone`.
 - Invalid output/provider failure also keeps the Run blocked and creates no Attempt 3.
 
-## Task 6: Verify And Record
+## Task 6: Verify And Record [completed]
 
 - Prove matching failures require diagnosis, local diagnosis permits exactly one Attempt 3, and all other scopes prohibit the write.
 - Prove different failures do not falsely claim a repeated-failure diagnosis in this slice.

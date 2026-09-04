@@ -45,13 +45,17 @@ func TestCapabilitiesDoNotImplyOneAnother(t *testing.T) {
 	}
 }
 
-func TestFirstSliceGrantHasOnlyNeededCapabilities(t *testing.T) {
+func TestRunGrantBindsExplicitScopeToCandidate(t *testing.T) {
 	readRoot := t.TempDir()
 	writeRoot := t.TempDir()
 	run := newRun(t, "authority-1", writeRoot)
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, readRoot)
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{readRoot},
+		DisclosureRoots: []string{readRoot},
+	})
 	if err != nil {
-		t.Fatalf("NewFirstSliceGrant: %v", err)
+		t.Fatalf("NewRunGrant: %v", err)
 	}
 	for _, allowed := range []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete} {
 		if !grant.Allows(allowed) {
@@ -83,10 +87,25 @@ func TestFirstSliceGrantHasOnlyNeededCapabilities(t *testing.T) {
 	}
 }
 
+func TestRunGrantDoesNotInventInputRoots(t *testing.T) {
+	inputRoot := t.TempDir()
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:    []string{run.CandidateWorkspaceRoot()}, DisclosureRoots: []string{run.CandidateWorkspaceRoot()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.AllowsReadPath(filepath.Join(inputRoot, "input.txt")) || grant.AllowsDisclosurePath(filepath.Join(inputRoot, "input.txt")) {
+		t.Fatal("Run Grant invented an input root that the product entry did not supply")
+	}
+}
+
 func TestGrantIsAuthenticatedAndBoundToExactRunLineage(t *testing.T) {
 	governor := authority.NewGovernor()
 	run := newRun(t, "authority-1", t.TempDir())
-	grant, err := governor.NewFirstSliceGrant("authority-1", run, t.TempDir())
+	grant, err := newRunGrant(t, governor, run, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +145,7 @@ func TestGrantIsAuthenticatedAndBoundToExactRunLineage(t *testing.T) {
 
 func TestGrantAccessorsCannotMutateAuthority(t *testing.T) {
 	run := newRun(t, "authority-1", t.TempDir())
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, t.TempDir())
+	grant, err := newRunGrant(t, authority.NewGovernor(), run, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +159,15 @@ func TestGrantAccessorsCannotMutateAuthority(t *testing.T) {
 	if !grant.AllowsWritePath(filepath.Join(run.CandidateWorkspaceRoot(), "result.txt")) {
 		t.Fatal("root accessor mutated Grant")
 	}
+}
+
+func newRunGrant(t *testing.T, governor *authority.Governor, run work.RunRecord, readRoot string) (authority.Grant, error) {
+	t.Helper()
+	return governor.NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{readRoot},
+		DisclosureRoots: []string{readRoot},
+	})
 }
 
 func newRun(t *testing.T, authorityID, candidateRoot string) work.RunRecord {

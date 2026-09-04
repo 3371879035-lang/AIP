@@ -52,6 +52,15 @@ type GrantSpec struct {
 	WriteRoots      []string
 }
 
+// Scope is the product entry's explicit Authority decision for a new Run. It
+// carries no Run identity and is not persisted beside the authenticated Grant.
+// The Governor binds it to exactly one Run and its isolated Candidate.
+type Scope struct {
+	Capabilities    []Capability
+	ReadRoots       []string
+	DisclosureRoots []string
+}
+
 // Grant is immutable after construction. Collections are private and
 // accessors return copies, so a Worker request cannot enlarge Authority.
 type Grant struct {
@@ -107,14 +116,68 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	}, nil
 }
 
-func (g *Governor) NewFirstSliceGrant(id string, run work.RunRecord, readRoot string) (Grant, error) {
+func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Grant, error) {
 	candidateRoot := run.CandidateWorkspaceRoot()
+	readRoots := append([]string(nil), scope.ReadRoots...)
+	disclosureRoots := append([]string(nil), scope.DisclosureRoots...)
+	var writeRoots []string
+	if containsCapability(scope.Capabilities, ReadLocal) {
+		readRoots = append(readRoots, candidateRoot)
+	}
+	if containsCapability(scope.Capabilities, DiscloseToModel) {
+		disclosureRoots = append(disclosureRoots, candidateRoot)
+	}
+	if containsCapability(scope.Capabilities, WriteOrDelete) {
+		writeRoots = []string{candidateRoot}
+	}
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
-		Capabilities: []Capability{ReadLocal, DiscloseToModel, WriteOrDelete},
-		ReadRoots:    []string{readRoot, candidateRoot}, DisclosureRoots: []string{readRoot, candidateRoot},
-		WriteRoots: []string{candidateRoot},
+		Capabilities: scope.Capabilities, ReadRoots: readRoots,
+		DisclosureRoots: disclosureRoots, WriteRoots: writeRoots,
 	})
+}
+
+// ValidateScopeForWorkspace checks the authority needed by the current
+// model-driven Engine before Host publishes any Run or Candidate state. It
+// never adds a root or capability to the supplied Scope.
+func ValidateScopeForWorkspace(scope Scope, workspace string) error {
+	capabilities := make(map[Capability]struct{}, len(scope.Capabilities))
+	for _, capability := range scope.Capabilities {
+		if !validCapability(capability) {
+			return fmt.Errorf("unknown capability %q", capability)
+		}
+		capabilities[capability] = struct{}{}
+	}
+	readRoots, err := canonicalRoots(scope.ReadRoots)
+	if err != nil {
+		return fmt.Errorf("read roots: %w", err)
+	}
+	disclosureRoots, err := canonicalRoots(scope.DisclosureRoots)
+	if err != nil {
+		return fmt.Errorf("disclosure roots: %w", err)
+	}
+	if err := requireRootCapability(capabilities, ReadLocal, readRoots); err != nil {
+		return err
+	}
+	if err := requireRootCapability(capabilities, DiscloseToModel, disclosureRoots); err != nil {
+		return err
+	}
+	if _, ok := capabilities[ReadLocal]; !ok || !pathWithinRoots(workspace, readRoots) {
+		return fmt.Errorf("workspace is not covered by explicit READ_LOCAL Authority")
+	}
+	if _, ok := capabilities[DiscloseToModel]; !ok || !pathWithinRoots(workspace, disclosureRoots) {
+		return fmt.Errorf("workspace is not covered by explicit DISCLOSE_TO_MODEL Authority")
+	}
+	return nil
+}
+
+func containsCapability(capabilities []Capability, expected Capability) bool {
+	for _, capability := range capabilities {
+		if capability == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func (g Grant) ID() string           { return g.id }

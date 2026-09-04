@@ -82,7 +82,7 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 	}
 
 	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-		UserInput: "Enable export.", Workspace: source,
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
 	if err != nil {
 		t.Fatalf("first HandleTurn: %v", err)

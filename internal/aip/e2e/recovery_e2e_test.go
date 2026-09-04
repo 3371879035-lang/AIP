@@ -49,7 +49,7 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewFirstSliceGrant("authority-1", run, source)
+	grant, err := authorityGovernor.NewRunGrant("authority-1", run, runScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewFirstSliceGrant("authority-2", run1, source)
+	grant, err := authorityGovernor.NewRunGrant("authority-2", run1, runScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,9 @@ func TestInitialRunIsNotPublishedBeforeCandidateExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := turnHost.HandleTurn(ctx, host.TurnRequest{UserInput: "Enable export.", Workspace: source}); err == nil {
+	if _, err := turnHost.HandleTurn(ctx, host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	}); err == nil {
 		t.Fatal("invalid candidate topology unexpectedly started")
 	}
 	ids, err := store.ListRunIDs(ctx)
@@ -280,7 +282,7 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewFirstSliceGrant("authority-verify", run, source)
+	grant, err := authorityGovernor.NewRunGrant("authority-verify", run, runScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}

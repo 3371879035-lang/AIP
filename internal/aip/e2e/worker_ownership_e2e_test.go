@@ -51,7 +51,7 @@ func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenario
 		t.Fatal(err)
 	}
 	receipt, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-		UserInput: "Enable export.", Workspace: source,
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
 	if err != nil {
 		t.Fatal(err)

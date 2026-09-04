@@ -86,7 +86,7 @@ func TestGateAllowsOnlyRegisteredFileActionsInsideGrantRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := newRun(t, "authority-1", writeRoot)
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, readRoot)
+	grant, err := newRunGrant(t, authority.NewGovernor(), run, readRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestGateRejectsExistingSymlinkEscape(t *testing.T) {
 		t.Skipf("symbolic links are unavailable on this host: %v", err)
 	}
 	run := newRun(t, "authority-1", root)
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, root)
+	grant, err := newRunGrant(t, authority.NewGovernor(), run, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestGateRejectsExistingSymlinkEscape(t *testing.T) {
 
 func TestNewGateRejectsMissingWorkspace(t *testing.T) {
 	run := newRun(t, "authority-1", t.TempDir())
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, t.TempDir())
+	grant, err := newRunGrant(t, authority.NewGovernor(), run, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -231,7 +231,9 @@ func TestRealModelFirstSlice(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	hostReceipt, runErr := turnHost.HandleTurn(ctx, host.TurnRequest{UserInput: realModelPrompt, Workspace: source})
+	hostReceipt, runErr := turnHost.HandleTurn(ctx, host.TurnRequest{
+		UserInput: realModelPrompt, Workspace: source, Authority: runScope(source),
+	})
 	collectSmokeEvidence(&receipt, store, workGovernor, outcomeGovernor, hostReceipt)
 	if hostReceipt.RunID != "" {
 		receipt.State.Run = string(hostReceipt.RunStatus)

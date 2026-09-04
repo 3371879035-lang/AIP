@@ -58,6 +58,7 @@ type TurnHost struct {
 type TurnRequest struct {
 	UserInput     string
 	Workspace     string
+	Authority     authority.Scope
 	ContinueRunID string
 }
 
@@ -188,6 +189,9 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil || !info.IsDir() {
 		return Receipt{}, fmt.Errorf("source workspace must be a directory: %w", err)
 	}
+	if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
+		return Receipt{}, fmt.Errorf("validate explicit Authority: %w", err)
+	}
 	runID, err := h.nextID("run")
 	if err != nil {
 		return Receipt{}, err
@@ -216,7 +220,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Attempt: %w", err)
 	}
-	grant, err := h.dependencies.AuthorityGovernor.NewFirstSliceGrant(authorityID, run, workspace)
+	grant, err := h.dependencies.AuthorityGovernor.NewRunGrant(authorityID, run, request.Authority)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Authority Grant: %w", err)
 	}

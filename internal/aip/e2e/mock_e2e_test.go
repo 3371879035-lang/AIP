@@ -95,7 +95,9 @@ func assertScenarioASuccessIsOwnedByAIP(t *testing.T, engine *execution.Engine) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := turnHost.HandleTurn(ctx, host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	receipt, err := turnHost.HandleTurn(ctx, host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

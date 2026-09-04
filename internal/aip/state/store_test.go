@@ -381,7 +381,7 @@ func TestLoadsRejectSameGovernorRecordsFromAnotherRunLineage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, root)
+		grant, err := newRunGrant(t, authorityGovernor, run, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -536,9 +536,18 @@ func newRecords(t *testing.T, runID string) (*work.Governor, *authority.Governor
 		t.Fatal(err)
 	}
 	authorityGovernor := authority.NewGovernor()
-	grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, run.CandidateWorkspaceRoot())
+	grant, err := newRunGrant(t, authorityGovernor, run, run.CandidateWorkspaceRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return governor, authorityGovernor, contract, run, attempt, grant
+}
+
+func newRunGrant(t *testing.T, governor *authority.Governor, run work.RunRecord, readRoot string) (authority.Grant, error) {
+	t.Helper()
+	return governor.NewRunGrant("authority-0001", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{readRoot},
+		DisclosureRoots: []string{readRoot},
+	})
 }

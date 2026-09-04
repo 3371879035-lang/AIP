@@ -22,7 +22,9 @@ import (
 func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 	turnHost, source, store, workGovernor, outcomeGovernor, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, false)
 
-	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
 	if err != nil || first.RunStatus != work.RunBlocked || first.AttemptID != "attempt-0001" {
 		t.Fatalf("Attempt 1 = %+v, %v", first, err)
 	}
@@ -74,7 +76,9 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 	} {
 		t.Run(string(scope), func(t *testing.T) {
 			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope, false)
-			first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+			first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+				UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +115,9 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 
 func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
 	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, true)
-	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
 	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
 	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
 	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunBlocked {
@@ -131,7 +137,9 @@ func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
 
 func TestInvalidDiagnosisFailsClosedBeforeAttemptThree(t *testing.T) {
 	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHostWithDiagnosisTurns(t, []testutil.Turn{{Text: "keep patching"}}, false)
-	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
 	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
 	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID}); err == nil {
 		t.Fatal("invalid diagnosis was accepted")
@@ -170,7 +178,9 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
 	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
 	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
 	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunCompleted {

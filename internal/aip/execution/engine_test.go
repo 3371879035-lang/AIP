@@ -105,7 +105,11 @@ func newRequest(t *testing.T) (execution.Request, authority.Grant) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, candidate)
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{candidate},
+		DisclosureRoots: []string{candidate},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -76,7 +76,12 @@ func TestSaveInitialWorkHasOneCrossProcessWinner(t *testing.T) {
 			os.Exit(4)
 		}
 		authorityGovernor := authority.NewGovernor()
-		grant, err := authorityGovernor.NewFirstSliceGrant("authority-0001", run, os.Getenv("AIP_INITIAL_CANDIDATE_ROOT"))
+		candidateRoot := os.Getenv("AIP_INITIAL_CANDIDATE_ROOT")
+		grant, err := authorityGovernor.NewRunGrant("authority-0001", run, authority.Scope{
+			Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+			ReadRoots:       []string{candidateRoot},
+			DisclosureRoots: []string{candidateRoot},
+		})
 		if err != nil {
 			os.Exit(5)
 		}

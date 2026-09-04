@@ -56,12 +56,20 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 	if err := store.SaveAcceptance(ctx, contract, run, finished, acceptance, []outcome.EvidenceRecord{finding}); err != nil {
 		t.Fatal(err)
 	}
-	delivery, err := outcomeGovernor.OfferCandidate("delivery-1", run, finished, candidate, acceptance, nil)
+	completed, err := workGovernor.CompleteRun(run, acceptance.ID(), time.Unix(102, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveDeliveryCandidate(ctx, run, finished, acceptance, delivery); err != nil {
+	delivery, err := outcomeGovernor.OfferCandidate("delivery-1", completed, finished, candidate, acceptance, nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := store.SaveTerminalOutcome(ctx, run, completed, finished, acceptance, delivery); err != nil {
+		t.Fatal(err)
+	}
+	loadedRun, err := store.LoadRun(workGovernor, "run-1")
+	if err != nil || loadedRun.Status() != work.RunCompleted {
+		t.Fatalf("LoadRun = %#v, %v", loadedRun, err)
 	}
 
 	loadedEvidence, err := store.LoadEvidence(outcomeGovernor, workGovernor, "run-1", "evidence-1")

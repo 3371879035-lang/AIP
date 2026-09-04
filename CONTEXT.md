@@ -10,12 +10,31 @@ Architecture and implementation documents use these terms consistently.
 The product users interact with. AIP owns user-visible meaning, persistent work,
 authority, evidence, acceptance, and delivery.
 
-### Reasonix-origin implementation
+### Source Provenance
 
-Mature execution code inherited from the Reasonix baseline, such as model
-providers, the low-level Agent Loop, tools, terminal execution, plugins, MCP,
-sandboxing, and session mechanics. It is an internal implementation source, not
-a second product lifecycle.
+The historical origin of a mature implementation. Provenance remains visible
+in Git history, licenses, open-source notices, and useful source comments. It
+does not create a runtime owner, product identity, or second lifecycle.
+
+### Capability Recomposition
+
+Moving one mature implementation capability into the AIP architecture under an
+AIP production owner. The migration unit is a capability such as model access,
+context mechanics, a tool, terminal execution, or sandbox enforcement. A
+complete legacy product, Controller, or Runtime is never the migration unit.
+
+### Production Owner
+
+The sole AIP module authorized to decide one class of product fact. An
+implementation can be retained from an earlier codebase without retaining its
+former production owner.
+
+### Production Hot Path
+
+The dependency and call graph reachable from the shipped `aip` product. A
+legacy implementation may remain in source history or compatibility tests, but
+its former product policy has exited only when it is no longer reachable from
+this hot path.
 
 ## Interaction And Work
 
@@ -55,17 +74,20 @@ Evidence relationships. It is not merely a chat transcript checkpoint.
 ### Authority Grant
 
 The single product decision describing what a Run may read, disclose, send,
-write, delete, or affect externally. Reasonix-origin implementations and the
-Sandbox consume this decision but cannot widen it.
+write, delete, or affect externally. Execution capabilities and the Sandbox
+consume this decision but cannot widen it.
 
-### Execution Runtime
+### Execution Engine
 
-The narrow seam through which AIP requests implementation work. It receives an
-authorized task view and returns execution facts, proposed actions, candidate
-artifacts, capability requests, and errors.
+The AIP-owned composition of model access, context mechanics, the low-level
+Agent Loop, tools, terminal, Git, MCP/plugins, and sandbox enforcement. These
+capabilities may retain mature source implementations, but the production graph
+does not contain a complete legacy product Runtime or Controller object.
 
-The Execution Runtime cannot declare Run completion, Verification, Delivery,
-Authority approval, or user-task satisfaction.
+The Execution Engine receives an authorized task view and returns execution
+facts, proposed actions, candidate artifacts, capability requests, and errors.
+It cannot declare Run completion, Verification, Delivery, Authority approval,
+or user-task satisfaction.
 
 ### Execution Fact
 

@@ -1,9 +1,15 @@
 # AIP Clean Core First Vertical Slice
 
-**Status:** First implementation sub-project; awaiting user review
+**Status:** Completed ownership-proof scaffold; not the final execution
+architecture
 
-**Purpose:** Prove the AIP/Reasonix composition with one small, complete,
-language-neutral task before migrating broader V1 behavior.
+**Purpose:** Prove the first AIP ownership invariants with one small, complete,
+language-neutral task before capability-by-capability recomposition.
+
+This document records what the first slice proved at the time. Its whole-runtime
+adapter shape is transitional evidence, not the target architecture. The target
+decomposes retained implementations into AIP-owned execution capabilities and
+then removes `internal/aip/execution/reasonix` from the production hot path.
 
 ## 1. Slice Outcome
 
@@ -14,7 +20,7 @@ Interaction Turn
   -> explicit run disposition
   -> Task Contract Revision
   -> Run and Authority Grant
-  -> Execution Runtime
+  -> transitional Execution Runtime seam
   -> isolated candidate
   -> real-entry Harness
   -> Evidence and Verification
@@ -22,8 +28,10 @@ Interaction Turn
   -> read-only Presentation
 ```
 
-The same ownership assertions run with a Mock Execution Runtime and a
-Reasonix-origin Execution Runtime.
+The same ownership assertions ran with a Mock Execution Runtime and a
+Reasonix-origin Execution Runtime. This substitution proved that AIP facts did
+not depend on one worker implementation; it did not prove final capability
+recomposition.
 
 ## 2. Deterministic Fixture
 
@@ -108,6 +116,9 @@ external effects.
 
 ### Execution Runtime
 
+This section describes the transitional first-slice scaffold. It must not be
+expanded into a permanent `AIP -> adapter -> complete legacy runtime` boundary.
+
 Two adapters satisfy the same interface:
 
 1. **Mock adapter:** writes the correct candidate deterministically and emits
@@ -116,9 +127,11 @@ Two adapters satisfy the same interface:
    implementations with a scripted provider response. It must not instantiate a
    complete Reasonix Controller.
 
-The scripted provider keeps the E2E deterministic while proving the real
-Reasonix-origin Agent Loop and edit tool path. A paid real-model smoke is a
-separate post-gate check.
+The scripted provider keeps the E2E deterministic while proving the retained
+low-level Agent Loop and edit-tool path. A paid real-model smoke is a separate
+post-gate check. The next migration replaces this whole-runtime seam with
+lower, AIP-owned capability boundaries and deletes the transitional adapter
+after its behavior is preserved.
 
 ### Harness
 
@@ -212,6 +225,11 @@ limits. Presentation derives no state from model prose.
   policy.
 - The Reasonix adapter has no field or constructor parameter of type
   `*control.Controller`.
+
+These were the original first-slice dependency gates. The next recomposition
+gate is stricter: no whole-runtime adapter remains, and
+`internal/aip/execution/reasonix` is absent from the production dependency
+graph and source tree.
 
 ## 6. Error Semantics In This Slice
 

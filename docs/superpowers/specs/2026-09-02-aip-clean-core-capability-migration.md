@@ -1,113 +1,159 @@
-# AIP Clean Core Capability Migration
+# AIP Capability Recomposition Ledger
 
-**Status:** Companion to the Clean Core design; awaiting user review
+**Status:** Architecture ledger; implementation plan pending review
 
-**Source baseline:** `34af76be31668b40a710e98e44c50a82ab9ff333`
+**Purpose:** Track each capability from mature source implementation to one AIP
+production owner, including the old product responsibility that must leave the
+shipped hot path.
 
-**Alpha.11 source:** `ca32ec0616bbb0e37e77e8217c9a62e604b7a049`
+## 1. Ledger Rule
 
-## Migration Rules
+Rows close by owner transfer, behavior proof, and old-owner exit. Copying code,
+adding an adapter, or changing a package name does not close a row.
 
-1. Migrate capabilities and behavior, not Alpha.11 directory trees.
-2. Migrate black-box tests before the implementation they constrain.
-3. Reuse mature Reasonix-origin implementation only below the Execution Runtime
-   seam.
-4. A migrated adapter cannot hold the complete Reasonix Controller.
-5. Every new authority path replaces the corresponding old path in the AIP
-   binary; no long-lived dual production path is allowed.
-6. Deferral means “not in the first vertical slice,” not “discarded.”
+Each implementation change must declare:
 
-## Classification
+```text
+replaces: <old production responsibility and caller>
+new owner: <AIP module>
+retained implementation: <source capability, if any>
+exit proof: <dependency, deletion, and behavior tests>
+```
 
-- **Reuse directly:** retain the clean baseline implementation and test it
-  through its existing deep interface.
-- **Reuse through adapter:** retain implementation behind the new Execution
-  Runtime seam.
-- **Migrate behavior:** port invariants and black-box tests, then write a new
-  implementation owned by Clean Core.
-- **Extract selectively:** move a proven algorithm or persistence primitive only
-  after its new owner and interface are established.
-- **Do not migrate:** keep only as historical evidence.
-- **Defer:** exclude from the first vertical slice and schedule later.
+No row may remain closed while two production owners are reachable.
 
-## Capability Table
+## 2. Recomposition Ledger
 
-| Capability | Clean baseline source | Alpha.11 source/evidence | Decision | First slice |
+| Capability | Mature source implementation | Target AIP production owner | Recomposition action | Old owner that must exit |
 |---|---|---|---|---|
-| Provider and model transport | `internal/provider` | Used throughout Alpha.11 | Reuse through adapter; no rewrite | Yes |
-| Low-level Agent Loop | `internal/agent` | Alpha.11 parent and Worker execution | Reuse through adapter without Controller lifecycle | Yes |
-| Tool registry and tool execution | `internal/tool`, built-in tools | Authority projections and Worker tools | Reuse through adapter; initial grant exposes only fixture-safe tools | Yes |
-| Filesystem write tools | clean tool implementation | Alpha.11 permission-gate tests | Reuse implementation; migrate authority behavior | Yes |
-| Shell and terminal execution | clean execution implementation | Python/toolchain failures are evidence | Reuse later through adapter; not needed by the language-neutral first fixture | No |
-| Git mechanics | clean Git tools/worktree support | Candidate and rollback behavior | Reuse through adapter when a slice needs Git | No |
-| Sandbox | `internal/sandbox`, platform enforcement | Alpha.11 Authority compilation | Reuse directly; never replace or reinterpret | Yes, minimal filesystem enforcement |
-| Plugin and MCP execution | `internal/plugin` and clean registries | Alpha.11 external-effect tests | Reuse through adapter after Authority completion | No |
-| Session mechanics | clean agent/session implementation | Alpha.11 parent sessions and receipts | Reuse only for execution context; never as Run authority | Yes, transient |
-| Workspace isolation | `internal/worktree`, `internal/workspacelease` | Alpha.11 workspace and parallel tests | Extract/select clean primitives; first slice uses one isolated copy | Yes |
-| Desktop shell and frontend mechanics | `desktop` baseline | Alpha.11 branding, workbench, tab tests | Defer; later wire to AIP records, not Reasonix state | No |
-| Ownership contract | none in clean baseline | `docs/AIP_REASONIX_OWNERSHIP_CONTRACT.zh-CN.md` | Migrate behavior and terminology into `CONTEXT.md` and Clean Core tests | Yes |
-| Anti-shell E2E | none in clean baseline | ownership tests and matrix | Migrate behavior; rewrite tests without `internal/control` imports | Yes, applicable subset |
-| Interaction admission | Reasonix conversation flow | optional `aip_enter_task` | Do not migrate implementation; redesign explicit turn result | Yes |
-| Fixed user-type routing | none required | historical three-type/prompt work | Do not migrate; use dynamic turn facts | No |
-| Task understanding and correction | none in clean baseline | TaskFreezer and correction tests | Migrate behavior; new immutable Task Contract Revision | Basic contract now; correction later |
-| FrozenTask implementation | none | Alpha.11 graph/native structure | Do not copy; only preserve user-meaning invariants | No |
-| Run identity and state | none | GraphRunner, Run store, receipts | Migrate behavior; implement minimal Run owner first | Yes |
-| Attempt ledger | none | GraphRunner ledger | Extract selectively after minimal Run interface is proven | One Attempt only |
-| Checkpoint and resume | clean session checkpoints are not AIP checkpoints | Alpha.11 Run snapshot and ResumeManifest | Migrate behavior later; do not copy duplicate manifests | No |
-| Authority capabilities | none as AIP product policy | `AuthorityEnvelope`, ownership tests | Migrate semantics and tests; new Authority owner | Minimal read/write grant |
-| Risk facts and approval | clean tool metadata and sandbox facts | Alpha.11 ScopeRiskFacts and Host decision port | Extract facts selectively; complete in Authority sub-project | No external effects in first slice |
-| Execution Runtime seam | none | Worker port still reaches Controller in several paths | New narrow interface with Mock and Reasonix adapters | Yes |
-| Alpha.11 `internal/aip/adapter` | none | 5,000+ production lines, imports `internal/control` | Do not migrate; consult as failure and capability source | No |
-| Alpha.11 `internal/aip/native` lifecycle | none | 12,000+ production lines, many `internal/control` imports | Do not migrate wholesale | No |
-| Graph algorithms | none | `internal/aip/graph` | Extract only after Run/Attempt ownership is established | No |
-| Harness mechanics | clean test/process tools | Alpha.11 runtime/Harness | Migrate behavior; first slice uses deterministic real-entry verifier | Yes |
-| Fresh-context Checker | provider and Agent Loop | Alpha.11 checker package | Defer until Harness/Evidence path is stable | No |
-| Evidence registry | none | Evidence receipts and Run snapshot links | Migrate behavior; new append-only ledger | Yes, minimal |
-| Acceptance policy | none | claim validation and Harness ownership tests | Migrate behavior; first slice checks one deterministic contract | Yes |
-| Delivery state | none | Alpha.11 Delivery reports and records | Migrate behavior; separate from Run and Verification | Yes |
-| Presentation | Reasonix transcript rendering | Alpha.11 L1 delivery projection | Rewrite; no status inference from prose | Yes |
-| Repeated-failure diagnosis | none | RepairScope, patch metrics, graph routing | Migrate behavior after multi-Attempt continuity exists | No |
-| Anti-patch structural/local decision | none | Alpha.11 failure-diagnosis tests | Mandatory V1 sub-project, not part of first slice | No |
-| Word and DOCX ingestion | basic attachment mechanics | Alpha.11 attachment authority fixes | Defer; later place behind AIP input module | No |
-| PDF text extraction | none or external tools | Alpha.11 native parser addition | Defer; selectively reuse parser implementation only after input ownership | No |
-| Images and vision adaptation | provider image capability | Alpha.11 ref/attachment notes | Defer to artifact ingestion | No |
-| Parallel independent Runs | workspace leases and independent controllers | Alpha.11 unit/Desktop tests | Defer; retain baseline concurrency primitives | No |
-| Long-term memory and feedback | none required for V1 core | experience, feedback, projectmemory | Do not migrate into V1 Clean Core; future research | No |
-| Semantic compiler and formal experiments | none required for first slice | `internal/aip/semantic` | Defer; evaluate separately against V2 research value | No |
-| Interaction evaluation suites | none | `internal/aip/interactioneval` | Keep as research evidence; do not import into product core | No |
-| Competition-only material | none | release docs and fixtures | Do not migrate | No |
+| User interaction | Desktop, CLI, and ACP input plumbing | AIP Interaction | Keep transport mechanics; create one AIP Interaction Turn per top-level input | Legacy top-level routing and direct Agent entry |
+| User task meaning | Existing conversation and Alpha.11 understanding work | AIP Task Contract | Retain visible context; compile user-confirmable meaning without implementation choices | Worker prompt or legacy session as task authority |
+| Run and Attempt | Alpha.11 GraphRunner concepts and Clean Core records | AIP Run governance | Preserve durable IDs and independent lifecycle axes | Legacy task/session stop and ready state |
+| Checkpoint and resume | Existing session/checkpoint persistence | AIP Run governance | Persist AIP state plus implementation payload; resume the same Run under current Authority | Chat-only resume and worker-owned restart |
+| Authority and risk | Existing approvals plus Alpha.11 authority evidence | AIP Authority | Compile one product grant; derive mechanical risk facts | Legacy approval/evidence gates as product policy |
+| Model access | Baseline provider implementations | AIP Execution Engine Model Port | Reuse provider calls and streaming beneath authorized execution | Provider/runtime deciding task outcome |
+| Context mechanics | Baseline session and context implementations | AIP Execution Engine Context Port | Reuse token/context mechanics without making session state authoritative | Legacy session as product lifecycle owner |
+| Low-level Agent Loop | Baseline Agent Loop | AIP Execution Engine Agent Loop Core | Reuse the loop as bounded execution under Run and Authority | Agent Loop terminating Run or declaring completion |
+| Tool protocol and registry | Baseline tools and registry | AIP Execution Engine Tool Registry | Reuse protocol and dispatch; emit proposed actions and execution facts | Tool registry generating product permission meaning |
+| File tools | Baseline read/write/edit implementations | AIP Execution Engine file capabilities | Consume explicit read/disclose/write grants; report changes | Fixed evidence-path gate and hidden language/task policy |
+| Terminal | Baseline terminal implementation | AIP Execution Engine terminal capability | Retain process execution and output capture; consume Authority and Sandbox spec | Terminal product mode or command policy owner |
+| Git | Baseline Git implementation | AIP Execution Engine Git capability | Retain Git mechanics; expose blast radius and external effects | Git action self-approval or delivery authority |
+| MCP and plugins | Baseline MCP/plugin implementations | AIP Execution Engine extension capabilities | Retain discovery and invocation; route effects through Authority and Evidence | Plugin subsystem widening permissions or task state |
+| Sandbox | Existing Seatbelt, bubblewrap, and Windows enforcement | Sandbox Enforcer consumed by AIP | Keep hard enforcement; compile from one AIP Authority | Sandbox configuration presented as a second product policy |
+| Workspace isolation | Clean Core candidate/workspace implementation | AIP Workspace / Candidate | Preserve source, isolate candidate, prevent path escape | Legacy session workspace as Run owner |
+| Evidence | Clean Core Evidence Ledger plus mature event outputs | AIP Evidence registry | Normalize sourced facts and hashes; reject narration as evidence | Worker narrative as proof |
+| Harness and Checker | Alpha.11 and Clean Core verification implementations | Independent Harness / Checker | Verify real entry points and return findings only | Worker self-verification or verifier deciding delivery |
+| Acceptance | Clean Core acceptance policy | AIP Acceptance | Convert contract plus findings into evidence-bounded acceptance | Worker `done`, legacy `ready`, or test exit alone |
+| Delivery | Clean Core delivery records | AIP Delivery | Allow candidate or delivered state independent of verification strength | Legacy completion response deciding delivery |
+| Presentation | Existing UI rendering plus Clean Core projection | AIP Presentation | Render concise user facts; place diagnostics behind technical detail | Raw Host/Harness/Candidate/Checker state in chat |
+| Failure diagnosis | Alpha.11 anti-patch design and evidence | AIP Run diagnosis policy | After repeated similar failures, diagnose from isolated facts before another write | Same-context self-justification and blind retry |
+| Artifact input | Existing attachment storage and document capabilities | AIP Interaction / Authority / Execution Engine | Register explicit inputs; separate local read from model disclosure and network send | Hidden approved-evidence path overriding user input |
+| Parallel Runs | Existing asynchronous execution primitives | AIP Run scheduler | Run independent work concurrently; isolate or serialize conflicting workspace writes | Global conversation or Controller execution lock |
+| Desktop, CLI, ACP | Existing product shells | AIP product entries | Keep transport/UI infrastructure; remove direct legacy lifecycle calls | Legacy product entry and fallback paths |
+| Product identity | Existing build and packaging machinery | AIP release composition | Rename after ownership exit; retain lawful provenance | Legacy visible product identity and updater lifecycle |
 
-## Tests To Migrate First
+## 3. Current State
 
-The first slice rewrites these behaviors without copying old imports:
+The first vertical slice closes only the initial ownership-proof portion of the
+following rows:
 
-1. Worker `done` cannot override missing or failed Harness evidence.
-2. Mock and Reasonix execution preserve the same AIP state semantics.
-3. Worker capability requests cannot widen Authority.
-4. Presentation hides runtime terms by reading typed records only.
-5. Ordinary chat creates no Run or engineering Authority.
-6. A top-level turn cannot end without an explicit disposition.
-7. The AIP composition root excludes `internal/control` and old product policy.
+- Interaction disposition.
+- Task Contract persistence.
+- Run and Authority record creation.
+- Candidate isolation.
+- Evidence, Verification, Acceptance, Delivery, and Presentation projection for
+  the deterministic fixture.
 
-Later sub-projects migrate:
+Those proofs remain useful and must be retained.
 
-- explicit attachment input versus local/model/network capabilities;
-- correction invalidating an older Task Contract Revision;
-- Attempt failure versus Run failure;
-- Checkpoint restoration of Authority and Evidence;
-- repeated-failure diagnosis before a third write;
-- independent Run concurrency and same-workspace lease behavior.
+Execution rows are not closed. The first slice still uses the whole-runtime
+boundary `internal/aip/execution/reasonix`. Although it does not instantiate the
+complete legacy Controller, it still packages several source capabilities as a
+single named runtime. Under the approved target, that is a transitional
+scaffold rather than final fusion.
 
-## Historical Evidence Kept Outside The New Lifecycle
+`internal/aip/execution/reasonix` must not gain terminal, Git, MCP, plugin,
+recovery, policy, delivery, or UI responsibilities. It must be decomposed and
+removed.
 
-The following Alpha.11 materials remain readable from the frozen commit rather
-than being copied into the new branch:
+## 4. Retained First-Slice Assets
 
-- complete `internal/aip/adapter` and `internal/aip/native` implementations;
-- ownership audit and migration narrative;
-- paid-evaluation outputs and competition release material;
-- document parser patches;
-- UI projections and compatibility paths;
-- fixture packages that are not needed by the first slice.
+The next transfer keeps:
 
-This preserves failure knowledge without making the old lifecycle a dependency.
+- Task Contract, Run, Authority, Candidate, Evidence, Acceptance, Delivery, and
+  Presentation ownership tests.
+- Source/candidate isolation and source-hash proof.
+- Deterministic scripted-provider behavior.
+- The real low-level Agent Loop and file-edit path test.
+- Paid real-model smoke evidence as an implementation confidence check.
+- Worker-done versus independent-verification adversarial tests.
+
+It does not keep the whole-runtime adapter as an architectural boundary.
+
+## 5. First Transfer To Plan
+
+The first implementation plan after approval must be limited to direct
+Execution Engine formation:
+
+1. Inventory every import, construction step, state mutation, and decision in
+   `internal/aip/execution/reasonix`.
+2. Classify each item as model, context, loop, tool protocol, registry, file
+   capability, enforcement, or forbidden product decision.
+3. Define only the lower AIP-owned capability seams required by the existing
+   deterministic fixture.
+4. Reuse provider, session/context mechanics, low-level loop, registry, and the
+   existing read/write/edit file implementations directly in AIP composition.
+5. Move mocks from the whole Runtime boundary to the lowest seam that varies in
+   the test.
+6. Transfer the shipped Clean Core caller to the direct Execution Engine.
+7. Run the existing A-H ownership and behavior gates unchanged.
+8. Add dependency and mutation proofs that no complete legacy Controller or
+   Runtime is constructed and no execution fact can become a product decision.
+9. Delete `internal/aip/execution/reasonix` in the completed transfer.
+10. Record production lines added and deleted, default model-call change, old
+    path removed, and authoritative-owner count.
+
+The plan must not include terminal, Git, MCP/plugins, document extraction,
+parallel scheduling, UI migration, or product renaming. Those are later ledger
+rows and begin only after this owner transfer is complete.
+
+## 6. Exit Proofs
+
+A ledger row requires all applicable evidence:
+
+- **Caller proof:** shipped entries call only the AIP owner.
+- **Dependency proof:** production imports cannot reach the old Controller,
+  Runtime, or product-policy package for that decision.
+- **Mutation proof:** attempts by retained implementations to set higher-level
+  facts are ignored or rejected.
+- **Behavior proof:** retained mature capability still performs its intended
+  work.
+- **Deletion proof:** obsolete production branch, adapter, fallback, or gate is
+  removed.
+- **Replacement declaration:** the new abstraction names the old responsibility
+  it replaced.
+- **Negative proof:** replacing a retained implementation with a low-level mock
+  does not erase AIP Task, Run, Authority, Evidence, Acceptance, Delivery, or
+  Presentation semantics.
+
+## 7. Permanent Exclusions
+
+This recomposition does not:
+
+- add or replace a sandbox;
+- add a third permission system;
+- establish language- or runtime-version policy for generic work;
+- restore fixed evidence paths as user-intent policy;
+- copy the Alpha.11 product architecture into Clean Core;
+- retain a complete Reasonix Runtime behind an adapter;
+- broadly rewrite mature provider, context, loop, terminal, Git, MCP, plugin, or
+  sandbox implementations;
+- use product renaming as ownership evidence;
+- claim completion from test count alone.
+
+## 8. Ledger Completion
+
+The ledger is complete only when every row has one reachable production owner,
+the old product owner has exited the shipped hot path, all anti-shell E2E tests
+pass, and the final dependency graph contains AIP plus decomposed capabilities,
+not AIP wrapped around another product.

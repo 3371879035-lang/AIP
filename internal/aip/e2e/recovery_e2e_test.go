@@ -217,6 +217,41 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	}
 }
 
+func TestInitialRunIsNotPublishedBeforeCandidateExists(t *testing.T) {
+	ctx := context.Background()
+	source := copyFixture(t)
+	store := state.NewStore(t.TempDir())
+	model := testutil.NewMock("must-not-execute")
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := work.ContractDraft{Goal: "enable export", ObservableResults: []string{"export is enabled"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "working", Contract: &draft}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
+		WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		// Placing candidate state inside source is invalid and forces Candidate creation to fail.
+		CandidateRoot: source, Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turnHost.HandleTurn(ctx, host.TurnRequest{UserInput: "Enable export.", Workspace: source}); err == nil {
+		t.Fatal("invalid candidate topology unexpectedly started")
+	}
+	ids, err := store.ListRunIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("candidate failure left authoritative Runs: %v", ids)
+	}
+	if len(model.Requests()) != 0 {
+		t.Fatal("candidate failure reached execution")
+	}
+}
+
 func persistentGovernors(t *testing.T, ctx context.Context, store *state.Store) (*work.Governor, *authority.Governor, *outcome.Governor) {
 	t.Helper()
 	workOwner, err := store.LoadOrCreateOwner(ctx, state.WorkOwner)

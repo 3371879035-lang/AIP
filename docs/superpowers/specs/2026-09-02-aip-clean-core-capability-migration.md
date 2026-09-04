@@ -152,6 +152,24 @@ proof, not the shipped Desktop row: old product entries still need migration
 before installed conversations can run in parallel. Evidence is in
 `docs/aip/AIP_PARALLEL_RUN_GOVERNANCE_STAGE_RESULT.zh-CN.md`.
 
+On 2026-09-04, the independent outcome-axes substep removed Host's shortcut
+that treated every non-verified Acceptance as a blocked Run. Outcome now
+authenticates whether required verification actually failed. A succeeded
+Attempt whose checks are unavailable can complete its Run while retaining
+`partially_verified` or `unverified` strength and a limited candidate Delivery;
+an explicit required failure still blocks the Run even when Worker prose claims
+completion. No lifecycle state, verifier, model call, or product-entry path was
+added. Evidence is in
+`docs/aip/AIP_INDEPENDENT_OUTCOME_AXES_STAGE_RESULT.zh-CN.md`.
+
+The Terminal row remains open by an explicit Stop Condition. The retained
+Windows shell implementation runs unwrapped and delegates sandbox escape to the
+legacy approval product policy; AppContainer confinement in this repository is
+used for configured MCP processes, not ordinary shell commands. Wiring `bash`
+into Clean Core now would either overstate the AIP Grant's path/network
+enforcement or preserve the old permission owner. No command whitelist,
+language rule, or second Authority object was added to conceal that gap.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

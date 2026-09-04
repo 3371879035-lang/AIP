@@ -1,5 +1,8 @@
 # AIP Independent Outcome Axes Plan
 
+**Status:** Completed by `8c0e06211`; evidence is recorded in
+`docs/aip/AIP_INDEPENDENT_OUTCOME_AXES_STAGE_RESULT.zh-CN.md`.
+
 **Goal:** Stop treating unavailable verification as a failed Run while keeping
 explicit failed findings blocking and preserving evidence-bounded delivery.
 

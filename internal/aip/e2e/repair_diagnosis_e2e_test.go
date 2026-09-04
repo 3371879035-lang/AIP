@@ -1,0 +1,136 @@
+package e2e_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"reasonix/internal/agent/testutil"
+	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/diagnosis"
+	"reasonix/internal/aip/execution"
+	"reasonix/internal/aip/host"
+	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/state"
+	"reasonix/internal/aip/work"
+	"reasonix/internal/provider"
+)
+
+func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
+	turnHost, source, store, workGovernor, outcomeGovernor, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal)
+
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	if err != nil || first.RunStatus != work.RunBlocked || first.AttemptID != "attempt-0001" {
+		t.Fatalf("Attempt 1 = %+v, %v", first, err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if err != nil || second.RunStatus != work.RunBlocked || second.AttemptID != "attempt-0002" {
+		t.Fatalf("Attempt 2 = %+v, %v", second, err)
+	}
+	if diagnosisModel.CallCount() != 0 {
+		t.Fatal("diagnosis ran before a third write was requested")
+	}
+
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if err != nil {
+		t.Fatalf("Attempt 3: %v", err)
+	}
+	if third.RunID != first.RunID || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunCompleted ||
+		third.Verification != outcome.Verified || diagnosisModel.CallCount() != 1 {
+		t.Fatalf("Attempt 3 receipt = %+v, diagnosis calls=%d", third, diagnosisModel.CallCount())
+	}
+	if executionModel.CallCount() != 6 {
+		t.Fatalf("execution calls = %d, want 6", executionModel.CallCount())
+	}
+	secondEvidence, err := store.LoadAttemptEvidence(outcomeGovernor, workGovernor, first.RunID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDiagnosis := false
+	for _, record := range secondEvidence {
+		if result, ok := record.RepairDiagnosis(); ok {
+			foundDiagnosis = result.Scope == outcome.RepairLocal && result.Metrics.SameFailureCount == 2
+		}
+	}
+	if !foundDiagnosis {
+		t.Fatal("local repair diagnosis was not persisted against Attempt 2")
+	}
+}
+
+func TestStructuralDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
+	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairStructural)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if err != nil {
+		t.Fatalf("diagnostic continuation: %v", err)
+	}
+	if paused.RunID != first.RunID || paused.AttemptID != second.AttemptID || paused.RunStatus != work.RunBlocked ||
+		paused.Delivery != outcome.DeliveryNone || diagnosisModel.CallCount() != 1 {
+		t.Fatalf("paused receipt = %+v, diagnosis calls=%d", paused, diagnosisModel.CallCount())
+	}
+	if executionModel.CallCount() != 4 {
+		t.Fatalf("execution continued after structural diagnosis: %d calls", executionModel.CallCount())
+	}
+	if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
+		t.Fatal("structural diagnosis created Attempt 3")
+	}
+	for _, internal := range []string{"Host", "Harness", "Candidate", "Checker", "repair_scope"} {
+		if strings.Contains(paused.Message, internal) {
+			t.Fatalf("diagnosis projection leaked %q: %q", internal, paused.Message)
+		}
+	}
+}
+
+func newRepeatedFailureHost(t *testing.T, scope outcome.RepairScope) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
+	t.Helper()
+	firstPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 1\n}\n"
+	secondPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 2\n}\n"
+	executionModel := testutil.NewMock("aip-execution",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-1", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(firstPartial) + `}`}}},
+		testutil.ErrorTurn(errors.New("same edit failed")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-2", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(secondPartial) + `}`}}},
+		testutil.ErrorTurn(errors.New("same edit failed")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-3", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	engine, err := execution.NewEngine(executionModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnosisModel := testutil.NewMock("aip-diagnosis", testutil.Turn{ToolCalls: []provider.ToolCall{{
+		ID: "diagnosis-1", Name: "aip_submit_repair_diagnosis",
+		Arguments: `{"scope":"` + string(scope) + `","explanation":"The two attempts share one failure.","next_step":"Use the scope selected from the public evidence."}`,
+	}}})
+	diagnoser, err := diagnosis.NewProviderDiagnoser(diagnosisModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := copyFixture(t)
+	store := state.NewStore(t.TempDir())
+	workGovernor := work.NewGovernor()
+	outcomeGovernor := outcome.NewGovernor()
+	draft := work.ContractDraft{
+		Goal: "enable export in the application configuration", ObservableResults: []string{"export is enabled", "export directory is output"},
+		Constraints: []string{"preserve unrelated configuration values"},
+	}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft}},
+		Engine:  engine, Diagnoser: diagnoser, Harness: newAppConfigHarness(t, source), Store: store,
+		WorkGovernor: workGovernor, AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcomeGovernor,
+		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return turnHost, source, store, workGovernor, outcomeGovernor, executionModel, diagnosisModel
+}

@@ -56,7 +56,7 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 	session := agent.NewSession(executionPrompt(request))
 	loop := agent.New(e.model, registry, session, agent.Options{Gate: gate}, sink)
 	if err := loop.Run(ctx, "Carry out the authorized task in the candidate workspace and report the work performed."); err != nil {
-		return Result{}, err
+		sink.recordExecutionError(err)
 	}
 	return sink.result(request.Workspace), nil
 }

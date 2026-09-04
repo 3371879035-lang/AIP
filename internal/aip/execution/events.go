@@ -65,6 +65,12 @@ func (s *eventFacts) recordDenial(request authority.Request) {
 	s.facts = append(s.facts, NewCapabilityRequestFact(request))
 }
 
+func (s *eventFacts) recordExecutionError(err error) {
+	if err != nil {
+		s.facts = append(s.facts, NewExecutionErrorFact(err))
+	}
+}
+
 func (s *eventFacts) result(candidateRoot string) Result {
 	facts := append([]Fact(nil), s.facts...)
 	if s.message != "" {

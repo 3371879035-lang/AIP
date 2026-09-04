@@ -68,8 +68,17 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if !equalStrings(previous.checkpointIDs, next.checkpointIDs) || !equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs) {
 		return fmt.Errorf("Run successor changed links without their owner transition")
 	}
-	if !equalStrings(previous.attemptIDs, next.attemptIDs) {
-		return fmt.Errorf("Run successor replaced its Attempt chain")
+	sameAttempts := equalStrings(previous.attemptIDs, next.attemptIDs)
+	resumedAttempt := previous.status == RunBlocked && next.status == RunRunning &&
+		len(next.attemptIDs) == len(previous.attemptIDs)+1 &&
+		equalStrings(previous.attemptIDs, next.attemptIDs[:len(previous.attemptIDs)]) &&
+		next.attemptIDs[len(next.attemptIDs)-1] == fmt.Sprintf("attempt-%04d", len(next.attemptIDs))
+	switch {
+	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts:
+	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts:
+	case resumedAttempt && next.blockReason == "":
+	default:
+		return fmt.Errorf("unsupported Run transition or Attempt chain change")
 	}
 	return nil
 }
@@ -163,6 +172,30 @@ func (g *Governor) BlockRun(run RunRecord, reason string, updatedAt time.Time) (
 	run.updatedAt = updatedAt
 	run.version++
 	return run, validateRun(run)
+}
+
+// ResumeRun reopens one blocked Run and links exactly one fresh Attempt. The
+// Task Contract, Authority, lineage, and candidate root remain unchanged.
+func (g *Governor) ResumeRun(run RunRecord, updatedAt time.Time) (RunRecord, AttemptRecord, error) {
+	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
+		return RunRecord{}, AttemptRecord{}, err
+	}
+	run = cloneRun(run)
+	run.predecessorTag = run.authenticationTag()
+	sequence := len(run.attemptIDs) + 1
+	run.attemptIDs = append(run.attemptIDs, fmt.Sprintf("attempt-%04d", sequence))
+	run.status = RunRunning
+	run.blockReason = ""
+	run.updatedAt = updatedAt
+	run.version++
+	if err := validateRun(run); err != nil {
+		return RunRecord{}, AttemptRecord{}, err
+	}
+	attempt, err := g.NewAttempt(run, sequence, updatedAt)
+	if err != nil {
+		return RunRecord{}, AttemptRecord{}, err
+	}
+	return run, attempt, nil
 }
 
 // CompleteRun records that AIP accepted the current candidate. The caller must

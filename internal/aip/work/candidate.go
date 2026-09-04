@@ -78,6 +78,48 @@ func (f CandidateFactory) Create(run RunRecord, attempt AttemptRecord, source st
 	if isWithin(statePath, sourcePath) || isWithin(sourcePath, statePath) {
 		return Candidate{}, fmt.Errorf("candidate source and state root must not overlap")
 	}
+	return f.createSnapshot(run, attempt, sourcePath, sourceRoot, statePath, stateRoot)
+}
+
+// Continue snapshots the previous failed Attempt workspace into the next
+// Attempt. It preserves work already performed while keeping each Attempt in a
+// distinct immutable lineage location.
+func (f CandidateFactory) Continue(run RunRecord, previous, next AttemptRecord) (Candidate, error) {
+	if err := validateContinuation(run, previous, next); err != nil {
+		return Candidate{}, err
+	}
+	statePath, stateRoot, err := openDirectRoot(run.candidateWorkspaceRoot, false)
+	if err != nil {
+		return Candidate{}, fmt.Errorf("open candidate state root: %w", err)
+	}
+	defer stateRoot.Close()
+	sourceName := filepath.Join("candidates", run.id, previous.id, "workspace")
+	if err := requireDirectDirectories(stateRoot, "candidates", filepath.Join("candidates", run.id), filepath.Dir(sourceName), sourceName); err != nil {
+		return Candidate{}, fmt.Errorf("open previous Attempt candidate: %w", err)
+	}
+	sourceRoot, err := stateRoot.OpenRoot(sourceName)
+	if err != nil {
+		return Candidate{}, fmt.Errorf("open previous Attempt candidate: %w", err)
+	}
+	defer sourceRoot.Close()
+	return f.createSnapshot(run, next, filepath.Join(statePath, sourceName), sourceRoot, statePath, stateRoot)
+}
+
+func validateContinuation(run RunRecord, previous, next AttemptRecord) error {
+	ids := run.AttemptIDs()
+	if err := ValidateCurrentAttempt(run, next); err != nil || previous.owner != run.owner ||
+		previous.status != AttemptFailed || previous.runID != run.id ||
+		previous.runLineageID != run.lineageID || previous.sequence+1 != next.sequence ||
+		len(ids) < 2 || ids[len(ids)-2] != previous.id || ids[len(ids)-1] != next.id ||
+		previous.contractRevisionID != next.contractRevisionID ||
+		previous.contractIdentity != next.contractIdentity ||
+		previous.authorityGrantID != next.authorityGrantID {
+		return fmt.Errorf("continuation requires the previous failed Attempt and current next Attempt from one Run")
+	}
+	return nil
+}
+
+func (f CandidateFactory) createSnapshot(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (Candidate, error) {
 
 	sourceHashBefore, err := stableTreeHashFS(sourceRoot.FS())
 	if err != nil {

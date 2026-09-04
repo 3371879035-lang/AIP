@@ -177,13 +177,20 @@ continuity only: product-shell wiring and cross-process conversation
 persistence remain open. Evidence is in
 `docs/aip/AIP_CONVERSATION_CONTINUITY_STAGE_RESULT.zh-CN.md`.
 
-The Terminal row remains open by an explicit Stop Condition. The retained
-Windows shell implementation runs unwrapped and delegates sandbox escape to the
-legacy approval product policy; AppContainer confinement in this repository is
-used for configured MCP processes, not ordinary shell commands. Wiring `bash`
-into Clean Core now would either overstate the AIP Grant's path/network
-enforcement or preserve the old permission owner. No command whitelist,
-language rule, or second Authority object was added to conceal that gap.
+On 2026-09-04, the foreground Terminal capability was recomposed directly into
+the AIP Execution Engine. The existing AIP Grant now distinguishes local
+process execution from explicit unconfined host execution. On hosts with the
+retained sandbox backend, its actual write roots and network policy are passed
+to that backend; when the backend is unavailable, AIP either holds the explicit
+unconfined capability or denies the process. The legacy permission gate and
+sandbox-escape approver are not imported or called. Process evidence is emitted
+only after Authority allows execution and truthfully reports `sandbox` or
+`host`; persisted facts are credential-redacted without changing the command
+seen by the execution capability. No command, language, runtime, or version
+policy was introduced. This closes the Clean Core foreground Terminal owner
+transfer only. Background jobs and shipped Desktop/CLI/ACP policy mapping
+remain open. Evidence is in
+`docs/aip/AIP_TERMINAL_CAPABILITY_RECOMPOSITION_STAGE_RESULT.zh-CN.md`.
 
 ## 4. Retained First-Slice Assets
 

@@ -1,5 +1,9 @@
 # AIP Terminal Capability Recomposition Plan
 
+**Status:** Completed by core commit `2f9855900`; verification and retained
+boundaries are recorded in
+`docs/aip/AIP_TERMINAL_CAPABILITY_RECOMPOSITION_STAGE_RESULT.zh-CN.md`.
+
 **Goal:** Recompose the mature foreground shell capability directly into the
 AIP Execution Engine under one AIP Authority, without restoring legacy
 approval policy or pretending that Windows provides an OS sandbox it does not

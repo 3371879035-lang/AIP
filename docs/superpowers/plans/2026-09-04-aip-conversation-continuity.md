@@ -1,5 +1,8 @@
 # AIP Conversation Continuity Plan
 
+**Status:** Completed by `aa2abd24c`; evidence is recorded in
+`docs/aip/AIP_CONVERSATION_CONTINUITY_STAGE_RESULT.zh-CN.md`.
+
 **Goal:** Make ordinary chat, exploration, clarification, and task admission
 share one AIP-owned parent conversation without adding another model call or
 restoring the legacy Controller as product owner.

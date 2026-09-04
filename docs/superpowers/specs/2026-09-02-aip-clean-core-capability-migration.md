@@ -162,6 +162,21 @@ completion. No lifecycle state, verifier, model call, or product-entry path was
 added. Evidence is in
 `docs/aip/AIP_INDEPENDENT_OUTCOME_AXES_STAGE_RESULT.zh-CN.md`.
 
+On 2026-09-04, the parent-conversation continuity substep replaced stateless
+Interaction requests that contained only the system contract and current user
+input. One `ProviderDecider` now owns one AIP parent conversation and admits
+only successfully decoded and semantically validated AIP turn records into its
+context. Clarification contracts therefore remain available when the user
+answers or corrects the next turn, while rejected turns leave no context
+residue. Admission is serialized only within that conversation; separate
+deciders remain isolated and independently runnable. The retained
+`agent.Session` is used only for thread-safe message storage mechanics and does
+not own Run, Authority, Acceptance, or Delivery. This adds no model call and
+does not restore the legacy Controller. It closes in-process AIP Interaction
+continuity only: product-shell wiring and cross-process conversation
+persistence remain open. Evidence is in
+`docs/aip/AIP_CONVERSATION_CONTINUITY_STAGE_RESULT.zh-CN.md`.
+
 The Terminal row remains open by an explicit Stop Condition. The retained
 Windows shell implementation runs unwrapped and delegates sandbox escape to the
 legacy approval product policy; AppContainer confinement in this repository is

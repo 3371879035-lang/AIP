@@ -180,6 +180,52 @@ func TestStorePublishesFailureBlockAndSameRunResumption(t *testing.T) {
 	}
 }
 
+func TestStorePublishesInterruptionAndBlockAtomically(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	store := state.NewStore(t.TempDir())
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := governor.InterruptAttempt(run, attempt, "process stopped", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "execution was interrupted", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInterruptionAndBlock(ctx, run, attempt, interrupted, blocked); err != nil {
+		t.Fatalf("SaveInterruptionAndBlock: %v", err)
+	}
+	loadedRun, err := store.LoadRun(governor, run.ID())
+	if err != nil || loadedRun.Status() != work.RunBlocked {
+		t.Fatalf("blocked Run = %+v, %v", loadedRun, err)
+	}
+	loadedAttempt, err := store.LoadAttempt(governor, run.ID(), 1)
+	if err != nil || loadedAttempt.Status() != work.AttemptInterrupted || loadedAttempt.Interruption() == "" {
+		t.Fatalf("interrupted Attempt = %+v, %v", loadedAttempt, err)
+	}
+}
+
+func TestStoreListsAuthoritativeRunDirectoriesDeterministically(t *testing.T) {
+	ctx := context.Background()
+	store := state.NewStore(t.TempDir())
+	for _, runID := range []string{"run-b", "run-a"} {
+		_, _, contract, run, attempt, grant := newRecords(t, runID)
+		if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := store.ListRunIDs(ctx)
+	if err != nil {
+		t.Fatalf("ListRunIDs: %v", err)
+	}
+	if !reflect.DeepEqual(ids, []string{"run-a", "run-b"}) {
+		t.Fatalf("Run IDs = %v", ids)
+	}
+}
+
 func TestStoreRejectsStaleResumptionAcrossStores(t *testing.T) {
 	ctx := context.Background()
 	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")

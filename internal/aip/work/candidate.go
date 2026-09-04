@@ -81,9 +81,9 @@ func (f CandidateFactory) Create(run RunRecord, attempt AttemptRecord, source st
 	return f.createSnapshot(run, attempt, sourcePath, sourceRoot, statePath, stateRoot)
 }
 
-// Continue snapshots the previous failed Attempt workspace into the next
-// Attempt. It preserves work already performed while keeping each Attempt in a
-// distinct immutable lineage location.
+// Continue snapshots the previous failed or interrupted Attempt workspace into
+// the next Attempt. It preserves work already performed while keeping each
+// Attempt in a distinct immutable lineage location.
 func (f CandidateFactory) Continue(run RunRecord, previous, next AttemptRecord) (Candidate, error) {
 	if err := validateContinuation(run, previous, next); err != nil {
 		return Candidate{}, err
@@ -152,14 +152,15 @@ func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath strin
 
 func validateContinuation(run RunRecord, previous, next AttemptRecord) error {
 	ids := run.AttemptIDs()
+	previousCanContinue := previous.status == AttemptFailed || previous.status == AttemptInterrupted
 	if err := ValidateCurrentAttempt(run, next); err != nil || previous.owner != run.owner ||
-		previous.status != AttemptFailed || previous.runID != run.id ||
+		!previousCanContinue || previous.runID != run.id ||
 		previous.runLineageID != run.lineageID || previous.sequence+1 != next.sequence ||
 		len(ids) < 2 || ids[len(ids)-2] != previous.id || ids[len(ids)-1] != next.id ||
 		previous.contractRevisionID != next.contractRevisionID ||
 		previous.contractIdentity != next.contractIdentity ||
 		previous.authorityGrantID != next.authorityGrantID {
-		return fmt.Errorf("continuation requires the previous failed Attempt and current next Attempt from one Run")
+		return fmt.Errorf("continuation requires the previous failed or interrupted Attempt and current next Attempt from one Run")
 	}
 	return nil
 }

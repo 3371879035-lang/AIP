@@ -25,6 +25,25 @@ func (g *Governor) FailAttempt(run RunRecord, attempt AttemptRecord, reason stri
 	return attempt, validateAttempt(attempt)
 }
 
+func (g *Governor) InterruptAttempt(run RunRecord, attempt AttemptRecord, reason string, finishedAt time.Time) (AttemptRecord, error) {
+	if !g.owns(run.owner) || !g.owns(attempt.owner) || run.status != RunRunning || attempt.status != AttemptRunning {
+		return AttemptRecord{}, fmt.Errorf("only the owning Governor can interrupt a running attempt")
+	}
+	if err := ValidateCurrentAttempt(run, attempt); err != nil {
+		return AttemptRecord{}, err
+	}
+	if strings.TrimSpace(reason) == "" || finishedAt.Before(attempt.startedAt) {
+		return AttemptRecord{}, fmt.Errorf("attempt interruption requires a reason and monotonic finish time")
+	}
+	predecessorTag := attempt.authenticationTag()
+	attempt.interruption = strings.TrimSpace(reason)
+	attempt.finishedAt = &finishedAt
+	attempt.status = AttemptInterrupted
+	attempt.predecessorTag = predecessorTag
+	attempt.version++
+	return attempt, validateAttempt(attempt)
+}
+
 func (g *Governor) SucceedAttempt(run RunRecord, attempt AttemptRecord, candidate Candidate, finishedAt time.Time) (AttemptRecord, error) {
 	if !g.owns(run.owner) || !g.owns(attempt.owner) || run.status != RunRunning || attempt.status != AttemptRunning {
 		return AttemptRecord{}, fmt.Errorf("only the owning Governor can finish a running attempt")

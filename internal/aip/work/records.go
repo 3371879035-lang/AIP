@@ -26,9 +26,10 @@ const (
 type AttemptStatus string
 
 const (
-	AttemptRunning   AttemptStatus = "running"
-	AttemptFailed    AttemptStatus = "failed"
-	AttemptSucceeded AttemptStatus = "succeeded"
+	AttemptRunning     AttemptStatus = "running"
+	AttemptInterrupted AttemptStatus = "interrupted"
+	AttemptFailed      AttemptStatus = "failed"
+	AttemptSucceeded   AttemptStatus = "succeeded"
 )
 
 // Governor is the only object that can create, restore, or transition work
@@ -303,6 +304,7 @@ type AttemptRecord struct {
 	candidateID        string
 	candidateHash      string
 	failure            string
+	interruption       string
 	startedAt          time.Time
 	finishedAt         *time.Time
 	version            uint64
@@ -343,6 +345,7 @@ func (a AttemptRecord) AuthorityGrantID() string   { return a.authorityGrantID }
 func (a AttemptRecord) CandidateID() string        { return a.candidateID }
 func (a AttemptRecord) CandidateHash() string      { return a.candidateHash }
 func (a AttemptRecord) Failure() string            { return a.failure }
+func (a AttemptRecord) Interruption() string       { return a.interruption }
 func (a AttemptRecord) StartedAt() time.Time       { return a.startedAt }
 func (a AttemptRecord) Version() uint64            { return a.version }
 func (a AttemptRecord) Status() AttemptStatus      { return a.status }
@@ -366,6 +369,7 @@ type attemptWire struct {
 	CandidateID        string        `json:"candidate_id,omitempty"`
 	CandidateHash      string        `json:"candidate_hash,omitempty"`
 	Failure            string        `json:"failure,omitempty"`
+	Interruption       string        `json:"interruption,omitempty"`
 	StartedAt          time.Time     `json:"started_at"`
 	FinishedAt         *time.Time    `json:"finished_at,omitempty"`
 	Version            uint64        `json:"version"`
@@ -382,7 +386,7 @@ func (a AttemptRecord) MarshalJSON() ([]byte, error) {
 		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
-		Failure: a.failure, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
+		Failure: a.failure, Interruption: a.interruption, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
 		PredecessorTag: a.predecessorTag, Status: a.status,
 	}
 	wire.AuthTag = signWire(a.owner, wire)
@@ -411,7 +415,7 @@ func (g *Governor) RestoreAttempt(data []byte) (AttemptRecord, error) {
 		owner: g.identity, id: wire.ID, runLineageID: wire.RunLineageID, sequence: wire.Sequence,
 		runID: wire.RunID, contractRevisionID: wire.ContractRevisionID, contractIdentity: wire.ContractIdentity,
 		authorityGrantID: wire.AuthorityGrantID, candidateID: wire.CandidateID,
-		candidateHash: wire.CandidateHash, failure: wire.Failure, startedAt: wire.StartedAt,
+		candidateHash: wire.CandidateHash, failure: wire.Failure, interruption: wire.Interruption, startedAt: wire.StartedAt,
 		finishedAt: wire.FinishedAt, version: wire.Version, predecessorTag: wire.PredecessorTag,
 		status: wire.Status,
 	}
@@ -479,7 +483,7 @@ func (a AttemptRecord) authenticationTag() string {
 		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
-		Failure: a.failure, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
+		Failure: a.failure, Interruption: a.interruption, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
 		PredecessorTag: a.predecessorTag, Status: a.status,
 	}
 	return signWire(a.owner, wire)
@@ -593,17 +597,22 @@ func validateAttempt(attempt AttemptRecord) error {
 	}
 	switch attempt.status {
 	case AttemptRunning:
-		if attempt.finishedAt != nil || attempt.candidateID != "" || attempt.candidateHash != "" || attempt.failure != "" {
+		if attempt.finishedAt != nil || attempt.candidateID != "" || attempt.candidateHash != "" || attempt.failure != "" || attempt.interruption != "" {
 			return fmt.Errorf("running attempt cannot have a finish time")
+		}
+	case AttemptInterrupted:
+		if attempt.finishedAt == nil || attempt.finishedAt.Before(attempt.startedAt) ||
+			strings.TrimSpace(attempt.interruption) == "" || attempt.failure != "" || attempt.candidateID != "" || attempt.candidateHash != "" {
+			return fmt.Errorf("interrupted attempt requires a monotonic interruption reason")
 		}
 	case AttemptFailed:
 		if attempt.finishedAt == nil || attempt.finishedAt.Before(attempt.startedAt) ||
-			strings.TrimSpace(attempt.failure) == "" || attempt.candidateID != "" || attempt.candidateHash != "" {
+			strings.TrimSpace(attempt.failure) == "" || attempt.interruption != "" || attempt.candidateID != "" || attempt.candidateHash != "" {
 			return fmt.Errorf("failed attempt requires monotonic failure evidence")
 		}
 	case AttemptSucceeded:
 		if attempt.finishedAt == nil || attempt.finishedAt.Before(attempt.startedAt) ||
-			!validRecordID(attempt.candidateID) || !validDigest(attempt.candidateHash) || attempt.failure != "" {
+			!validRecordID(attempt.candidateID) || !validDigest(attempt.candidateHash) || attempt.failure != "" || attempt.interruption != "" {
 			return fmt.Errorf("succeeded attempt requires a monotonic finish time")
 		}
 	default:

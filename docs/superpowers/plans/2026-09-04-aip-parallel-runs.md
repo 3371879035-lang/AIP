@@ -1,6 +1,6 @@
 # AIP Parallel Run Governance Implementation Plan
 
-**Status:** In progress.
+**Status:** Completed on 2026-09-04 in core commit `987bb514f`.
 
 > **For agentic workers:** Execute this plan sequentially. Do not add a global
 > execution queue, workspace-name exception, provider-specific lock, or second
@@ -60,13 +60,13 @@ exit proof:
 **Files:**
 - Create: `internal/aip/e2e/parallel_runs_e2e_test.go`
 
-- [ ] Prove two independent Runs must both enter Engine execution before either
+- [x] Prove two independent Runs must both enter Engine execution before either
   is released; a global Host lock must deadlock/fail this test.
-- [ ] Start both Runs from the same source workspace and prove their writes and
+- [x] Start both Runs from the same source workspace and prove their writes and
   final candidates are distinct while the source remains unchanged.
-- [ ] Race two continuations of one blocked Run and prove only one successor
+- [x] Race two continuations of one blocked Run and prove only one successor
   Attempt reaches the Engine.
-- [ ] Use deliberately non-thread-safe deterministic ID/clock test doubles so
+- [x] Use deliberately non-thread-safe deterministic ID/clock test doubles so
   Host, not every product shell, owns safe access to those dependencies.
 
 ## Task 2: Implement the minimum AIP concurrency owner
@@ -74,11 +74,11 @@ exit proof:
 **Files:**
 - Modify: `internal/aip/host/host.go`
 
-- [ ] Serialize calls to injected ID and Clock sources without holding the
+- [x] Serialize calls to injected ID and Clock sources without holding the
   small resource lock during model, tool, filesystem, or Harness work.
-- [ ] Keep authenticated State compare-before-publish as the only same-Run
+- [x] Keep authenticated State compare-before-publish as the only same-Run
   continuation conflict mechanism; do not duplicate it in Host memory.
-- [ ] Preserve current typed state ownership and public API.
+- [x] Preserve current typed state ownership and public API.
 
 ## Task 3: Verify and record the transfer
 
@@ -86,11 +86,11 @@ exit proof:
 - Create: `docs/aip/AIP_PARALLEL_RUN_GOVERNANCE_STAGE_RESULT.zh-CN.md`
 - Modify: `docs/superpowers/specs/2026-09-02-aip-clean-core-capability-migration.md`
 
-- [ ] Run Host/E2E tests repeatedly and with the Go race detector when the
+- [x] Run Host/E2E tests repeatedly and with the Go race detector when the
   current Windows toolchain supports it.
-- [ ] Run `go test ./internal/aip/... -count=3`, `go vet ./...`, full repository
+- [x] Run `go test ./internal/aip/... -count=3`, `go vet ./...`, full repository
   tests, and `git diff --check`.
-- [ ] Record production/test delta, default model-call delta, old
+- [x] Record production/test delta, default model-call delta, old
   responsibility removed, and the remaining product-shell limitation.
 
 ## Completion Rule

@@ -139,6 +139,19 @@ permission object, model pre-call, or product entry wiring was added. Evidence
 and retained limits are in
 `docs/aip/AIP_ARTIFACT_MATERIALIZATION_STAGE_RESULT.zh-CN.md`.
 
+On 2026-09-04, the Parallel Run governance substep proved that two independent
+Clean Core Runs enter the real Execution Engine concurrently and that Runs
+starting from one source write only their distinct Candidate snapshots. The
+initial plan proposed a per-Run memory lock, but the failing tests showed that
+State's authenticated compare-before-publish transition already admits only
+one continuation successor; that duplicate lock was therefore not added. The
+only production defect was concurrent access to injected Host ID/Clock
+resources, now covered by a short Host-owned critical section that never spans
+model, tool, Candidate, or Harness work. This closes the Clean Core concurrency
+proof, not the shipped Desktop row: old product entries still need migration
+before installed conversations can run in parallel. Evidence is in
+`docs/aip/AIP_PARALLEL_RUN_GOVERNANCE_STAGE_RESULT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

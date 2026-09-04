@@ -70,3 +70,7 @@ Stop and report instead of expanding scope if implementation requires:
 ## Completion Rule
 
 This stage is complete only when a fresh process can authenticate prior AIP state, convert abandoned running work to a user-resumable blocked state without executing anything, and continue the same Run explicitly. A passing unit count without that E2E behavior is insufficient.
+
+## Status
+
+Completed on 2026-09-04. See `docs/aip/AIP_CROSS_PROCESS_RECOVERY_STAGE_RESULT.zh-CN.md` for evidence and retained limitations.

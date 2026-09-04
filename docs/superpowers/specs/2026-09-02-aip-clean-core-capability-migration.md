@@ -1,6 +1,7 @@
 # AIP Capability Recomposition Ledger
 
-**Status:** Architecture ledger; implementation plan pending review
+**Status:** Active architecture ledger; direct execution owner transferred,
+repository-wide green gate still open
 
 **Purpose:** Track each capability from mature source implementation to one AIP
 production owner, including the old product responsibility that must leave the
@@ -66,15 +67,19 @@ following rows:
 
 Those proofs remain useful and must be retained.
 
-Execution rows are not closed. The first slice still uses the whole-runtime
-boundary `internal/aip/execution/reasonix`. Although it does not instantiate the
-complete legacy Controller, it still packages several source capabilities as a
-single named runtime. Under the approved target, that is a transitional
-scaffold rather than final fusion.
+On 2026-09-04, the direct file-execution composition was transferred to the
+concrete AIP `execution.Engine`. The whole `execution.Runtime` seam,
+`host.Dependencies.Runtime`, and `internal/aip/execution/reasonix` were deleted.
+Provider-level scripts now drive the retained Session, low-level Agent Loop,
+registry, Authority Gate, and file tools through the same Engine used by the
+production composition root.
 
-`internal/aip/execution/reasonix` must not gain terminal, Git, MCP, plugin,
-recovery, policy, delivery, or UI responsibilities. It must be decomposed and
-removed.
+The owner transfer and AIP-specific gates pass, but this ledger does not mark
+the overall migration stage unconditionally closed because `go test ./...`
+still has pre-existing CLI and Windows/OpenSSH environment failures. Evidence
+and exact attribution are recorded in
+`docs/aip/AIP_CAPABILITY_RECOMPOSITION_STAGE1_RESULT.zh-CN.md`. Terminal, Git,
+MCP/plugins, artifacts, concurrency, product shells, and identity remain open.
 
 ## 4. Retained First-Slice Assets
 

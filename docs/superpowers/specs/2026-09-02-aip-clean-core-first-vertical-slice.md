@@ -11,6 +11,14 @@ adapter shape is transitional evidence, not the target architecture. The target
 decomposes retained implementations into AIP-owned execution capabilities and
 then removes `internal/aip/execution/reasonix` from the production hot path.
 
+**2026-09-04 retirement note:** Stage 1 retired that transitional adapter and
+the `execution.Runtime` interface. Current behavior tests run through the
+concrete AIP `execution.Engine`; variation occurs at `provider.Provider`, while
+the real Session, low-level Agent Loop, Tool Registry, file tools, Authority
+Gate, and event-to-fact translation stay in the exercised path. The historical
+sections below remain unchanged as a record of what the first slice originally
+proved.
+
 ## 1. Slice Outcome
 
 The slice is successful when one top-level request travels through:

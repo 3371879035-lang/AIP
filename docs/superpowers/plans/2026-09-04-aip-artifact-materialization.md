@@ -1,6 +1,6 @@
 # AIP Artifact Materialization Implementation Plan
 
-**Status:** In progress.
+**Status:** Completed on 2026-09-04 in core commit `de8dbf589`.
 
 > **For agentic workers:** Execute this plan sequentially. Do not add a format
 > exception to Host, Authority, Run, or Delivery code to make a fixture pass.
@@ -63,13 +63,13 @@ exit proof:
 - Modify: `internal/aip/execution/engine_test.go`
 - Modify: `internal/aip/authority/gate_test.go`
 
-- [ ] Prove one tool consumes a registered DOCX without shell access.
-- [ ] Prove PDF extraction is bounded and reports its local extractor.
-- [ ] Prove an image is returned through `ImageTool`, while its text result says
+- [x] Prove one tool consumes a registered DOCX without shell access.
+- [x] Prove PDF extraction is bounded and reports its local extractor.
+- [x] Prove an image is returned through `ImageTool`, while its text result says
   that understanding depends on the selected model.
-- [ ] Prove mutation after registration is rejected and an unregistered sibling
+- [x] Prove mutation after registration is rejected and an unregistered sibling
   cannot be selected.
-- [ ] Prove AIP Engine exposes `inspect_artifact` only behind exact read and
+- [x] Prove AIP Engine exposes `inspect_artifact` only behind exact read and
   disclosure Authority.
 
 ## Task 2: Implement one AIP-owned artifact capability
@@ -79,13 +79,13 @@ exit proof:
 - Create: `internal/aip/artifact/docx.go`
 - Create: `internal/aip/artifact/pdf.go`
 
-- [ ] Match requests against exact Contract input paths and revalidate SHA-256.
-- [ ] Bound file size, extracted text, archive entry expansion, stderr, and
+- [x] Match requests against exact Contract input paths and revalidate SHA-256.
+- [x] Bound file size, extracted text, archive entry expansion, stderr, and
   subprocess duration as capability resource limits, not user policy.
-- [ ] Extract DOCX text from the standard Word XML parts without running shell.
-- [ ] Move the existing PDF subprocess mechanics into the new package and use
+- [x] Extract DOCX text from the standard Word XML parts without running shell.
+- [x] Move the existing PDF subprocess mechanics into the new package and use
   `proc.SetCancelKillsTree`, `proc.HideWindow`, and `secrets.ProcessEnv`.
-- [ ] Return image data URLs through the existing structural image channel.
+- [x] Return image data URLs through the existing structural image channel.
 
 ## Task 3: Compose it into AIP and remove the old parser owner
 
@@ -95,10 +95,10 @@ exit proof:
 - Modify: `internal/control/refs.go`
 - Modify: `internal/control/refs_test.go`
 
-- [ ] Register the artifact tool from the authenticated Contract inputs.
-- [ ] Add only the generic read/disclose action to the existing Authority Gate.
-- [ ] Make legacy reference rendering delegate to the AIP artifact extractor.
-- [ ] Delete PDF executable discovery, subprocess, buffer, timeout, and Python
+- [x] Register the artifact tool from the authenticated Contract inputs.
+- [x] Add only the generic read/disclose action to the existing Authority Gate.
+- [x] Make legacy reference rendering delegate to the AIP artifact extractor.
+- [x] Delete PDF executable discovery, subprocess, buffer, timeout, and Python
   script ownership from `internal/control`.
 
 ## Task 4: Verify and record the transfer
@@ -107,10 +107,10 @@ exit proof:
 - Create: `docs/aip/AIP_ARTIFACT_MATERIALIZATION_STAGE_RESULT.zh-CN.md`
 - Modify: `docs/superpowers/specs/2026-09-02-aip-clean-core-capability-migration.md`
 
-- [ ] Run focused artifact, Authority, Execution, Control, Host, and E2E tests.
-- [ ] Run `go test ./internal/aip/... -count=3`, `go vet ./...`, full repository
+- [x] Run focused artifact, Authority, Execution, Control, Host, and E2E tests.
+- [x] Run `go test ./internal/aip/... -count=3`, `go vet ./...`, full repository
   tests, and `git diff --check`.
-- [ ] Record production/test delta, default model-call delta, old responsibility
+- [x] Record production/test delta, default model-call delta, old responsibility
   removed, retained limits, and unrelated repository failures exactly.
 
 ## Completion Rule

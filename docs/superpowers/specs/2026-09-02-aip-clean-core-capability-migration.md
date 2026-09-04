@@ -127,6 +127,18 @@ was introduced. This closes the Clean Core Artifact identity/Authority substep,
 not document understanding or shipped Desktop/CLI/ACP attachment wiring.
 Evidence is in `docs/aip/AIP_ARTIFACT_INPUT_OWNERSHIP_STAGE_RESULT.zh-CN.md`.
 
+On 2026-09-04, the Artifact materialization substep made those authenticated
+inputs directly usable by the AIP Execution Engine. One generic
+`inspect_artifact` capability now provides bounded local text, DOCX, text-layer
+PDF, and structural image materialization under the same exact read/disclosure
+Grant. The old Control package's PDF process implementation was deleted and its
+legacy reference renderer delegates to the AIP capability. Execution fact
+projection now uses the Tool protocol's `ReadOnly` fact instead of a
+`read_file` name exception. No OCR, cloud conversion, new dependency, second
+permission object, model pre-call, or product entry wiring was added. Evidence
+and retained limits are in
+`docs/aip/AIP_ARTIFACT_MATERIALIZATION_STAGE_RESULT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

@@ -59,6 +59,43 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 	return view, nil
 }
 
+// ProjectRepairDiagnosis translates a trusted diagnosis into the minimum
+// decision a user needs. Detailed failure facts remain in Evidence.
+func ProjectRepairDiagnosis(run work.RunRecord, diagnosis outcome.RepairDiagnosis, evidenceIDs []string) (View, error) {
+	if run.Status() != work.RunBlocked {
+		return View{}, fmt.Errorf("Repair diagnosis can only project a blocked Run")
+	}
+	if err := diagnosis.Validate(); err != nil {
+		return View{}, err
+	}
+	view := View{
+		State: string(run.Status()), Verification: outcome.Unverified,
+		TechnicalDetailAvailable: len(evidenceIDs) > 0,
+	}
+	switch diagnosis.Scope {
+	case outcome.RepairNoChange:
+		view.Summary = "Work remains paused because another code change is not justified by the evidence."
+		view.RequiredNext = "Review or strengthen the available verification evidence."
+	case outcome.RepairStructural:
+		view.Summary = "Work remains paused because the current approach needs to be reorganized."
+		view.RequiredNext = "Replan the approach before another implementation attempt."
+	case outcome.RepairNonCode:
+		view.Summary = "Work remains paused because the blocker is outside the code."
+		view.RequiredNext = "Resolve the environment or human prerequisite before continuing."
+	case outcome.RepairSemantic:
+		view.Summary = "Work remains paused because the confirmed task meaning needs correction."
+		view.RequiredNext = "Correct the intended outcome before continuing."
+	case outcome.RepairUnknown:
+		view.Summary = "Work remains paused because the current evidence does not justify another change."
+		view.RequiredNext = "Gather one more relevant fact or stop this work."
+	case outcome.RepairLocal:
+		return View{}, fmt.Errorf("local Repair diagnosis permits continuation and is not a paused projection")
+	default:
+		return View{}, fmt.Errorf("invalid Repair scope %q", diagnosis.Scope)
+	}
+	return view, nil
+}
+
 func validVerification(value outcome.VerificationStrength) bool {
 	switch value {
 	case outcome.Verified, outcome.PartiallyVerified, outcome.Unverified:

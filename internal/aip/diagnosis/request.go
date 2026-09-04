@@ -47,6 +47,19 @@ type Request struct {
 	evidenceIDs []string
 }
 
+// ValidateResult prevents an injected Diagnoser from changing the evidence
+// links or mechanical metrics that AIP derived before the model call.
+func (r Request) ValidateResult(result outcome.RepairDiagnosis) error {
+	if err := result.Validate(); err != nil {
+		return err
+	}
+	if result.FailureFingerprint != r.payload.FailureFingerprint || result.Metrics != r.payload.PatchMetrics ||
+		!equalStrings(result.AttemptIDs, r.attemptIDs) || !equalStrings(result.EvidenceIDs, r.evidenceIDs) {
+		return fmt.Errorf("Repair diagnosis changed AIP-owned failure facts")
+	}
+	return nil
+}
+
 func NewRequest(contract work.TaskContractRevision, first, second AttemptFacts) (Request, error) {
 	if contract.ID() == "" || first.Attempt.Status() != work.AttemptFailed || second.Attempt.Status() != work.AttemptFailed {
 		return Request{}, fmt.Errorf("confirmed contract and two failed Attempts are required")
@@ -160,4 +173,16 @@ func (r Request) providerInput() (string, error) {
 		return "", fmt.Errorf("encode diagnosis Request: %w", err)
 	}
 	return string(data), nil
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }

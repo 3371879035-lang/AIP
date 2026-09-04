@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/diagnosis"
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
@@ -41,8 +42,12 @@ func Compose(options ComposeOptions) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, err
 	}
+	diagnoser, err := diagnosis.NewProviderDiagnoser(options.ExecutionProvider)
+	if err != nil {
+		return nil, err
+	}
 	return host.New(host.Dependencies{
-		Decider: interaction.NewProviderDecider(options.InteractionProvider), Engine: engine, Harness: options.Harness,
+		Decider: interaction.NewProviderDecider(options.InteractionProvider), Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
 		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
 		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,

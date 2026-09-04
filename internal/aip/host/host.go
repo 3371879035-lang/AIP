@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/diagnosis"
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/outcome"
@@ -22,6 +23,10 @@ import (
 
 type Decider interface {
 	Decide(context.Context, string) (interaction.Result, error)
+}
+
+type Diagnoser interface {
+	Diagnose(context.Context, diagnosis.Request) (outcome.RepairDiagnosis, error)
 }
 
 type Clock interface {
@@ -35,6 +40,7 @@ type IDSource interface {
 type Dependencies struct {
 	Decider           Decider
 	Engine            *execution.Engine
+	Diagnoser         Diagnoser
 	Harness           outcome.Harness
 	Store             *state.Store
 	WorkGovernor      *work.Governor
@@ -72,7 +78,7 @@ type Receipt struct {
 }
 
 func New(dependencies Dependencies) (*TurnHost, error) {
-	if dependencies.Decider == nil || dependencies.Engine == nil || dependencies.Harness == nil ||
+	if dependencies.Decider == nil || dependencies.Engine == nil || dependencies.Diagnoser == nil || dependencies.Harness == nil ||
 		dependencies.Store == nil || dependencies.WorkGovernor == nil || dependencies.AuthorityGovernor == nil ||
 		dependencies.OutcomeGovernor == nil || dependencies.Clock == nil || dependencies.IDs == nil {
 		return nil, fmt.Errorf("all AIP TurnHost dependencies are required")
@@ -187,6 +193,21 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
 	}
+	repairDiagnosis, diagnosisEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if repairDiagnosis != nil && repairDiagnosis.Scope != outcome.RepairLocal {
+		view, projectErr := presentation.ProjectRepairDiagnosis(blockedRun, *repairDiagnosis, diagnosisEvidence)
+		if projectErr != nil {
+			return Receipt{}, fmt.Errorf("project repair diagnosis: %w", projectErr)
+		}
+		return Receipt{
+			Disposition: interaction.Run, Message: view.Summary, RunID: blockedRun.ID(), AttemptID: previousAttempt.ID(),
+			EvidenceIDs: diagnosisEvidence, RunStatus: blockedRun.Status(), Verification: outcome.Unverified,
+			Delivery: outcome.DeliveryNone, View: &view,
+		}, nil
+	}
 	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRun(blockedRun, h.dependencies.Clock.Now())
 	if err != nil {
 		return Receipt{}, fmt.Errorf("resume Run: %w", err)
@@ -199,6 +220,70 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 		return Receipt{}, fmt.Errorf("persist Run resumption: %w", err)
 	}
 	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate)
+}
+
+func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, latest work.AttemptRecord) (*outcome.RepairDiagnosis, []string, error) {
+	if latest.Sequence() < 2 {
+		return nil, nil, nil
+	}
+	previous, err := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, run.ID(), latest.Sequence()-1)
+	if err != nil {
+		return nil, nil, fmt.Errorf("restore previous failed Attempt: %w", err)
+	}
+	if previous.Status() != work.AttemptFailed || latest.Status() != work.AttemptFailed {
+		return nil, nil, nil
+	}
+	previousEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
+		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), previous.Sequence(),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("restore previous failure Evidence: %w", err)
+	}
+	latestEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
+		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), latest.Sequence(),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("restore latest failure Evidence: %w", err)
+	}
+	request, err := diagnosis.NewRequest(
+		contract,
+		diagnosis.AttemptFacts{Attempt: previous, Evidence: previousEvidence},
+		diagnosis.AttemptFacts{Attempt: latest, Evidence: latestEvidence},
+	)
+	if errors.Is(err, diagnosis.ErrFailuresDiffer) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("build Repair diagnosis: %w", err)
+	}
+	for _, record := range latestEvidence {
+		if existing, ok := record.RepairDiagnosis(); ok {
+			if err := request.ValidateResult(existing); err != nil {
+				return nil, nil, fmt.Errorf("validate persisted Repair diagnosis: %w", err)
+			}
+			return &existing, evidenceIDs(latestEvidence), nil
+		}
+	}
+	result, err := h.dependencies.Diagnoser.Diagnose(ctx, request)
+	if err != nil {
+		return nil, nil, fmt.Errorf("diagnose repeated failure: %w", err)
+	}
+	if err := request.ValidateResult(result); err != nil {
+		return nil, nil, fmt.Errorf("validate Repair diagnosis: %w", err)
+	}
+	id, err := h.nextID("evidence")
+	if err != nil {
+		return nil, nil, err
+	}
+	record, err := h.dependencies.OutcomeGovernor.RecordRepairDiagnosis(id, contract, run, latest, result)
+	if err != nil {
+		return nil, nil, fmt.Errorf("record Repair diagnosis: %w", err)
+	}
+	if err := h.dependencies.Store.SaveEvidence(ctx, contract, run, latest, record); err != nil {
+		return nil, nil, fmt.Errorf("persist Repair diagnosis: %w", err)
+	}
+	latestEvidence = append(latestEvidence, record)
+	return &result, evidenceIDs(latestEvidence), nil
 }
 
 func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate) (Receipt, error) {

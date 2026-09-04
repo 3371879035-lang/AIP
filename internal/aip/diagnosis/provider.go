@@ -83,7 +83,7 @@ func (d *ProviderDiagnoser) Diagnose(ctx context.Context, request Request) (outc
 		AttemptIDs:         append([]string(nil), request.attemptIDs...), Metrics: request.payload.PatchMetrics,
 		EvidenceIDs: append([]string(nil), request.evidenceIDs...),
 	}
-	if err := result.Validate(); err != nil {
+	if err := request.ValidateResult(result); err != nil {
 		return outcome.RepairDiagnosis{}, err
 	}
 	return result, nil

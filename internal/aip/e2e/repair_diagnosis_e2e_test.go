@@ -45,6 +45,14 @@ func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 	if executionModel.CallCount() != 6 {
 		t.Fatalf("execution calls = %d, want 6", executionModel.CallCount())
 	}
+	firstAttempt, err := store.LoadAttempt(workGovernor, first.RunID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdAttempt, err := store.LoadAttempt(workGovernor, first.RunID, 3)
+	if err != nil || thirdAttempt.AuthorityGrantID() != firstAttempt.AuthorityGrantID() {
+		t.Fatalf("diagnosis changed Authority: first=%q third=%q, %v", firstAttempt.AuthorityGrantID(), thirdAttempt.AuthorityGrantID(), err)
+	}
 	secondEvidence, err := store.LoadAttemptEvidence(outcomeGovernor, workGovernor, first.RunID, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +129,25 @@ func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
 	}
 }
 
+func TestInvalidDiagnosisFailsClosedBeforeAttemptThree(t *testing.T) {
+	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHostWithDiagnosisTurns(t, []testutil.Turn{{Text: "keep patching"}}, false)
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID}); err == nil {
+		t.Fatal("invalid diagnosis was accepted")
+	}
+	run, err := store.LoadRun(workGovernor, first.RunID)
+	if err != nil || run.Status() != work.RunBlocked {
+		t.Fatalf("Run after invalid diagnosis = %+v, %v", run, err)
+	}
+	if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
+		t.Fatal("invalid diagnosis created Attempt 3")
+	}
+	if diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
+		t.Fatalf("invalid diagnosis reached execution: diagnosis=%d execution=%d", diagnosisModel.CallCount(), executionModel.CallCount())
+	}
+}
+
 func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	source := copyFixture(t)
 	executionModel := testutil.NewMock("aip-execution",
@@ -153,6 +180,14 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 
 func newRepeatedFailureHost(t *testing.T, scope outcome.RepairScope, thirdFails bool) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
 	t.Helper()
+	return newRepeatedFailureHostWithDiagnosisTurns(t, []testutil.Turn{{ToolCalls: []provider.ToolCall{{
+		ID: "diagnosis-1", Name: "aip_submit_repair_diagnosis",
+		Arguments: `{"scope":"` + string(scope) + `","explanation":"The two attempts share one failure.","next_step":"Use the scope selected from the public evidence."}`,
+	}}}}, thirdFails)
+}
+
+func newRepeatedFailureHostWithDiagnosisTurns(t *testing.T, diagnosisTurns []testutil.Turn, thirdFails bool) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
+	t.Helper()
 	firstPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 1\n}\n"
 	secondPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 2\n}\n"
 	turns := []testutil.Turn{
@@ -172,10 +207,7 @@ func newRepeatedFailureHost(t *testing.T, scope outcome.RepairScope, thirdFails 
 	if err != nil {
 		t.Fatal(err)
 	}
-	diagnosisModel := testutil.NewMock("aip-diagnosis", testutil.Turn{ToolCalls: []provider.ToolCall{{
-		ID: "diagnosis-1", Name: "aip_submit_repair_diagnosis",
-		Arguments: `{"scope":"` + string(scope) + `","explanation":"The two attempts share one failure.","next_step":"Use the scope selected from the public evidence."}`,
-	}}})
+	diagnosisModel := testutil.NewMock("aip-diagnosis", diagnosisTurns...)
 	diagnoser, err := diagnosis.NewProviderDiagnoser(diagnosisModel)
 	if err != nil {
 		t.Fatal(err)

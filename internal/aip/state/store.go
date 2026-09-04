@@ -204,13 +204,24 @@ func (s *Store) SaveAttempt(ctx context.Context, run work.RunRecord, previous, n
 // commits it. The Run version is written last, so an interrupted write cannot
 // make an unlinked Attempt authoritative.
 func (s *Store) SaveFailureAndBlock(ctx context.Context, previousRun work.RunRecord, previousAttempt, failedAttempt work.AttemptRecord, blockedRun work.RunRecord) error {
+	return s.saveAttemptClosureAndBlock(ctx, previousRun, previousAttempt, failedAttempt, blockedRun, work.AttemptFailed)
+}
+
+// SaveInterruptionAndBlock publishes a process-interrupted Attempt and the
+// blocked Run that commits it. Interruption is operational state, not an
+// implementation failure.
+func (s *Store) SaveInterruptionAndBlock(ctx context.Context, previousRun work.RunRecord, previousAttempt, interruptedAttempt work.AttemptRecord, blockedRun work.RunRecord) error {
+	return s.saveAttemptClosureAndBlock(ctx, previousRun, previousAttempt, interruptedAttempt, blockedRun, work.AttemptInterrupted)
+}
+
+func (s *Store) saveAttemptClosureAndBlock(ctx context.Context, previousRun work.RunRecord, previousAttempt, closedAttempt work.AttemptRecord, blockedRun work.RunRecord, expected work.AttemptStatus) error {
 	if err := contextError(ctx); err != nil {
 		return err
 	}
-	if failedAttempt.Status() != work.AttemptFailed || blockedRun.Status() != work.RunBlocked {
-		return fmt.Errorf("failure publication requires a failed Attempt and blocked Run")
+	if closedAttempt.Status() != expected || blockedRun.Status() != work.RunBlocked {
+		return fmt.Errorf("Attempt closure publication requires a %s Attempt and blocked Run", expected)
 	}
-	if err := work.ValidateAttemptSuccessor(previousAttempt, failedAttempt); err != nil {
+	if err := work.ValidateAttemptSuccessor(previousAttempt, closedAttempt); err != nil {
 		return err
 	}
 	if err := work.ValidateRunSuccessor(previousRun, blockedRun); err != nil {
@@ -234,13 +245,50 @@ func (s *Store) SaveFailureAndBlock(ctx context.Context, previousRun work.RunRec
 	if err := requirePersisted(root, filepath.Join(runDir, attemptFile(previousAttempt.Sequence(), previousAttempt.Version())), previousAttempt); err != nil {
 		return fmt.Errorf("compare current Attempt: %w", err)
 	}
-	if err := createOrRequireRecord(root, filepath.Join(runDir, attemptFile(failedAttempt.Sequence(), failedAttempt.Version())), failedAttempt); err != nil {
-		return fmt.Errorf("persist failed Attempt: %w", err)
+	if err := createOrRequireRecord(root, filepath.Join(runDir, attemptFile(closedAttempt.Sequence(), closedAttempt.Version())), closedAttempt); err != nil {
+		return fmt.Errorf("persist %s Attempt: %w", expected, err)
 	}
 	if err := requireLatestRun(root, runDir, previousRun); err != nil {
 		return fmt.Errorf("recheck current Run: %w", err)
 	}
 	return createRunVersion(root, runDir, blockedRun)
+}
+
+// ListRunIDs returns only direct, published Run directories. Initial-work
+// staging directories are deliberately non-authoritative and excluded.
+func (s *Store) ListRunIDs(ctx context.Context) ([]string, error) {
+	if err := contextError(ctx); err != nil {
+		return nil, err
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if _, err := root.Lstat("runs"); os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect Runs directory: %w", err)
+	}
+	if err := requireDirectDirectory(root, "runs"); err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(root.FS(), "runs")
+	if err != nil {
+		return nil, fmt.Errorf("list Runs: %w", err)
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".initial-") {
+			continue
+		}
+		if !safeComponent(entry.Name()) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("Runs directory contains an invalid entry %q", entry.Name())
+		}
+		ids = append(ids, entry.Name())
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 // SaveResumption publishes a fresh running Attempt and then commits the

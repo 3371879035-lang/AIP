@@ -1,0 +1,63 @@
+package state_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"reasonix/internal/aip/state"
+)
+
+func TestStorePersistsDistinctOwnerIdentitiesAcrossInstances(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	first := state.NewStore(root)
+	workOwner, err := first.LoadOrCreateOwner(ctx, state.WorkOwner)
+	if err != nil {
+		t.Fatalf("create work owner: %v", err)
+	}
+	authorityOwner, err := first.LoadOrCreateOwner(ctx, state.AuthorityOwner)
+	if err != nil {
+		t.Fatalf("create authority owner: %v", err)
+	}
+	outcomeOwner, err := first.LoadOrCreateOwner(ctx, state.OutcomeOwner)
+	if err != nil {
+		t.Fatalf("create outcome owner: %v", err)
+	}
+	if workOwner.ID() == authorityOwner.ID() || workOwner.ID() == outcomeOwner.ID() || authorityOwner.ID() == outcomeOwner.ID() {
+		t.Fatal("record domains share an owner identity")
+	}
+
+	second := state.NewStore(root)
+	restored, err := second.LoadOrCreateOwner(ctx, state.WorkOwner)
+	if err != nil {
+		t.Fatalf("restore work owner: %v", err)
+	}
+	data := []byte("cross-process record")
+	if restored.ID() != workOwner.ID() || !restored.Verify(workOwner.Sign(data), data) {
+		t.Fatal("independent store did not restore the persisted work identity")
+	}
+	if restored.Owns(workOwner) {
+		t.Fatal("independent store reused an in-memory owner pointer")
+	}
+	if _, err := second.LoadOrCreateOwner(ctx, state.OwnerKind("worker")); err == nil {
+		t.Fatal("unknown owner domain was accepted")
+	}
+}
+
+func TestStoreRejectsCorruptOwnerMaterial(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if _, err := store.LoadOrCreateOwner(ctx, state.WorkOwner); err != nil {
+		t.Fatalf("create work owner: %v", err)
+	}
+	path := filepath.Join(root, "owners", "work.owner")
+	if err := os.WriteFile(path, []byte(`{"version":1,"id":"broken","key":"broken"}`), 0o600); err != nil {
+		t.Fatalf("corrupt owner material: %v", err)
+	}
+	if _, err := state.NewStore(root).LoadOrCreateOwner(ctx, state.WorkOwner); err == nil {
+		t.Fatal("corrupt persisted owner material was accepted")
+	}
+}

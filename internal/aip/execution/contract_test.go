@@ -13,7 +13,7 @@ import (
 
 var _ interface {
 	Execute(context.Context, execution.Request) (execution.Result, error)
-} = (execution.Runtime)(nil)
+} = (*execution.Engine)(nil)
 
 func TestRuntimeResultCannotOwnProductOutcomes(t *testing.T) {
 	forbidden := []string{"runstate", "completed", "verified", "delivery", "authorityapproved", "userstatus", "acceptance"}

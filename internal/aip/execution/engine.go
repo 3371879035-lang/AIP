@@ -1,0 +1,77 @@
+// Package execution composes AIP's authorized execution capabilities and
+// reports facts. It cannot decide Run, Verification, Acceptance, Delivery, or
+// user-facing meaning.
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"reasonix/internal/agent"
+	"reasonix/internal/aip/authority"
+	"reasonix/internal/nilutil"
+	"reasonix/internal/provider"
+	"reasonix/internal/tool"
+	"reasonix/internal/tool/builtin"
+)
+
+// Engine is the AIP-owned composition of low-level execution capabilities.
+// Its provider, Session, Agent Loop, registry, and tools are implementations,
+// not product-policy owners.
+type Engine struct {
+	model provider.Provider
+}
+
+func NewEngine(model provider.Provider) (*Engine, error) {
+	if nilutil.IsNil(model) {
+		return nil, fmt.Errorf("AIP Execution Engine provider is required")
+	}
+	return &Engine{model: model}, nil
+}
+
+func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
+	if e == nil || nilutil.IsNil(e.model) {
+		return Result{}, fmt.Errorf("AIP Execution Engine provider is required")
+	}
+	if err := ValidateRequest(request); err != nil {
+		return Result{}, err
+	}
+
+	registry := tool.NewRegistry()
+	workspace := builtin.Workspace{
+		Dir:        request.Workspace,
+		WriteRoots: request.Authority.WriteRoots(),
+	}
+	for _, candidate := range workspace.Tools("read_file", "write_file", "edit_file") {
+		registry.Add(candidate)
+	}
+
+	sink := newEventFacts(request.Workspace)
+	gate, err := authority.NewGate(request.Authority, registry, request.Workspace, sink.recordDenial)
+	if err != nil {
+		return Result{}, err
+	}
+	session := agent.NewSession(executionPrompt(request))
+	loop := agent.New(e.model, registry, session, agent.Options{Gate: gate}, sink)
+	if err := loop.Run(ctx, "Carry out the authorized task in the candidate workspace and report the work performed."); err != nil {
+		return Result{}, err
+	}
+	return sink.result(request.Workspace), nil
+}
+
+func executionPrompt(request Request) string {
+	draft, err := json.Marshal(request.Contract.Draft())
+	if err != nil {
+		draft = []byte(`{"goal":"unavailable"}`)
+	}
+	return strings.Join([]string{
+		"You execute an authorized task inside AIP.",
+		"AIP owns task meaning, Authority, Run state, verification, acceptance, delivery, and user-facing status.",
+		"Choose implementation details, use only supplied capabilities, and report actions and observed results.",
+		"Do not reinterpret the Task Contract, expand Authority, or assign product outcome states.",
+		"Task Contract: " + string(draft),
+		"Candidate workspace: " + request.Workspace,
+	}, "\n")
+}

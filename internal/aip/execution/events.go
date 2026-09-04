@@ -1,0 +1,94 @@
+package execution
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"reasonix/internal/aip/authority"
+	"reasonix/internal/event"
+)
+
+type dispatchedTool struct {
+	name string
+	path string
+	diff string
+}
+
+type eventFacts struct {
+	workspace string
+	facts     []Fact
+	dispatch  map[string]dispatchedTool
+	message   string
+}
+
+func newEventFacts(workspace string) *eventFacts {
+	return &eventFacts{workspace: workspace, dispatch: map[string]dispatchedTool{}}
+}
+
+func (s *eventFacts) Emit(item event.Event) {
+	switch item.Kind {
+	case event.ToolDispatch:
+		if item.Tool.Partial || item.Tool.Refreshed {
+			return
+		}
+		path := s.resolvePath(item.Tool.Args)
+		s.dispatch[item.Tool.ID] = dispatchedTool{
+			name: item.Tool.Name,
+			path: path,
+			diff: item.Tool.Diff,
+		}
+		s.facts = append(s.facts, NewToolActionFact(item.Tool.Name, path))
+	case event.ToolResult:
+		var resultErr error
+		if strings.TrimSpace(item.Tool.Err) != "" {
+			resultErr = errors.New(item.Tool.Err)
+		}
+		s.facts = append(s.facts, NewToolResultFact(item.Tool.Name, item.Tool.Output, resultErr))
+		dispatch := s.dispatch[item.Tool.ID]
+		if resultErr == nil && dispatch.name != "read_file" && dispatch.path != "" {
+			change := strings.TrimSpace(dispatch.diff)
+			if change == "" {
+				change = "write completed"
+			}
+			s.facts = append(s.facts, NewFileChangeFact(dispatch.path, change))
+		}
+	case event.Message:
+		if strings.TrimSpace(item.Text) != "" {
+			s.message = strings.TrimSpace(item.Text)
+		}
+	}
+}
+
+func (s *eventFacts) recordDenial(request authority.Request) {
+	s.facts = append(s.facts, NewCapabilityRequestFact(request))
+}
+
+func (s *eventFacts) result(candidateRoot string) Result {
+	facts := append([]Fact(nil), s.facts...)
+	if s.message != "" {
+		facts = append(facts, NewWorkerMessageFact(s.message))
+	}
+	return Result{
+		Facts:         facts,
+		CandidateRoot: candidateRoot,
+		WorkerMessage: s.message,
+	}
+}
+
+func (s *eventFacts) resolvePath(args string) string {
+	var parameters struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal([]byte(args), &parameters) != nil || strings.TrimSpace(parameters.Path) == "" {
+		return ""
+	}
+	path := strings.TrimSpace(parameters.Path)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(s.workspace, path)
+	}
+	return filepath.Clean(path)
+}
+
+var _ event.Sink = (*eventFacts)(nil)

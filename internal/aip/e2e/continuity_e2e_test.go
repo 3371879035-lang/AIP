@@ -137,10 +137,19 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 		t.Fatalf("provider requests = %d", len(requests))
 	}
 	continuedFromPartial := false
-	for _, message := range requests[2].Messages {
-		continuedFromPartial = continuedFromPartial || strings.Contains(message.Content, `"attempt_one": true`)
+	for _, request := range requests[3:] {
+		for _, message := range request.Messages {
+			continuedFromPartial = continuedFromPartial || strings.Contains(message.Content, `"attempt_one": true`)
+		}
 	}
 	if !continuedFromPartial {
 		t.Fatal("Attempt 2 did not observe Attempt 1 candidate bytes")
+	}
+	requestCount := len(model.Requests())
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID}); err == nil {
+		t.Fatal("completed Run was resumed")
+	}
+	if decider.calls != 1 || len(model.Requests()) != requestCount {
+		t.Fatal("rejected continuation reached Interaction or Execution")
 	}
 }

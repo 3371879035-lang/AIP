@@ -144,6 +144,27 @@ func (s *Store) LoadTaskContract(governor *work.Governor, runID string, revision
 	return loadTaskContract(root, governor, runDir, runID, revision)
 }
 
+func (s *Store) LoadCurrentTaskContract(governor *work.Governor, runID string) (work.TaskContractRevision, error) {
+	root, err := s.openRoot(false)
+	if err != nil {
+		return work.TaskContractRevision{}, err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, runID, false)
+	if err != nil {
+		return work.TaskContractRevision{}, err
+	}
+	runs, err := loadRunChain(root, governor, runDir, runID)
+	if err != nil {
+		return work.TaskContractRevision{}, err
+	}
+	revision, err := contractRevisionFromID(runs[len(runs)-1].ContractRevisionID())
+	if err != nil {
+		return work.TaskContractRevision{}, err
+	}
+	return loadTaskContract(root, governor, runDir, runID, revision)
+}
+
 func (s *Store) SaveAttempt(ctx context.Context, run work.RunRecord, previous, next work.AttemptRecord) error {
 	if err := contextError(ctx); err != nil {
 		return err

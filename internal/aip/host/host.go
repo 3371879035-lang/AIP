@@ -50,8 +50,9 @@ type TurnHost struct {
 }
 
 type TurnRequest struct {
-	UserInput string
-	Workspace string
+	UserInput     string
+	Workspace     string
+	ContinueRunID string
 }
 
 // Receipt is a read-only snapshot of the typed records formed by this turn.
@@ -87,6 +88,9 @@ func New(dependencies Dependencies) (*TurnHost, error) {
 func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt, error) {
 	if h == nil {
 		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
+	}
+	if strings.TrimSpace(request.ContinueRunID) != "" {
+		return h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID))
 	}
 	result, err := h.dependencies.Decider.Decide(ctx, request.UserInput)
 	if err != nil {
@@ -156,19 +160,72 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create candidate: %w", err)
 	}
+	return h.executeAttempt(ctx, contract, run, attempt, grant, candidate)
+}
+
+func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receipt, error) {
+	blockedRun, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("restore Run: %w", err)
+	}
+	if blockedRun.Status() != work.RunBlocked {
+		return Receipt{}, fmt.Errorf("Run %q is %q, not blocked", runID, blockedRun.Status())
+	}
+	attemptIDs := blockedRun.AttemptIDs()
+	previousAttempt, err := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, runID, len(attemptIDs))
+	if err != nil {
+		return Receipt{}, fmt.Errorf("restore latest Attempt: %w", err)
+	}
+	if previousAttempt.Status() != work.AttemptFailed {
+		return Receipt{}, fmt.Errorf("Run %q is not blocked by a failed execution Attempt", runID)
+	}
+	contract, err := h.dependencies.Store.LoadCurrentTaskContract(h.dependencies.WorkGovernor, runID)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("restore Task Contract: %w", err)
+	}
+	grant, err := h.dependencies.Store.LoadAuthority(h.dependencies.AuthorityGovernor, h.dependencies.WorkGovernor, runID)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
+	}
+	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRun(blockedRun, h.dependencies.Clock.Now())
+	if err != nil {
+		return Receipt{}, fmt.Errorf("resume Run: %w", err)
+	}
+	candidate, err := work.NewCandidateFactory().Continue(resumedRun, previousAttempt, nextAttempt)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("continue candidate: %w", err)
+	}
+	if err := h.dependencies.Store.SaveResumption(ctx, blockedRun, resumedRun, nextAttempt); err != nil {
+		return Receipt{}, fmt.Errorf("persist Run resumption: %w", err)
+	}
+	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate)
+}
+
+func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate) (Receipt, error) {
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
 		Contract: contract, Authority: grant,
 	}
 	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("execute candidate: %w", err)
+		executionResult = execution.Result{
+			Facts: []execution.Fact{execution.NewExecutionErrorFact(err)}, CandidateRoot: candidate.WorkspacePath(),
+		}
 	}
 	if err := execution.ValidateResult(executionRequest, executionResult); err != nil {
-		return Receipt{}, fmt.Errorf("validate execution facts: %w", err)
+		executionResult = execution.Result{
+			Facts:         []execution.Fact{execution.NewExecutionErrorFact(fmt.Errorf("validate execution facts: %w", err))},
+			CandidateRoot: candidate.WorkspacePath(),
+		}
 	}
 	if executionResult.CandidateRoot != candidate.WorkspacePath() {
-		return Receipt{}, fmt.Errorf("Execution Engine did not return the current candidate")
+		executionResult = execution.Result{
+			Facts:         []execution.Fact{execution.NewExecutionErrorFact(fmt.Errorf("Execution Engine did not return the current candidate"))},
+			CandidateRoot: candidate.WorkspacePath(),
+		}
+	}
+	if failure := executionFailure(executionResult.Facts); failure != "" {
+		return h.finishFailedAttempt(ctx, contract, run, attempt, executionResult.Facts, failure)
 	}
 	finishedAttempt, err := h.dependencies.WorkGovernor.SucceedAttempt(run, attempt, candidate, h.dependencies.Clock.Now())
 	if err != nil {
@@ -243,14 +300,55 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		return Receipt{}, fmt.Errorf("project user view: %w", err)
 	}
 
-	draft := contract.Draft()
-	interactionResult.Contract = &draft
 	return Receipt{
-		Disposition: interactionResult.Disposition, Message: view.Summary,
+		Disposition: interaction.Run, Message: view.Summary,
 		RunID: run.ID(), AttemptID: finishedAttempt.ID(), EvidenceIDs: evidenceIDs(evidence),
 		AcceptanceID: acceptance.ID(), DeliveryID: delivery.ID(), RunStatus: finalRun.Status(),
 		Verification: acceptance.Strength(), Delivery: delivery.Status(), View: &view,
 	}, nil
+}
+
+func (h *TurnHost) finishFailedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, failure string) (Receipt, error) {
+	finishedAt := h.dependencies.Clock.Now()
+	failedAttempt, err := h.dependencies.WorkGovernor.FailAttempt(run, attempt, failure, finishedAt)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("fail Attempt: %w", err)
+	}
+	blockedRun, err := h.dependencies.WorkGovernor.BlockRun(run, "execution did not finish", finishedAt)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("block Run: %w", err)
+	}
+	if err := h.dependencies.Store.SaveFailureAndBlock(ctx, run, attempt, failedAttempt, blockedRun); err != nil {
+		return Receipt{}, fmt.Errorf("persist execution failure: %w", err)
+	}
+	evidence := make([]outcome.EvidenceRecord, 0, len(facts))
+	for _, fact := range facts {
+		record, recordErr := h.recordExecutionEvidence(ctx, contract, blockedRun, failedAttempt, fact)
+		if recordErr != nil {
+			return Receipt{}, recordErr
+		}
+		evidence = append(evidence, record)
+	}
+	ids := evidenceIDs(evidence)
+	view, err := presentation.Project(blockedRun, outcome.Unverified, nil, ids)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("project blocked user view: %w", err)
+	}
+	return Receipt{
+		Disposition: interaction.Run, Message: view.Summary,
+		RunID: blockedRun.ID(), AttemptID: failedAttempt.ID(), EvidenceIDs: ids,
+		RunStatus: blockedRun.Status(), Verification: outcome.Unverified,
+		Delivery: outcome.DeliveryNone, View: &view,
+	}, nil
+}
+
+func executionFailure(facts []execution.Fact) string {
+	for _, fact := range facts {
+		if fact.Kind == execution.FactExecutionError && fact.ExecutionFailure != nil {
+			return fact.ExecutionFailure.Message
+		}
+	}
+	return ""
 }
 
 func (h *TurnHost) recordExecutionEvidence(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, fact execution.Fact) (outcome.EvidenceRecord, error) {

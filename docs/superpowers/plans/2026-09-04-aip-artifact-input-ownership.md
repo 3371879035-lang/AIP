@@ -1,5 +1,7 @@
 # AIP Artifact Input Ownership Implementation Plan
 
+**Status:** Completed on 2026-09-04 in core commit `b57b253cf`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make user-supplied files first-class, authenticated AIP task inputs with exact-file Authority, so no hidden evidence directory can override an explicit input.
@@ -49,7 +51,7 @@ exit proof:
 - Test: `internal/aip/work/input_test.go`
 - Test: `internal/aip/work/records_test.go`
 
-- [ ] **Step 1: Write failing input identity tests**
+- [x] **Step 1: Write failing input identity tests**
 
 Cover a regular file, a symlink rejection, mutation during/after registration,
 and accessor-copy behavior. The registered value must include an AIP input ID,
@@ -57,7 +59,7 @@ absolute resolved path, display name, media type supplied as metadata, byte size
 SHA-256 digest. Model disclosure is deliberately absent from this record and
 remains an Authority decision.
 
-- [ ] **Step 2: Run the focused Work tests and confirm the new API is absent**
+- [x] **Step 2: Run the focused Work tests and confirm the new API is absent**
 
 Run:
 
@@ -67,7 +69,7 @@ Run:
 
 Expected: compile failure for `work.RegisterInputs` or the new input types.
 
-- [ ] **Step 3: Implement generic registration and Contract persistence**
+- [x] **Step 3: Implement generic registration and Contract persistence**
 
 Add these public inputs without format dispatch:
 
@@ -93,7 +95,7 @@ opened regular file, compare pre/post identity, preserve order, and assign
 `input-0001` style IDs. `TaskContractRevision` stores a defensive copy of the
 registered inputs inside its authenticated wire representation.
 
-- [ ] **Step 4: Prove persistence and tamper rejection**
+- [x] **Step 4: Prove persistence and tamper rejection**
 
 The restored Contract must return byte-equivalent input metadata; modifying an
 input path or digest in serialized JSON must fail authentication.
@@ -106,21 +108,21 @@ input path or digest in serialized JSON must fail authentication.
 - Test: `internal/aip/authority/authority_test.go`
 - Test: `internal/aip/authority/gate_test.go`
 
-- [ ] **Step 1: Write failing exact-file tests**
+- [x] **Step 1: Write failing exact-file tests**
 
 Prove that an explicitly granted file passes `AllowsReadPath` and, only when
 separately granted, `AllowsDisclosurePath`; a sibling in the same directory
 must remain denied. Roots and exact files may coexist without implying one
 another.
 
-- [ ] **Step 2: Add exact files to Scope and Grant**
+- [x] **Step 2: Add exact files to Scope and Grant**
 
 Add `ReadFiles` and `DisclosureFiles` to `Scope`, `GrantSpec`, authenticated
 Grant wire data, copy accessors, validation, and path checks. Canonicalization
 must require existing regular non-symlink files. Do not turn file paths into
 their parent roots.
 
-- [ ] **Step 3: Validate task inputs against the explicit Scope**
+- [x] **Step 3: Validate task inputs against the explicit Scope**
 
 Add one mechanical validator that requires every registered input to have
 `READ_LOCAL` exact/root coverage. Whether the model sees the input is decided
@@ -135,26 +137,26 @@ duplicate permission bit. The validator may reject but may not add Authority.
 - Modify: `internal/aip/e2e/authority_ingress_e2e_test.go`
 - Modify: other AIP test fixtures only where the Contract constructor changes
 
-- [ ] **Step 1: Write failing E2E tests**
+- [x] **Step 1: Write failing E2E tests**
 
 Create two files in one external directory. Supply only the first as a
 `TurnRequest` input and exact-file Authority. Prove the Run can read the listed
 file, the sibling is denied by the Gate, and the persisted Contract contains
 only the listed file.
 
-- [ ] **Step 2: Register before state or Candidate publication**
+- [x] **Step 2: Register before state or Candidate publication**
 
 Extend `TurnRequest` with `Inputs []work.InputSpec`. For a new Run, validate and
 hash inputs before assigning persistent IDs or creating Candidate directories;
 then validate them against Scope and pass them into the authenticated Contract.
 
-- [ ] **Step 3: Expose only authorized input metadata to Execution**
+- [x] **Step 3: Expose only authorized input metadata to Execution**
 
 The execution prompt may list the exact path and metadata only for inputs whose
 Grant permits disclosure. It must not expose local-only paths or contents to
 the model.
 
-- [ ] **Step 4: Stop continuation on changed input identity**
+- [x] **Step 4: Stop continuation on changed input identity**
 
 Before resuming, re-open each persisted input without following a leaf symlink
 and verify size and SHA-256. A changed or missing input prevents a new Attempt;
@@ -166,14 +168,14 @@ it does not silently revise the Contract or Grant.
 - Create: `docs/aip/AIP_ARTIFACT_INPUT_OWNERSHIP_STAGE_RESULT.zh-CN.md`
 - Modify: `docs/superpowers/specs/2026-09-02-aip-clean-core-capability-migration.md`
 
-- [ ] **Step 1: Run focused and repeated AIP tests**
+- [x] **Step 1: Run focused and repeated AIP tests**
 
 ```powershell
 & 'C:\Users\huani\.cache\aip-dev\go1.26.5\bin\go.exe' test ./internal/aip/work ./internal/aip/authority ./internal/aip/state ./internal/aip/host ./internal/aip/execution ./internal/aip/e2e -count=1
 & 'C:\Users\huani\.cache\aip-dev\go1.26.5\bin\go.exe' test ./internal/aip/... -count=3
 ```
 
-- [ ] **Step 2: Run static and repository checks**
+- [x] **Step 2: Run static and repository checks**
 
 ```powershell
 & 'C:\Users\huani\.cache\aip-dev\go1.26.5\bin\go.exe' vet ./...
@@ -181,7 +183,7 @@ it does not silently revise the Contract or Grant.
 git diff --check
 ```
 
-- [ ] **Step 3: Record exact scope and remaining boundary**
+- [x] **Step 3: Record exact scope and remaining boundary**
 
 Report production/test line delta, model-call delta, deleted old responsibility,
 owner count, all test outcomes, and explicitly state that binary document/image

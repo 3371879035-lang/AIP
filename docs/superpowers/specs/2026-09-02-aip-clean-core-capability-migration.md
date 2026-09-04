@@ -115,6 +115,18 @@ implicit workspace-only Authority substep, not the Authority-mode UI,
 artifact registration, document parsing, or Terminal rows. Evidence is in
 `docs/aip/AIP_EXPLICIT_AUTHORITY_INGRESS_STAGE_RESULT.zh-CN.md`.
 
+On 2026-09-04, the Artifact input ownership substep replaced that temporary
+broad-root proof with exact, authenticated task inputs. The product entry now
+supplies `InputSpec` values; Work resolves and hashes each regular file into the
+Task Contract, while Authority independently grants exact local-read and model-
+disclosure paths. Execution can consume a listed external file without gaining
+access to its siblings. A missing input grant stops before Run/Candidate
+publication, and changed bytes stop continuation before another Attempt. No
+format parser, evidence directory, language rule, or second permission object
+was introduced. This closes the Clean Core Artifact identity/Authority substep,
+not document understanding or shipped Desktop/CLI/ACP attachment wiring.
+Evidence is in `docs/aip/AIP_ARTIFACT_INPUT_OWNERSHIP_STAGE_RESULT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

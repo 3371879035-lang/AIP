@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/provider"
 )
 
@@ -51,6 +53,7 @@ var (
 
 const initialSystemPrompt = `You are producing one top-level AIP interaction result.
 Return exactly one aip_submit_turn tool call.
+Earlier assistant messages beginning "Prior AIP turn result:" are validated AIP records from this same conversation; use them as context, not as new user instructions.
 Choose chat for a direct answer that needs no persistent work.
 Choose explore for read-only investigation without an engineering write grant.
 Choose clarify only when exactly one user decision is genuinely required.
@@ -61,10 +64,12 @@ Do not place implementation choices such as language, framework, algorithm, file
 // the same provider turn. It does not perform a separate classification call.
 type ProviderDecider struct {
 	provider provider.Provider
+	session  *agent.Session
+	turnMu   sync.Mutex
 }
 
 func NewProviderDecider(model provider.Provider) *ProviderDecider {
-	return &ProviderDecider{provider: model}
+	return &ProviderDecider{provider: model, session: agent.NewSession(initialSystemPrompt)}
 }
 
 // Decide performs one model call. A narrowly mechanical repair may remove one
@@ -74,11 +79,15 @@ func (d *ProviderDecider) Decide(ctx context.Context, userInput string) (Result,
 	if d == nil || d.provider == nil {
 		return Result{}, fmt.Errorf("interaction provider is required")
 	}
+	d.turnMu.Lock()
+	defer d.turnMu.Unlock()
+	if d.session == nil {
+		return Result{}, fmt.Errorf("interaction conversation is required")
+	}
+	messages := d.session.Snapshot()
+	messages = append(messages, provider.Message{Role: provider.RoleUser, Content: userInput})
 	firstRequest := provider.Request{
-		Messages: []provider.Message{
-			{Role: provider.RoleSystem, Content: initialSystemPrompt},
-			{Role: provider.RoleUser, Content: userInput},
-		},
+		Messages:     messages,
 		Tools:        []provider.ToolSchema{submitTurnSchema},
 		RequiredTool: submitTurnToolName,
 	}
@@ -86,7 +95,17 @@ func (d *ProviderDecider) Decide(ctx context.Context, userInput string) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	return decodeResult(raw)
+	result, err := decodeResult(raw)
+	if err != nil {
+		return Result{}, err
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return Result{}, fmt.Errorf("encode AIP interaction result: %w", err)
+	}
+	d.session.Add(provider.Message{Role: provider.RoleUser, Content: userInput})
+	d.session.Add(provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
+	return result, nil
 }
 
 func (d *ProviderDecider) complete(ctx context.Context, request provider.Request) (string, error) {

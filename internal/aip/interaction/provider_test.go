@@ -3,6 +3,7 @@ package interaction
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"reasonix/internal/agent/testutil"
@@ -166,5 +167,122 @@ func TestProviderDeciderReturnsStreamFailureWithoutRetry(t *testing.T) {
 	}
 	if model.CallCount() != 1 {
 		t.Fatalf("provider calls = %d, want 1", model.CallCount())
+	}
+}
+
+func TestProviderDeciderCarriesValidatedTurnsInOneParentConversation(t *testing.T) {
+	model := testutil.NewMock("interaction",
+		submitTurn(`{"disposition":"chat","message":"AIP is the product."}`),
+		submitTurn(`{"disposition":"chat","message":"We were discussing AIP."}`),
+	)
+	decider := NewProviderDecider(model)
+
+	if _, err := decider.Decide(context.Background(), "What is AIP?"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decider.Decide(context.Background(), "What were we discussing?"); err != nil {
+		t.Fatal(err)
+	}
+	if model.CallCount() != 2 {
+		t.Fatalf("provider calls = %d, want one per turn", model.CallCount())
+	}
+	requests := model.Requests()
+	if len(requests) != 2 || len(requests[0].Messages) != 2 || len(requests[1].Messages) != 4 {
+		t.Fatalf("request message counts = %d/%d", len(requests[0].Messages), len(requests[1].Messages))
+	}
+	prior := requests[1].Messages
+	if prior[1].Role != provider.RoleUser || prior[1].Content != "What is AIP?" ||
+		prior[2].Role != provider.RoleAssistant || !strings.Contains(prior[2].Content, `"message":"AIP is the product."`) ||
+		prior[3].Role != provider.RoleUser || prior[3].Content != "What were we discussing?" {
+		t.Fatalf("second-turn conversation = %+v", prior)
+	}
+}
+
+func TestProviderDeciderDoesNotCommitInvalidTurnToConversation(t *testing.T) {
+	model := testutil.NewMock("interaction",
+		submitTurn(`{"disposition":"run","message":"invalid without a contract"}`),
+		submitTurn(`{"disposition":"chat","message":"A clean answer."}`),
+	)
+	decider := NewProviderDecider(model)
+
+	if _, err := decider.Decide(context.Background(), "Invalid turn"); !errors.Is(err, ErrInteractionSemantics) {
+		t.Fatalf("first error = %v", err)
+	}
+	if _, err := decider.Decide(context.Background(), "Start clean"); err != nil {
+		t.Fatal(err)
+	}
+	second := model.Requests()[1].Messages
+	if len(second) != 2 || second[1].Content != "Start clean" {
+		t.Fatalf("invalid turn leaked into next request: %+v", second)
+	}
+}
+
+func TestProviderDeciderConversationsAreIsolated(t *testing.T) {
+	leftModel := testutil.NewMock("left",
+		submitTurn(`{"disposition":"chat","message":"left one"}`),
+		submitTurn(`{"disposition":"chat","message":"left two"}`),
+	)
+	rightModel := testutil.NewMock("right", submitTurn(`{"disposition":"chat","message":"right one"}`))
+	left := NewProviderDecider(leftModel)
+	right := NewProviderDecider(rightModel)
+
+	if _, err := left.Decide(context.Background(), "left history"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := right.Decide(context.Background(), "right history"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := left.Decide(context.Background(), "left follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rightModel.Requests()[0].Messages; len(got) != 2 || strings.Contains(got[1].Content, "left") {
+		t.Fatalf("right conversation contains left history: %+v", got)
+	}
+	if got := leftModel.Requests()[1].Messages; len(got) != 4 || strings.Contains(got[2].Content, "right") {
+		t.Fatalf("left conversation contains right history: %+v", got)
+	}
+}
+
+func TestProviderDeciderCarriesClarificationMeaningIntoCorrectionTurn(t *testing.T) {
+	model := testutil.NewMock("interaction",
+		submitTurn(`{
+			"disposition":"clarify",
+			"message":"Should the report be JSON or CSV?",
+			"task_contract":{
+				"goal":"Produce an offline task summary.",
+				"observable_results":["the summary contains status counts"],
+				"constraints":["do not modify source data"],
+				"unresolved_decisions":["Choose JSON or CSV output."]
+			}
+		}`),
+		submitTurn(`{
+			"disposition":"run",
+			"message":"I will produce JSON without changing the source data.",
+			"task_contract":{
+				"goal":"Produce an offline task summary.",
+				"observable_results":["the JSON summary contains status counts"],
+				"constraints":["do not modify source data"]
+			}
+		}`),
+	)
+	decider := NewProviderDecider(model)
+
+	first, err := decider.Decide(context.Background(), "Create an offline task summary.")
+	if err != nil || first.Disposition != Clarify {
+		t.Fatalf("first result = %+v, %v", first, err)
+	}
+	second, err := decider.Decide(context.Background(), "Use JSON.")
+	if err != nil || second.Disposition != Run {
+		t.Fatalf("second result = %+v, %v", second, err)
+	}
+	contextRecord := model.Requests()[1].Messages[2].Content
+	for _, required := range []string{
+		`"goal":"Produce an offline task summary."`,
+		`"constraints":["do not modify source data"]`,
+		`"unresolved_decisions":["Choose JSON or CSV output."]`,
+	} {
+		if !strings.Contains(contextRecord, required) {
+			t.Fatalf("prior clarification lost %s: %s", required, contextRecord)
+		}
 	}
 }

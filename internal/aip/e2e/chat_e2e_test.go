@@ -9,7 +9,6 @@ import (
 
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/authority"
-	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/outcome"
@@ -17,12 +16,6 @@ import (
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
-
-type unusedRuntime struct{}
-
-func (unusedRuntime) Execute(context.Context, execution.Request) (execution.Result, error) {
-	panic("chat or invalid interaction invoked Runtime")
-}
 
 type unusedHarness struct{}
 
@@ -39,7 +32,7 @@ func interactionTurn(arguments string) testutil.Turn {
 func newInteractionHost(t *testing.T, model *testutil.MockProvider, stateRoot string) *host.TurnHost {
 	t.Helper()
 	turnHost, err := host.New(host.Dependencies{
-		Decider: interaction.NewProviderDecider(model), Runtime: unusedRuntime{}, Harness: unusedHarness{},
+		Decider: interaction.NewProviderDecider(model), Engine: mustEngine(t, testutil.NewMock("unused-execution")), Harness: unusedHarness{},
 		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
 		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{}, IDs: &sequenceIDs{},

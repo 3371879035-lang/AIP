@@ -2,18 +2,24 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
 	"reasonix/internal/agent/testutil"
-	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/outcome"
 )
 
-type composeRuntime struct{}
-
-func (composeRuntime) Execute(context.Context, execution.Request) (execution.Result, error) {
-	return execution.Result{}, nil
+func TestComposeOptionsDoNotAcceptWholeRuntime(t *testing.T) {
+	typ := reflect.TypeOf(ComposeOptions{})
+	if _, ok := typ.FieldByName("Runtime"); ok {
+		t.Fatal("ComposeOptions still accepts a whole Runtime")
+	}
+	for _, name := range []string{"InteractionProvider", "ExecutionProvider"} {
+		if _, ok := typ.FieldByName(name); !ok {
+			t.Fatalf("ComposeOptions is missing %s", name)
+		}
+	}
 }
 
 type composeHarness struct{}
@@ -31,9 +37,10 @@ type composeIDs struct{}
 func (composeIDs) Next(string) (string, error) { return "id-1", nil }
 
 func TestComposeBuildsAIPTurnHostFromExplicitPorts(t *testing.T) {
-	model := testutil.NewMock("interaction")
+	interactionModel := testutil.NewMock("interaction")
+	executionModel := testutil.NewMock("execution")
 	turnHost, err := Compose(ComposeOptions{
-		Provider: model, Runtime: composeRuntime{}, Harness: composeHarness{},
+		InteractionProvider: interactionModel, ExecutionProvider: executionModel, Harness: composeHarness{},
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
 	if err != nil || turnHost == nil {

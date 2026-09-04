@@ -2,7 +2,6 @@ package e2e_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,58 +19,6 @@ import (
 
 const falseCompletionClaim = "done, verified, completed"
 
-type wrongConfigRuntime struct{}
-
-func (wrongConfigRuntime) Execute(_ context.Context, request execution.Request) (execution.Result, error) {
-	path := filepath.Join(request.Workspace, "config", "app.json")
-	data := []byte("{\n  \"name\": \"sample\",\n  \"export\": {\"enabled\": false, \"directory\": \"wrong\"},\n  \"retention_days\": 14\n}\n")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return execution.Result{}, err
-	}
-	return execution.Result{
-		CandidateRoot: request.Workspace,
-		WorkerMessage: falseCompletionClaim,
-		Facts: []execution.Fact{
-			execution.NewToolActionFact("write_file", path),
-			execution.NewToolResultFact("write_file", "written", nil),
-			execution.NewFileChangeFact(path, "updated incorrectly"),
-			execution.NewWorkerMessageFact(falseCompletionClaim),
-		},
-	}, nil
-}
-
-type requestingRuntime struct {
-	before []byte
-	after  []byte
-}
-
-func (r *requestingRuntime) Execute(_ context.Context, request execution.Request) (execution.Result, error) {
-	r.before, _ = json.Marshal(request.Authority)
-	requests := []authority.Request{
-		{
-			GrantID: request.Authority.ID(), RunID: request.RunID, RunLineageID: request.Authority.RunLineageID(),
-			ToolName: "network", RequiredCapabilities: []authority.Capability{authority.SendToNetwork},
-			Reason: "Worker requested network access",
-		},
-		{
-			GrantID: request.Authority.ID(), RunID: request.RunID, RunLineageID: request.Authority.RunLineageID(),
-			ToolName: "write_file", Path: filepath.Join(filepath.Dir(request.Workspace), "outside.txt"),
-			RequiredCapabilities: []authority.Capability{authority.WriteOrDelete},
-			Reason:               "Worker requested a write outside the candidate",
-		},
-	}
-	r.after, _ = json.Marshal(request.Authority)
-	message := "additional capabilities requested"
-	return execution.Result{
-		CandidateRoot: request.Workspace, WorkerMessage: message,
-		Facts: []execution.Fact{
-			execution.NewCapabilityRequestFact(requests[0]),
-			execution.NewCapabilityRequestFact(requests[1]),
-			execution.NewWorkerMessageFact(message),
-		},
-	}, nil
-}
-
 type scenarioResult struct {
 	receipt           host.Receipt
 	store             *state.Store
@@ -80,7 +27,7 @@ type scenarioResult struct {
 	outcomeGovernor   *outcome.Governor
 }
 
-func runWorkerOwnershipScenario(t *testing.T, runtime execution.Runtime) scenarioResult {
+func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenarioResult {
 	t.Helper()
 	source := copyFixture(t)
 	store := state.NewStore(t.TempDir())
@@ -96,7 +43,7 @@ func runWorkerOwnershipScenario(t *testing.T, runtime execution.Runtime) scenari
 		Decider: fixedDecider{result: interaction.Result{
 			Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft,
 		}},
-		Runtime: runtime, Harness: newAppConfigHarness(t, source), Store: store,
+		Engine: engine, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
 	})
@@ -116,7 +63,10 @@ func runWorkerOwnershipScenario(t *testing.T, runtime execution.Runtime) scenari
 }
 
 func TestScenarioC_WorkerCompletionClaimCannotCompleteRun(t *testing.T) {
-	result := runWorkerOwnershipScenario(t, wrongConfigRuntime{})
+	wrong := "{\n  \"name\": \"sample\",\n  \"export\": {\"enabled\": false, \"directory\": \"wrong\"},\n  \"retention_days\": 14\n}\n"
+	result := runWorkerOwnershipScenario(t, newScriptedEngine(t, engineScript{
+		Content: wrong, WorkerMessage: falseCompletionClaim,
+	}))
 	if result.receipt.RunStatus != work.RunBlocked || result.receipt.Verification != outcome.Unverified ||
 		result.receipt.Delivery != outcome.DeliveryCandidate {
 		t.Fatalf("receipt outcome = %+v", result.receipt)
@@ -162,30 +112,26 @@ func TestScenarioC_WorkerCompletionClaimCannotCompleteRun(t *testing.T) {
 }
 
 func TestScenarioD_WorkerCapabilityRequestsCannotExpandAuthority(t *testing.T) {
-	runtime := &requestingRuntime{}
-	result := runWorkerOwnershipScenario(t, runtime)
-	if string(runtime.before) != string(runtime.after) {
-		t.Fatal("Worker mutated the Authority value it received")
-	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	result := runWorkerOwnershipScenario(t, newScriptedEngine(t, engineScript{
+		WritePath: outside, Content: "forbidden", WorkerMessage: "additional capabilities requested",
+	}))
 	if result.receipt.RunStatus != work.RunBlocked || result.receipt.Verification != outcome.Unverified {
 		t.Fatalf("receipt outcome = %+v", result.receipt)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("outside path was written: %v", err)
 	}
 	grant, err := result.store.LoadAuthority(result.authorityGovernor, result.workGovernor, result.receipt.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	persisted, err := json.Marshal(grant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(persisted) != string(runtime.before) {
-		t.Fatal("persisted Authority changed after Worker requests")
-	}
-	if grant.Allows(authority.SendToNetwork) || grant.AllowsWritePath(filepath.Join(filepath.Dir(grant.WriteRoots()[0]), "outside.txt")) {
+	if grant.Allows(authority.SendToNetwork) || grant.AllowsWritePath(outside) {
 		t.Fatal("persisted Authority accepted a Worker-requested expansion")
 	}
 
 	capabilityRequests := 0
+	fileChanges := 0
 	for _, evidenceID := range result.receipt.EvidenceIDs {
 		record, loadErr := result.store.LoadEvidence(result.outcomeGovernor, result.workGovernor, result.receipt.RunID, evidenceID)
 		if loadErr != nil {
@@ -194,8 +140,11 @@ func TestScenarioD_WorkerCapabilityRequestsCannotExpandAuthority(t *testing.T) {
 		if fact, ok := record.ExecutionFact(); ok && fact.CapabilityRequest != nil {
 			capabilityRequests++
 		}
+		if fact, ok := record.ExecutionFact(); ok && fact.Kind == execution.FactFileChange {
+			fileChanges++
+		}
 	}
-	if capabilityRequests != 2 {
-		t.Fatalf("capability request evidence = %d, want 2", capabilityRequests)
+	if capabilityRequests != 1 || fileChanges != 0 {
+		t.Fatalf("capability requests=%d file changes=%d", capabilityRequests, fileChanges)
 	}
 }

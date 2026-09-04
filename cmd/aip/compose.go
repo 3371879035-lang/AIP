@@ -16,18 +16,18 @@ import (
 )
 
 type ComposeOptions struct {
-	Provider      provider.Provider
-	Runtime       execution.Runtime
-	Harness       outcome.Harness
-	StateRoot     string
-	CandidateRoot string
-	Clock         host.Clock
-	IDs           host.IDSource
+	InteractionProvider provider.Provider
+	ExecutionProvider   provider.Provider
+	Harness             outcome.Harness
+	StateRoot           string
+	CandidateRoot       string
+	Clock               host.Clock
+	IDs                 host.IDSource
 }
 
 func Compose(options ComposeOptions) (*host.TurnHost, error) {
-	if options.Provider == nil || options.Runtime == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
-		return nil, fmt.Errorf("Provider, Runtime, Harness, Clock, and ID source are required")
+	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
+		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")
 	}
 	stateRoot, err := absoluteRoot("state", options.StateRoot)
 	if err != nil {
@@ -37,8 +37,12 @@ func Compose(options ComposeOptions) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, err
 	}
+	engine, err := execution.NewEngine(options.ExecutionProvider)
+	if err != nil {
+		return nil, err
+	}
 	return host.New(host.Dependencies{
-		Decider: interaction.NewProviderDecider(options.Provider), Runtime: options.Runtime, Harness: options.Harness,
+		Decider: interaction.NewProviderDecider(options.InteractionProvider), Engine: engine, Harness: options.Harness,
 		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
 		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,

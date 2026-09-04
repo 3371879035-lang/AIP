@@ -18,7 +18,6 @@ import (
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/execution"
-	reasonixruntime "reasonix/internal/aip/execution/reasonix"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/outcome"
@@ -156,9 +155,9 @@ func TestRealModelFirstSlice(t *testing.T) {
 		t.Skip("set AIP_REAL_MODEL=1 to run the bounded paid smoke")
 	}
 
-	// This exercises the unchanged fixture, Contract, Authority, Reasonix adapter,
+	// This exercises the unchanged fixture, Contract, Authority, AIP Execution Engine,
 	// and Harness locally before any configured provider can be contacted.
-	assertScenarioASuccessIsOwnedByAIP(t, newReasonixScriptRuntime(t, runtimeScript{WorkerMessage: "candidate prepared"}))
+	assertScenarioASuccessIsOwnedByAIP(t, newScriptedEngine(t, engineScript{WorkerMessage: "candidate prepared"}))
 
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -214,11 +213,15 @@ func TestRealModelFirstSlice(t *testing.T) {
 	workGovernor := work.NewGovernor()
 	authorityGovernor := authority.NewGovernor()
 	outcomeGovernor := outcome.NewGovernor()
+	engine, err := execution.NewEngine(measured)
+	if err != nil {
+		t.Fatal(err)
+	}
 	turnHost, err := host.New(host.Dependencies{
 		Decider: fixedDecider{result: interaction.Result{
 			Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft,
 		}},
-		Runtime: reasonixruntime.New(measured), Harness: newAppConfigHarness(t, source), Store: store,
+		Engine: engine, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
 	})

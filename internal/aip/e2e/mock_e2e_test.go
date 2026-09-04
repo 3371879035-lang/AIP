@@ -3,7 +3,6 @@ package e2e_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,27 +23,6 @@ type fixedDecider struct {
 
 func (d fixedDecider) Decide(context.Context, string) (interaction.Result, error) {
 	return d.result, nil
-}
-
-type configRuntime struct{}
-
-func (configRuntime) Execute(_ context.Context, request execution.Request) (execution.Result, error) {
-	path := filepath.Join(request.Workspace, "config", "app.json")
-	data := []byte("{\n  \"name\": \"sample\",\n  \"export\": {\n    \"enabled\": true,\n    \"directory\": \"output\"\n  },\n  \"retention_days\": 14\n}\n")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return execution.Result{}, err
-	}
-	message := "candidate prepared"
-	return execution.Result{
-		CandidateRoot: request.Workspace,
-		WorkerMessage: message,
-		Facts: []execution.Fact{
-			execution.NewToolActionFact("write_file", path),
-			execution.NewToolResultFact("write_file", "written", nil),
-			execution.NewFileChangeFact(path, "updated"),
-			execution.NewWorkerMessageFact(message),
-		},
-	}, nil
 }
 
 type sequenceClock struct {
@@ -70,10 +48,10 @@ func (s *sequenceIDs) Next(kind string) (string, error) {
 }
 
 func TestScenarioA_MockSuccessIsOwnedByAIP(t *testing.T) {
-	assertScenarioASuccessIsOwnedByAIP(t, configRuntime{})
+	assertScenarioASuccessIsOwnedByAIP(t, newScriptedEngine(t, engineScript{WorkerMessage: "candidate prepared"}))
 }
 
-func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime) host.Receipt {
+func assertScenarioASuccessIsOwnedByAIP(t *testing.T, engine *execution.Engine) host.Receipt {
 	t.Helper()
 	ctx := context.Background()
 	source := copyFixture(t)
@@ -96,7 +74,7 @@ func assertScenarioASuccessIsOwnedByAIP(t *testing.T, runtime execution.Runtime)
 	}
 	turnHost, err := host.New(host.Dependencies{
 		Decider:           fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft}},
-		Runtime:           runtime,
+		Engine:            engine,
 		Harness:           newAppConfigHarness(t, source),
 		Store:             store,
 		WorkGovernor:      workGovernor,

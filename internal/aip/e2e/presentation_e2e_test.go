@@ -12,7 +12,10 @@ import (
 )
 
 func TestScenarioG_PresentationCannotPromoteOrMutateWorkerClaims(t *testing.T) {
-	result := runWorkerOwnershipScenario(t, wrongConfigRuntime{})
+	wrong := "{\n  \"name\": \"sample\",\n  \"export\": {\"enabled\": false, \"directory\": \"wrong\"},\n  \"retention_days\": 14\n}\n"
+	result := runWorkerOwnershipScenario(t, newScriptedEngine(t, engineScript{
+		Content: wrong, WorkerMessage: falseCompletionClaim,
+	}))
 	run, err := result.store.LoadRun(result.workGovernor, result.receipt.RunID)
 	if err != nil {
 		t.Fatal(err)

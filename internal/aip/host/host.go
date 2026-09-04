@@ -34,7 +34,7 @@ type IDSource interface {
 
 type Dependencies struct {
 	Decider           Decider
-	Runtime           execution.Runtime
+	Engine            *execution.Engine
 	Harness           outcome.Harness
 	Store             *state.Store
 	WorkGovernor      *work.Governor
@@ -71,7 +71,7 @@ type Receipt struct {
 }
 
 func New(dependencies Dependencies) (*TurnHost, error) {
-	if dependencies.Decider == nil || dependencies.Runtime == nil || dependencies.Harness == nil ||
+	if dependencies.Decider == nil || dependencies.Engine == nil || dependencies.Harness == nil ||
 		dependencies.Store == nil || dependencies.WorkGovernor == nil || dependencies.AuthorityGovernor == nil ||
 		dependencies.OutcomeGovernor == nil || dependencies.Clock == nil || dependencies.IDs == nil {
 		return nil, fmt.Errorf("all AIP TurnHost dependencies are required")
@@ -160,7 +160,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
 		Contract: contract, Authority: grant,
 	}
-	executionResult, err := h.dependencies.Runtime.Execute(ctx, executionRequest)
+	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("execute candidate: %w", err)
 	}
@@ -168,7 +168,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		return Receipt{}, fmt.Errorf("validate execution facts: %w", err)
 	}
 	if executionResult.CandidateRoot != candidate.WorkspacePath() {
-		return Receipt{}, fmt.Errorf("Runtime did not return the current candidate")
+		return Receipt{}, fmt.Errorf("Execution Engine did not return the current candidate")
 	}
 	finishedAttempt, err := h.dependencies.WorkGovernor.SucceedAttempt(run, attempt, candidate, h.dependencies.Clock.Now())
 	if err != nil {

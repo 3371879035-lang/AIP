@@ -60,38 +60,74 @@ func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 	}
 }
 
-func TestStructuralDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
-	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairStructural)
-	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
+	for _, scope := range []outcome.RepairScope{
+		outcome.RepairNoChange, outcome.RepairStructural, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
+	} {
+		t.Run(string(scope), func(t *testing.T) {
+			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope)
+			first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			if err != nil {
+				t.Fatalf("diagnostic continuation: %v", err)
+			}
+			if paused.RunID != first.RunID || paused.AttemptID != second.AttemptID || paused.RunStatus != work.RunBlocked ||
+				paused.Delivery != outcome.DeliveryNone || diagnosisModel.CallCount() != 1 {
+				t.Fatalf("paused receipt = %+v, diagnosis calls=%d", paused, diagnosisModel.CallCount())
+			}
+			if executionModel.CallCount() != 4 {
+				t.Fatalf("execution continued after %s diagnosis: %d calls", scope, executionModel.CallCount())
+			}
+			if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
+				t.Fatalf("%s diagnosis created Attempt 3", scope)
+			}
+			pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			if err != nil || pausedAgain.AttemptID != second.AttemptID || diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
+				t.Fatalf("persisted diagnosis was not reused: %+v, %v; diagnosis=%d execution=%d", pausedAgain, err, diagnosisModel.CallCount(), executionModel.CallCount())
+			}
+			for _, internal := range []string{"Host", "Harness", "Candidate", "Checker", "repair_scope"} {
+				if strings.Contains(paused.Message, internal) {
+					t.Fatalf("diagnosis projection leaked %q: %q", internal, paused.Message)
+				}
+			}
+		})
+	}
+}
+
+func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
+	source := copyFixture(t)
+	executionModel := testutil.NewMock("aip-execution",
+		testutil.ErrorTurn(errors.New("first failure")),
+		testutil.ErrorTurn(errors.New("different failure")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-3", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	engine, err := execution.NewEngine(executionModel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	draft := work.ContractDraft{Goal: "enable export", ObservableResults: []string{"export is enabled"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update it.", Contract: &draft}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: state.NewStore(t.TempDir()),
+		WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
-	if err != nil {
-		t.Fatalf("diagnostic continuation: %v", err)
-	}
-	if paused.RunID != first.RunID || paused.AttemptID != second.AttemptID || paused.RunStatus != work.RunBlocked ||
-		paused.Delivery != outcome.DeliveryNone || diagnosisModel.CallCount() != 1 {
-		t.Fatalf("paused receipt = %+v, diagnosis calls=%d", paused, diagnosisModel.CallCount())
-	}
-	if executionModel.CallCount() != 4 {
-		t.Fatalf("execution continued after structural diagnosis: %d calls", executionModel.CallCount())
-	}
-	if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
-		t.Fatal("structural diagnosis created Attempt 3")
-	}
-	pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
-	if err != nil || pausedAgain.AttemptID != second.AttemptID || diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
-		t.Fatalf("persisted diagnosis was not reused: %+v, %v; diagnosis=%d execution=%d", pausedAgain, err, diagnosisModel.CallCount(), executionModel.CallCount())
-	}
-	for _, internal := range []string{"Host", "Harness", "Candidate", "Checker", "repair_scope"} {
-		if strings.Contains(paused.Message, internal) {
-			t.Fatalf("diagnosis projection leaked %q: %q", internal, paused.Message)
-		}
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
+	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunCompleted {
+		t.Fatalf("different failures did not continue normally: %+v, %v", third, err)
 	}
 }
 

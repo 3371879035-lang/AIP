@@ -465,9 +465,6 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	if err != nil {
 		return Receipt{}, fmt.Errorf("transition Run: %w", err)
 	}
-	if err := h.dependencies.Store.SaveRun(ctx, run, finalRun); err != nil {
-		return Receipt{}, fmt.Errorf("persist Run transition: %w", err)
-	}
 	deliveryID, err := h.nextID("delivery")
 	if err != nil {
 		return Receipt{}, err
@@ -480,8 +477,8 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	if err != nil {
 		return Receipt{}, fmt.Errorf("offer candidate: %w", err)
 	}
-	if err := h.dependencies.Store.SaveDeliveryCandidate(ctx, finalRun, finishedAttempt, acceptance, delivery); err != nil {
-		return Receipt{}, fmt.Errorf("persist candidate Delivery: %w", err)
+	if err := h.dependencies.Store.PublishRunOutcome(ctx, run, finalRun, finishedAttempt, acceptance, delivery); err != nil {
+		return Receipt{}, fmt.Errorf("publish Run outcome: %w", err)
 	}
 	view, err := presentation.Project(finalRun, acceptance.Strength(), &delivery, evidenceIDs(evidence))
 	if err != nil {

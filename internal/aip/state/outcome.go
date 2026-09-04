@@ -214,6 +214,43 @@ func (s *Store) SaveDeliveryCandidate(ctx context.Context, run work.RunRecord, a
 	return rootedAtomicCreate(root, filepath.Join(runDir, deliveryFile(record.ID(), record.Version())), data, 0o600)
 }
 
+// PublishRunOutcome durably creates the Delivery candidate before committing
+// the Run successor. The Run version is the authoritative commit record, so a
+// completed or verification-blocked Run cannot become visible without its
+// matching Delivery already present.
+func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun work.RunRecord, attempt work.AttemptRecord, acceptance outcome.AcceptanceRecord, delivery outcome.DeliveryRecord) error {
+	if err := contextError(ctx); err != nil {
+		return err
+	}
+	if previousRun.Status() != work.RunRunning || (finalRun.Status() != work.RunCompleted && finalRun.Status() != work.RunBlocked) {
+		return fmt.Errorf("Run outcome publication requires a running Run and completed or blocked successor")
+	}
+	if delivery.Status() != outcome.DeliveryCandidate || delivery.Version() != 1 {
+		return fmt.Errorf("Run outcome publication requires an initial Delivery candidate")
+	}
+	if err := work.ValidateRunSuccessor(previousRun, finalRun); err != nil {
+		return err
+	}
+	if err := outcome.ValidateDeliveryForWork(delivery, finalRun, attempt, acceptance); err != nil {
+		return err
+	}
+	root, runDir, err := s.openCurrentWork(previousRun, attempt)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := requirePersisted(root, filepath.Join(runDir, acceptanceFile(acceptance.ID())), acceptance); err != nil {
+		return fmt.Errorf("compare Acceptance: %w", err)
+	}
+	if err := createOrRequireRecord(root, filepath.Join(runDir, deliveryFile(delivery.ID(), delivery.Version())), delivery); err != nil {
+		return fmt.Errorf("persist Delivery candidate: %w", err)
+	}
+	if err := requireLatestRun(root, runDir, previousRun); err != nil {
+		return fmt.Errorf("recheck current Run: %w", err)
+	}
+	return createRunVersion(root, runDir, finalRun)
+}
+
 func (s *Store) SaveDelivery(ctx context.Context, previous, next outcome.DeliveryRecord) error {
 	if err := contextError(ctx); err != nil {
 		return err

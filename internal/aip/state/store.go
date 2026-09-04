@@ -179,6 +179,85 @@ func (s *Store) SaveAttempt(ctx context.Context, run work.RunRecord, previous, n
 	return nil
 }
 
+// SaveFailureAndBlock publishes one failed Attempt and the blocked Run that
+// commits it. The Run version is written last, so an interrupted write cannot
+// make an unlinked Attempt authoritative.
+func (s *Store) SaveFailureAndBlock(ctx context.Context, previousRun work.RunRecord, previousAttempt, failedAttempt work.AttemptRecord, blockedRun work.RunRecord) error {
+	if err := contextError(ctx); err != nil {
+		return err
+	}
+	if failedAttempt.Status() != work.AttemptFailed || blockedRun.Status() != work.RunBlocked {
+		return fmt.Errorf("failure publication requires a failed Attempt and blocked Run")
+	}
+	if err := work.ValidateAttemptSuccessor(previousAttempt, failedAttempt); err != nil {
+		return err
+	}
+	if err := work.ValidateRunSuccessor(previousRun, blockedRun); err != nil {
+		return err
+	}
+	if err := work.ValidateCurrentAttempt(previousRun, previousAttempt); err != nil {
+		return err
+	}
+	root, err := s.openRoot(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, previousRun.ID(), true)
+	if err != nil {
+		return err
+	}
+	if err := requireLatestRun(root, runDir, previousRun); err != nil {
+		return fmt.Errorf("compare current Run: %w", err)
+	}
+	if err := requirePersisted(root, filepath.Join(runDir, attemptFile(previousAttempt.Sequence(), previousAttempt.Version())), previousAttempt); err != nil {
+		return fmt.Errorf("compare current Attempt: %w", err)
+	}
+	if err := createOrRequireRecord(root, filepath.Join(runDir, attemptFile(failedAttempt.Sequence(), failedAttempt.Version())), failedAttempt); err != nil {
+		return fmt.Errorf("persist failed Attempt: %w", err)
+	}
+	if err := requireLatestRun(root, runDir, previousRun); err != nil {
+		return fmt.Errorf("recheck current Run: %w", err)
+	}
+	return createRunVersion(root, runDir, blockedRun)
+}
+
+// SaveResumption publishes a fresh running Attempt and then commits the
+// blocked-to-running Run successor that links it.
+func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, nextAttempt work.AttemptRecord) error {
+	if err := contextError(ctx); err != nil {
+		return err
+	}
+	if blockedRun.Status() != work.RunBlocked || resumedRun.Status() != work.RunRunning || nextAttempt.Status() != work.AttemptRunning {
+		return fmt.Errorf("resumption requires blocked-to-running Run and a running Attempt")
+	}
+	if err := work.ValidateRunSuccessor(blockedRun, resumedRun); err != nil {
+		return err
+	}
+	if err := work.ValidateCurrentAttempt(resumedRun, nextAttempt); err != nil {
+		return err
+	}
+	root, err := s.openRoot(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, blockedRun.ID(), true)
+	if err != nil {
+		return err
+	}
+	if err := requireLatestRun(root, runDir, blockedRun); err != nil {
+		return fmt.Errorf("compare blocked Run: %w", err)
+	}
+	if err := createOrRequireRecord(root, filepath.Join(runDir, attemptFile(nextAttempt.Sequence(), nextAttempt.Version())), nextAttempt); err != nil {
+		return fmt.Errorf("persist resumed Attempt: %w", err)
+	}
+	if err := requireLatestRun(root, runDir, blockedRun); err != nil {
+		return fmt.Errorf("recheck blocked Run: %w", err)
+	}
+	return createRunVersion(root, runDir, resumedRun)
+}
+
 func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int) (work.AttemptRecord, error) {
 	if sequence <= 0 {
 		return work.AttemptRecord{}, fmt.Errorf("positive attempt sequence is required")
@@ -196,9 +275,21 @@ func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int)
 	if err != nil {
 		return work.AttemptRecord{}, err
 	}
+	latestRun := runs[len(runs)-1]
+	attemptIDs := latestRun.AttemptIDs()
+	if sequence > len(attemptIDs) || attemptIDs[sequence-1] != fmt.Sprintf("attempt-%04d", sequence) {
+		return work.AttemptRecord{}, fmt.Errorf("Attempt sequence is not linked by the authoritative Run")
+	}
 	attempts, err := loadAttemptChain(root, governor, runDir, runID, sequence)
 	if err != nil {
 		return work.AttemptRecord{}, err
+	}
+	initialAttempts := attempts
+	if sequence != 1 {
+		initialAttempts, err = loadAttemptChain(root, governor, runDir, runID, 1)
+		if err != nil {
+			return work.AttemptRecord{}, err
+		}
 	}
 	contractRevision, err := contractRevisionFromID(runs[0].ContractRevisionID())
 	if err != nil {
@@ -208,7 +299,7 @@ func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int)
 	if err != nil {
 		return work.AttemptRecord{}, err
 	}
-	if err := work.ValidateInitialWork(contract, runs[0], attempts[0]); err != nil {
+	if err := work.ValidateInitialWork(contract, runs[0], initialAttempts[0]); err != nil {
 		return work.AttemptRecord{}, fmt.Errorf("validate persisted work lineage: %w", err)
 	}
 	return attempts[len(attempts)-1], nil
@@ -449,6 +540,26 @@ func requirePersisted(root *os.Root, name string, record any) error {
 		return fmt.Errorf("persisted predecessor no longer matches")
 	}
 	return nil
+}
+
+func createOrRequireRecord(root *os.Root, name string, record any) error {
+	data, err := encodeRecord(record)
+	if err != nil {
+		return err
+	}
+	if _, err := root.Lstat(name); err == nil {
+		return requirePersisted(root, name, record)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := rootedAtomicCreate(root, name, data, 0o600); err == nil {
+		return nil
+	} else {
+		if persistedErr := requirePersisted(root, name, record); persistedErr == nil {
+			return nil
+		}
+		return err
+	}
 }
 
 func requireLatestRun(root *os.Root, runDir string, run work.RunRecord) error {

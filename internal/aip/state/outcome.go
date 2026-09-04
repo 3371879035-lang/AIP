@@ -251,7 +251,8 @@ func loadCurrentWork(root *os.Root, governor *work.Governor, runID string) (stri
 	if err != nil {
 		return "", work.TaskContractRevision{}, work.RunRecord{}, work.AttemptRecord{}, err
 	}
-	attempts, err := loadAttemptChain(root, governor, runDir, runID, 1)
+	latestRun := runs[len(runs)-1]
+	attempts, err := loadAttemptChain(root, governor, runDir, runID, len(latestRun.AttemptIDs()))
 	if err != nil {
 		return "", work.TaskContractRevision{}, work.RunRecord{}, work.AttemptRecord{}, err
 	}
@@ -263,7 +264,7 @@ func loadCurrentWork(root *os.Root, governor *work.Governor, runID string) (stri
 	if err != nil {
 		return "", work.TaskContractRevision{}, work.RunRecord{}, work.AttemptRecord{}, err
 	}
-	return runDir, contract, runs[len(runs)-1], attempts[len(attempts)-1], nil
+	return runDir, contract, latestRun, attempts[len(attempts)-1], nil
 }
 
 func loadEvidence(root *os.Root, governor *outcome.Governor, runDir, evidenceID string) (outcome.EvidenceRecord, error) {

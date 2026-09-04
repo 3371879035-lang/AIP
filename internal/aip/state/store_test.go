@@ -2,6 +2,7 @@ package state_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -199,6 +200,65 @@ func TestStoreRejectsStaleResumptionAcrossStores(t *testing.T) {
 	}
 	if err := second.SaveResumption(ctx, blocked, resumed, next); err == nil {
 		t.Fatal("stale Store replayed an already committed resumption")
+	}
+}
+
+func TestStoreResumptionRecoversMatchingInterruptedAttemptWrite(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := governor.FailAttempt(run, attempt, "provider unavailable", time.Unix(101, 0).UTC())
+	blocked, _ := governor.BlockRun(run, "provider unavailable", time.Unix(101, 0).UTC())
+	if err := store.SaveFailureAndBlock(ctx, run, attempt, failed, blocked); err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, _ := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	data, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	orphan := filepath.Join(root, "runs", run.ID(), "attempt-0002-v00000000000000000001.json")
+	if err := os.WriteFile(orphan, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveResumption(ctx, blocked, resumed, next); err != nil {
+		t.Fatalf("matching interrupted write was not recovered: %v", err)
+	}
+	loaded, err := store.LoadRun(governor, run.ID())
+	if err != nil || loaded.Status() != work.RunRunning {
+		t.Fatalf("resumed Run = %+v, %v", loaded, err)
+	}
+}
+
+func TestStoreResumptionRejectsDifferentInterruptedAttemptWrite(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := governor.FailAttempt(run, attempt, "provider unavailable", time.Unix(101, 0).UTC())
+	blocked, _ := governor.BlockRun(run, "provider unavailable", time.Unix(101, 0).UTC())
+	if err := store.SaveFailureAndBlock(ctx, run, attempt, failed, blocked); err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, _ := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	orphan := filepath.Join(root, "runs", run.ID(), "attempt-0002-v00000000000000000001.json")
+	if err := os.WriteFile(orphan, []byte(`{"forged":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveResumption(ctx, blocked, resumed, next); err == nil {
+		t.Fatal("different interrupted Attempt was accepted")
+	}
+	loaded, err := store.LoadRun(governor, run.ID())
+	if err != nil || loaded.Status() != work.RunBlocked {
+		t.Fatalf("failed resumption changed authoritative Run: %+v, %v", loaded, err)
 	}
 }
 

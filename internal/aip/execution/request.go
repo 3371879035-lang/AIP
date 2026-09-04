@@ -1,10 +1,6 @@
-// Package execution defines the narrow seam between AIP product governance
-// and a low-level execution runtime. Runtime implementations perform work and
-// report facts; they do not own Run, Verification, Delivery, or user meaning.
 package execution
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,10 +8,6 @@ import (
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 )
-
-type Runtime interface {
-	Execute(context.Context, Request) (Result, error)
-}
 
 type Request struct {
 	RunID     string
@@ -62,7 +54,7 @@ func ValidateResult(request Request, result Result) error {
 			return fmt.Errorf("resolve candidate root: %w", err)
 		}
 		if !samePath(candidate, workspace) {
-			return fmt.Errorf("Runtime returned a candidate outside its execution workspace")
+			return fmt.Errorf("Execution Engine returned a candidate outside its execution workspace")
 		}
 	}
 	workerMessageFacts := 0

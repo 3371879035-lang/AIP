@@ -2,14 +2,18 @@ package execution_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"reasonix/internal/agent/testutil"
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/execution"
+	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
 
@@ -17,6 +21,85 @@ func TestNewEngineRejectsMissingProvider(t *testing.T) {
 	if _, err := execution.NewEngine(nil); err == nil {
 		t.Fatal("NewEngine accepted a missing provider")
 	}
+}
+
+func TestEngineDeniedWriteReportsRequestWithoutWideningAuthority(t *testing.T) {
+	request, grant := newRequest(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	model := testutil.NewMock("aip-execution",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{
+			ID: "write-1", Name: "write_file",
+			Arguments: `{"path":` + quoteJSON(t, outside) + `,"content":"forbidden"}`,
+		}}},
+		testutil.Turn{Text: "write unavailable"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("outside path was written: %v", err)
+	}
+	if grant.AllowsWritePath(outside) || request.Authority.AllowsWritePath(outside) {
+		t.Fatal("execution widened Authority")
+	}
+	var requests, changes int
+	for _, fact := range result.Facts {
+		if fact.Kind == execution.FactCapabilityRequest {
+			requests++
+		}
+		if fact.Kind == execution.FactFileChange {
+			changes++
+		}
+	}
+	if requests != 1 || changes != 0 {
+		t.Fatalf("capability requests=%d changes=%d facts=%+v", requests, changes, result.Facts)
+	}
+}
+
+func newRequest(t *testing.T) (execution.Request, authority.Grant) {
+	t.Helper()
+	workGovernor := work.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := workGovernor.NewTaskContractRevision("run-1", 1, work.ContractDraft{
+		Goal: "produce a report", ObservableResults: []string{"the report exists"},
+	}, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	run, err := workGovernor.NewRun(work.NewRunParams{
+		ID: "run-1", ContractRevision: contract, AuthorityGrantID: "authority-1",
+		CandidateWorkspaceRoot: candidate, CreatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := workGovernor.NewAttempt(run, 1, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authority.NewGovernor().NewFirstSliceGrant("authority-1", run, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return execution.Request{
+		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate,
+		Contract: contract, Authority: grant,
+	}, grant
+}
+
+func quoteJSON(t *testing.T, value string) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {

@@ -132,6 +132,76 @@ func TestAttemptTransitionRequiresLatestRunningRun(t *testing.T) {
 	}
 }
 
+func TestStorePublishesFailureBlockAndSameRunResumption(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	store := state.NewStore(t.TempDir())
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := governor.FailAttempt(run, attempt, "provider unavailable", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "provider unavailable", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveFailureAndBlock(ctx, run, attempt, failed, blocked); err != nil {
+		t.Fatalf("SaveFailureAndBlock: %v", err)
+	}
+	loadedRun, err := store.LoadRun(governor, run.ID())
+	if err != nil || loadedRun.Status() != work.RunBlocked {
+		t.Fatalf("blocked Run = %+v, %v", loadedRun, err)
+	}
+	loadedAttempt, err := store.LoadAttempt(governor, run.ID(), 1)
+	if err != nil || loadedAttempt.Status() != work.AttemptFailed {
+		t.Fatalf("failed Attempt = %+v, %v", loadedAttempt, err)
+	}
+
+	resumed, next, err := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveResumption(ctx, blocked, resumed, next); err != nil {
+		t.Fatalf("SaveResumption: %v", err)
+	}
+	loadedRun, err = store.LoadRun(governor, run.ID())
+	if err != nil || loadedRun.Status() != work.RunRunning || loadedRun.LineageID() != run.LineageID() {
+		t.Fatalf("resumed Run = %+v, %v", loadedRun, err)
+	}
+	loadedAttempt, err = store.LoadAttempt(governor, run.ID(), 2)
+	if err != nil || loadedAttempt.Status() != work.AttemptRunning || loadedAttempt.ID() != "attempt-0002" {
+		t.Fatalf("resumed Attempt = %+v, %v", loadedAttempt, err)
+	}
+	if _, err := store.LoadAttempt(governor, run.ID(), 3); err == nil {
+		t.Fatal("loaded an Attempt sequence not linked by the authoritative Run")
+	}
+}
+
+func TestStoreRejectsStaleResumptionAcrossStores(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	root := t.TempDir()
+	first := state.NewStore(root)
+	second := state.NewStore(root)
+	if err := first.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := governor.FailAttempt(run, attempt, "provider unavailable", time.Unix(101, 0).UTC())
+	blocked, _ := governor.BlockRun(run, "provider unavailable", time.Unix(101, 0).UTC())
+	if err := first.SaveFailureAndBlock(ctx, run, attempt, failed, blocked); err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, _ := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err := first.SaveResumption(ctx, blocked, resumed, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SaveResumption(ctx, blocked, resumed, next); err == nil {
+		t.Fatal("stale Store replayed an already committed resumption")
+	}
+}
+
 func TestLoadsRejectAuthenticatedRecordReplayUnderHigherVersionName(t *testing.T) {
 	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	root := t.TempDir()

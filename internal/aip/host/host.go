@@ -211,12 +211,12 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Authority Grant: %w", err)
 	}
-	if err := h.dependencies.Store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
-		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
-	}
 	candidate, err := work.NewCandidateFactory().Create(run, attempt, workspace)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create candidate: %w", err)
+	}
+	if err := h.dependencies.Store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
 	}
 	return h.executeAttempt(ctx, contract, run, attempt, grant, candidate)
 }

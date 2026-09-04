@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"reasonix/internal/aip/authority"
@@ -53,6 +54,7 @@ type Dependencies struct {
 
 type TurnHost struct {
 	dependencies Dependencies
+	resourcesMu  sync.Mutex
 }
 
 type TurnRequest struct {
@@ -145,7 +147,7 @@ func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error
 		if loadErr != nil {
 			return nil, fmt.Errorf("restore current Attempt for Run %q: %w", runID, loadErr)
 		}
-		finishedAt := h.dependencies.Clock.Now()
+		finishedAt := h.now()
 		blockReason := "execution was interrupted by an AIP process restart"
 		if attempt.Status() == work.AttemptSucceeded {
 			blockReason = "verification was interrupted by an AIP process restart"
@@ -208,7 +210,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil {
 		return Receipt{}, err
 	}
-	createdAt := h.dependencies.Clock.Now()
+	createdAt := h.now()
 	contract, err := h.dependencies.WorkGovernor.NewTaskContractRevisionWithInputs(runID, 1, *interactionResult.Contract, inputs, createdAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Task Contract: %w", err)
@@ -270,7 +272,7 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
 	}
 	if previousAttempt.Status() == work.AttemptSucceeded {
-		resumedRun, resumeErr := h.dependencies.WorkGovernor.ResumeVerification(blockedRun, previousAttempt, h.dependencies.Clock.Now())
+		resumedRun, resumeErr := h.dependencies.WorkGovernor.ResumeVerification(blockedRun, previousAttempt, h.now())
 		if resumeErr != nil {
 			return Receipt{}, fmt.Errorf("resume verification: %w", resumeErr)
 		}
@@ -322,7 +324,7 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 			Delivery: outcome.DeliveryNone, View: &view,
 		}, nil
 	}
-	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRun(blockedRun, h.dependencies.Clock.Now())
+	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRun(blockedRun, h.now())
 	if err != nil {
 		return Receipt{}, fmt.Errorf("resume Run: %w", err)
 	}
@@ -426,7 +428,7 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	if failure := executionFailure(executionResult.Facts); failure != "" {
 		return h.finishFailedAttempt(ctx, contract, run, attempt, executionResult.Facts, failure)
 	}
-	finishedAttempt, err := h.dependencies.WorkGovernor.SucceedAttempt(run, attempt, candidate, h.dependencies.Clock.Now())
+	finishedAttempt, err := h.dependencies.WorkGovernor.SucceedAttempt(run, attempt, candidate, h.now())
 	if err != nil {
 		return Receipt{}, fmt.Errorf("seal Attempt candidate: %w", err)
 	}
@@ -473,9 +475,9 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 
 	var finalRun work.RunRecord
 	if acceptance.Strength() == outcome.Verified {
-		finalRun, err = h.dependencies.WorkGovernor.CompleteRun(run, acceptance.ID(), h.dependencies.Clock.Now())
+		finalRun, err = h.dependencies.WorkGovernor.CompleteRun(run, acceptance.ID(), h.now())
 	} else {
-		finalRun, err = h.dependencies.WorkGovernor.BlockRun(run, "required verification did not pass", h.dependencies.Clock.Now())
+		finalRun, err = h.dependencies.WorkGovernor.BlockRun(run, "required verification did not pass", h.now())
 	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("transition Run: %w", err)
@@ -509,7 +511,7 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 }
 
 func (h *TurnHost) finishFailedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, failure string) (Receipt, error) {
-	finishedAt := h.dependencies.Clock.Now()
+	finishedAt := h.now()
 	failedAttempt, err := h.dependencies.WorkGovernor.FailAttempt(run, attempt, failure, finishedAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("fail Attempt: %w", err)
@@ -576,6 +578,8 @@ func (h *TurnHost) recordHarnessEvidence(ctx context.Context, contract work.Task
 }
 
 func (h *TurnHost) nextID(kind string) (string, error) {
+	h.resourcesMu.Lock()
+	defer h.resourcesMu.Unlock()
 	id, err := h.dependencies.IDs.Next(kind)
 	if err != nil {
 		return "", fmt.Errorf("allocate %s id: %w", kind, err)
@@ -584,6 +588,12 @@ func (h *TurnHost) nextID(kind string) (string, error) {
 		return "", fmt.Errorf("allocate %s id: empty id", kind)
 	}
 	return id, nil
+}
+
+func (h *TurnHost) now() time.Time {
+	h.resourcesMu.Lock()
+	defer h.resourcesMu.Unlock()
+	return h.dependencies.Clock.Now()
 }
 
 func evidenceIDs(records []outcome.EvidenceRecord) []string {

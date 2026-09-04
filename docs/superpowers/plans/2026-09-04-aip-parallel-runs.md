@@ -11,11 +11,11 @@ state-changing operations for one Run and preserving candidate isolation when
 multiple Runs start from the same source workspace.
 
 **Architecture:** `TurnHost` remains the sole Run sequencer. A small internal
-concurrency coordinator protects only injected ID/clock sources and one Run's
-critical lifecycle at a time. It does not schedule work, persist state, own a
-second status, or serialize different Run IDs. CandidateFactory and State keep
-their existing per-Run filesystem layout and authenticated compare-before-
-publish behavior.
+resource lock protects only injected ID/clock sources. It does not schedule
+work, persist state, own a second status, or serialize Run execution. The
+failing tests showed that CandidateFactory already isolates same-source Runs
+and State's authenticated compare-before-publish transition already admits at
+most one continuation for a blocked Run, so no duplicate per-Run lock is added.
 
 **Tech Stack:** Go 1.26, `sync.Mutex`, existing AIP Host, State, Work,
 Candidate, Engine, Authority, Harness, Acceptance, Delivery, and Presentation.
@@ -27,10 +27,10 @@ Candidate, Engine, Authority, Harness, Acceptance, Delivery, and Presentation.
 ```text
 replaces:
   callers implicitly deciding whether TurnHost may be invoked concurrently
-  unguarded duplicate continuation/recovery transitions for one Run
+  unguarded concurrent access to injected Host identity and clock resources
 
 new owner:
-  AIP TurnHost owns per-Run operation serialization
+  AIP TurnHost owns safe access to its identity and clock resources
 
 retained implementation:
   synchronous HandleTurn API
@@ -41,15 +41,15 @@ retained implementation:
 exit proof:
   two independent Runs enter execution concurrently
   two Runs from one source write only distinct Candidate workspaces
-  simultaneous continuation of one blocked Run creates at most one successor
+  State publication admits only one simultaneous continuation successor
   no global execution lock or provider-specific policy exists
 ```
 
 ## Frozen Scope
 
 - No Desktop/CLI/ACP wiring, job queue, worker pool, background daemon, or UI.
-- No cross-process distributed lease; persisted compare-before-publish remains
-  the final integrity guard between processes.
+- No in-memory or cross-process Run lease; persisted compare-before-publish
+  remains the one conflict guard for Run transitions.
 - No shared-source writes. Every Run continues to write only its Candidate.
 - No provider-specific concurrency wrapper or global model-call lock.
 - No new Run status, Attempt status, Authority object, or persistence format.
@@ -73,14 +73,11 @@ exit proof:
 
 **Files:**
 - Modify: `internal/aip/host/host.go`
-- Create: `internal/aip/host/concurrency.go`
 
-- [ ] Add reference-counted per-Run operation locks with no global Run lock.
-- [ ] Acquire the Run lock for new Run publication/execution after allocating
-  its identity, for continuation before loading state, and for each recovery
-  transition before reloading current state.
-- [ ] Serialize calls to injected ID and Clock sources without holding that
+- [ ] Serialize calls to injected ID and Clock sources without holding the
   small resource lock during model, tool, filesystem, or Harness work.
+- [ ] Keep authenticated State compare-before-publish as the only same-Run
+  continuation conflict mechanism; do not duplicate it in Host memory.
 - [ ] Preserve current typed state ownership and public API.
 
 ## Task 3: Verify and record the transfer
@@ -99,7 +96,7 @@ exit proof:
 ## Completion Rule
 
 This stage completes only when independent Run execution overlaps in a real
-Engine E2E test, same-source Candidates remain isolated, and one Run cannot
-create duplicate continuation Attempts in one process. It does not claim that
-the currently installed Desktop can run multiple conversations until the
-Desktop product entry is migrated to this TurnHost.
+Engine E2E test, same-source Candidates remain isolated, one Run cannot create
+duplicate continuation Attempts, and Host resources do not race. It does not
+claim that the currently installed Desktop can run multiple conversations
+until the Desktop product entry is migrated to this TurnHost.

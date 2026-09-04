@@ -81,6 +81,23 @@ and exact attribution are recorded in
 `docs/aip/AIP_CAPABILITY_RECOMPOSITION_STAGE1_RESULT.zh-CN.md`. Terminal, Git,
 MCP/plugins, artifacts, concurrency, product shells, and identity remain open.
 
+On 2026-09-04, the execution-failure and same-Run continuation substep was
+transferred. Provider/loop errors now become AIP execution facts; Work Governor
+finishes only the current Attempt and blocks the Run. A structured continuation
+passes through the same `TurnHost.HandleTurn`, restores the authenticated Task
+Contract and Authority, appends Attempt N+1 to the same Run, and copies the
+failed candidate into a distinct continuation workspace. It does not rerun the
+Interaction Decider or create Acceptance/Delivery for the failed Attempt.
+
+This does not close the Checkpoint/resume or Failure diagnosis rows. Startup
+crash conversion, Checkpoint payload restoration, cancellation semantics,
+repeated-failure diagnosis, shipped UI continuation, and parallel Runs remain
+open. Terminal composition was also deferred under the Stop Conditions because
+the retained Windows Bash path is not wrapped by the existing sandbox; wiring
+it now would either overstate enforcement or restore the legacy permission
+owner. Exact evidence and code delta are recorded in
+`docs/aip/AIP_ATTEMPT_CONTINUITY_STAGE_RESULT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

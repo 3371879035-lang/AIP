@@ -67,6 +67,26 @@ func TestProviderDiagnoserRejectsNonContractOutputWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestRequestRejectsDiagnoserChangingAIPFailureFacts(t *testing.T) {
+	request := repeatedFailureRequest(t)
+	model := testutil.NewMock("diagnosis", testutil.Turn{ToolCalls: []provider.ToolCall{{
+		ID: "diagnosis-1", Name: "aip_submit_repair_diagnosis",
+		Arguments: `{"scope":"local","explanation":"The facts justify one local correction.","next_step":"Rebuild the bounded edit."}`,
+	}}})
+	diagnoser, err := diagnosis.NewProviderDiagnoser(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := diagnoser.Diagnose(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.EvidenceIDs[0] = "different-evidence"
+	if err := request.ValidateResult(result); err == nil {
+		t.Fatal("Diagnoser changed an AIP-owned Evidence link")
+	}
+}
+
 func repeatedFailureRequest(t *testing.T) diagnosis.Request {
 	t.Helper()
 	now := time.Unix(100, 0).UTC()

@@ -84,6 +84,10 @@ func TestStructuralDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T)
 	if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
 		t.Fatal("structural diagnosis created Attempt 3")
 	}
+	pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	if err != nil || pausedAgain.AttemptID != second.AttemptID || diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
+		t.Fatalf("persisted diagnosis was not reused: %+v, %v; diagnosis=%d execution=%d", pausedAgain, err, diagnosisModel.CallCount(), executionModel.CallCount())
+	}
 	for _, internal := range []string{"Host", "Harness", "Candidate", "Checker", "repair_scope"} {
 		if strings.Contains(paused.Message, internal) {
 			t.Fatalf("diagnosis projection leaked %q: %q", internal, paused.Message)

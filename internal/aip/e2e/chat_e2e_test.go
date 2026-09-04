@@ -32,7 +32,7 @@ func interactionTurn(arguments string) testutil.Turn {
 func newInteractionHost(t *testing.T, model *testutil.MockProvider, stateRoot string) *host.TurnHost {
 	t.Helper()
 	turnHost, err := host.New(host.Dependencies{
-		Decider: interaction.NewProviderDecider(model), Engine: mustEngine(t, testutil.NewMock("unused-execution")), Harness: unusedHarness{},
+		Decider: interaction.NewProviderDecider(model), Engine: mustEngine(t, testutil.NewMock("unused-execution")), Diagnoser: rejectingDiagnoser{}, Harness: unusedHarness{},
 		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
 		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{}, IDs: &sequenceIDs{},

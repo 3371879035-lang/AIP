@@ -43,7 +43,7 @@ func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenario
 		Decider: fixedDecider{result: interaction.Result{
 			Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft,
 		}},
-		Engine: engine, Harness: newAppConfigHarness(t, source), Store: store,
+		Engine: engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
 	})

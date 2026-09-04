@@ -73,7 +73,7 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 		Contract:    &draft,
 	}}
 	turnHost, err := host.New(host.Dependencies{
-		Decider: decider, Engine: engine, Harness: newAppConfigHarness(t, source), Store: store,
+		Decider: decider, Engine: engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: candidateRoot, Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
 	})

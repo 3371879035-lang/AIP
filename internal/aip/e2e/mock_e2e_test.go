@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/diagnosis"
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
@@ -19,6 +20,12 @@ import (
 
 type fixedDecider struct {
 	result interaction.Result
+}
+
+type rejectingDiagnoser struct{}
+
+func (rejectingDiagnoser) Diagnose(context.Context, diagnosis.Request) (outcome.RepairDiagnosis, error) {
+	return outcome.RepairDiagnosis{}, fmt.Errorf("unexpected repair diagnosis")
 }
 
 func (d fixedDecider) Decide(context.Context, string) (interaction.Result, error) {
@@ -75,6 +82,7 @@ func assertScenarioASuccessIsOwnedByAIP(t *testing.T, engine *execution.Engine) 
 	turnHost, err := host.New(host.Dependencies{
 		Decider:           fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft}},
 		Engine:            engine,
+		Diagnoser:         rejectingDiagnoser{},
 		Harness:           newAppConfigHarness(t, source),
 		Store:             store,
 		WorkGovernor:      workGovernor,

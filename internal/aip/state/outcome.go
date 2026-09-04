@@ -3,8 +3,11 @@ package state
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/work"
@@ -50,6 +53,81 @@ func (s *Store) LoadEvidence(outcomeGovernor *outcome.Governor, workGovernor *wo
 		return outcome.EvidenceRecord{}, err
 	}
 	return record, nil
+}
+
+// LoadAttemptEvidence returns every authenticated Evidence record linked to one
+// persisted Attempt. It scans the existing Run ledger so Evidence keeps one
+// authoritative storage representation and no secondary index can drift.
+func (s *Store) LoadAttemptEvidence(outcomeGovernor *outcome.Governor, workGovernor *work.Governor, runID string, sequence int) ([]outcome.EvidenceRecord, error) {
+	if sequence <= 0 {
+		return nil, fmt.Errorf("positive attempt sequence is required")
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, runID, false)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := loadRunChain(root, workGovernor, runDir, runID)
+	if err != nil {
+		return nil, err
+	}
+	latestRun := runs[len(runs)-1]
+	if sequence > len(latestRun.AttemptIDs()) {
+		return nil, fmt.Errorf("Attempt sequence is not linked by the authoritative Run")
+	}
+	attempts, err := loadAttemptChain(root, workGovernor, runDir, runID, sequence)
+	if err != nil {
+		return nil, err
+	}
+	attempt := attempts[len(attempts)-1]
+	revision, err := contractRevisionFromID(latestRun.ContractRevisionID())
+	if err != nil {
+		return nil, err
+	}
+	contract, err := loadTaskContract(root, workGovernor, runDir, runID, revision)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(runDir))
+	if err != nil {
+		return nil, fmt.Errorf("list Evidence: %w", err)
+	}
+	names := make([]string, 0)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasPrefix(name, "evidence-") && strings.HasSuffix(name, ".json") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	records := make([]outcome.EvidenceRecord, 0, len(names))
+	seen := make(map[string]struct{})
+	for _, name := range names {
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "evidence-"), ".json")
+		record, loadErr := loadEvidence(root, outcomeGovernor, runDir, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if record.ID() != id {
+			return nil, fmt.Errorf("Evidence path does not match record identity")
+		}
+		if record.AttemptID() != attempt.ID() {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return nil, fmt.Errorf("duplicate Evidence identity %q", id)
+		}
+		if err := outcome.ValidateEvidenceForWork(record, contract, latestRun, attempt); err != nil {
+			return nil, err
+		}
+		seen[id] = struct{}{}
+		records = append(records, record)
+	}
+	return records, nil
 }
 
 func (s *Store) SaveAcceptance(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, record outcome.AcceptanceRecord, evidence []outcome.EvidenceRecord) error {

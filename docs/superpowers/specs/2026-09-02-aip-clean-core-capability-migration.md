@@ -98,6 +98,23 @@ it now would either overstate enforcement or restore the legacy permission
 owner. Exact evidence and code delta are recorded in
 `docs/aip/AIP_ATTEMPT_CONTINUITY_STAGE_RESULT.zh-CN.md`.
 
+Subsequent bounded transfers completed fact-isolated repeated-failure
+diagnosis, authenticated cross-process recovery, and atomic terminal outcome
+publication. Their exact boundaries remain in the corresponding stage-result
+documents; they did not migrate product shells, Terminal, artifacts, or the
+parallel Run scheduler.
+
+On 2026-09-04, Authority ingress stopped inferring the source workspace as the
+only permitted input. Every new persistent Run now requires one explicit
+product-supplied `authority.Scope`; the Authority Governor binds it to the Run
+and isolated Candidate, and continuation restores the authenticated persisted
+Grant instead of replacing it. The old `NewFirstSliceGrant` path was deleted.
+An E2E Run can consume an explicitly listed external input root, while a Run
+without Scope stops before Candidate or state publication. This closes the
+implicit workspace-only Authority substep, not the Authority-mode UI,
+artifact registration, document parsing, or Terminal rows. Evidence is in
+`docs/aip/AIP_EXPLICIT_AUTHORITY_INGRESS_STAGE_RESULT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

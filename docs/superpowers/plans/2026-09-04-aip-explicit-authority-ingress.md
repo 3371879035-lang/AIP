@@ -1,5 +1,10 @@
 # AIP Explicit Authority Ingress Plan
 
+## Status
+
+Completed on 2026-09-04 by `a55dfe419`. The result and verification boundary
+are recorded in `docs/aip/AIP_EXPLICIT_AUTHORITY_INGRESS_STAGE_RESULT.zh-CN.md`.
+
 ## Goal
 
 Remove the first-slice rule that silently turns the workspace into the only

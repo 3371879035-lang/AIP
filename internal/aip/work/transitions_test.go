@@ -1,6 +1,8 @@
 package work_test
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -22,6 +24,19 @@ func TestAttemptFailureDoesNotFailRun(t *testing.T) {
 	if failed.Status() != work.AttemptFailed || failed.Version() != 2 || run.Status() != work.RunRunning {
 		t.Fatalf("attempt/run status = %s/%s", failed.Status(), run.Status())
 	}
+}
+
+func createCandidateForAttempt(t *testing.T, run work.RunRecord, attempt work.AttemptRecord) work.Candidate {
+	t.Helper()
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "result.txt"), []byte("candidate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := work.NewCandidateFactory().Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
 }
 
 func TestInterruptedAttemptPausesWithoutBecomingFailure(t *testing.T) {
@@ -71,6 +86,34 @@ func TestResumeRunAppendsOneAttemptWithoutChangingIdentity(t *testing.T) {
 	}
 	if _, _, err := owner.ResumeRun(resumed, time.Unix(103, 0).UTC()); err == nil {
 		t.Fatal("already resumed Run appended another Attempt")
+	}
+}
+
+func TestResumeVerificationKeepsSucceededAttempt(t *testing.T) {
+	owner := work.NewGovernor()
+	run := newRun(t, owner, "run-1")
+	attempt, err := owner.NewAttempt(run, 1, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := createCandidateForAttempt(t, run, attempt)
+	succeeded, err := owner.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := owner.BlockRun(run, "verification was interrupted", time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := owner.ResumeVerification(blocked, succeeded, time.Unix(103, 0).UTC())
+	if err != nil {
+		t.Fatalf("ResumeVerification: %v", err)
+	}
+	if resumed.Status() != work.RunRunning || !reflect.DeepEqual(resumed.AttemptIDs(), blocked.AttemptIDs()) {
+		t.Fatalf("resumed verification Run = %+v", resumed)
+	}
+	if err := work.ValidateRunSuccessor(blocked, resumed); err != nil {
+		t.Fatalf("resumed verification is not a valid Run successor: %v", err)
 	}
 }
 

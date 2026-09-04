@@ -138,6 +138,39 @@ func TestCandidateFactoryContinuesInterruptedAttempt(t *testing.T) {
 	}
 }
 
+func TestCandidateFactoryRestoresSealedCandidate(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "result.txt"), []byte("sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	governor, run, attempt := newRunningAttempt(t, "run-1")
+	factory := work.NewCandidateFactory()
+	candidate, err := factory.Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succeeded, err := governor.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := factory.RestoreSealed(run, succeeded)
+	if err != nil {
+		t.Fatalf("RestoreSealed: %v", err)
+	}
+	if restored.ID() != succeeded.CandidateID() || restored.WorkspacePath() != candidate.WorkspacePath() {
+		t.Fatalf("restored Candidate = %+v", restored)
+	}
+	if err := work.ValidateSealedCandidate(run, succeeded, restored); err != nil {
+		t.Fatalf("restored Candidate is not sealed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), "result.txt"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factory.RestoreSealed(run, succeeded); err == nil {
+		t.Fatal("changed sealed Candidate was restored")
+	}
+}
+
 func TestAttemptSuccessRequiresItsOwnedCandidate(t *testing.T) {
 	source := t.TempDir()
 	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("input"), 0o644); err != nil {

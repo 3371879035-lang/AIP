@@ -109,6 +109,18 @@ func ProjectRepairExhausted(run work.RunRecord, evidenceIDs []string) (View, err
 	}, nil
 }
 
+func ProjectInterruption(run work.RunRecord) (View, error) {
+	if run.Status() != work.RunBlocked {
+		return View{}, fmt.Errorf("interruption can only project a blocked Run")
+	}
+	return View{
+		State:        string(run.Status()),
+		Summary:      "Work was paused after AIP restarted.",
+		RequiredNext: "Continue when you are ready.",
+		Verification: outcome.Unverified,
+	}, nil
+}
+
 func validVerification(value outcome.VerificationStrength) bool {
 	switch value {
 	case outcome.Verified, outcome.PartiallyVerified, outcome.Unverified:

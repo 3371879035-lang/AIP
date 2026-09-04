@@ -118,6 +118,58 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 	}
 }
 
+// RecoverInterruptedRuns pauses work that was left running by a previous
+// process. It never calls a model, tool, Harness, or diagnoser; only an explicit
+// later HandleTurn continuation can resume execution.
+func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error) {
+	if h == nil {
+		return nil, fmt.Errorf("AIP TurnHost is required")
+	}
+	runIDs, err := h.dependencies.Store.ListRunIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list Runs for recovery: %w", err)
+	}
+	receipts := make([]Receipt, 0)
+	for _, runID := range runIDs {
+		run, loadErr := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
+		if loadErr != nil {
+			return nil, fmt.Errorf("restore Run %q for recovery: %w", runID, loadErr)
+		}
+		if run.Status() != work.RunRunning {
+			continue
+		}
+		attemptIDs := run.AttemptIDs()
+		attempt, loadErr := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, runID, len(attemptIDs))
+		if loadErr != nil {
+			return nil, fmt.Errorf("restore current Attempt for Run %q: %w", runID, loadErr)
+		}
+		if attempt.Status() != work.AttemptRunning {
+			return nil, fmt.Errorf("running Run %q has non-running current Attempt %q", runID, attempt.Status())
+		}
+		finishedAt := h.dependencies.Clock.Now()
+		interrupted, transitionErr := h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, "AIP process ended before the Attempt completed", finishedAt)
+		if transitionErr != nil {
+			return nil, fmt.Errorf("interrupt Attempt for Run %q: %w", runID, transitionErr)
+		}
+		blocked, transitionErr := h.dependencies.WorkGovernor.BlockRun(run, "execution was interrupted by an AIP process restart", finishedAt)
+		if transitionErr != nil {
+			return nil, fmt.Errorf("pause Run %q: %w", runID, transitionErr)
+		}
+		if saveErr := h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, interrupted, blocked); saveErr != nil {
+			return nil, fmt.Errorf("persist recovery for Run %q: %w", runID, saveErr)
+		}
+		view, projectErr := presentation.ProjectInterruption(blocked)
+		if projectErr != nil {
+			return nil, fmt.Errorf("project recovery for Run %q: %w", runID, projectErr)
+		}
+		receipts = append(receipts, Receipt{
+			Disposition: interaction.Run, Message: view.Summary, RunID: blocked.ID(), AttemptID: interrupted.ID(),
+			RunStatus: blocked.Status(), Verification: outcome.Unverified, Delivery: outcome.DeliveryNone, View: &view,
+		})
+	}
+	return receipts, nil
+}
+
 func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result) (Receipt, error) {
 	workspace, err := filepath.Abs(strings.TrimSpace(request.Workspace))
 	if err != nil || workspace == "" {
@@ -182,8 +234,8 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore latest Attempt: %w", err)
 	}
-	if previousAttempt.Status() != work.AttemptFailed {
-		return Receipt{}, fmt.Errorf("Run %q is not blocked by a failed execution Attempt", runID)
+	if previousAttempt.Status() != work.AttemptFailed && previousAttempt.Status() != work.AttemptInterrupted {
+		return Receipt{}, fmt.Errorf("Run %q is not blocked by a continuable Attempt", runID)
 	}
 	contract, err := h.dependencies.Store.LoadCurrentTaskContract(h.dependencies.WorkGovernor, runID)
 	if err != nil {
@@ -193,7 +245,7 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
 	}
-	if previousAttempt.Sequence() >= 3 {
+	if previousAttempt.Status() == work.AttemptFailed && previousAttempt.Sequence() >= 3 {
 		evidence, loadErr := h.dependencies.Store.LoadAttemptEvidence(
 			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, runID, previousAttempt.Sequence(),
 		)

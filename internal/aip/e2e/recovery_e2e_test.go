@@ -95,6 +95,10 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	if len(model.Requests()) != 0 {
 		t.Fatal("recovery invoked the execution model")
 	}
+	again, err := turnHost.RecoverInterruptedRuns(ctx)
+	if err != nil || len(again) != 0 || len(model.Requests()) != 0 {
+		t.Fatalf("repeated recovery = %+v, %v; model calls=%d", again, err, len(model.Requests()))
+	}
 	interrupted, err := restartedStore.LoadAttempt(restartedWork, run.ID(), 1)
 	if err != nil || interrupted.Status() != work.AttemptInterrupted {
 		t.Fatalf("interrupted Attempt = %+v, %v", interrupted, err)
@@ -110,6 +114,106 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	preserved := filepath.Join(candidateRoot, run.ID(), "candidates", run.ID(), "attempt-0002", "workspace", "crash-progress.txt")
 	if data, err := os.ReadFile(preserved); err != nil || string(data) != "preserve me" {
 		t.Fatalf("preserved crash progress = %q, %v", data, err)
+	}
+}
+
+func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
+	ctx := context.Background()
+	stateRoot := t.TempDir()
+	candidateRoot := t.TempDir()
+	source := copyFixture(t)
+	store := state.NewStore(stateRoot)
+	workGovernor, authorityGovernor, _ := persistentGovernors(t, ctx, store)
+	contract, err := workGovernor.NewTaskContractRevision("run-2", 1, work.ContractDraft{
+		Goal: "enable export", ObservableResults: []string{"export is enabled"},
+	}, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRoot := filepath.Join(candidateRoot, "run-2")
+	if err := os.MkdirAll(runRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run1, err := workGovernor.NewRun(work.NewRunParams{
+		ID: "run-2", ContractRevision: contract, AuthorityGrantID: "authority-2",
+		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt1, err := workGovernor.NewAttempt(run1, 1, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authorityGovernor.NewFirstSliceGrant("authority-2", run1, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInitialWork(ctx, contract, run1, attempt1, grant); err != nil {
+		t.Fatal(err)
+	}
+	factory := work.NewCandidateFactory()
+	if _, err := factory.Create(run1, attempt1, source); err != nil {
+		t.Fatal(err)
+	}
+	failed1, err := workGovernor.FailAttempt(run1, attempt1, "first implementation failed", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked1, err := workGovernor.BlockRun(run1, "execution did not finish", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveFailureAndBlock(ctx, run1, attempt1, failed1, blocked1); err != nil {
+		t.Fatal(err)
+	}
+	run2, attempt2, err := workGovernor.ResumeRun(blocked1, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate2, err := factory.Continue(run2, failed1, attempt2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate2.WorkspacePath(), "second-attempt-progress.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveResumption(ctx, blocked1, run2, attempt2); err != nil {
+		t.Fatal(err)
+	}
+
+	restartedStore := state.NewStore(stateRoot)
+	restartedWork, restartedAuthority, restartedOutcome := persistentGovernors(t, ctx, restartedStore)
+	model := testutil.NewMock("restarted-second-attempt",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Chat, Message: "unused"}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: restartedStore,
+		WorkGovernor: restartedWork, AuthorityGovernor: restartedAuthority, OutcomeGovernor: restartedOutcome,
+		CandidateRoot: candidateRoot, Clock: &sequenceClock{next: time.Unix(200, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipts, err := turnHost.RecoverInterruptedRuns(ctx); err != nil || len(receipts) != 1 {
+		t.Fatalf("RecoverInterruptedRuns = %+v, %v", receipts, err)
+	}
+	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: run1.ID()})
+	if err != nil {
+		t.Fatalf("continue interrupted Attempt 2: %v", err)
+	}
+	if continued.AttemptID != "attempt-0003" || continued.RunStatus != work.RunCompleted {
+		t.Fatalf("continued receipt = %+v", continued)
+	}
+	preserved := filepath.Join(candidateRoot, run1.ID(), "candidates", run1.ID(), "attempt-0003", "workspace", "second-attempt-progress.txt")
+	if data, err := os.ReadFile(preserved); err != nil || string(data) != "keep" {
+		t.Fatalf("Attempt 3 did not preserve interrupted Attempt 2: %q, %v", data, err)
 	}
 }
 

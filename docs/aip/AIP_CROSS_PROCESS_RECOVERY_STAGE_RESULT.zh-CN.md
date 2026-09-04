@@ -74,5 +74,5 @@ owner 文件位于受保护的 AIP 状态根，使用限制权限和原子不可
 ## 保留限制
 
 - 当前 Clean Core 的 `cmd/aip` 仍是开发组装入口，不是已安装 Desktop/CLI 的正式启动器；正式产品接管要在后续能力迁移阶段完成。
-- 已覆盖执行中和验证前后的恢复。Run 已经写成 `completed`、但 Delivery candidate 尚未持久化的极窄事务窗口仍需单独收束；它不应通过重新执行 Worker 修补。
+- 已覆盖执行中和验证前后的恢复。本报告当时保留的“Run 已经写成 `completed`、但 Delivery candidate 尚未持久化”事务窗口，已由后续提交 `e6a0b54a6` 解决：Delivery 先持久化，Run 终态作为最后的提交记录，中断后重试不会重新执行 Worker。
 - 本阶段保存的是 Candidate 文件状态和 AIP 工作链，不声称恢复底层模型流的私有上下文、未完成网络请求或终端进程。

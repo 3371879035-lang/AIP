@@ -1,5 +1,9 @@
 # AIP Terminal Outcome Publication Plan
 
+## Status
+
+Completed on 2026-09-04 by commits `3ca7b36f4` and `e6a0b54a6`. The focused and repeated AIP suites pass. Full-repository failures remain outside this stage and are recorded in the stage result.
+
 ## Goal
 
 Eliminate the transaction window where a Run becomes `completed` or verification-blocked before its Delivery candidate is durable.

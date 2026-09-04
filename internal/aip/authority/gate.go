@@ -47,9 +47,10 @@ type actionPolicy struct {
 }
 
 var fileActionPolicies = map[string]actionPolicy{
-	"read_file":  {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"write_file": {required: []Capability{WriteOrDelete}},
-	"edit_file":  {required: []Capability{WriteOrDelete}},
+	"read_file":        {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"inspect_artifact": {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"write_file":       {required: []Capability{WriteOrDelete}},
+	"edit_file":        {required: []Capability{WriteOrDelete}},
 }
 
 // Check implements agent.Gate. The mapping describes only generic file tools
@@ -90,7 +91,7 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	}
 	allowed := false
 	switch toolName {
-	case "read_file":
+	case "read_file", "inspect_artifact":
 		allowed = g.grant.AllowsReadPath(path) && g.grant.AllowsDisclosurePath(path)
 	case "write_file", "edit_file":
 		allowed = g.grant.AllowsWritePath(path)

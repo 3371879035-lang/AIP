@@ -11,9 +11,10 @@ import (
 )
 
 type dispatchedTool struct {
-	name string
-	path string
-	diff string
+	name     string
+	path     string
+	diff     string
+	readOnly bool
 }
 
 type eventFacts struct {
@@ -35,9 +36,10 @@ func (s *eventFacts) Emit(item event.Event) {
 		}
 		path := s.resolvePath(item.Tool.Args)
 		s.dispatch[item.Tool.ID] = dispatchedTool{
-			name: item.Tool.Name,
-			path: path,
-			diff: item.Tool.Diff,
+			name:     item.Tool.Name,
+			path:     path,
+			diff:     item.Tool.Diff,
+			readOnly: item.Tool.ReadOnly,
 		}
 		s.facts = append(s.facts, NewToolActionFact(item.Tool.Name, path))
 	case event.ToolResult:
@@ -47,7 +49,7 @@ func (s *eventFacts) Emit(item event.Event) {
 		}
 		s.facts = append(s.facts, NewToolResultFact(item.Tool.Name, item.Tool.Output, resultErr))
 		dispatch := s.dispatch[item.Tool.ID]
-		if resultErr == nil && dispatch.name != "read_file" && dispatch.path != "" {
+		if resultErr == nil && !dispatch.readOnly && dispatch.path != "" {
 			change := strings.TrimSpace(dispatch.diff)
 			if change == "" {
 				change = "write completed"

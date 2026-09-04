@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/artifact"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/nilutil"
@@ -47,6 +48,13 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 	for _, candidate := range workspace.Tools("read_file", "write_file", "edit_file") {
 		registry.Add(candidate)
+	}
+	if inputs := request.Contract.Inputs(); len(inputs) != 0 {
+		inspector, err := artifact.NewInspector(inputs)
+		if err != nil {
+			return Result{}, fmt.Errorf("compose artifact inspection: %w", err)
+		}
+		registry.Add(inspector)
 	}
 
 	sink := newEventFacts(request.Workspace)

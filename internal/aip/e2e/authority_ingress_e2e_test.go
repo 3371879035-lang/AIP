@@ -1,9 +1,12 @@
 package e2e_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,7 +139,7 @@ func TestExplicitExternalInputFileIsUsableByRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if receipt.RunStatus != work.RunCompleted || receipt.Verification != outcome.Verified {
-		t.Fatalf("receipt = %+v", receipt)
+		t.Fatalf("receipt = %+v requests=%+v", receipt, model.Requests())
 	}
 	grant, err := store.LoadAuthority(authorityGovernor, workGovernor, receipt.RunID)
 	if err != nil || !grant.AllowsReadPath(externalInput) || !grant.AllowsDisclosurePath(externalInput) ||
@@ -163,5 +166,68 @@ func TestExplicitExternalInputFileIsUsableByRun(t *testing.T) {
 	}
 	if !foundSiblingDenial {
 		t.Fatal("unlisted sibling did not produce an Authority denial")
+	}
+}
+
+func TestAuthorizedExternalDOCXIsMaterializedInsideOneAIPRun(t *testing.T) {
+	source := copyFixture(t)
+	docxPath := filepath.Join(t.TempDir(), "requirements.docx")
+	writeTaskDOCX(t, docxPath, `<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>Enable export to output</w:t></w:r></w:p></w:body></w:document>`)
+	model := testutil.NewMock("docx-input",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspect-docx", Name: "inspect_artifact", Arguments: `{"path":` + quoted(docxPath) + `}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-candidate", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := work.ContractDraft{Goal: "apply the supplied Word requirements", ObservableResults: []string{"export is enabled", "export directory is output"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will use the supplied requirements.", Contract: &draft}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: state.NewStore(t.TempDir()),
+		WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Use this Word document.", Workspace: source,
+		Inputs:    []work.InputSpec{{Path: docxPath, DisplayName: "Requirements", MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}},
+		Authority: inputScope(source, docxPath),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.RunStatus != work.RunCompleted || receipt.Verification != outcome.Verified {
+		t.Fatalf("DOCX receipt = %+v requests=%+v", receipt, model.Requests())
+	}
+	requests := model.Requests()
+	if len(requests) < 2 {
+		t.Fatalf("provider requests = %d", len(requests))
+	}
+	toolMessage := requests[1].Messages[len(requests[1].Messages)-1]
+	if toolMessage.Role != provider.RoleTool || !strings.Contains(toolMessage.Content, "Enable export to output") {
+		t.Fatalf("DOCX tool message = %+v", toolMessage)
+	}
+}
+
+func writeTaskDOCX(t *testing.T, path, documentXML string) {
+	t.Helper()
+	var data bytes.Buffer
+	writer := zip.NewWriter(&data)
+	part, err := writer.Create("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte(documentXML)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

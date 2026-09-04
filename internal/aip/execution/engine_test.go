@@ -248,3 +248,129 @@ func TestExecutionPromptExposesOnlyModelDisclosableInputs(t *testing.T) {
 		t.Fatalf("input prompt disclosure = %q", content)
 	}
 }
+
+func TestEngineComposesArtifactInspectionBehindExactAuthority(t *testing.T) {
+	root := t.TempDir()
+	inputPath := filepath.Join(root, "brief.txt")
+	siblingPath := filepath.Join(root, "private.txt")
+	for path, content := range map[string]string{inputPath: "authorized brief", siblingPath: "private sibling"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{{Path: inputPath, MediaType: "text/plain"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	governor := work.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := governor.NewTaskContractRevisionWithInputs("run-1", 1, work.ContractDraft{
+		Goal: "use the brief", ObservableResults: []string{"result exists"},
+	}, inputs, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	run, err := governor.NewRun(work.NewRunParams{ID: "run-1", ContractRevision: contract,
+		AuthorityGrantID: "authority-1", CandidateWorkspaceRoot: candidate, CreatedAt: createdAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := governor.NewAttempt(run, 1, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:    []string{candidate}, ReadFiles: []string{inputPath},
+		DisclosureRoots: []string{candidate}, DisclosureFiles: []string{inputPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("artifact-execution",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspect-1", Name: "inspect_artifact", Arguments: `{"path":` + quoteJSON(t, inputPath) + `}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspect-2", Name: "inspect_artifact", Arguments: `{"path":` + quoteJSON(t, siblingPath) + `}`}}},
+		testutil.Turn{Text: "done"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), execution.Request{RunID: run.ID(), AttemptID: attempt.ID(),
+		Workspace: candidate, Contract: contract, Authority: grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := model.Requests()
+	if len(requests) != 3 || !strings.Contains(requests[1].Messages[len(requests[1].Messages)-1].Content, "authorized brief") {
+		t.Fatalf("provider requests=%+v", requests)
+	}
+	var denied bool
+	for _, fact := range result.Facts {
+		if fact.CapabilityRequest != nil && fact.CapabilityRequest.ToolName == "inspect_artifact" && fact.CapabilityRequest.Path == siblingPath {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatalf("sibling inspection was not denied: %+v", result.Facts)
+	}
+}
+
+func TestEngineCarriesArtifactImagesInTheExistingProviderChannel(t *testing.T) {
+	imagePath := filepath.Join(t.TempDir(), "diagram.png")
+	if err := os.WriteFile(imagePath, []byte("\x89PNG\r\n\x1a\nfixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{{Path: imagePath, MediaType: "image/png"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	governor := work.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := governor.NewTaskContractRevisionWithInputs("run-1", 1, work.ContractDraft{
+		Goal: "inspect the diagram", ObservableResults: []string{"diagram is considered"},
+	}, inputs, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	run, err := governor.NewRun(work.NewRunParams{ID: "run-1", ContractRevision: contract,
+		AuthorityGrantID: "authority-1", CandidateWorkspaceRoot: candidate, CreatedAt: createdAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := governor.NewAttempt(run, 1, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:    []string{candidate}, ReadFiles: []string{imagePath},
+		DisclosureRoots: []string{candidate}, DisclosureFiles: []string{imagePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("image-input",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspect-image", Name: "inspect_artifact", Arguments: `{"path":` + quoteJSON(t, imagePath) + `}`}}},
+		testutil.Turn{Text: "image considered"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(context.Background(), execution.Request{RunID: run.ID(), AttemptID: attempt.ID(),
+		Workspace: candidate, Contract: contract, Authority: grant}); err != nil {
+		t.Fatal(err)
+	}
+	requests := model.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d", len(requests))
+	}
+	toolMessage := requests[1].Messages[len(requests[1].Messages)-1]
+	if toolMessage.Role != provider.RoleTool || len(toolMessage.Images) != 1 ||
+		!strings.HasPrefix(toolMessage.Images[0], "data:image/png;base64,") {
+		t.Fatalf("image tool message = %+v", toolMessage)
+	}
+}

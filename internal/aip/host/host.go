@@ -58,6 +58,7 @@ type TurnHost struct {
 type TurnRequest struct {
 	UserInput     string
 	Workspace     string
+	Inputs        []work.InputSpec
 	Authority     authority.Scope
 	ContinueRunID string
 }
@@ -192,6 +193,13 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
 		return Receipt{}, fmt.Errorf("validate explicit Authority: %w", err)
 	}
+	inputs, err := work.RegisterInputs(request.Inputs)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("register task inputs: %w", err)
+	}
+	if err := authority.ValidateScopeForInputs(request.Authority, inputs); err != nil {
+		return Receipt{}, fmt.Errorf("validate task input Authority: %w", err)
+	}
 	runID, err := h.nextID("run")
 	if err != nil {
 		return Receipt{}, err
@@ -201,7 +209,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		return Receipt{}, err
 	}
 	createdAt := h.dependencies.Clock.Now()
-	contract, err := h.dependencies.WorkGovernor.NewTaskContractRevision(runID, 1, *interactionResult.Contract, createdAt)
+	contract, err := h.dependencies.WorkGovernor.NewTaskContractRevisionWithInputs(runID, 1, *interactionResult.Contract, inputs, createdAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Task Contract: %w", err)
 	}
@@ -253,6 +261,9 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	contract, err := h.dependencies.Store.LoadCurrentTaskContract(h.dependencies.WorkGovernor, runID)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Task Contract: %w", err)
+	}
+	if err := work.ValidateInputsCurrent(contract.Inputs()); err != nil {
+		return Receipt{}, fmt.Errorf("validate current task inputs: %w", err)
 	}
 	grant, err := h.dependencies.Store.LoadAuthority(h.dependencies.AuthorityGovernor, h.dependencies.WorkGovernor, runID)
 	if err != nil {

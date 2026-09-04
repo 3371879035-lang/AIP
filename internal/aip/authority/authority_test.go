@@ -2,6 +2,7 @@ package authority_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -99,6 +100,88 @@ func TestRunGrantDoesNotInventInputRoots(t *testing.T) {
 	}
 	if grant.AllowsReadPath(filepath.Join(inputRoot, "input.txt")) || grant.AllowsDisclosurePath(filepath.Join(inputRoot, "input.txt")) {
 		t.Fatal("Run Grant invented an input root that the product entry did not supply")
+	}
+}
+
+func TestGrantAuthorizesExactFileWithoutSibling(t *testing.T) {
+	root := t.TempDir()
+	input := filepath.Join(root, "input.txt")
+	sibling := filepath.Join(root, "sibling.txt")
+	for _, path := range []string{input, sibling} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := newRun(t, "authority-1", t.TempDir())
+	governor := authority.NewGovernor()
+	grant, err := governor.NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadFiles:       []string{input},
+		DisclosureFiles: []string{input},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grant.AllowsReadPath(input) || !grant.AllowsDisclosurePath(input) {
+		t.Fatal("exact task input was not authorized")
+	}
+	if grant.AllowsReadPath(sibling) || grant.AllowsDisclosurePath(sibling) {
+		t.Fatal("exact file Authority widened to a sibling")
+	}
+	data, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := governor.RestoreGrant(data)
+	if err != nil {
+		t.Fatalf("RestoreGrant: %v", err)
+	}
+	if !restored.AllowsReadPath(input) || !restored.AllowsDisclosurePath(input) {
+		t.Fatal("restored Authority lost the exact task input")
+	}
+	if restored.AllowsReadPath(sibling) || restored.AllowsDisclosurePath(sibling) {
+		t.Fatal("restored exact file Authority widened to a sibling")
+	}
+}
+
+func TestReadAndDisclosureFilesDoNotImplyOneAnother(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "input.txt")
+	if err := os.WriteFile(input, []byte("input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{authority.ReadLocal, authority.WriteOrDelete},
+		ReadFiles:    []string{input},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grant.AllowsReadPath(input) || grant.AllowsDisclosurePath(input) {
+		t.Fatal("local read implied model disclosure")
+	}
+}
+
+func TestValidateScopeForInputsRequiresOnlyLocalReadAuthority(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "input.txt")
+	if err := os.WriteFile(input, []byte("input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{{Path: input}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly := authority.Scope{Capabilities: []authority.Capability{authority.ReadLocal}, ReadFiles: []string{input}}
+	if err := authority.ValidateScopeForInputs(readOnly, inputs); err != nil {
+		t.Fatalf("local-only task input rejected: %v", err)
+	}
+	complete := authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
+		ReadFiles:       []string{input},
+		DisclosureFiles: []string{input},
+	}
+	if err := authority.ValidateScopeForInputs(complete, inputs); err != nil {
+		t.Fatalf("explicit task input Authority rejected: %v", err)
 	}
 }
 

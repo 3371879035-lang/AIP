@@ -181,3 +181,70 @@ func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionPromptExposesOnlyModelDisclosableInputs(t *testing.T) {
+	root := t.TempDir()
+	disclosedPath := filepath.Join(root, "disclosed.txt")
+	localOnlyPath := filepath.Join(root, "local-only.txt")
+	for _, path := range []string{disclosedPath, localOnlyPath} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{
+		{Path: disclosedPath, DisplayName: "Disclosed"},
+		{Path: localOnlyPath, DisplayName: "Local only"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workGovernor := work.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := workGovernor.NewTaskContractRevisionWithInputs("run-1", 1, work.ContractDraft{
+		Goal: "use supplied inputs", ObservableResults: []string{"result exists"},
+	}, inputs, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	run, err := workGovernor.NewRun(work.NewRunParams{
+		ID: "run-1", ContractRevision: contract, AuthorityGrantID: "authority-1",
+		CandidateWorkspaceRoot: candidate, CreatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := workGovernor.NewAttempt(run, 1, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{candidate},
+		ReadFiles:       []string{disclosedPath, localOnlyPath},
+		DisclosureRoots: []string{candidate},
+		DisclosureFiles: []string{disclosedPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("input-prompt", testutil.Turn{Text: "done"})
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Execute(context.Background(), execution.Request{
+		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate, Contract: contract, Authority: grant,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := model.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("provider requests = %d", len(requests))
+	}
+	content := requests[0].Messages[0].Content
+	if !strings.Contains(content, filepath.Base(disclosedPath)) || strings.Contains(content, filepath.Base(localOnlyPath)) || strings.Contains(content, "Local only") {
+		t.Fatalf("input prompt disclosure = %q", content)
+	}
+}

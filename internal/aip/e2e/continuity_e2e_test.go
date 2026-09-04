@@ -153,3 +153,45 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 		t.Fatal("rejected continuation reached Interaction or Execution")
 	}
 }
+
+func TestContinuationRejectsChangedTaskInputBeforeNewAttempt(t *testing.T) {
+	source := copyFixture(t)
+	input := filepath.Join(t.TempDir(), "brief.txt")
+	if err := os.WriteFile(input, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("changed-input", testutil.ErrorTurn(errors.New("provider unavailable")))
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := state.NewStore(t.TempDir())
+	workGovernor := work.NewGovernor()
+	draft := work.ContractDraft{Goal: "use the brief", ObservableResults: []string{"result exists"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will use it.", Contract: &draft}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: unusedHarness{}, Store: store,
+		WorkGovernor: workGovernor, AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Use the brief.", Workspace: source,
+		Inputs: []work.InputSpec{{Path: input}}, Authority: inputScope(source, input),
+	})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("first turn = %+v, %v", first, err)
+	}
+	if err := os.WriteFile(input, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID}); err == nil {
+		t.Fatal("continuation accepted changed task input")
+	}
+	run, err := store.LoadRun(workGovernor, first.RunID)
+	if err != nil || len(run.AttemptIDs()) != 1 {
+		t.Fatalf("changed input created another Attempt: %+v, %v", run.AttemptIDs(), err)
+	}
+}

@@ -61,10 +61,15 @@ type TaskContractRevision struct {
 	runID     string
 	revision  int
 	draft     ContractDraft
+	inputs    []InputArtifact
 	createdAt time.Time
 }
 
 func (g *Governor) NewTaskContractRevision(runID string, revision int, draft ContractDraft, createdAt time.Time) (TaskContractRevision, error) {
+	return g.NewTaskContractRevisionWithInputs(runID, revision, draft, nil, createdAt)
+}
+
+func (g *Governor) NewTaskContractRevisionWithInputs(runID string, revision int, draft ContractDraft, inputs []InputArtifact, createdAt time.Time) (TaskContractRevision, error) {
 	if g == nil || g.identity == nil {
 		return TaskContractRevision{}, fmt.Errorf("work governor is required")
 	}
@@ -74,9 +79,12 @@ func (g *Governor) NewTaskContractRevision(runID string, revision int, draft Con
 	if err := ValidateDraft(draft); err != nil {
 		return TaskContractRevision{}, err
 	}
+	if err := validateInputArtifacts(inputs); err != nil {
+		return TaskContractRevision{}, err
+	}
 	record := TaskContractRevision{
 		owner: g.identity, id: fmt.Sprintf("task-contract-%04d", revision), runID: runID,
-		revision: revision, draft: cloneContractDraft(draft), createdAt: createdAt,
+		revision: revision, draft: cloneContractDraft(draft), inputs: cloneInputs(inputs), createdAt: createdAt,
 	}
 	record.identity = contractIdentity(record)
 	return record, nil
@@ -88,16 +96,20 @@ func (r TaskContractRevision) RunID() string        { return r.runID }
 func (r TaskContractRevision) Revision() int        { return r.revision }
 func (r TaskContractRevision) CreatedAt() time.Time { return r.createdAt }
 func (r TaskContractRevision) Draft() ContractDraft { return cloneContractDraft(r.draft) }
+func (r TaskContractRevision) Inputs() []InputArtifact {
+	return cloneInputs(r.inputs)
+}
 
 type contractWire struct {
-	GovernorID string        `json:"governor_id"`
-	ID         string        `json:"id"`
-	Identity   string        `json:"identity"`
-	RunID      string        `json:"run_id"`
-	Revision   int           `json:"revision"`
-	Draft      ContractDraft `json:"draft"`
-	CreatedAt  time.Time     `json:"created_at"`
-	AuthTag    string        `json:"auth_tag"`
+	GovernorID string          `json:"governor_id"`
+	ID         string          `json:"id"`
+	Identity   string          `json:"identity"`
+	RunID      string          `json:"run_id"`
+	Revision   int             `json:"revision"`
+	Draft      ContractDraft   `json:"draft"`
+	Inputs     []InputArtifact `json:"inputs,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	AuthTag    string          `json:"auth_tag"`
 }
 
 func (r TaskContractRevision) MarshalJSON() ([]byte, error) {
@@ -106,7 +118,7 @@ func (r TaskContractRevision) MarshalJSON() ([]byte, error) {
 	}
 	wire := contractWire{
 		GovernorID: r.owner.ID(), ID: r.id, Identity: r.identity, RunID: r.runID, Revision: r.revision,
-		Draft: cloneContractDraft(r.draft), CreatedAt: r.createdAt,
+		Draft: cloneContractDraft(r.draft), Inputs: cloneInputs(r.inputs), CreatedAt: r.createdAt,
 	}
 	wire.AuthTag = signWire(r.owner, wire)
 	return json.Marshal(wire)
@@ -132,7 +144,7 @@ func (g *Governor) RestoreTaskContractRevision(data []byte) (TaskContractRevisio
 	}
 	record := TaskContractRevision{
 		owner: g.identity, id: wire.ID, identity: wire.Identity, runID: wire.RunID, revision: wire.Revision,
-		draft: cloneContractDraft(wire.Draft), createdAt: wire.CreatedAt,
+		draft: cloneContractDraft(wire.Draft), inputs: cloneInputs(wire.Inputs), createdAt: wire.CreatedAt,
 	}
 	if err := validateContract(record); err != nil {
 		return TaskContractRevision{}, err
@@ -434,11 +446,12 @@ func cloneContractDraft(draft ContractDraft) ContractDraft {
 }
 
 type contractIdentityWire struct {
-	GovernorID string        `json:"governor_id"`
-	RunID      string        `json:"run_id"`
-	Revision   int           `json:"revision"`
-	Draft      ContractDraft `json:"draft"`
-	CreatedAt  time.Time     `json:"created_at"`
+	GovernorID string          `json:"governor_id"`
+	RunID      string          `json:"run_id"`
+	Revision   int             `json:"revision"`
+	Draft      ContractDraft   `json:"draft"`
+	Inputs     []InputArtifact `json:"inputs,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
 }
 
 func contractIdentity(record TaskContractRevision) string {
@@ -447,6 +460,7 @@ func contractIdentity(record TaskContractRevision) string {
 		RunID:      record.runID,
 		Revision:   record.revision,
 		Draft:      cloneContractDraft(record.draft),
+		Inputs:     cloneInputs(record.inputs),
 		CreatedAt:  record.createdAt,
 	}
 	data, err := json.Marshal(payload)
@@ -544,7 +558,10 @@ func validateContract(record TaskContractRevision) error {
 		record.identity != contractIdentity(record) {
 		return fmt.Errorf("invalid task contract revision")
 	}
-	return ValidateDraft(record.draft)
+	if err := ValidateDraft(record.draft); err != nil {
+		return err
+	}
+	return validateInputArtifacts(record.inputs)
 }
 
 func validateRun(run RunRecord) error {

@@ -11,6 +11,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/work"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
 	"reasonix/internal/tool"
@@ -66,12 +67,25 @@ func executionPrompt(request Request) string {
 	if err != nil {
 		draft = []byte(`{"goal":"unavailable"}`)
 	}
-	return strings.Join([]string{
+	parts := []string{
 		"You execute an authorized task inside AIP.",
 		"AIP owns task meaning, Authority, Run state, verification, acceptance, delivery, and user-facing status.",
 		"Choose implementation details, use only supplied capabilities, and report actions and observed results.",
 		"Do not reinterpret the Task Contract, expand Authority, or assign product outcome states.",
 		"Task Contract: " + string(draft),
 		"Candidate workspace: " + request.Workspace,
-	}, "\n")
+	}
+	disclosed := make([]work.InputArtifact, 0)
+	for _, input := range request.Contract.Inputs() {
+		if request.Authority.AllowsDisclosurePath(input.Path) {
+			disclosed = append(disclosed, input)
+		}
+	}
+	if len(disclosed) != 0 {
+		encoded, err := json.Marshal(disclosed)
+		if err == nil {
+			parts = append(parts, "Task inputs available through authorized file tools: "+string(encoded))
+		}
+	}
+	return strings.Join(parts, "\n")
 }

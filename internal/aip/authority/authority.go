@@ -48,7 +48,9 @@ type GrantSpec struct {
 	RunLineageID    string
 	Capabilities    []Capability
 	ReadRoots       []string
+	ReadFiles       []string
 	DisclosureRoots []string
+	DisclosureFiles []string
 	WriteRoots      []string
 }
 
@@ -58,7 +60,9 @@ type GrantSpec struct {
 type Scope struct {
 	Capabilities    []Capability
 	ReadRoots       []string
+	ReadFiles       []string
 	DisclosureRoots []string
+	DisclosureFiles []string
 }
 
 // Grant is immutable after construction. Collections are private and
@@ -70,7 +74,9 @@ type Grant struct {
 	runLineageID    string
 	capabilities    map[Capability]struct{}
 	readRoots       []string
+	readFiles       []string
 	disclosureRoots []string
+	disclosureFiles []string
 	writeRoots      []string
 }
 
@@ -100,10 +106,18 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if err != nil {
 		return Grant{}, fmt.Errorf("write roots: %w", err)
 	}
-	if err := requireRootCapability(capabilities, ReadLocal, readRoots); err != nil {
+	readFiles, err := canonicalFiles(spec.ReadFiles)
+	if err != nil {
+		return Grant{}, fmt.Errorf("read files: %w", err)
+	}
+	disclosureFiles, err := canonicalFiles(spec.DisclosureFiles)
+	if err != nil {
+		return Grant{}, fmt.Errorf("disclosure files: %w", err)
+	}
+	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles); err != nil {
 		return Grant{}, err
 	}
-	if err := requireRootCapability(capabilities, DiscloseToModel, disclosureRoots); err != nil {
+	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles); err != nil {
 		return Grant{}, err
 	}
 	if err := requireRootCapability(capabilities, WriteOrDelete, writeRoots); err != nil {
@@ -111,15 +125,17 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	}
 	return Grant{
 		owner: g.identity, id: spec.ID, runID: spec.RunID, runLineageID: spec.RunLineageID,
-		capabilities: capabilities, readRoots: readRoots,
-		disclosureRoots: disclosureRoots, writeRoots: writeRoots,
+		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
+		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
 }
 
 func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Grant, error) {
 	candidateRoot := run.CandidateWorkspaceRoot()
 	readRoots := append([]string(nil), scope.ReadRoots...)
+	readFiles := append([]string(nil), scope.ReadFiles...)
 	disclosureRoots := append([]string(nil), scope.DisclosureRoots...)
+	disclosureFiles := append([]string(nil), scope.DisclosureFiles...)
 	var writeRoots []string
 	if containsCapability(scope.Capabilities, ReadLocal) {
 		readRoots = append(readRoots, candidateRoot)
@@ -132,8 +148,8 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
-		Capabilities: scope.Capabilities, ReadRoots: readRoots,
-		DisclosureRoots: disclosureRoots, WriteRoots: writeRoots,
+		Capabilities: scope.Capabilities, ReadRoots: readRoots, ReadFiles: readFiles,
+		DisclosureRoots: disclosureRoots, DisclosureFiles: disclosureFiles, WriteRoots: writeRoots,
 	})
 }
 
@@ -141,34 +157,75 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 // model-driven Engine before Host publishes any Run or Candidate state. It
 // never adds a root or capability to the supplied Scope.
 func ValidateScopeForWorkspace(scope Scope, workspace string) error {
+	validated, err := validateScope(scope)
+	if err != nil {
+		return err
+	}
+	if _, ok := validated.capabilities[ReadLocal]; !ok || !pathWithinRoots(workspace, validated.readRoots) {
+		return fmt.Errorf("workspace is not covered by explicit READ_LOCAL Authority")
+	}
+	if _, ok := validated.capabilities[DiscloseToModel]; !ok || !pathWithinRoots(workspace, validated.disclosureRoots) {
+		return fmt.Errorf("workspace is not covered by explicit DISCLOSE_TO_MODEL Authority")
+	}
+	return nil
+}
+
+func ValidateScopeForInputs(scope Scope, inputs []work.InputArtifact) error {
+	validated, err := validateScope(scope)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		if _, ok := validated.capabilities[ReadLocal]; !ok ||
+			(!pathWithinRoots(input.Path, validated.readRoots) && !pathMatchesFiles(input.Path, validated.readFiles)) {
+			return fmt.Errorf("task input %s is not covered by explicit READ_LOCAL Authority", input.ID)
+		}
+	}
+	return nil
+}
+
+type validatedScope struct {
+	capabilities    map[Capability]struct{}
+	readRoots       []string
+	readFiles       []string
+	disclosureRoots []string
+	disclosureFiles []string
+}
+
+func validateScope(scope Scope) (validatedScope, error) {
 	capabilities := make(map[Capability]struct{}, len(scope.Capabilities))
 	for _, capability := range scope.Capabilities {
 		if !validCapability(capability) {
-			return fmt.Errorf("unknown capability %q", capability)
+			return validatedScope{}, fmt.Errorf("unknown capability %q", capability)
 		}
 		capabilities[capability] = struct{}{}
 	}
 	readRoots, err := canonicalRoots(scope.ReadRoots)
 	if err != nil {
-		return fmt.Errorf("read roots: %w", err)
+		return validatedScope{}, fmt.Errorf("read roots: %w", err)
 	}
 	disclosureRoots, err := canonicalRoots(scope.DisclosureRoots)
 	if err != nil {
-		return fmt.Errorf("disclosure roots: %w", err)
+		return validatedScope{}, fmt.Errorf("disclosure roots: %w", err)
 	}
-	if err := requireRootCapability(capabilities, ReadLocal, readRoots); err != nil {
-		return err
+	readFiles, err := canonicalFiles(scope.ReadFiles)
+	if err != nil {
+		return validatedScope{}, fmt.Errorf("read files: %w", err)
 	}
-	if err := requireRootCapability(capabilities, DiscloseToModel, disclosureRoots); err != nil {
-		return err
+	disclosureFiles, err := canonicalFiles(scope.DisclosureFiles)
+	if err != nil {
+		return validatedScope{}, fmt.Errorf("disclosure files: %w", err)
 	}
-	if _, ok := capabilities[ReadLocal]; !ok || !pathWithinRoots(workspace, readRoots) {
-		return fmt.Errorf("workspace is not covered by explicit READ_LOCAL Authority")
+	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles); err != nil {
+		return validatedScope{}, err
 	}
-	if _, ok := capabilities[DiscloseToModel]; !ok || !pathWithinRoots(workspace, disclosureRoots) {
-		return fmt.Errorf("workspace is not covered by explicit DISCLOSE_TO_MODEL Authority")
+	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles); err != nil {
+		return validatedScope{}, err
 	}
-	return nil
+	return validatedScope{
+		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
+		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles,
+	}, nil
 }
 
 func containsCapability(capabilities []Capability, expected Capability) bool {
@@ -195,7 +252,9 @@ func (g Grant) Capabilities() []Capability {
 }
 
 func (g Grant) ReadRoots() []string       { return append([]string(nil), g.readRoots...) }
+func (g Grant) ReadFiles() []string       { return append([]string(nil), g.readFiles...) }
 func (g Grant) DisclosureRoots() []string { return append([]string(nil), g.disclosureRoots...) }
+func (g Grant) DisclosureFiles() []string { return append([]string(nil), g.disclosureFiles...) }
 func (g Grant) WriteRoots() []string      { return append([]string(nil), g.writeRoots...) }
 
 func (g Grant) Allows(capability Capability) bool {
@@ -204,11 +263,11 @@ func (g Grant) Allows(capability Capability) bool {
 }
 
 func (g Grant) AllowsReadPath(path string) bool {
-	return g.Allows(ReadLocal) && pathWithinRoots(path, g.readRoots)
+	return g.Allows(ReadLocal) && (pathWithinRoots(path, g.readRoots) || pathMatchesFiles(path, g.readFiles))
 }
 
 func (g Grant) AllowsDisclosurePath(path string) bool {
-	return g.Allows(DiscloseToModel) && pathWithinRoots(path, g.disclosureRoots)
+	return g.Allows(DiscloseToModel) && (pathWithinRoots(path, g.disclosureRoots) || pathMatchesFiles(path, g.disclosureFiles))
 }
 
 func (g Grant) AllowsWritePath(path string) bool {
@@ -238,7 +297,9 @@ type grantWire struct {
 	RunLineageID    string       `json:"run_lineage_id"`
 	Capabilities    []Capability `json:"capabilities"`
 	ReadRoots       []string     `json:"read_roots,omitempty"`
+	ReadFiles       []string     `json:"read_files,omitempty"`
 	DisclosureRoots []string     `json:"disclosure_roots,omitempty"`
+	DisclosureFiles []string     `json:"disclosure_files,omitempty"`
 	WriteRoots      []string     `json:"write_roots,omitempty"`
 	AuthTag         string       `json:"auth_tag"`
 }
@@ -249,8 +310,8 @@ func (g Grant) MarshalJSON() ([]byte, error) {
 	}
 	wire := grantWire{
 		GovernorID: g.owner.ID(), ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
-		Capabilities: g.Capabilities(), ReadRoots: g.ReadRoots(),
-		DisclosureRoots: g.DisclosureRoots(), WriteRoots: g.WriteRoots(),
+		Capabilities: g.Capabilities(), ReadRoots: g.ReadRoots(), ReadFiles: g.ReadFiles(),
+		DisclosureRoots: g.DisclosureRoots(), DisclosureFiles: g.DisclosureFiles(), WriteRoots: g.WriteRoots(),
 	}
 	wire.AuthTag = signWire(g.owner, wire)
 	return json.Marshal(wire)
@@ -276,8 +337,8 @@ func (g *Governor) RestoreGrant(data []byte) (Grant, error) {
 	}
 	return g.NewGrant(GrantSpec{
 		ID: wire.ID, RunID: wire.RunID, RunLineageID: wire.RunLineageID,
-		Capabilities: wire.Capabilities, ReadRoots: wire.ReadRoots,
-		DisclosureRoots: wire.DisclosureRoots, WriteRoots: wire.WriteRoots,
+		Capabilities: wire.Capabilities, ReadRoots: wire.ReadRoots, ReadFiles: wire.ReadFiles,
+		DisclosureRoots: wire.DisclosureRoots, DisclosureFiles: wire.DisclosureFiles, WriteRoots: wire.WriteRoots,
 	})
 }
 
@@ -316,10 +377,10 @@ func validateGrant(grant Grant) error {
 			return fmt.Errorf("invalid Authority Grant capability %q", capability)
 		}
 	}
-	if err := requireRootCapability(grant.capabilities, ReadLocal, grant.readRoots); err != nil {
+	if err := requirePathCapability(grant.capabilities, ReadLocal, grant.readRoots, grant.readFiles); err != nil {
 		return err
 	}
-	if err := requireRootCapability(grant.capabilities, DiscloseToModel, grant.disclosureRoots); err != nil {
+	if err := requirePathCapability(grant.capabilities, DiscloseToModel, grant.disclosureRoots, grant.disclosureFiles); err != nil {
 		return err
 	}
 	return requireRootCapability(grant.capabilities, WriteOrDelete, grant.writeRoots)
@@ -354,6 +415,53 @@ func canonicalRoots(roots []string) ([]string, error) {
 	return result, nil
 }
 
+func canonicalFiles(files []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(files))
+	result := make([]string, 0, len(files))
+	for _, path := range files {
+		abs, err := filepath.Abs(strings.TrimSpace(path))
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := os.Lstat(abs)
+		if err != nil {
+			return nil, err
+		}
+		if leaf.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a leaf symlink", abs)
+		}
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", resolved)
+		}
+		key := filepath.Clean(resolved)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, key)
+	}
+	return result, nil
+}
+
+func requirePathCapability(capabilities map[Capability]struct{}, capability Capability, roots, files []string) error {
+	_, allowed := capabilities[capability]
+	if allowed && len(roots) == 0 && len(files) == 0 {
+		return fmt.Errorf("%s requires at least one root or file", capability)
+	}
+	if !allowed && (len(roots) != 0 || len(files) != 0) {
+		return fmt.Errorf("paths supplied without %s", capability)
+	}
+	return nil
+}
+
 func requireRootCapability(capabilities map[Capability]struct{}, capability Capability, roots []string) error {
 	_, allowed := capabilities[capability]
 	if allowed && len(roots) == 0 {
@@ -372,6 +480,19 @@ func pathWithinRoots(path string, roots []string) bool {
 	}
 	for _, root := range roots {
 		if within(resolved, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathMatchesFiles(path string, files []string) bool {
+	resolved, err := resolvePathWithExistingParent(path)
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		if rel, relErr := filepath.Rel(file, resolved); relErr == nil && rel == "." {
 			return true
 		}
 	}

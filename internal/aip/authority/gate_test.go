@@ -125,6 +125,38 @@ func TestGateAllowsOnlyRegisteredFileActionsInsideGrantRoots(t *testing.T) {
 	}
 }
 
+func TestGateAllowsOnlyTheExactInputFile(t *testing.T) {
+	root := t.TempDir()
+	input := filepath.Join(root, "input.txt")
+	sibling := filepath.Join(root, "sibling.txt")
+	for _, path := range []string{input, sibling} {
+		if err := os.WriteFile(path, []byte("input"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadFiles:       []string{input},
+		DisclosureFiles: []string{input},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := authority.NewGate(grant, fileRegistry("read_file"), run.CandidateWorkspaceRoot(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, _, err := gate.Check(context.Background(), "read_file", json.RawMessage(`{"path":"`+filepath.ToSlash(input)+`"}`), true)
+	if err != nil || !allowed {
+		t.Fatalf("exact input allowed = %v, %v", allowed, err)
+	}
+	allowed, _, err = gate.Check(context.Background(), "read_file", json.RawMessage(`{"path":"`+filepath.ToSlash(sibling)+`"}`), true)
+	if err != nil || allowed {
+		t.Fatalf("sibling allowed = %v, %v", allowed, err)
+	}
+}
+
 func TestGateRejectsExistingSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

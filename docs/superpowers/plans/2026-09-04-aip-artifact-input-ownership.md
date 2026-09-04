@@ -54,7 +54,8 @@ exit proof:
 Cover a regular file, a symlink rejection, mutation during/after registration,
 and accessor-copy behavior. The registered value must include an AIP input ID,
 absolute resolved path, display name, media type supplied as metadata, byte size,
-SHA-256 digest, and whether model disclosure was selected.
+SHA-256 digest. Model disclosure is deliberately absent from this record and
+remains an Authority decision.
 
 - [ ] **Step 2: Run the focused Work tests and confirm the new API is absent**
 
@@ -72,10 +73,9 @@ Add these public inputs without format dispatch:
 
 ```go
 type InputSpec struct {
-    Path            string
-    DisplayName     string
-    MediaType       string
-    DiscloseToModel bool
+    Path        string
+    DisplayName string
+    MediaType   string
 }
 
 type InputArtifact struct {
@@ -85,7 +85,6 @@ type InputArtifact struct {
     MediaType       string `json:"media_type,omitempty"`
     Size            int64  `json:"size"`
     SHA256          string `json:"sha256"`
-    DiscloseToModel bool   `json:"disclose_to_model"`
 }
 ```
 
@@ -124,8 +123,9 @@ their parent roots.
 - [ ] **Step 3: Validate task inputs against the explicit Scope**
 
 Add one mechanical validator that requires every registered input to have
-`READ_LOCAL` exact/root coverage, and requires disclosure coverage only when
-that input selected `DiscloseToModel`. It may reject but may not add Authority.
+`READ_LOCAL` exact/root coverage. Whether the model sees the input is decided
+only by the Grant's independent disclosure paths; the Contract carries no
+duplicate permission bit. The validator may reject but may not add Authority.
 
 ### Task 3: Bind inputs at the AIP Host
 
@@ -151,8 +151,8 @@ then validate them against Scope and pass them into the authenticated Contract.
 - [ ] **Step 3: Expose only authorized input metadata to Execution**
 
 The execution prompt may list the exact path and metadata only for inputs whose
-Contract record selects disclosure and whose Grant permits disclosure. It must
-not expose local-only paths or contents to the model.
+Grant permits disclosure. It must not expose local-only paths or contents to
+the model.
 
 - [ ] **Step 4: Stop continuation on changed input identity**
 
@@ -190,6 +190,6 @@ understanding and shipped product entry wiring remain unimplemented.
 ## Completion Rule
 
 An explicit file is a durable AIP Task Contract input and is independently
-authorized as an exact local-read/model-disclosure target. Neither Worker nor a
+authorized for exact local read and, when selected, model disclosure. Neither Worker nor a
 legacy evidence directory can add, remove, broaden, or reinterpret that input;
 recovery refuses changed bytes before creating another Attempt.

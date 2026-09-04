@@ -2,6 +2,9 @@ package work_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +71,46 @@ func TestTaskContractIdentityBindsCompleteMeaning(t *testing.T) {
 	}
 	if first.Identity() == second.Identity() {
 		t.Fatal("different contract meaning shared one immutable identity")
+	}
+}
+
+func TestTaskContractPersistsInputsAndReturnsCopies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brief.txt")
+	if err := os.WriteFile(path, []byte("brief"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{{Path: path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	governor := work.NewGovernor()
+	contract, err := governor.NewTaskContractRevisionWithInputs("run-1", 1, work.ContractDraft{
+		Goal: "use the brief", ObservableResults: []string{"the result exists"},
+	}, inputs, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := governor.RestoreTaskContractRevision(mustJSON(t, contract))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restored.Inputs()
+	if len(got) != 1 || got[0] != inputs[0] {
+		t.Fatalf("restored inputs = %+v", got)
+	}
+	got[0].Path = t.TempDir()
+	if restored.Inputs()[0].Path != path {
+		t.Fatal("input accessor mutated the authenticated Task Contract")
+	}
+
+	wire := map[string]any{}
+	if err := json.Unmarshal(mustJSON(t, contract), &wire); err != nil {
+		t.Fatal(err)
+	}
+	wireInputs := wire["inputs"].([]any)
+	wireInputs[0].(map[string]any)["sha256"] = "sha256:" + strings.Repeat("0", 64)
+	if _, err := governor.RestoreTaskContractRevision(mustJSON(t, wire)); err == nil {
+		t.Fatal("tampered input digest passed Task Contract authentication")
 	}
 }
 

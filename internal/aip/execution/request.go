@@ -37,6 +37,11 @@ func ValidateRequest(request Request) error {
 	if !request.Authority.AllowsWritePath(abs) {
 		return fmt.Errorf("execution workspace is outside current Authority")
 	}
+	for _, input := range request.Contract.Inputs() {
+		if !request.Authority.AllowsReadPath(input.Path) {
+			return fmt.Errorf("task input %s is outside local-read Authority", input.ID)
+		}
+	}
 	return nil
 }
 

@@ -96,6 +96,19 @@ func ProjectRepairDiagnosis(run work.RunRecord, diagnosis outcome.RepairDiagnosi
 	return view, nil
 }
 
+func ProjectRepairExhausted(run work.RunRecord, evidenceIDs []string) (View, error) {
+	if run.Status() != work.RunBlocked {
+		return View{}, fmt.Errorf("exhausted Repair can only project a blocked Run")
+	}
+	return View{
+		State:                    string(run.Status()),
+		Summary:                  "Work remains paused because the diagnosed repair did not resolve the failure.",
+		RequiredNext:             "Revisit the approach or the intended outcome before more implementation work.",
+		Verification:             outcome.Unverified,
+		TechnicalDetailAvailable: len(evidenceIDs) > 0,
+	}, nil
+}
+
 func validVerification(value outcome.VerificationStrength) bool {
 	switch value {
 	case outcome.Verified, outcome.PartiallyVerified, outcome.Unverified:

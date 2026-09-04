@@ -193,6 +193,24 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
 	}
+	if previousAttempt.Sequence() >= 3 {
+		evidence, loadErr := h.dependencies.Store.LoadAttemptEvidence(
+			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, runID, previousAttempt.Sequence(),
+		)
+		if loadErr != nil {
+			return Receipt{}, fmt.Errorf("restore exhausted Repair Evidence: %w", loadErr)
+		}
+		ids := evidenceIDs(evidence)
+		view, projectErr := presentation.ProjectRepairExhausted(blockedRun, ids)
+		if projectErr != nil {
+			return Receipt{}, fmt.Errorf("project exhausted Repair: %w", projectErr)
+		}
+		return Receipt{
+			Disposition: interaction.Run, Message: view.Summary, RunID: blockedRun.ID(), AttemptID: previousAttempt.ID(),
+			EvidenceIDs: ids, RunStatus: blockedRun.Status(), Verification: outcome.Unverified,
+			Delivery: outcome.DeliveryNone, View: &view,
+		}, nil
+	}
 	repairDiagnosis, diagnosisEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt)
 	if err != nil {
 		return Receipt{}, err

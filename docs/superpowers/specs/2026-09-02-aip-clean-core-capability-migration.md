@@ -192,6 +192,15 @@ transfer only. Background jobs and shipped Desktop/CLI/ACP policy mapping
 remain open. Evidence is in
 `docs/aip/AIP_TERMINAL_CAPABILITY_RECOMPOSITION_STAGE_RESULT.zh-CN.md`.
 
+The product-entry pre-cutover audit at baseline `974c9daa8` found that direct
+Shell wiring would still create a dual lifecycle: all shipped entries own a
+complete legacy `control.SessionAPI`, while Clean Core does not yet close
+read-only Explore/Clarify, Authority-profile compilation, production Provider
+and Harness composition, event projection, or control actions. These are
+ordered migration blockers, not reasons to add a Controller wrapper. The exact
+call-path inventory and prohibited shortcuts are recorded in
+`docs/aip/AIP_PRODUCT_ENTRY_CUTOVER_AUDIT.zh-CN.md`.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

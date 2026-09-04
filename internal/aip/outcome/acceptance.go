@@ -18,6 +18,7 @@ type AcceptanceRecord struct {
 	evidenceIDs        []string
 	strength           VerificationStrength
 	unmetConditions    []string
+	blocksCompletion   bool
 }
 
 func (r AcceptanceRecord) ID() string                     { return r.id }
@@ -31,6 +32,7 @@ func (r AcceptanceRecord) EvidenceIDs() []string          { return append([]stri
 func (r AcceptanceRecord) UnmetConditions() []string {
 	return append([]string(nil), r.unmetConditions...)
 }
+func (r AcceptanceRecord) BlocksCompletion() bool { return r.blocksCompletion }
 
 func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, evidence []EvidenceRecord) (AcceptanceRecord, error) {
 	if g == nil || g.owner == nil || !validID(id) {
@@ -49,6 +51,7 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 	seen := make(map[string]struct{}, len(evidence))
 	evidenceIDs := make([]string, 0, len(evidence))
 	requiredPass, requiredUnavailable := 0, 0
+	blocksCompletion := false
 	var unmet []string
 	for _, item := range evidence {
 		if !g.owner.Owns(item.owner) || item.runID != run.ID() || item.runLineageID != run.LineageID() ||
@@ -73,6 +76,7 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 			requiredUnavailable++
 			unmet = append(unmet, finding.Condition+": unavailable")
 		case FindingFail:
+			blocksCompletion = true
 			unmet = append(unmet, finding.Condition+": failed")
 		}
 	}
@@ -87,6 +91,7 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 		owner: g.owner, id: id, runID: run.ID(), runLineageID: run.LineageID(), attemptID: attempt.ID(),
 		contractRevisionID: contract.ID(), contractIdentity: contract.Identity(),
 		evidenceIDs: evidenceIDs, strength: strength, unmetConditions: unmet,
+		blocksCompletion: blocksCompletion,
 	}, nil
 }
 

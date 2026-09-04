@@ -474,10 +474,10 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	}
 
 	var finalRun work.RunRecord
-	if acceptance.Strength() == outcome.Verified {
-		finalRun, err = h.dependencies.WorkGovernor.CompleteRun(run, acceptance.ID(), h.now())
-	} else {
+	if acceptance.BlocksCompletion() {
 		finalRun, err = h.dependencies.WorkGovernor.BlockRun(run, "required verification did not pass", h.now())
+	} else {
+		finalRun, err = h.dependencies.WorkGovernor.CompleteRun(run, acceptance.ID(), h.now())
 	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("transition Run: %w", err)

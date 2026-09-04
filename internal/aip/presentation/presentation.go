@@ -46,11 +46,17 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 	case work.RunCancelled:
 		view.Summary = "Work was cancelled."
 	case work.RunCompleted:
-		if verification != outcome.Verified {
-			return View{}, fmt.Errorf("completed Run requires verified Acceptance")
+		switch verification {
+		case outcome.Verified:
+			view.Summary = "The requested work passed its required checks."
+		case outcome.PartiallyVerified:
+			view.Summary = "The requested work finished with some checks unavailable."
+			view.RequiredNext = "Review the verification limits before using or delivering the result."
+		case outcome.Unverified:
+			view.Summary = "The requested work finished, but its result is not verified."
+			view.RequiredNext = "Review the verification limits before using or delivering the result."
 		}
-		view.Summary = "The requested work passed its required checks."
-		if delivery != nil && delivery.Status() == outcome.DeliveryCandidate {
+		if verification == outcome.Verified && delivery != nil && delivery.Status() == outcome.DeliveryCandidate {
 			view.RequiredNext = "Review the result before delivery."
 		}
 	default:

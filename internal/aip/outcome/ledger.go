@@ -101,6 +101,7 @@ type acceptanceWire struct {
 	EvidenceIDs        []string             `json:"evidence_ids"`
 	Strength           VerificationStrength `json:"strength"`
 	UnmetConditions    []string             `json:"unmet_conditions,omitempty"`
+	BlocksCompletion   bool                 `json:"blocks_completion,omitempty"`
 	AuthTag            string               `json:"auth_tag"`
 }
 
@@ -112,7 +113,7 @@ func (r AcceptanceRecord) MarshalJSON() ([]byte, error) {
 		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 		AttemptID: r.attemptID, ContractRevisionID: r.contractRevisionID,
 		ContractIdentity: r.contractIdentity, EvidenceIDs: r.EvidenceIDs(),
-		Strength: r.strength, UnmetConditions: r.UnmetConditions(),
+		Strength: r.strength, UnmetConditions: r.UnmetConditions(), BlocksCompletion: r.blocksCompletion,
 	}
 	wire.AuthTag = sign(r.owner, wireWithoutAcceptanceTag(wire))
 	return json.Marshal(wire)
@@ -138,6 +139,7 @@ func (g *Governor) RestoreAcceptance(data []byte) (AcceptanceRecord, error) {
 		attemptID: wire.AttemptID, contractRevisionID: wire.ContractRevisionID,
 		contractIdentity: wire.ContractIdentity, evidenceIDs: append([]string(nil), wire.EvidenceIDs...),
 		strength: wire.Strength, unmetConditions: append([]string(nil), wire.UnmetConditions...),
+		blocksCompletion: wire.BlocksCompletion,
 	}
 	if err := validateAcceptance(record); err != nil {
 		return AcceptanceRecord{}, err
@@ -266,12 +268,15 @@ func validateAcceptance(record AcceptanceRecord) error {
 	}
 	switch record.strength {
 	case Verified:
-		if len(record.unmetConditions) != 0 {
+		if len(record.unmetConditions) != 0 || record.blocksCompletion {
 			return fmt.Errorf("verified Acceptance has unmet conditions")
 		}
 	case PartiallyVerified, Unverified:
 	default:
 		return fmt.Errorf("invalid Verification strength")
+	}
+	if record.blocksCompletion && (record.strength != Unverified || len(record.unmetConditions) == 0) {
+		return fmt.Errorf("blocking Acceptance requires an unverified unmet condition")
 	}
 	return nil
 }

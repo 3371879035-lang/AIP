@@ -47,13 +47,14 @@ func TestWorkerClaimCannotUpgradeFailedHarnessEvidence(t *testing.T) {
 
 func TestAcceptanceStrengthFollowsRequiredHarnessFindings(t *testing.T) {
 	cases := []struct {
-		name     string
-		statuses []outcome.FindingStatus
-		want     outcome.VerificationStrength
+		name             string
+		statuses         []outcome.FindingStatus
+		want             outcome.VerificationStrength
+		blocksCompletion bool
 	}{
 		{name: "all pass", statuses: []outcome.FindingStatus{outcome.FindingPass, outcome.FindingPass}, want: outcome.Verified},
 		{name: "some unavailable", statuses: []outcome.FindingStatus{outcome.FindingPass, outcome.FindingUnavailable}, want: outcome.PartiallyVerified},
-		{name: "failure", statuses: []outcome.FindingStatus{outcome.FindingPass, outcome.FindingFail}, want: outcome.Unverified},
+		{name: "failure", statuses: []outcome.FindingStatus{outcome.FindingPass, outcome.FindingFail}, want: outcome.Unverified, blocksCompletion: true},
 		{name: "no positive evidence", statuses: []outcome.FindingStatus{outcome.FindingUnavailable}, want: outcome.Unverified},
 	}
 	for _, tc := range cases {
@@ -78,7 +79,36 @@ func TestAcceptanceStrengthFollowsRequiredHarnessFindings(t *testing.T) {
 			if acceptance.Strength() != tc.want {
 				t.Fatalf("Strength = %s, want %s; unmet=%v", acceptance.Strength(), tc.want, acceptance.UnmetConditions())
 			}
+			if acceptance.BlocksCompletion() != tc.blocksCompletion {
+				t.Fatalf("BlocksCompletion = %v, want %v", acceptance.BlocksCompletion(), tc.blocksCompletion)
+			}
 		})
+	}
+}
+
+func TestAcceptanceCompletionPolicySurvivesAuthenticatedRestore(t *testing.T) {
+	governor := outcome.NewGovernor()
+	current := newSucceededChain(t, "run-1")
+	finding, err := governor.RecordHarnessFinding("evidence-1", current.contract, current.run, current.attempt, outcome.Finding{
+		ID: "finding-1", Condition: "requested behavior", Required: true, Status: outcome.FindingFail,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptance, err := governor.Evaluate("acceptance-1", current.contract, current.run, current.attempt, []outcome.EvidenceRecord{finding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(acceptance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := governor.RestoreAcceptance(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.BlocksCompletion() {
+		t.Fatal("restored Acceptance lost its required-failure completion policy")
 	}
 }
 

@@ -109,6 +109,48 @@ func (f CandidateFactory) Continue(run RunRecord, previous, next AttemptRecord) 
 	return f.createSnapshot(run, next, sourcePath, sourceRoot, statePath, stateRoot)
 }
 
+// RestoreSealed reconstructs a Candidate capability from the deterministic
+// AIP candidate path and verifies it against the digest already sealed into a
+// succeeded Attempt.
+func (f CandidateFactory) RestoreSealed(run RunRecord, attempt AttemptRecord) (Candidate, error) {
+	if attempt.status != AttemptSucceeded || attempt.owner != run.owner || attempt.runID != run.id ||
+		attempt.runLineageID != run.lineageID || len(run.attemptIDs) == 0 || run.attemptIDs[len(run.attemptIDs)-1] != attempt.id {
+		return Candidate{}, fmt.Errorf("sealed Candidate requires the current succeeded Attempt")
+	}
+	statePath, stateRoot, err := openDirectRoot(run.candidateWorkspaceRoot, false)
+	if err != nil {
+		return Candidate{}, fmt.Errorf("open candidate state root: %w", err)
+	}
+	defer stateRoot.Close()
+	workspaceName := filepath.Join("candidates", run.id, attempt.id, "workspace")
+	if err := requireDirectDirectories(stateRoot, "candidates", filepath.Join("candidates", run.id), filepath.Dir(workspaceName), workspaceName); err != nil {
+		return Candidate{}, fmt.Errorf("open sealed Candidate: %w", err)
+	}
+	info, err := stateRoot.Lstat(workspaceName)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return Candidate{}, fmt.Errorf("sealed Candidate is not a direct directory")
+	}
+	workspaceRoot, err := stateRoot.OpenRoot(workspaceName)
+	if err != nil {
+		return Candidate{}, fmt.Errorf("open sealed Candidate: %w", err)
+	}
+	defer workspaceRoot.Close()
+	opened, err := workspaceRoot.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return Candidate{}, fmt.Errorf("sealed Candidate changed while opening")
+	}
+	hash, err := stableTreeHashFS(workspaceRoot.FS())
+	if err != nil || hash != attempt.candidateHash {
+		return Candidate{}, fmt.Errorf("sealed Candidate content does not match its Attempt")
+	}
+	workspacePath := filepath.Join(statePath, workspaceName)
+	candidate := candidateFromSnapshot(run, attempt, workspacePath, statePath, workspacePath, hash, info)
+	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {
+		return Candidate{}, err
+	}
+	return candidate, nil
+}
+
 func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (Candidate, bool, error) {
 	parentName := filepath.Join("candidates", attempt.runID, attempt.id)
 	workspaceName := filepath.Join(parentName, "workspace")

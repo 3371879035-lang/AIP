@@ -92,10 +92,12 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 		len(next.attemptIDs) == len(previous.attemptIDs)+1 &&
 		equalStrings(previous.attemptIDs, next.attemptIDs[:len(previous.attemptIDs)]) &&
 		next.attemptIDs[len(next.attemptIDs)-1] == fmt.Sprintf("attempt-%04d", len(next.attemptIDs))
+	resumedVerification := previous.status == RunBlocked && next.status == RunRunning && sameAttempts
 	switch {
 	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts:
 	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts:
 	case resumedAttempt && next.blockReason == "":
+	case resumedVerification && next.blockReason == "":
 	default:
 		return fmt.Errorf("unsupported Run transition or Attempt chain change")
 	}
@@ -215,6 +217,28 @@ func (g *Governor) ResumeRun(run RunRecord, updatedAt time.Time) (RunRecord, Att
 		return RunRecord{}, AttemptRecord{}, err
 	}
 	return run, attempt, nil
+}
+
+// ResumeVerification reopens a blocked Run whose current Attempt already
+// produced a sealed candidate. It does not create another implementation
+// Attempt or authorize Worker execution.
+func (g *Governor) ResumeVerification(run RunRecord, attempt AttemptRecord, updatedAt time.Time) (RunRecord, error) {
+	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
+		return RunRecord{}, err
+	}
+	if !g.owns(attempt.owner) || attempt.status != AttemptSucceeded || len(run.attemptIDs) == 0 ||
+		run.attemptIDs[len(run.attemptIDs)-1] != attempt.id || attempt.runID != run.id ||
+		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
+		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID {
+		return RunRecord{}, fmt.Errorf("verification resume requires the current succeeded Attempt")
+	}
+	run = cloneRun(run)
+	run.predecessorTag = run.authenticationTag()
+	run.status = RunRunning
+	run.blockReason = ""
+	run.updatedAt = updatedAt
+	run.version++
+	return run, validateRun(run)
 }
 
 // CompleteRun records that AIP accepted the current candidate. The caller must

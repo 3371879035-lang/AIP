@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/work"
 )
 
@@ -151,6 +152,32 @@ func TestUninitializedGovernorHasNoAuthority(t *testing.T) {
 	uninitialized := new(work.Governor)
 	if _, err := uninitialized.RestoreRun(mustJSON(t, run)); err == nil {
 		t.Fatal("zero-value Governor restored an authoritative Run")
+	}
+}
+
+func TestGovernorRestoresRecordsWithPersistedOwner(t *testing.T) {
+	owner, material, err := recordauth.NewPersistableOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := work.NewGovernorWithOwner(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := newContract(t, first, "run-1")
+	restoredOwner, err := recordauth.RestoreOwner(material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := work.NewGovernorWithOwner(restoredOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.RestoreTaskContractRevision(mustJSON(t, contract)); err != nil {
+		t.Fatalf("second Governor could not restore persisted record: %v", err)
+	}
+	if _, err := work.NewGovernorWithOwner(nil); err == nil {
+		t.Fatal("nil persisted owner was accepted")
 	}
 }
 

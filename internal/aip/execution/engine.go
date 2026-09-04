@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/work"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
+	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 	"reasonix/internal/tool/builtin"
 )
@@ -42,11 +43,39 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 
 	registry := tool.NewRegistry()
+	processSandbox := sandbox.Spec{
+		Mode:       "enforce",
+		WriteRoots: request.Authority.WriteRoots(),
+		Network:    request.Authority.Allows(authority.SendToNetwork),
+	}
+	processFacts := processBoundaryFacts{
+		enforcement: "sandbox",
+		writeRoots:  request.Authority.WriteRoots(),
+		network:     "blocked",
+	}
+	if processSandbox.Network {
+		processFacts.network = "allowed"
+	}
+	if !sandbox.Available() {
+		processSandbox.Mode = "off"
+		processFacts.enforcement = "host"
+		processFacts.writeRoots = nil
+		processFacts.network = "uncontrolled"
+	}
+	sink := newEventFacts(request.Workspace, processFacts)
 	workspace := builtin.Workspace{
 		Dir:        request.Workspace,
 		WriteRoots: request.Authority.WriteRoots(),
+		Bash:       processSandbox,
 	}
-	for _, candidate := range workspace.Tools("read_file", "write_file", "edit_file") {
+	for _, candidate := range workspace.Tools("read_file", "write_file", "edit_file", "bash") {
+		if candidate.Name() == "bash" {
+			observed, observeErr := observeProcessExecution(candidate, sink.recordProcessBoundary)
+			if observeErr != nil {
+				return Result{}, observeErr
+			}
+			candidate = observed
+		}
 		registry.Add(candidate)
 	}
 	if inputs := request.Contract.Inputs(); len(inputs) != 0 {
@@ -57,7 +86,6 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		registry.Add(inspector)
 	}
 
-	sink := newEventFacts(request.Workspace)
 	gate, err := authority.NewGate(request.Authority, registry, request.Workspace, sink.recordDenial)
 	if err != nil {
 		return Result{}, err

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 )
 
@@ -42,19 +43,21 @@ func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Requ
 }
 
 type actionPolicy struct {
-	readOnly bool
-	required []Capability
+	readOnly  bool
+	pathBound bool
+	required  []Capability
 }
 
-var fileActionPolicies = map[string]actionPolicy{
-	"read_file":        {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"inspect_artifact": {readOnly: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"write_file":       {required: []Capability{WriteOrDelete}},
-	"edit_file":        {required: []Capability{WriteOrDelete}},
+var actionPolicies = map[string]actionPolicy{
+	"read_file":        {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"inspect_artifact": {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"write_file":       {pathBound: true, required: []Capability{WriteOrDelete}},
+	"edit_file":        {pathBound: true, required: []Capability{WriteOrDelete}},
+	"bash":             {required: []Capability{ExecuteLocalProcess}},
 }
 
-// Check implements agent.Gate. The mapping describes only generic file tools
-// exposed by this vertical slice; it is not a task, language, or safety router.
+// Check implements agent.Gate. The mapping describes generic execution
+// capabilities, not tasks, languages, command forms, or user types.
 func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, "authority check cancelled", err
@@ -63,31 +66,38 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		return false, "tool is unavailable in this AIP runtime", nil
 	}
 	registered, exists := g.tools.Get(toolName)
-	policy, supported := fileActionPolicies[toolName]
+	policy, supported := actionPolicies[toolName]
 	if !exists || !supported {
 		reason := "tool is unavailable in this AIP runtime"
 		return g.deny(toolName, "", nil, reason), reason, nil
 	}
 	if readOnly != policy.readOnly || registered.ReadOnly() != policy.readOnly {
-		reason := "registered tool metadata does not match the AIP file action"
+		reason := "registered tool metadata does not match the AIP action"
 		return g.deny(toolName, "", policy.required, reason), reason, nil
+	}
+	required := append([]Capability(nil), policy.required...)
+	if toolName == "bash" && !sandbox.Available() {
+		required = append(required, UnconfinedHostProcess)
+	}
+	for _, capability := range required {
+		if !g.grant.Allows(capability) {
+			reason := fmt.Sprintf("current Authority does not grant %s", capability)
+			return g.deny(toolName, "", required, reason), reason, nil
+		}
+	}
+	if !policy.pathBound {
+		return true, "", nil
 	}
 	var parameters struct {
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal(args, &parameters); err != nil || strings.TrimSpace(parameters.Path) == "" {
 		reason := "tool path is missing or malformed"
-		return g.deny(toolName, "", policy.required, reason), reason, nil
+		return g.deny(toolName, "", required, reason), reason, nil
 	}
 	path := strings.TrimSpace(parameters.Path)
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(g.workDir, path)
-	}
-	for _, capability := range policy.required {
-		if !g.grant.Allows(capability) {
-			reason := fmt.Sprintf("current Authority does not grant %s", capability)
-			return g.deny(toolName, path, policy.required, reason), reason, nil
-		}
 	}
 	allowed := false
 	switch toolName {
@@ -98,7 +108,7 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	}
 	if !allowed {
 		reason := "path is outside the roots authorized for this action"
-		return g.deny(toolName, path, policy.required, reason), reason, nil
+		return g.deny(toolName, path, required, reason), reason, nil
 	}
 	return true, "", nil
 }

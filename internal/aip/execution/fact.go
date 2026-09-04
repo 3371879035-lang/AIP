@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/secrets"
 )
 
 type FactKind string
@@ -14,6 +15,7 @@ const (
 	FactToolResult        FactKind = "tool_result"
 	FactFileChange        FactKind = "file_change"
 	FactCapabilityRequest FactKind = "capability_request"
+	FactProcessBoundary   FactKind = "process_boundary"
 	FactWorkerMessage     FactKind = "worker_message"
 	FactExecutionError    FactKind = "execution_error"
 )
@@ -38,6 +40,16 @@ type WorkerOutput struct {
 	Text string `json:"text"`
 }
 
+// ProcessBoundary records the host-enforced facts for one local process. It is
+// evidence only; it cannot grant Authority or decide a product outcome.
+type ProcessBoundary struct {
+	Command          string   `json:"command"`
+	WorkingDirectory string   `json:"working_directory"`
+	Enforcement      string   `json:"enforcement"`
+	WriteRoots       []string `json:"write_roots,omitempty"`
+	Network          string   `json:"network"`
+}
+
 type ExecutionFailure struct {
 	Message string `json:"message"`
 }
@@ -48,6 +60,7 @@ type Fact struct {
 	ToolResult        *ToolResult        `json:"tool_result,omitempty"`
 	FileChange        *FileChange        `json:"file_change,omitempty"`
 	CapabilityRequest *authority.Request `json:"capability_request,omitempty"`
+	ProcessBoundary   *ProcessBoundary   `json:"process_boundary,omitempty"`
 	WorkerOutput      *WorkerOutput      `json:"worker_output,omitempty"`
 	ExecutionFailure  *ExecutionFailure  `json:"execution_failure,omitempty"`
 }
@@ -57,31 +70,39 @@ func NewToolActionFact(toolName, path string) Fact {
 }
 
 func NewToolResultFact(toolName, output string, err error) Fact {
-	fact := Fact{Kind: FactToolResult, ToolResult: &ToolResult{ToolName: toolName, Output: output}}
+	fact := Fact{Kind: FactToolResult, ToolResult: &ToolResult{ToolName: toolName, Output: secrets.Redact(output)}}
 	if err != nil {
-		fact.ToolResult.Error = err.Error()
+		fact.ToolResult.Error = secrets.RedactError(err)
 	}
 	return fact
 }
 
 func NewFileChangeFact(path, change string) Fact {
-	return Fact{Kind: FactFileChange, FileChange: &FileChange{Path: path, Change: change}}
+	return Fact{Kind: FactFileChange, FileChange: &FileChange{Path: path, Change: secrets.Redact(change)}}
 }
 
 func NewCapabilityRequestFact(request authority.Request) Fact {
 	copy := request
 	copy.RequiredCapabilities = append([]authority.Capability(nil), request.RequiredCapabilities...)
+	copy.Reason = secrets.Redact(copy.Reason)
 	return Fact{Kind: FactCapabilityRequest, CapabilityRequest: &copy}
 }
 
+func NewProcessBoundaryFact(command, workDir, enforcement string, writeRoots []string, network string) Fact {
+	return Fact{Kind: FactProcessBoundary, ProcessBoundary: &ProcessBoundary{
+		Command: secrets.Redact(command), WorkingDirectory: workDir, Enforcement: enforcement,
+		WriteRoots: append([]string(nil), writeRoots...), Network: network,
+	}}
+}
+
 func NewWorkerMessageFact(text string) Fact {
-	return Fact{Kind: FactWorkerMessage, WorkerOutput: &WorkerOutput{Text: text}}
+	return Fact{Kind: FactWorkerMessage, WorkerOutput: &WorkerOutput{Text: secrets.Redact(text)}}
 }
 
 func NewExecutionErrorFact(err error) Fact {
 	message := ""
 	if err != nil {
-		message = err.Error()
+		message = secrets.RedactError(err)
 	}
 	return Fact{Kind: FactExecutionError, ExecutionFailure: &ExecutionFailure{Message: message}}
 }
@@ -90,7 +111,7 @@ func (f Fact) Validate() error {
 	payloads := 0
 	for _, present := range []bool{
 		f.ToolAction != nil, f.ToolResult != nil, f.FileChange != nil,
-		f.CapabilityRequest != nil, f.WorkerOutput != nil, f.ExecutionFailure != nil,
+		f.CapabilityRequest != nil, f.ProcessBoundary != nil, f.WorkerOutput != nil, f.ExecutionFailure != nil,
 	} {
 		if present {
 			payloads++
@@ -116,6 +137,16 @@ func (f Fact) Validate() error {
 		if f.CapabilityRequest == nil || strings.TrimSpace(f.CapabilityRequest.GrantID) == "" ||
 			strings.TrimSpace(f.CapabilityRequest.Reason) == "" {
 			return fmt.Errorf("capability request payload is missing")
+		}
+	case FactProcessBoundary:
+		if f.ProcessBoundary == nil || strings.TrimSpace(f.ProcessBoundary.Command) == "" ||
+			strings.TrimSpace(f.ProcessBoundary.WorkingDirectory) == "" ||
+			(f.ProcessBoundary.Enforcement != "sandbox" && f.ProcessBoundary.Enforcement != "host") ||
+			(f.ProcessBoundary.Network != "allowed" && f.ProcessBoundary.Network != "blocked" && f.ProcessBoundary.Network != "uncontrolled") {
+			return fmt.Errorf("process boundary payload is missing or invalid")
+		}
+		if f.ProcessBoundary.Enforcement == "host" && (len(f.ProcessBoundary.WriteRoots) != 0 || f.ProcessBoundary.Network != "uncontrolled") {
+			return fmt.Errorf("unconfined process cannot claim sandbox controls")
 		}
 	case FactWorkerMessage:
 		if f.WorkerOutput == nil || strings.TrimSpace(f.WorkerOutput.Text) == "" {

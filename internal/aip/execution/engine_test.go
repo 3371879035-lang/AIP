@@ -16,6 +16,7 @@ import (
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
+	"reasonix/internal/sandbox"
 )
 
 func TestEngineReturnsProviderFailureAsExecutionFact(t *testing.T) {
@@ -84,6 +85,10 @@ func TestEngineDeniedWriteReportsRequestWithoutWideningAuthority(t *testing.T) {
 }
 
 func newRequest(t *testing.T) (execution.Request, authority.Grant) {
+	return newRequestWithCapabilities(t)
+}
+
+func newRequestWithCapabilities(t *testing.T, extra ...authority.Capability) (execution.Request, authority.Grant) {
 	t.Helper()
 	workGovernor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
@@ -105,8 +110,10 @@ func newRequest(t *testing.T) (execution.Request, authority.Grant) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	capabilities := []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete}
+	capabilities = append(capabilities, extra...)
 	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
-		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		Capabilities:    capabilities,
 		ReadRoots:       []string{candidate},
 		DisclosureRoots: []string{candidate},
 	})
@@ -167,7 +174,7 @@ func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
 	for _, schema := range requests[0].Tools {
 		names = append(names, schema.Name)
 	}
-	if want := []string{"edit_file", "read_file", "write_file"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"bash", "edit_file", "read_file", "write_file"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
 	for _, request := range requests {
@@ -179,6 +186,144 @@ func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestEngineAdvertisesTerminalAsAIPExecutionCapability(t *testing.T) {
+	request, _ := newRequest(t)
+	model := testutil.NewMock("aip-terminal-advertisement", testutil.Turn{Text: "no command requested"})
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	requests := model.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(requests))
+	}
+	var terminalCount int
+	for _, schema := range requests[0].Tools {
+		if schema.Name == "bash" {
+			terminalCount++
+		}
+	}
+	if terminalCount != 1 {
+		t.Fatalf("AIP Execution Engine terminal count = %d, tools = %+v", terminalCount, requests[0].Tools)
+	}
+}
+
+func TestEngineRunsForegroundTerminalUnderExplicitAIPAuthority(t *testing.T) {
+	extra := []authority.Capability{authority.ExecuteLocalProcess}
+	wantEnforcement := "sandbox"
+	wantNetwork := "blocked"
+	if !sandbox.Available() {
+		extra = append(extra, authority.UnconfinedHostProcess)
+		wantEnforcement = "host"
+		wantNetwork = "uncontrolled"
+	}
+	request, _ := newRequestWithCapabilities(t, extra...)
+	model := testutil.NewMock("aip-terminal",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "shell-1", Name: "bash", Arguments: `{"command":"echo terminal-ok"}`}}},
+		testutil.Turn{Text: "terminal observed"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execution.ValidateResult(request, result); err != nil {
+		t.Fatal(err)
+	}
+	var boundary *execution.ProcessBoundary
+	var output string
+	for _, fact := range result.Facts {
+		if fact.ProcessBoundary != nil {
+			boundary = fact.ProcessBoundary
+		}
+		if fact.ToolResult != nil && fact.ToolResult.ToolName == "bash" {
+			output = fact.ToolResult.Output
+		}
+	}
+	if !strings.Contains(output, "terminal-ok") {
+		t.Fatalf("terminal output = %q, facts = %+v", output, result.Facts)
+	}
+	if boundary == nil || boundary.Command != "echo terminal-ok" ||
+		boundary.Enforcement != wantEnforcement || boundary.Network != wantNetwork {
+		t.Fatalf("process boundary = %+v", boundary)
+	}
+	if wantEnforcement == "host" && len(boundary.WriteRoots) != 0 {
+		t.Fatalf("unconfined process claimed write-root enforcement: %+v", boundary)
+	}
+}
+
+func TestEngineRedactsCredentialsAtAIPFactBoundary(t *testing.T) {
+	const secret = "sk-real-secret-value-123456"
+	extra := []authority.Capability{authority.ExecuteLocalProcess}
+	if !sandbox.Available() {
+		extra = append(extra, authority.UnconfinedHostProcess)
+	}
+	request, _ := newRequestWithCapabilities(t, extra...)
+	model := testutil.NewMock("aip-terminal-redaction",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{
+			ID: "shell-1", Name: "bash",
+			Arguments: `{"command":"echo DEEPSEEK_API_KEY=` + secret + `"}`,
+		}}},
+		testutil.Turn{Text: "observed DEEPSEEK_API_KEY=" + secret},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), secret) {
+		t.Fatalf("AIP execution result leaked a credential: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "DEEPSEEK_API_KEY=") || !strings.Contains(string(encoded), "****") {
+		t.Fatalf("AIP execution result did not retain masked diagnostic context: %s", encoded)
+	}
+	requests := model.Requests()
+	if len(requests) < 2 || !strings.Contains(requests[1].Messages[len(requests[1].Messages)-1].Content, secret) {
+		t.Fatal("execution context did not receive the original tool result")
+	}
+}
+
+func TestEngineDeniedTerminalDoesNotClaimAProcessStarted(t *testing.T) {
+	request, _ := newRequest(t)
+	model := testutil.NewMock("aip-terminal-denied",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "shell-1", Name: "bash", Arguments: `{"command":"echo must-not-run"}`}}},
+		testutil.Turn{Text: "process unavailable"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests, boundaries int
+	for _, fact := range result.Facts {
+		if fact.CapabilityRequest != nil && fact.CapabilityRequest.ToolName == "bash" {
+			requests++
+		}
+		if fact.ProcessBoundary != nil {
+			boundaries++
+		}
+	}
+	if requests != 1 || boundaries != 0 {
+		t.Fatalf("capability requests=%d process boundaries=%d facts=%+v", requests, boundaries, result.Facts)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 )
 
@@ -122,6 +123,76 @@ func TestGateAllowsOnlyRegisteredFileActionsInsideGrantRoots(t *testing.T) {
 				t.Fatalf("allowed = %v, want %v", allowed, tc.want)
 			}
 		})
+	}
+}
+
+func TestGateReportsGenericProcessAuthorityForRegisteredShell(t *testing.T) {
+	root := t.TempDir()
+	run := newRun(t, "authority-1", root)
+	grant, err := newRunGrant(t, authority.NewGovernor(), run, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests []authority.Request
+	gate, err := authority.NewGate(grant, fileRegistry("bash"), root, func(request authority.Request) {
+		requests = append(requests, request)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, _, err := gate.Check(context.Background(), "bash", json.RawMessage(`{"command":"echo ok"}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("shell ran without AIP process Authority")
+	}
+	if len(requests) != 1 || len(requests[0].RequiredCapabilities) == 0 ||
+		requests[0].RequiredCapabilities[0] != authority.Capability("EXECUTE_LOCAL_PROCESS") {
+		t.Fatalf("shell denial did not request generic process Authority: %+v", requests)
+	}
+	if requests[0].Path != "" {
+		t.Fatalf("shell Authority was incorrectly reduced to a file path: %+v", requests[0])
+	}
+}
+
+func TestGateRequiresExplicitUnconfinedAuthorityWhenOSSandboxIsUnavailable(t *testing.T) {
+	if sandbox.Available() {
+		t.Skip("host has an enforceable OS sandbox")
+	}
+	root := t.TempDir()
+	run := newRun(t, "authority-1", root)
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{
+			authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete, authority.ExecuteLocalProcess,
+		},
+		ReadRoots: []string{root}, DisclosureRoots: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests []authority.Request
+	gate, err := authority.NewGate(grant, fileRegistry("bash"), root, func(request authority.Request) {
+		requests = append(requests, request)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, _, err := gate.Check(context.Background(), "bash", json.RawMessage(`{"command":"echo ok"}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed || len(requests) != 1 {
+		t.Fatalf("unconfined shell allowed=%v requests=%+v", allowed, requests)
+	}
+	want := []authority.Capability{authority.ExecuteLocalProcess, authority.UnconfinedHostProcess}
+	if len(requests[0].RequiredCapabilities) != len(want) {
+		t.Fatalf("required capabilities = %v", requests[0].RequiredCapabilities)
+	}
+	for index := range want {
+		if requests[0].RequiredCapabilities[index] != want[index] {
+			t.Fatalf("required capabilities = %v, want %v", requests[0].RequiredCapabilities, want)
+		}
 	}
 }
 

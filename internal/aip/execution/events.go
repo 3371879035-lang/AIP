@@ -19,13 +19,21 @@ type dispatchedTool struct {
 
 type eventFacts struct {
 	workspace string
+	process   processBoundaryFacts
 	facts     []Fact
 	dispatch  map[string]dispatchedTool
 	message   string
 }
 
-func newEventFacts(workspace string) *eventFacts {
-	return &eventFacts{workspace: workspace, dispatch: map[string]dispatchedTool{}}
+type processBoundaryFacts struct {
+	enforcement string
+	writeRoots  []string
+	network     string
+}
+
+func newEventFacts(workspace string, process processBoundaryFacts) *eventFacts {
+	process.writeRoots = append([]string(nil), process.writeRoots...)
+	return &eventFacts{workspace: workspace, process: process, dispatch: map[string]dispatchedTool{}}
 }
 
 func (s *eventFacts) Emit(item event.Event) {
@@ -58,9 +66,25 @@ func (s *eventFacts) Emit(item event.Event) {
 		}
 	case event.Message:
 		if strings.TrimSpace(item.Text) != "" {
-			s.message = strings.TrimSpace(item.Text)
+			s.message = NewWorkerMessageFact(strings.TrimSpace(item.Text)).WorkerOutput.Text
 		}
 	}
+}
+
+func (s *eventFacts) recordProcessBoundary(command string) {
+	s.facts = append(s.facts, NewProcessBoundaryFact(
+		command, s.workspace, s.process.enforcement, s.process.writeRoots, s.process.network,
+	))
+}
+
+func commandFromArgs(args string) string {
+	var parameters struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal([]byte(args), &parameters) != nil {
+		return ""
+	}
+	return strings.TrimSpace(parameters.Command)
 }
 
 func (s *eventFacts) recordDenial(request authority.Request) {

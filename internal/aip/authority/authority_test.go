@@ -27,7 +27,8 @@ func TestCapabilitiesDoNotImplyOneAnother(t *testing.T) {
 	}
 	for _, denied := range []authority.Capability{
 		authority.DiscloseToModel, authority.SendToNetwork, authority.WriteOrDelete,
-		authority.UseCredential, authority.ExternalEffect,
+		authority.UseCredential, authority.ExternalEffect, authority.ExecuteLocalProcess,
+		authority.UnconfinedHostProcess,
 	} {
 		if readOnly.Allows(denied) {
 			t.Fatalf("READ_LOCAL implied %s", denied)
@@ -43,6 +44,35 @@ func TestCapabilitiesDoNotImplyOneAnother(t *testing.T) {
 	}
 	if disclosure.Allows(authority.SendToNetwork) {
 		t.Fatal("DISCLOSE_TO_MODEL implied SEND_TO_NETWORK")
+	}
+}
+
+func TestUnconfinedHostProcessRequiresExplicitProcessAuthorityAndSurvivesRestore(t *testing.T) {
+	run := newRun(t, "authority-1", t.TempDir())
+	governor := authority.NewGovernor()
+	if _, err := governor.NewGrant(authority.GrantSpec{
+		ID: "authority-1", RunID: run.ID(), RunLineageID: run.LineageID(),
+		Capabilities: []authority.Capability{authority.UnconfinedHostProcess},
+	}); err == nil {
+		t.Fatal("unconfined host process was accepted without local process Authority")
+	}
+	grant, err := governor.NewGrant(authority.GrantSpec{
+		ID: "authority-1", RunID: run.ID(), RunLineageID: run.LineageID(),
+		Capabilities: []authority.Capability{authority.ExecuteLocalProcess, authority.UnconfinedHostProcess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := governor.RestoreGrant(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.Allows(authority.ExecuteLocalProcess) || !restored.Allows(authority.UnconfinedHostProcess) {
+		t.Fatalf("restored process Authority = %v", restored.Capabilities())
 	}
 }
 

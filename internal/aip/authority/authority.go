@@ -17,12 +17,14 @@ import (
 type Capability string
 
 const (
-	ReadLocal       Capability = "READ_LOCAL"
-	DiscloseToModel Capability = "DISCLOSE_TO_MODEL"
-	SendToNetwork   Capability = "SEND_TO_NETWORK"
-	WriteOrDelete   Capability = "WRITE_OR_DELETE"
-	UseCredential   Capability = "USE_CREDENTIAL"
-	ExternalEffect  Capability = "EXTERNAL_EFFECT"
+	ReadLocal             Capability = "READ_LOCAL"
+	DiscloseToModel       Capability = "DISCLOSE_TO_MODEL"
+	SendToNetwork         Capability = "SEND_TO_NETWORK"
+	WriteOrDelete         Capability = "WRITE_OR_DELETE"
+	UseCredential         Capability = "USE_CREDENTIAL"
+	ExternalEffect        Capability = "EXTERNAL_EFFECT"
+	ExecuteLocalProcess   Capability = "EXECUTE_LOCAL_PROCESS"
+	UnconfinedHostProcess Capability = "UNCONFINED_HOST_PROCESS"
 )
 
 // Governor is the sole issuer and restorer of Authority Grants. Execution
@@ -123,6 +125,9 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if err := requireRootCapability(capabilities, WriteOrDelete, writeRoots); err != nil {
 		return Grant{}, err
 	}
+	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
+		return Grant{}, err
+	}
 	return Grant{
 		owner: g.identity, id: spec.ID, runID: spec.RunID, runLineageID: spec.RunLineageID,
 		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
@@ -220,6 +225,9 @@ func validateScope(scope Scope) (validatedScope, error) {
 		return validatedScope{}, err
 	}
 	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles); err != nil {
+		return validatedScope{}, err
+	}
+	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
 		return validatedScope{}, err
 	}
 	return validatedScope{
@@ -356,6 +364,7 @@ type Request struct {
 
 var allCapabilities = []Capability{
 	ReadLocal, DiscloseToModel, SendToNetwork, WriteOrDelete, UseCredential, ExternalEffect,
+	ExecuteLocalProcess, UnconfinedHostProcess,
 }
 
 func validCapability(capability Capability) bool {
@@ -381,6 +390,9 @@ func validateGrant(grant Grant) error {
 		return err
 	}
 	if err := requirePathCapability(grant.capabilities, DiscloseToModel, grant.disclosureRoots, grant.disclosureFiles); err != nil {
+		return err
+	}
+	if err := requireCapabilityDependency(grant.capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
 		return err
 	}
 	return requireRootCapability(grant.capabilities, WriteOrDelete, grant.writeRoots)
@@ -469,6 +481,16 @@ func requireRootCapability(capabilities map[Capability]struct{}, capability Capa
 	}
 	if !allowed && len(roots) != 0 {
 		return fmt.Errorf("roots supplied without %s", capability)
+	}
+	return nil
+}
+
+func requireCapabilityDependency(capabilities map[Capability]struct{}, capability, required Capability) error {
+	if _, allowed := capabilities[capability]; !allowed {
+		return nil
+	}
+	if _, allowed := capabilities[required]; !allowed {
+		return fmt.Errorf("%s requires %s", capability, required)
 	}
 	return nil
 }

@@ -20,7 +20,7 @@ import (
 )
 
 func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
-	turnHost, source, store, workGovernor, outcomeGovernor, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal)
+	turnHost, source, store, workGovernor, outcomeGovernor, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, false)
 
 	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
 	if err != nil || first.RunStatus != work.RunBlocked || first.AttemptID != "attempt-0001" {
@@ -65,7 +65,7 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 		outcome.RepairNoChange, outcome.RepairStructural, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
 	} {
 		t.Run(string(scope), func(t *testing.T) {
-			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope)
+			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope, false)
 			first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
 			if err != nil {
 				t.Fatal(err)
@@ -101,6 +101,26 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 	}
 }
 
+func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
+	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, true)
+	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source})
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
+	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunBlocked {
+		t.Fatalf("diagnosed Attempt 3 = %+v, %v", third, err)
+	}
+	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: third.RunID})
+	if err != nil || fourth.AttemptID != third.AttemptID || fourth.RunStatus != work.RunBlocked {
+		t.Fatalf("Attempt 4 refusal = %+v, %v", fourth, err)
+	}
+	if diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 6 {
+		t.Fatalf("work continued after the one diagnosed repair: diagnosis=%d execution=%d", diagnosisModel.CallCount(), executionModel.CallCount())
+	}
+	if _, err := store.LoadAttempt(workGovernor, first.RunID, 4); err == nil {
+		t.Fatal("a fourth Attempt was persisted")
+	}
+}
+
 func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	source := copyFixture(t)
 	executionModel := testutil.NewMock("aip-execution",
@@ -131,18 +151,23 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	}
 }
 
-func newRepeatedFailureHost(t *testing.T, scope outcome.RepairScope) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
+func newRepeatedFailureHost(t *testing.T, scope outcome.RepairScope, thirdFails bool) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
 	t.Helper()
 	firstPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 1\n}\n"
 	secondPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 2\n}\n"
-	executionModel := testutil.NewMock("aip-execution",
+	turns := []testutil.Turn{
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-1", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(firstPartial) + `}`}}},
 		testutil.ErrorTurn(errors.New("same edit failed")),
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-2", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(secondPartial) + `}`}}},
 		testutil.ErrorTurn(errors.New("same edit failed")),
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-3", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
-		testutil.Turn{Text: "candidate prepared"},
-	)
+	}
+	if thirdFails {
+		turns = append(turns, testutil.ErrorTurn(errors.New("same edit failed")))
+	} else {
+		turns = append(turns, testutil.Turn{Text: "candidate prepared"})
+	}
+	executionModel := testutil.NewMock("aip-execution", turns...)
 	engine, err := execution.NewEngine(executionModel)
 	if err != nil {
 		t.Fatal(err)

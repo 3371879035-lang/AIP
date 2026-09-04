@@ -46,6 +46,49 @@ func TestCandidateFactoryCopiesWithoutMutatingSource(t *testing.T) {
 	}
 }
 
+func TestCandidateFactoryContinuesFailedAttemptIntoDistinctWorkspace(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "progress.txt"), []byte("source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := treeHash(t, source)
+	governor, run, attempt := newRunningAttempt(t, "run-1")
+	factory := work.NewCandidateFactory()
+	first, err := factory.Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(first.WorkspacePath(), "progress.txt"), []byte("attempt one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := governor.FailAttempt(run, attempt, "provider unavailable", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "provider unavailable", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, err := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued, err := factory.Continue(resumed, failed, next)
+	if err != nil {
+		t.Fatalf("Continue: %v", err)
+	}
+	if continued.WorkspacePath() == first.WorkspacePath() {
+		t.Fatal("continuation reused the mutable failed workspace")
+	}
+	data, err := os.ReadFile(filepath.Join(continued.WorkspacePath(), "progress.txt"))
+	if err != nil || string(data) != "attempt one" {
+		t.Fatalf("continued bytes = %q, %v", data, err)
+	}
+	if got := treeHash(t, source); got != before {
+		t.Fatalf("source changed: before %s after %s", before, got)
+	}
+}
+
 func TestAttemptSuccessRequiresItsOwnedCandidate(t *testing.T) {
 	source := t.TempDir()
 	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("input"), 0o644); err != nil {

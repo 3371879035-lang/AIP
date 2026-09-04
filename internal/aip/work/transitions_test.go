@@ -1,6 +1,7 @@
 package work_test
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -20,6 +21,37 @@ func TestAttemptFailureDoesNotFailRun(t *testing.T) {
 	}
 	if failed.Status() != work.AttemptFailed || failed.Version() != 2 || run.Status() != work.RunRunning {
 		t.Fatalf("attempt/run status = %s/%s", failed.Status(), run.Status())
+	}
+}
+
+func TestResumeRunAppendsOneAttemptWithoutChangingIdentity(t *testing.T) {
+	owner := work.NewGovernor()
+	run := newRun(t, owner, "run-1")
+	blocked, err := owner.BlockRun(run, "execution unavailable", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, err := owner.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatalf("ResumeRun: %v", err)
+	}
+	if resumed.ID() != blocked.ID() || resumed.LineageID() != blocked.LineageID() ||
+		resumed.ContractRevisionID() != blocked.ContractRevisionID() ||
+		resumed.AuthorityGrantID() != blocked.AuthorityGrantID() {
+		t.Fatalf("resume changed immutable identity: before=%+v after=%+v", blocked, resumed)
+	}
+	if resumed.Status() != work.RunRunning || resumed.BlockReason() != "" ||
+		!reflect.DeepEqual(resumed.AttemptIDs(), []string{"attempt-0001", "attempt-0002"}) {
+		t.Fatalf("resumed Run = %+v", resumed)
+	}
+	if next.ID() != "attempt-0002" || next.Sequence() != 2 || next.Status() != work.AttemptRunning {
+		t.Fatalf("next Attempt = %+v", next)
+	}
+	if _, _, err := owner.ResumeRun(run, time.Unix(102, 0).UTC()); err == nil {
+		t.Fatal("running Run resumed")
+	}
+	if _, _, err := owner.ResumeRun(resumed, time.Unix(103, 0).UTC()); err == nil {
+		t.Fatal("already resumed Run appended another Attempt")
 	}
 }
 

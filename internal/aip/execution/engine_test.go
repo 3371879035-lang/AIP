@@ -3,6 +3,7 @@ package execution_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,27 @@ import (
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
+
+func TestEngineReturnsProviderFailureAsExecutionFact(t *testing.T) {
+	request, _ := newRequest(t)
+	engine, err := execution.NewEngine(testutil.NewMock("aip-execution",
+		testutil.ErrorTurn(errors.New("provider unavailable")),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Execute returned product-level error: %v", err)
+	}
+	if err := execution.ValidateResult(request, result); err != nil {
+		t.Fatalf("ValidateResult: %v", err)
+	}
+	if len(result.Facts) != 1 || result.Facts[0].Kind != execution.FactExecutionError ||
+		result.Facts[0].ExecutionFailure == nil || result.Facts[0].ExecutionFailure.Message != "provider unavailable" {
+		t.Fatalf("execution facts = %+v", result.Facts)
+	}
+}
 
 func TestNewEngineRejectsMissingProvider(t *testing.T) {
 	if _, err := execution.NewEngine(nil); err == nil {

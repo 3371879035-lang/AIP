@@ -35,6 +35,13 @@ func NewGovernor() *Governor {
 	return &Governor{identity: recordauth.NewOwner()}
 }
 
+func NewGovernorWithOwner(owner *recordauth.Owner) (*Governor, error) {
+	if owner == nil || owner.ID() == "" {
+		return nil, fmt.Errorf("persisted Authority owner is required")
+	}
+	return &Governor{identity: owner}, nil
+}
+
 type GrantSpec struct {
 	ID              string
 	RunID           string

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,10 @@ type ComposeOptions struct {
 	IDs                 host.IDSource
 }
 
-func Compose(options ComposeOptions) (*host.TurnHost, error) {
+func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("composition context is required")
+	}
 	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
 		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")
 	}
@@ -35,6 +39,31 @@ func Compose(options ComposeOptions) (*host.TurnHost, error) {
 		return nil, err
 	}
 	candidateRoot, err := absoluteRoot("candidate", options.CandidateRoot)
+	if err != nil {
+		return nil, err
+	}
+	store := state.NewStore(stateRoot)
+	workOwner, err := store.LoadOrCreateOwner(ctx, state.WorkOwner)
+	if err != nil {
+		return nil, fmt.Errorf("load Work owner: %w", err)
+	}
+	authorityOwner, err := store.LoadOrCreateOwner(ctx, state.AuthorityOwner)
+	if err != nil {
+		return nil, fmt.Errorf("load Authority owner: %w", err)
+	}
+	outcomeOwner, err := store.LoadOrCreateOwner(ctx, state.OutcomeOwner)
+	if err != nil {
+		return nil, fmt.Errorf("load Outcome owner: %w", err)
+	}
+	workGovernor, err := work.NewGovernorWithOwner(workOwner)
+	if err != nil {
+		return nil, err
+	}
+	authorityGovernor, err := authority.NewGovernorWithOwner(authorityOwner)
+	if err != nil {
+		return nil, err
+	}
+	outcomeGovernor, err := outcome.NewGovernorWithOwner(outcomeOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +77,8 @@ func Compose(options ComposeOptions) (*host.TurnHost, error) {
 	}
 	return host.New(host.Dependencies{
 		Decider: interaction.NewProviderDecider(options.InteractionProvider), Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
-		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(),
-		AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		Store: store, WorkGovernor: workGovernor,
+		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,
 	})
 }

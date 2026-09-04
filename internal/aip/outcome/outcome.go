@@ -77,6 +77,13 @@ func NewGovernor() *Governor {
 	return &Governor{owner: recordauth.NewOwner()}
 }
 
+func NewGovernorWithOwner(owner *recordauth.Owner) (*Governor, error) {
+	if owner == nil || owner.ID() == "" {
+		return nil, fmt.Errorf("persisted Outcome owner is required")
+	}
+	return &Governor{owner: owner}, nil
+}
+
 type EvidenceSource string
 
 const (

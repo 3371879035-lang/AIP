@@ -42,6 +42,13 @@ func NewGovernor() *Governor {
 	return &Governor{identity: recordauth.NewOwner()}
 }
 
+func NewGovernorWithOwner(owner *recordauth.Owner) (*Governor, error) {
+	if owner == nil || owner.ID() == "" {
+		return nil, fmt.Errorf("persisted work owner is required")
+	}
+	return &Governor{identity: owner}, nil
+}
+
 func (g *Governor) owns(identity *recordauth.Owner) bool {
 	return g != nil && g.identity != nil && g.identity.Owns(identity)
 }

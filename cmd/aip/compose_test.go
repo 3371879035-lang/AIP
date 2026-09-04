@@ -39,7 +39,7 @@ func (composeIDs) Next(string) (string, error) { return "id-1", nil }
 func TestComposeBuildsAIPTurnHostFromExplicitPorts(t *testing.T) {
 	interactionModel := testutil.NewMock("interaction")
 	executionModel := testutil.NewMock("execution")
-	turnHost, err := Compose(ComposeOptions{
+	turnHost, err := Compose(context.Background(), ComposeOptions{
 		InteractionProvider: interactionModel, ExecutionProvider: executionModel, Harness: composeHarness{},
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
@@ -49,7 +49,7 @@ func TestComposeBuildsAIPTurnHostFromExplicitPorts(t *testing.T) {
 }
 
 func TestComposeRejectsImplicitOwnership(t *testing.T) {
-	if _, err := Compose(ComposeOptions{}); err == nil {
+	if _, err := Compose(context.Background(), ComposeOptions{}); err == nil {
 		t.Fatal("Compose accepted missing explicit ports")
 	}
 }

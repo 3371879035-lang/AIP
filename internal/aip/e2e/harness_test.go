@@ -52,7 +52,7 @@ func (h appConfigHarness) Verify(_ context.Context, request outcome.VerifyReques
 		{ID: "config-readable", Condition: "configuration is valid JSON", Required: true, Status: outcome.FindingUnavailable},
 		{ID: "export-enabled", Condition: "export is enabled", Required: true, Status: outcome.FindingUnavailable},
 		{ID: "export-directory", Condition: "export directory is output", Required: true, Status: outcome.FindingUnavailable},
-		{ID: "unrelated-values", Condition: "unrelated configuration values are preserved", Required: true, Status: outcome.FindingUnavailable},
+		{ID: "unrelated-values", Condition: "preserve unrelated configuration values", Required: true, Status: outcome.FindingUnavailable},
 		{ID: "source-unchanged", Condition: "source workspace is unchanged", Required: true, Status: outcome.FindingUnavailable},
 	}
 	data, readErr := os.ReadFile(filepath.Join(request.CandidateRoot, "config", "app.json"))

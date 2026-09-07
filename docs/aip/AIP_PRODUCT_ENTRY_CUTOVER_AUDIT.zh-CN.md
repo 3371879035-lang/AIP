@@ -103,6 +103,13 @@ Clean Core 的 Acceptance/Delivery 所有权已经成立，但生产 Compose 没
 可从 Task Contract 和项目事实形成验证 Finding 的通用 Harness。当前
 Harness 主要由测试显式注入。
 
+2026-09-07 在接入通用 Harness 前的行为审计发现并修正了两个先决缺陷：
+Acceptance 原来只统计返回的必需检查，未要求覆盖已确认目标与边界；
+验证恢复原来把历史 Harness 结果与本轮混合。现在由现有 Outcome Governor
+从契约决定覆盖范围，Host 只给本轮裁决传入新检查批次，历史证据不删除。
+附加必需检查的冲突观察也按整批汇总，不受返回顺序影响。
+这不等于通用检查器已接入，也不追溯修改旧版本已经签名保存的验收声明。
+
 正确关闭方式：迁入成熟的命令执行和机械检查能力，由 Harness 报告
 pass/fail/unavailable；它不能决定 Run 或 Delivery，也不能写死语言、
 命令或框架。

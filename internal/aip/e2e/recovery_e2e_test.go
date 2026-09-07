@@ -363,3 +363,85 @@ func persistentGovernors(t *testing.T, ctx context.Context, store *state.Store) 
 	}
 	return workGovernor, authorityGovernor, outcomeGovernor
 }
+
+type retryVerificationHarness struct {
+	calls       int
+	omitOnRetry bool
+}
+
+func (h *retryVerificationHarness) Verify(context.Context, outcome.VerifyRequest) ([]outcome.Finding, error) {
+	h.calls++
+	status := outcome.FindingFail
+	if h.calls > 1 {
+		status = outcome.FindingPass
+	}
+	findings := []outcome.Finding{{ID: "report", Condition: "the report exists", Status: status, Required: true}}
+	if h.calls == 1 || !h.omitOnRetry {
+		findings = append(findings, outcome.Finding{ID: "source", Condition: "original records unchanged", Status: outcome.FindingPass, Required: true})
+	}
+	return findings, nil
+}
+
+func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		name := "complete fresh verification"
+		want, wantPasses := outcome.Verified, 3
+		if omit {
+			name, want, wantPasses = "old pass cannot cover omitted current check", outcome.PartiallyVerified, 2
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			source := copyFixture(t)
+			store := state.NewStore(t.TempDir())
+			wg, ag, og := persistentGovernors(t, ctx, store)
+			draft := work.ContractDraft{Goal: "prepare a report", ObservableResults: []string{"the report exists"}, Constraints: []string{"original records unchanged"}}
+			harness := &retryVerificationHarness{omitOnRetry: omit}
+			turnHost, err := host.New(host.Dependencies{
+				Decider:   fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "Prepare the report.", Contract: &draft}},
+				Engine:    newScriptedEngine(t, engineScript{WorkerMessage: "candidate prepared"}),
+				Diagnoser: rejectingDiagnoser{}, Harness: harness, Store: store,
+				WorkGovernor: wg, AuthorityGovernor: ag, OutcomeGovernor: og,
+				CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := turnHost.HandleTurn(ctx, host.TurnRequest{UserInput: "prepare a report", Workspace: source, Authority: runScope(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.RunStatus != work.RunBlocked {
+				t.Fatalf("first receipt: %+v", first)
+			}
+			continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: first.RunID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if continued.RunID != first.RunID || continued.AttemptID != first.AttemptID || continued.RunStatus != work.RunCompleted || continued.Verification != want {
+				t.Fatalf("verification retry: %+v", continued)
+			}
+			old, err := store.LoadAcceptance(og, wg, first.RunID, first.AcceptanceID)
+			if err != nil || !old.BlocksCompletion() {
+				t.Fatalf("original Acceptance lost: %+v, %v", old, err)
+			}
+			all, err := store.LoadAttemptEvidence(og, wg, first.RunID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failures, passes := 0, 0
+			for _, record := range all {
+				if f, ok := record.Finding(); ok {
+					if f.Status == outcome.FindingFail {
+						failures++
+					}
+					if f.Status == outcome.FindingPass {
+						passes++
+					}
+				}
+			}
+			if failures != 1 || passes != wantPasses || harness.calls != 2 {
+				t.Fatalf("history failures=%d passes=%d calls=%d", failures, passes, harness.calls)
+			}
+		})
+	}
+}

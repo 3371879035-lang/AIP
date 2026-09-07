@@ -627,6 +627,15 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 }
 
 func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, finishedAttempt work.AttemptRecord, candidate work.Candidate, evidence []outcome.EvidenceRecord) (Receipt, error) {
+	// Earlier verification remains in the immutable ledger, not in this
+	// decision's evidence batch. Execution facts still refer to the same seal.
+	currentEvidence := make([]outcome.EvidenceRecord, 0, len(evidence))
+	for _, record := range evidence {
+		if record.Source() != outcome.SourceHarness {
+			currentEvidence = append(currentEvidence, record)
+		}
+	}
+	evidence = currentEvidence
 	findings, err := h.dependencies.Harness.Verify(ctx, outcome.VerifyRequest{
 		RunID: run.ID(), AttemptID: finishedAttempt.ID(), CandidateRoot: candidate.WorkspacePath(), Contract: contract,
 	})

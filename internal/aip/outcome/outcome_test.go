@@ -63,9 +63,13 @@ func TestAcceptanceStrengthFollowsRequiredHarnessFindings(t *testing.T) {
 			current := newSucceededChain(t, "run-1")
 			evidence := make([]outcome.EvidenceRecord, 0, len(tc.statuses))
 			for index, status := range tc.statuses {
+				condition := "additional environment check"
+				if index == 0 {
+					condition = "the report exists"
+				}
 				record, err := governor.RecordHarnessFinding(
 					"evidence-"+string(rune('a'+index)), current.contract, current.run, current.attempt,
-					outcome.Finding{ID: "finding-" + string(rune('a'+index)), Condition: "condition", Required: true, Status: status},
+					outcome.Finding{ID: "finding-" + string(rune('a'+index)), Condition: condition, Required: true, Status: status},
 				)
 				if err != nil {
 					t.Fatal(err)
@@ -138,7 +142,7 @@ func TestAcceptanceAndDeliveryRecordsAreAuthenticated(t *testing.T) {
 	governor := outcome.NewGovernor()
 	current := newSucceededChain(t, "run-1")
 	finding, err := governor.RecordHarnessFinding("evidence-1", current.contract, current.run, current.attempt, outcome.Finding{
-		ID: "finding-1", Condition: "condition", Required: true, Status: outcome.FindingPass,
+		ID: "finding-1", Condition: "the report exists", Required: true, Status: outcome.FindingPass,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -171,12 +175,16 @@ func TestAcceptanceAndDeliveryRecordsAreAuthenticated(t *testing.T) {
 }
 
 func newSucceededChain(t *testing.T, runID string) chain {
+	return newSucceededChainWithDraft(t, runID, work.ContractDraft{
+		Goal: "produce a report", ObservableResults: []string{"the report exists"},
+	})
+}
+
+func newSucceededChainWithDraft(t *testing.T, runID string, draft work.ContractDraft) chain {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
-	contract, err := governor.NewTaskContractRevision(runID, 1, work.ContractDraft{
-		Goal: "produce a report", ObservableResults: []string{"the report exists"},
-	}, createdAt)
+	contract, err := governor.NewTaskContractRevision(runID, 1, draft, createdAt)
 	if err != nil {
 		t.Fatal(err)
 	}

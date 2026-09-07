@@ -37,7 +37,7 @@ func TestUnavailableVerificationDoesNotBlockFinishedRun(t *testing.T) {
 		{
 			name: "partially verified",
 			findings: []outcome.Finding{
-				{ID: "local-check", Condition: "candidate structure", Required: true, Status: outcome.FindingPass},
+				{ID: "local-check", Condition: "export is enabled", Required: true, Status: outcome.FindingPass},
 				{ID: "external-check", Condition: "behavior in the target environment", Required: true, Status: outcome.FindingUnavailable},
 			},
 			verification: outcome.PartiallyVerified,

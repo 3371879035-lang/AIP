@@ -49,8 +49,23 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 	}
 
 	seen := make(map[string]struct{}, len(evidence))
+	seenFindings := make(map[string]struct{})
 	evidenceIDs := make([]string, 0, len(evidence))
-	requiredPass, requiredUnavailable := 0, 0
+	// The confirmed contract owns coverage. A reporter can add a required
+	// safeguard, but cannot remove a condition or make it optional.
+	draft := contract.Draft()
+	conditions := make([]string, 0)
+	requiredConditions := make(map[string]bool)
+	observations := make(map[string]FindingStatus)
+	for _, group := range [][]string{draft.ObservableResults, draft.Constraints, draft.NonGoals} {
+		for _, condition := range group {
+			if !requiredConditions[condition] {
+				conditions = append(conditions, condition)
+				requiredConditions[condition] = true
+			}
+		}
+	}
+	contractConditions := len(conditions)
 	blocksCompletion := false
 	var unmet []string
 	for _, item := range evidence {
@@ -66,25 +81,42 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 		seen[item.id] = struct{}{}
 		evidenceIDs = append(evidenceIDs, item.id)
 		finding, ok := item.Finding()
-		if !ok || !finding.Required {
+		if !ok {
 			continue
 		}
-		switch finding.Status {
+		if err := finding.Validate(); err != nil {
+			return AcceptanceRecord{}, err
+		}
+		if _, exists := seenFindings[finding.ID]; exists {
+			return AcceptanceRecord{}, fmt.Errorf("duplicate Finding id %q in current verification", finding.ID)
+		}
+		seenFindings[finding.ID] = struct{}{}
+		observations[finding.Condition] = combineFindingStatus(observations[finding.Condition], finding.Status)
+		if finding.Required && !requiredConditions[finding.Condition] {
+			conditions = append(conditions, finding.Condition)
+			requiredConditions[finding.Condition] = true
+		}
+	}
+
+	covered := 0
+	for index, condition := range conditions {
+		switch observations[condition] {
 		case FindingPass:
-			requiredPass++
-		case FindingUnavailable:
-			requiredUnavailable++
-			unmet = append(unmet, finding.Condition+": unavailable")
+			if index < contractConditions {
+				covered++
+			}
 		case FindingFail:
 			blocksCompletion = true
-			unmet = append(unmet, finding.Condition+": failed")
+			unmet = append(unmet, condition+": failed")
+		default:
+			unmet = append(unmet, condition+": unavailable")
 		}
 	}
 
 	strength := Unverified
-	if len(unmet) == 0 && requiredPass > 0 {
+	if len(unmet) == 0 && covered > 0 {
 		strength = Verified
-	} else if requiredPass > 0 && requiredUnavailable == len(unmet) {
+	} else if covered > 0 && !blocksCompletion {
 		strength = PartiallyVerified
 	}
 	return AcceptanceRecord{
@@ -93,6 +125,16 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 		evidenceIDs: evidenceIDs, strength: strength, unmetConditions: unmet,
 		blocksCompletion: blocksCompletion,
 	}, nil
+}
+
+func combineFindingStatus(previous, next FindingStatus) FindingStatus {
+	if previous == FindingFail || next == FindingFail {
+		return FindingFail
+	}
+	if previous == FindingUnavailable || next == FindingUnavailable {
+		return FindingUnavailable
+	}
+	return next
 }
 
 func ValidateEvidenceForWork(record EvidenceRecord, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord) error {

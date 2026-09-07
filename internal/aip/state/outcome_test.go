@@ -41,7 +41,7 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 
 	outcomeGovernor := outcome.NewGovernor()
 	finding, err := outcomeGovernor.RecordHarnessFinding("evidence-1", contract, run, finished, outcome.Finding{
-		ID: "finding-1", Condition: "requested behavior", Required: true, Status: outcome.FindingPass,
+		ID: "finding-1", Condition: "the report exists", Required: true, Status: outcome.FindingPass,
 	})
 	if err != nil {
 		t.Fatal(err)

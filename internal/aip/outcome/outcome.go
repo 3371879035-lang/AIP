@@ -39,11 +39,15 @@ const (
 )
 
 type Finding struct {
-	ID        string        `json:"id"`
+	ID string `json:"id"`
+	// Condition references the exact confirmed contract condition it checks.
+	// Additional diagnostics cannot substitute for missing contract evidence.
 	Condition string        `json:"condition"`
 	Status    FindingStatus `json:"status"`
-	Required  bool          `json:"required"`
-	Detail    string        `json:"detail,omitempty"`
+	// Required adds an independent safeguard; false cannot downgrade a
+	// condition already required by the Task Contract.
+	Required bool   `json:"required"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 func (f Finding) Validate() error {

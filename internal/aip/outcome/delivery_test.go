@@ -53,7 +53,7 @@ func TestDeliveryRejectsCandidateChangedAfterAttemptWasSealed(t *testing.T) {
 	governor := outcome.NewGovernor()
 	current := newSucceededChain(t, "run-1")
 	finding, err := governor.RecordHarnessFinding("evidence-1", current.contract, current.run, current.attempt, outcome.Finding{
-		ID: "finding-1", Condition: "requested behavior", Required: true, Status: outcome.FindingPass,
+		ID: "finding-1", Condition: "the report exists", Required: true, Status: outcome.FindingPass,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestDeliveryRejectsAcceptanceFromAnotherRunLineage(t *testing.T) {
 	current := newSucceededChain(t, "run-1")
 	foreign := newSucceededChain(t, "run-1")
 	finding, err := governor.RecordHarnessFinding("evidence-1", foreign.contract, foreign.run, foreign.attempt, outcome.Finding{
-		ID: "finding-1", Condition: "requested behavior", Required: true, Status: outcome.FindingPass,
+		ID: "finding-1", Condition: "the report exists", Required: true, Status: outcome.FindingPass,
 	})
 	if err != nil {
 		t.Fatal(err)

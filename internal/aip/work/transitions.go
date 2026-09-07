@@ -95,11 +95,13 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 		equalStrings(previous.attemptIDs, next.attemptIDs[:len(previous.attemptIDs)]) &&
 		next.attemptIDs[len(next.attemptIDs)-1] == fmt.Sprintf("attempt-%04d", len(next.attemptIDs))
 	resumedVerification := previous.status == RunBlocked && next.status == RunRunning && sameAttempts
+	cancelled := (previous.status == RunRunning || previous.status == RunBlocked) && next.status == RunCancelled && sameAttempts
 	switch {
 	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts:
 	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts:
 	case resumedAttempt && next.blockReason == "":
 	case resumedVerification && next.blockReason == "":
+	case cancelled && next.blockReason == "":
 	default:
 		return fmt.Errorf("unsupported Run transition or Attempt chain change")
 	}
@@ -257,6 +259,28 @@ func (g *Governor) CompleteRun(run RunRecord, acceptanceID string, updatedAt tim
 	run.predecessorTag = run.authenticationTag()
 	run.status = RunCompleted
 	run.acceptanceID = acceptanceID
+	run.updatedAt = updatedAt
+	run.version++
+	return run, validateRun(run)
+}
+
+// CancelRun records an explicit user cancellation. It changes the AIP Run
+// lifecycle only; stopping a currently executing Worker is handled separately.
+func (g *Governor) CancelRun(run RunRecord, reason string, updatedAt time.Time) (RunRecord, error) {
+	if !g.owns(run.owner) {
+		return RunRecord{}, fmt.Errorf("run belongs to another Governor")
+	}
+	if run.status != RunRunning && run.status != RunBlocked {
+		return RunRecord{}, fmt.Errorf("run %q cannot be cancelled from %q", run.id, run.status)
+	}
+	if strings.TrimSpace(reason) == "" || updatedAt.Before(run.updatedAt) {
+		return RunRecord{}, fmt.Errorf("Run cancellation requires a reason and monotonic update time")
+	}
+	run = cloneRun(run)
+	run.predecessorTag = run.authenticationTag()
+	run.status = RunCancelled
+	run.blockReason = ""
+	run.terminalReason = strings.TrimSpace(reason)
 	run.updatedAt = updatedAt
 	run.version++
 	return run, validateRun(run)

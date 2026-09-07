@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/execution"
@@ -84,6 +85,17 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	leasePath := filepath.Join(candidateRoot, ".run-leases", run.ID()+".jsonl")
+	liveLease, err := agent.TryAcquireSessionLease(leasePath)
+	if err != nil {
+		t.Fatalf("acquire simulated live-process lease: %v", err)
+	}
+	whileLive, err := turnHost.RecoverInterruptedRuns(ctx)
+	if err != nil || len(whileLive) != 0 {
+		t.Fatalf("recovery touched live Run: %+v, %v", whileLive, err)
+	}
+	liveLease.Release()
 
 	recovered, err := turnHost.RecoverInterruptedRuns(ctx)
 	if err != nil {

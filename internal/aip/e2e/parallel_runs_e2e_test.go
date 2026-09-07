@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -142,6 +143,42 @@ type continuationProvider struct {
 	release chan struct{}
 }
 
+type cancellableProvider struct {
+	entered chan struct{}
+	once    sync.Once
+}
+
+type managedCommandProvider struct {
+	command string
+}
+
+func (p *managedCommandProvider) Name() string { return "managed-command-engine" }
+
+func (p *managedCommandProvider) Stream(ctx context.Context, request provider.Request) (<-chan provider.Chunk, error) {
+	if requestContainsToolResult(request) {
+		return chunkStream(ctx, provider.Chunk{Type: provider.ChunkText, Text: "command finished"}), nil
+	}
+	arguments, err := json.Marshal(map[string]string{"command": p.command})
+	if err != nil {
+		return nil, err
+	}
+	return chunkStream(ctx, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
+		ID: "long-command", Name: "bash", Arguments: string(arguments),
+	}}), nil
+}
+
+func newCancellableProvider() *cancellableProvider {
+	return &cancellableProvider{entered: make(chan struct{})}
+}
+
+func (p *cancellableProvider) Name() string { return "cancellable-engine" }
+
+func (p *cancellableProvider) Stream(ctx context.Context, _ provider.Request) (<-chan provider.Chunk, error) {
+	p.once.Do(func() { close(p.entered) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 func newContinuationProvider() *continuationProvider {
 	return &continuationProvider{entered: make(chan struct{}), release: make(chan struct{})}
 }
@@ -213,21 +250,30 @@ func requestContainsToolResult(request provider.Request) bool {
 
 func newParallelRunHost(t *testing.T, model provider.Provider, resources *detectingResources, source string) (*host.TurnHost, string) {
 	t.Helper()
+	turnHost, candidateRoot, _, _, _ := newParallelRunHostWithState(t, model, resources, source)
+	return turnHost, candidateRoot
+}
+
+func newParallelRunHostWithState(t *testing.T, model provider.Provider, resources *detectingResources, source string) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor) {
+	t.Helper()
 	engine, err := execution.NewEngine(model)
 	if err != nil {
 		t.Fatal(err)
 	}
 	candidateRoot := t.TempDir()
+	store := state.NewStore(t.TempDir())
+	workGovernor := work.NewGovernor()
+	outcomeGovernor := outcome.NewGovernor()
 	turnHost, err := host.New(host.Dependencies{
 		Decider: runDecider{}, Engine: engine, Diagnoser: rejectingDiagnoser{},
-		Harness: newAppConfigHarness(t, source), Store: state.NewStore(t.TempDir()),
-		WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		Harness: newAppConfigHarness(t, source), Store: store,
+		WorkGovernor: workGovernor, AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: candidateRoot, Clock: resources, IDs: resources,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return turnHost, candidateRoot
+	return turnHost, candidateRoot, store, workGovernor, outcomeGovernor
 }
 
 func TestParallelRunsExecuteConcurrentlyAndIsolateSameSource(t *testing.T) {
@@ -333,7 +379,7 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 			completed++
 			continue
 		}
-		if result.err != nil && strings.Contains(result.err.Error(), "not blocked") {
+		if result.err != nil && (errors.Is(result.err, host.ErrRunActive) || strings.Contains(result.err.Error(), "not blocked")) {
 			rejected++
 			continue
 		}
@@ -344,5 +390,137 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 	}
 }
 
+func TestRecoverySkipsRunHeldByLiveExecutionLease(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := newContinuationProvider()
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: "conversation-1", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("first Attempt = %+v, %v", first, err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+		result <- continueErr
+	}()
+	select {
+	case <-model.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("continuation did not reach Engine")
+	}
+	recovered, err := turnHost.RecoverInterruptedRuns(context.Background())
+	if err != nil || len(recovered) != 0 {
+		t.Fatalf("live Run recovery = %+v, %v", recovered, err)
+	}
+	close(model.release)
+	if err := <-result; err != nil {
+		t.Fatalf("live continuation: %v", err)
+	}
+}
+
+func TestStopExecutionInterruptsAttemptAndLeavesRunContinuable(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := newCancellableProvider()
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	type result struct {
+		receipt host.Receipt
+		err     error
+	}
+	finished := make(chan result, 1)
+	go func() {
+		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+			ConversationID: "conversation-1", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+		})
+		finished <- result{receipt: receipt, err: runErr}
+	}()
+	select {
+	case <-model.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("execution did not start")
+	}
+	if err := turnHost.StopExecution(context.Background(), "run-1"); err != nil {
+		t.Fatalf("StopExecution: %v", err)
+	}
+	resultValue := <-finished
+	if resultValue.err != nil || resultValue.receipt.RunStatus != work.RunBlocked {
+		t.Fatalf("stopped Run = %+v, %v", resultValue.receipt, resultValue.err)
+	}
+	cancelled, err := turnHost.CancelRun(context.Background(), resultValue.receipt.RunID, "cancelled by user")
+	if err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	if cancelled.RunStatus != work.RunCancelled || cancelled.View == nil || cancelled.View.Summary != "Work was cancelled." {
+		t.Fatalf("cancelled Run = %+v", cancelled)
+	}
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: cancelled.RunID}); err == nil {
+		t.Fatal("cancelled Run was continued")
+	}
+}
+
+func TestStopExecutionCancelsManagedCommand(t *testing.T) {
+	if os.Getenv("OS") != "Windows_NT" {
+		t.Skip("the managed-command assertion uses the Windows PowerShell runtime")
+	}
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := &managedCommandProvider{command: `powershell.exe -NoProfile -NonInteractive -Command "Set-Content -LiteralPath command-started.txt -Value started; Start-Sleep -Seconds 60"`}
+	turnHost, candidateRoot, store, workGovernor, outcomeGovernor := newParallelRunHostWithState(t, model, resources, source)
+	scope := rawRunScope(source)
+	scope.Capabilities = append(scope.Capabilities, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess)
+	type result struct {
+		receipt host.Receipt
+		err     error
+	}
+	finished := make(chan result, 1)
+	startedAt := time.Now()
+	go func() {
+		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+			ConversationID: "conversation-1", UserInput: "run a managed command", Workspace: source,
+			Authority: customSelection(scope),
+		})
+		finished <- result{receipt: receipt, err: runErr}
+	}()
+	marker := filepath.Join(candidateRoot, "run-1", "candidates", "run-1", "attempt-0001", "workspace", "command-started.txt")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("managed command did not create %q", marker)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := turnHost.StopExecution(context.Background(), "run-1"); err != nil {
+		t.Fatalf("StopExecution: %v", err)
+	}
+	resultValue := <-finished
+	if resultValue.err != nil || resultValue.receipt.RunStatus != work.RunBlocked {
+		t.Fatalf("managed command stop = %+v, %v", resultValue.receipt, resultValue.err)
+	}
+	if elapsed := time.Since(startedAt); elapsed > 15*time.Second {
+		t.Fatalf("managed command cancellation took %v", elapsed)
+	}
+	evidence, err := store.LoadAttemptEvidence(outcomeGovernor, workGovernor, resultValue.receipt.RunID, 1)
+	if err != nil {
+		t.Fatalf("load interrupted command Evidence: %v", err)
+	}
+	processObserved := false
+	for _, record := range evidence {
+		if fact, ok := record.ExecutionFact(); ok && fact.Kind == execution.FactProcessBoundary {
+			processObserved = true
+		}
+	}
+	if !processObserved {
+		t.Fatal("interrupted command lost its process-boundary Evidence")
+	}
+}
+
 var _ provider.Provider = (*parallelProvider)(nil)
 var _ provider.Provider = (*continuationProvider)(nil)
+var _ provider.Provider = (*cancellableProvider)(nil)
+var _ provider.Provider = (*managedCommandProvider)(nil)

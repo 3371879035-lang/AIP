@@ -64,14 +64,14 @@
 
 ## Task 4: Add Per-Conversation Activity, Cancellation, And Safe Recovery
 
-- [ ] Add failing tests for two independent conversations executing concurrently; no global mutex may serialize provider calls.
-- [ ] Add same-Run duplicate continuation and duplicate RequestID tests; exactly one acquires execution ownership and no second Attempt appears.
-- [ ] Add a two-process-style recovery test: an active owner holds the Run lease, a second Host scans recovery, and the live Run remains running. After lease release that same stale running Run becomes blocked once.
-- [ ] Add cancellation tests using an actual managed command: stop prevents new tool dispatch, cancels the provider/tool context, persists an interrupted Attempt and blocked Run, and retains uncertain external-effect facts when termination cannot be confirmed.
-- [ ] Implement activity handles containing only context cancellation, event subscriptions, and request state. They must not cache authoritative work status.
-- [ ] Reuse existing lease mechanics for one execution owner per Run. Recovery sequence is non-blocking acquire, reload, classify stale, publish interruption, release; skipped leases are not errors.
-- [ ] Add Work Governor cancellation transitions and Store atomic publication for explicit whole-Run cancellation. Do not map an execution error or a UI close into cancellation.
-- [ ] Run `go test ./internal/aip/host ./internal/aip/state ./internal/aip/work ./internal/aip/e2e -run 'Parallel|Duplicate|Cancel|Recover|Lease' -count=1` and the race detector for these packages where supported.
+- [x] Add failing tests for two independent conversations executing concurrently; no global mutex may serialize provider calls.
+- [x] Add same-Run duplicate continuation and duplicate RequestID tests; exactly one acquires execution ownership and no second Attempt appears.
+- [x] Add a two-process-style recovery test: an active owner holds the Run lease, a second Host scans recovery, and the live Run remains running. After lease release that same stale running Run becomes blocked once.
+- [x] Add cancellation tests using an actual managed command: stop prevents new tool dispatch, cancels the provider/tool context, persists an interrupted Attempt and blocked Run, and retains uncertain external-effect facts when termination cannot be confirmed.
+- [x] Implement activity handles containing only context cancellation, event subscriptions, and request state. They must not cache authoritative work status.
+- [x] Reuse existing lease mechanics for one execution owner per Run. Recovery sequence is non-blocking acquire, reload, classify stale, publish interruption, release; skipped leases are not errors.
+- [x] Add Work Governor cancellation transitions and Store atomic publication for explicit whole-Run cancellation. Do not map an execution error or a UI close into cancellation.
+- [x] Run `go test ./internal/aip/host ./internal/aip/state ./internal/aip/work ./internal/aip/e2e -run 'Parallel|Duplicate|Cancel|Recover|Lease' -count=1` and the race detector for these packages where supported. Focused and complete AIP suites passed; this Windows Go environment reports `-race requires cgo`.
 - [ ] Commit as `Own AIP activity cancellation and recovery`.
 
 ## Task 5: Reconnect Existing Approval Semantics

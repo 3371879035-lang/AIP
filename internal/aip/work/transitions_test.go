@@ -181,3 +181,38 @@ func TestTransitionsRejectTimeGoingBackwards(t *testing.T) {
 		t.Fatal("Attempt transition accepted an earlier timestamp")
 	}
 }
+
+func TestGovernorCancelsRunningAndBlockedRuns(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		blockedFirst bool
+	}{
+		{name: "running"},
+		{name: "blocked", blockedFirst: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			owner := work.NewGovernor()
+			run := newRun(t, owner, "run-1")
+			if test.blockedFirst {
+				var err error
+				run, err = owner.BlockRun(run, "waiting for user", time.Unix(101, 0).UTC())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cancelled, err := owner.CancelRun(run, "cancelled by user", time.Unix(102, 0).UTC())
+			if err != nil {
+				t.Fatalf("CancelRun: %v", err)
+			}
+			if cancelled.Status() != work.RunCancelled || cancelled.TerminalReason() != "cancelled by user" || cancelled.BlockReason() != "" {
+				t.Fatalf("cancelled Run = status %q, terminal %q, block %q", cancelled.Status(), cancelled.TerminalReason(), cancelled.BlockReason())
+			}
+			if err := work.ValidateRunSuccessor(run, cancelled); err != nil {
+				t.Fatalf("cancelled Run is not a valid successor: %v", err)
+			}
+			if _, err := owner.CancelRun(cancelled, "again", time.Unix(103, 0).UTC()); err == nil {
+				t.Fatal("terminal Run was cancelled twice")
+			}
+		})
+	}
+}

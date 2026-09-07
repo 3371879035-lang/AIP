@@ -59,6 +59,8 @@ type TurnHost struct {
 	identityMu     sync.Mutex
 	conversationID string
 	events         *eventBus
+	activityMu     sync.Mutex
+	activities     map[string]*runActivity
 }
 
 type TurnRequest struct {
@@ -104,7 +106,10 @@ func New(dependencies Dependencies) (*TurnHost, error) {
 		return nil, fmt.Errorf("candidate root must be an absolute clean path")
 	}
 	dependencies.CandidateRoot = root
-	return &TurnHost{dependencies: dependencies, events: newEventBus(dependencies.EventJournal)}, nil
+	return &TurnHost{
+		dependencies: dependencies, events: newEventBus(dependencies.EventJournal),
+		activities: map[string]*runActivity{},
+	}, nil
 }
 
 func (h *TurnHost) SubscribeEvents(ctx context.Context, conversationID string, after uint64) (<-chan Event, func(), error) {
@@ -293,52 +298,70 @@ func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error
 	}
 	receipts := make([]Receipt, 0)
 	for _, runID := range runIDs {
-		run, loadErr := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
-		if loadErr != nil {
-			return nil, fmt.Errorf("restore Run %q for recovery: %w", runID, loadErr)
-		}
-		if run.Status() != work.RunRunning {
+		lease, leaseErr := h.acquireRunLease(runID)
+		if errors.Is(leaseErr, ErrRunActive) {
 			continue
 		}
-		attemptIDs := run.AttemptIDs()
-		attempt, loadErr := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, runID, len(attemptIDs))
-		if loadErr != nil {
-			return nil, fmt.Errorf("restore current Attempt for Run %q: %w", runID, loadErr)
+		if leaseErr != nil {
+			return nil, fmt.Errorf("acquire recovery ownership for Run %q: %w", runID, leaseErr)
 		}
-		finishedAt := h.now()
-		blockReason := "execution was interrupted by an AIP process restart"
-		if attempt.Status() == work.AttemptSucceeded {
-			blockReason = "verification was interrupted by an AIP process restart"
+		receipt, recovered, recoverErr := h.recoverInterruptedRun(ctx, runID)
+		lease.Release()
+		if recoverErr != nil {
+			return nil, recoverErr
 		}
-		blocked, transitionErr := h.dependencies.WorkGovernor.BlockRun(run, blockReason, finishedAt)
-		if transitionErr != nil {
-			return nil, fmt.Errorf("pause Run %q: %w", runID, transitionErr)
+		if recovered {
+			receipts = append(receipts, receipt)
 		}
-		recoveredAttempt := attempt
-		switch attempt.Status() {
-		case work.AttemptRunning:
-			recoveredAttempt, transitionErr = h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, "AIP process ended before the Attempt completed", finishedAt)
-			if transitionErr == nil {
-				transitionErr = h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, recoveredAttempt, blocked)
-			}
-		case work.AttemptSucceeded:
-			transitionErr = h.dependencies.Store.SaveRun(ctx, run, blocked)
-		default:
-			transitionErr = fmt.Errorf("running Run has non-recoverable current Attempt %q", attempt.Status())
-		}
-		if transitionErr != nil {
-			return nil, fmt.Errorf("persist recovery for Run %q: %w", runID, transitionErr)
-		}
-		view, projectErr := presentation.ProjectInterruption(blocked)
-		if projectErr != nil {
-			return nil, fmt.Errorf("project recovery for Run %q: %w", runID, projectErr)
-		}
-		receipts = append(receipts, Receipt{
-			Disposition: interaction.Run, Message: view.Summary, RunID: blocked.ID(), AttemptID: recoveredAttempt.ID(),
-			RunStatus: blocked.Status(), Verification: outcome.Unverified, Delivery: outcome.DeliveryNone, View: &view,
-		})
 	}
 	return receipts, nil
+}
+
+func (h *TurnHost) recoverInterruptedRun(ctx context.Context, runID string) (Receipt, bool, error) {
+	run, loadErr := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
+	if loadErr != nil {
+		return Receipt{}, false, fmt.Errorf("restore Run %q for recovery: %w", runID, loadErr)
+	}
+	if run.Status() != work.RunRunning {
+		return Receipt{}, false, nil
+	}
+	attemptIDs := run.AttemptIDs()
+	attempt, loadErr := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, runID, len(attemptIDs))
+	if loadErr != nil {
+		return Receipt{}, false, fmt.Errorf("restore current Attempt for Run %q: %w", runID, loadErr)
+	}
+	finishedAt := h.now()
+	blockReason := "execution was interrupted by an AIP process restart"
+	if attempt.Status() == work.AttemptSucceeded {
+		blockReason = "verification was interrupted by an AIP process restart"
+	}
+	blocked, transitionErr := h.dependencies.WorkGovernor.BlockRun(run, blockReason, finishedAt)
+	if transitionErr != nil {
+		return Receipt{}, false, fmt.Errorf("pause Run %q: %w", runID, transitionErr)
+	}
+	recoveredAttempt := attempt
+	switch attempt.Status() {
+	case work.AttemptRunning:
+		recoveredAttempt, transitionErr = h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, "AIP process ended before the Attempt completed", finishedAt)
+		if transitionErr == nil {
+			transitionErr = h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, recoveredAttempt, blocked)
+		}
+	case work.AttemptSucceeded:
+		transitionErr = h.dependencies.Store.SaveRun(ctx, run, blocked)
+	default:
+		transitionErr = fmt.Errorf("running Run has non-recoverable current Attempt %q", attempt.Status())
+	}
+	if transitionErr != nil {
+		return Receipt{}, false, fmt.Errorf("persist recovery for Run %q: %w", runID, transitionErr)
+	}
+	view, projectErr := presentation.ProjectInterruption(blocked)
+	if projectErr != nil {
+		return Receipt{}, false, fmt.Errorf("project recovery for Run %q: %w", runID, projectErr)
+	}
+	return Receipt{
+		Disposition: interaction.Run, Message: view.Summary, RunID: blocked.ID(), AttemptID: recoveredAttempt.ID(),
+		RunStatus: blocked.Status(), Verification: outcome.Unverified, Delivery: outcome.DeliveryNone, View: &view,
+	}, true, nil
 }
 
 func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionRequest interaction.Request, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (Receipt, error) {
@@ -404,7 +427,9 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err := h.dependencies.Store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
 		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
 	}
-	return h.executeAttempt(ctx, contract, run, attempt, grant, candidate)
+	return h.executeWithActivity(ctx, run.ID(), func(runCtx context.Context) (Receipt, error) {
+		return h.executeAttempt(runCtx, contract, run, attempt, grant, candidate)
+	})
 }
 
 func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction.Request) Receipt {
@@ -428,6 +453,12 @@ func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction
 }
 
 func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receipt, error) {
+	return h.executeWithActivity(ctx, runID, func(runCtx context.Context) (Receipt, error) {
+		return h.continueRun(runCtx, runID)
+	})
+}
+
+func (h *TurnHost) continueRun(ctx context.Context, runID string) (Receipt, error) {
 	blockedRun, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Run: %w", err)
@@ -645,6 +676,9 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 			CandidateRoot: candidate.WorkspacePath(),
 		}
 	}
+	if ctx.Err() != nil {
+		return h.finishInterruptedAttempt(context.WithoutCancel(ctx), contract, run, attempt, executionResult.Facts, "execution was stopped")
+	}
 	if executionResult.CandidateRoot != candidate.WorkspacePath() {
 		executionResult = execution.Result{
 			Facts:         []execution.Fact{execution.NewExecutionErrorFact(fmt.Errorf("Execution Engine did not return the current candidate"))},
@@ -671,6 +705,39 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 		evidence = append(evidence, record)
 	}
 	return h.verifyAttempt(ctx, contract, run, finishedAttempt, grant, candidate, evidence)
+}
+
+func (h *TurnHost) finishInterruptedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, reason string) (Receipt, error) {
+	finishedAt := h.now()
+	interrupted, err := h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, reason, finishedAt)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("interrupt Attempt: %w", err)
+	}
+	blocked, err := h.dependencies.WorkGovernor.BlockRun(run, "execution stopped by user", finishedAt)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("block interrupted Run: %w", err)
+	}
+	if err := h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, interrupted, blocked); err != nil {
+		return Receipt{}, fmt.Errorf("persist execution interruption: %w", err)
+	}
+	evidence := make([]outcome.EvidenceRecord, 0, len(facts))
+	for _, fact := range facts {
+		record, recordErr := h.recordExecutionEvidence(ctx, contract, blocked, interrupted, fact)
+		if recordErr != nil {
+			return Receipt{}, recordErr
+		}
+		evidence = append(evidence, record)
+	}
+	ids := evidenceIDs(evidence)
+	view, err := presentation.ProjectInterruption(blocked)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("project interrupted user view: %w", err)
+	}
+	return Receipt{
+		Disposition: interaction.Run, Message: view.Summary, RunID: blocked.ID(), AttemptID: interrupted.ID(),
+		EvidenceIDs: ids, RunStatus: blocked.Status(), Verification: outcome.Unverified,
+		Delivery: outcome.DeliveryNone, View: &view,
+	}, nil
 }
 
 func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, finishedAttempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, evidence []outcome.EvidenceRecord) (Receipt, error) {

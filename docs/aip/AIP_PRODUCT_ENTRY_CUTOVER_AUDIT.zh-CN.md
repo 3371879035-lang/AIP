@@ -40,8 +40,8 @@ Presentation、恢复与独立 Run 并发。但正式产品切换仍有六项结
 
 ### `cmd/aip`
 
-- `Compose` 能从显式低层端口构造真实 `TurnHost`，但调用者必须预先
-  注入 Provider、Harness、Clock、ID 和状态目录。
+- `Compose` 能从明确模型配置或显式低层 Provider 构造真实 `TurnHost`；
+  调用者仍需注入 Harness、Clock、ID 和状态目录。
 - `main` 仍明确是开发切片，只提供 help/version，不是产品启动器。
 
 ## 产品切换阻塞项
@@ -72,14 +72,17 @@ Desktop、CLI、ACP 选择器仍未迁移，因此这不是跨产品入口验证
 它们后续只提供用户选择、工作区、显式附件和外部目标事实，不能重新解释
 权限。没有新增 Grant、Gate、Sandbox 或权限状态机。
 
-### 3. 真实 Composition Root 尚未形成
+### 3. 模型配置组合已迁入，完整 Composition Root 尚未形成
 
 现有 `boot.Build` 把 Provider、Tools、Plugins、Session、审批、Goal、
-Recovery 和 Controller 一次性装成旧产品。`cmd/aip.Compose` 又要求所有
-低层依赖由测试/调用方直接注入。
+Recovery 和 Controller 一次性装成旧产品。2026-09-07 已将配置到 Provider
+的构造能力迁入 AIP，并删除旧构造实现。`cmd/aip.Compose` 不再要求
+调用方预先构造模型连接，且不依赖 boot/control/recovery。配置默认值、
+凭据来源和旧模型重定向有针对性回归，详见
+`AIP_CONFIGURED_MODEL_COMPOSITION_STAGE_RESULT.zh-CN.md`。
 
-正确关闭方式：从成熟 `boot.Build` 中按能力拆出配置读取、Provider
-构造、Plugin Host 和工具发现，组合进 AIP 的 Interaction/Execution；
+剩余关闭方式：继续从成熟实现中拆出 Plugin Host 和工具发现，
+组合进 AIP 的 Interaction/Execution；通用 Harness 仍需独立产品化。
 禁止把 `boot.Build` 或完整 Controller 放在新的 AIP Adapter 后面。
 
 ### 4. 通用验证 Harness 尚未产品化
@@ -140,6 +143,6 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 
 第 1 项“非 Run Interaction”和第 2 项“唯一 Authority 输入编译”已经在
 Clean Core 本地源码闭环，仍不能替代完整产品验收。下一阶段处理真实
-Composition Root：先审计 `boot.Build` 的依赖，按能力迁入配置与 Provider
-构造，不能创建包装完整 Controller 的启动器。Plugin/Tool、通用 Harness、
+Composition Root：配置与 Provider 构造已完成本地迁入，下一步是
+Plugin/Tool 组合，不能创建包装完整 Controller 的启动器。通用 Harness、
 会话控制和实际产品入口依次迁移；当前不会替换安装版或 Sandbox。

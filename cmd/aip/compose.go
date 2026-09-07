@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/model"
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/work"
@@ -18,6 +19,7 @@ import (
 )
 
 type ComposeOptions struct {
+	Models              *model.Options
 	InteractionProvider provider.Provider
 	ExecutionProvider   provider.Provider
 	Harness             outcome.Harness
@@ -30,6 +32,16 @@ type ComposeOptions struct {
 func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("composition context is required")
+	}
+	if options.Models != nil {
+		if options.InteractionProvider != nil || options.ExecutionProvider != nil {
+			return nil, fmt.Errorf("choose configured models or explicit Providers, not both")
+		}
+		var err error
+		options.InteractionProvider, options.ExecutionProvider, err = model.Configured(*options.Models)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
 		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")

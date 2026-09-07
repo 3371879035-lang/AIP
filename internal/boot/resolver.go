@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/config"
 	"reasonix/internal/netclient"
 	"reasonix/internal/provider"
@@ -66,7 +67,7 @@ func (r *LocalProviderResolver) Resolve(selection provider.Selection) (provider.
 	if selection.Effort != nil {
 		entry.Effort = *selection.Effort
 	}
-	return NewProviderWithProxy(entry, r.proxy)
+	return aipmodel.NewProviderWithProxy(entry, r.proxy)
 }
 
 func resolveProvider(opts Options, cfg *config.Config, proxy netclient.ProxySpec, selection provider.Selection) (provider.Provider, error) {

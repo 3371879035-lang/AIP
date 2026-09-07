@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"reasonix/internal/boot"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/config"
 	"reasonix/internal/provider"
 	"reasonix/internal/remote/broker"
@@ -755,7 +755,7 @@ func catalogDescriptors(cfg *config.Config, allowed, filter map[string]struct{})
 		if !ok {
 			continue
 		}
-		p, err := boot.NewProviderWithProxy(pe, cfg.NetworkProxySpec())
+		p, err := aipmodel.NewProviderWithProxy(pe, cfg.NetworkProxySpec())
 		if err != nil {
 			out = append(out, protocol.BrokerProviderDescriptor{Ref: ref, DisplayName: pe.Name, Model: pe.Model})
 			continue
@@ -777,7 +777,7 @@ func openLocalProviderStream(ctx context.Context, cfg *config.Config, ref, effor
 		}
 		pe.Effort = normalized
 	}
-	p, err := boot.NewProviderWithProxy(pe, cfg.NetworkProxySpec())
+	p, err := aipmodel.NewProviderWithProxy(pe, cfg.NetworkProxySpec())
 	if err != nil {
 		return nil, err
 	}

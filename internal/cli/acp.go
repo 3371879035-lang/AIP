@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reasonix/internal/acp"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -488,7 +489,7 @@ func newACPSubagentProviderResolver(cfg *config.Config, parent *config.ProviderE
 			}
 		}
 
-		prov, err := boot.NewProviderWithProxy(entry, proxySpec)
+		prov, err := aipmodel.NewProviderWithProxy(entry, proxySpec)
 		if err != nil {
 			return nil, nil, 0, err
 		}

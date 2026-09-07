@@ -23,6 +23,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/agent/testutil"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
@@ -1305,14 +1306,14 @@ func TestNewProviderAppliesConfiguredDefaultEffort(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:             "custom",
 		Kind:             "openai",
 		BaseURL:          srv.URL,
 		Model:            "m",
 		SupportedEfforts: []string{"low", "medium", "high"},
 		DefaultEffort:    "MEDIUM",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1343,7 +1344,7 @@ func TestNewProviderPreservesExplicitlySupportedKimiK3Efforts(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:              "opencode-go",
 		Kind:              "openai",
 		BaseURL:           srv.URL,
@@ -1351,7 +1352,7 @@ func TestNewProviderPreservesExplicitlySupportedKimiK3Efforts(t *testing.T) {
 		ReasoningProtocol: config.ReasoningProtocolOpenAI,
 		SupportedEfforts:  []string{"high", "max"},
 		DefaultEffort:     "max",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1382,7 +1383,7 @@ func TestNewProviderAppliesOfficialKimiK3RequestContract(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:              "kimi-cn",
 		Kind:              "openai",
 		BaseURL:           "https://api.moonshot.cn/v1",
@@ -1391,7 +1392,7 @@ func TestNewProviderAppliesOfficialKimiK3RequestContract(t *testing.T) {
 		ReasoningProtocol: config.ReasoningProtocolOpenAI,
 		SupportedEfforts:  []string{"low", "high", "max"},
 		DefaultEffort:     "max",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1429,10 +1430,10 @@ func TestNewProviderPropagatesConfiguredMaxOutputTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name: "openai", Kind: "openai", BaseURL: "https://api.openai.com/v1",
 		ChatURL: srv.URL, Model: "o3", MaxOutputTokens: 4096,
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1466,12 +1467,12 @@ func TestNewProviderAppliesModelReasoningProtocol(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:    "deepseek-proxy",
 		Kind:    "openai",
 		BaseURL: srv.URL,
 		Model:   "deepseek-v4-flash",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1508,7 +1509,7 @@ func TestNewProviderBuildsDeepSeekAnthropicPreset(t *testing.T) {
 	if !ok {
 		t.Fatal("ResolveModel failed")
 	}
-	p, err := NewProvider(entry)
+	p, err := aipmodel.NewProviderWithProxy(entry, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1528,14 +1529,14 @@ func TestNewProviderAllowsExplicitOfficialDeepSeekVisionModel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:         "deepseek",
 		Kind:         "openai",
 		BaseURL:      "https://api.deepseek.com",
 		ChatURL:      srv.URL,
 		Model:        "deepseek-v5-vision",
 		VisionModels: []string{"deepseek-v5-vision"},
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}

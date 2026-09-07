@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"reasonix/internal/agent"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/event"
@@ -64,7 +65,7 @@ func reviewCommand(args []string) int {
 	}
 
 	// 3. Create provider.
-	prov, err := boot.NewProviderWithProxy(entry, cfg.NetworkProxySpec())
+	prov, err := aipmodel.NewProviderWithProxy(entry, cfg.NetworkProxySpec())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error: failed to create provider:", err)
 		return 1

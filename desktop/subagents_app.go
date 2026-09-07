@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -352,7 +353,7 @@ func (a *App) TrySubagentProfile(input SubagentProfileInput, task string) (strin
 			me.Thinking = "adaptive"
 		}
 	}
-	prov, err := boot.NewProviderWithProxy(&me, cfg.NetworkProxySpec())
+	prov, err := aipmodel.NewProviderWithProxy(&me, cfg.NetworkProxySpec())
 	if err != nil {
 		return "", err
 	}

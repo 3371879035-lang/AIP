@@ -41,7 +41,7 @@ Presentation、恢复与独立 Run 并发。但正式产品切换仍有六项结
 ### `cmd/aip`
 
 - `Compose` 能从明确模型配置或显式低层 Provider 构造真实 `TurnHost`；
-  调用者仍需注入 Harness、Clock、ID 和状态目录。
+  已有默认独立检查 Harness；调用者仍需注入 Clock、ID 和状态目录。
 - `main` 仍明确是开发切片，只提供 help/version，不是产品启动器。
 
 ## 产品切换阻塞项
@@ -99,16 +99,22 @@ Recovery 和 Controller 一次性装成旧产品。2026-09-07 已将配置到 Pr
 
 ### 4. 通用验证 Harness 尚未产品化
 
-Clean Core 的 Acceptance/Delivery 所有权已经成立，但生产 Compose 没有
-可从 Task Contract 和项目事实形成验证 Finding 的通用 Harness。当前
-Harness 主要由测试显式注入。
+Clean Core 的 Acceptance/Delivery 所有权已经成立。2026-09-07 已接入
+默认独立检查 Harness：从新上下文中读取当前授权候选和输入，以实际工具
+观察支持 Finding，再交给现有 Outcome Governor 裁决。生产 Compose
+不再必须注入测试 Harness；显式测试注入与默认实现互斥，不做错误回退。
+
+这关闭的是独立文件/附件检查入口，不是完整通用验证执行。独立模型仍可能
+判断错误；真实进程检查需要隔离验证工作区，不能拿源文件检查冒充运行证明。
+过程外解析器尚未纳入这个检查器，需进程的 PDF 提取明确不可用；这不是全产品
+禁用 PDF。详见 `AIP_INDEPENDENT_INSPECTION_STAGE_RESULT.zh-CN.md`。
 
 2026-09-07 在接入通用 Harness 前的行为审计发现并修正了两个先决缺陷：
 Acceptance 原来只统计返回的必需检查，未要求覆盖已确认目标与边界；
 验证恢复原来把历史 Harness 结果与本轮混合。现在由现有 Outcome Governor
 从契约决定覆盖范围，Host 只给本轮裁决传入新检查批次，历史证据不删除。
 附加必需检查的冲突观察也按整批汇总，不受返回顺序影响。
-这不等于通用检查器已接入，也不追溯修改旧版本已经签名保存的验收声明。
+以上契约覆盖修正与后续独立检查接入都不追溯修改历史签名验收声明。
 
 正确关闭方式：迁入成熟的命令执行和机械检查能力，由 Harness 报告
 pass/fail/unavailable；它不能决定 Run 或 Delivery，也不能写死语言、

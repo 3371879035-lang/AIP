@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestInspectorExtractsRegisteredDOCXWithoutShell(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "requirements.docx")
 	writeDOCX(t, path, `<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>First requirement</w:t></w:r></w:p><w:p><w:r><w:t>Second requirement</w:t></w:r></w:p></w:body></w:document>`)
 	input := registerOne(t, path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-	inspector, err := artifact.NewInspector([]work.InputArtifact{input})
+	inspector, err := artifact.NewInspector([]work.InputArtifact{input}, artifact.WithoutProcessExtractors())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,42 @@ func TestInspectorReturnsImageThroughStructuralChannel(t *testing.T) {
 	}
 	if !strings.Contains(text, "selected model") || strings.Contains(text, base64.StdEncoding.EncodeToString(raw)) {
 		t.Fatalf("image text=%q", text)
+	}
+}
+
+func TestInspectorExtractionFailureIsNotSuccessfulObservation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7 fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := registerOne(t, path, "application/pdf")
+	inspector, err := artifact.NewInspector([]work.InputArtifact{input}, artifact.WithPDFExtractor(func(context.Context, string, int) (artifact.PDFText, error) {
+		return artifact.PDFText{}, fmt.Errorf("extractor unavailable")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspector.ExecuteWithImages(context.Background(), pathArgs(t, path)); err == nil {
+		t.Fatal("extraction failure became successful tool output")
+	}
+}
+
+func TestInspectorWithoutProcessesDoesNotInvokeExtractor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7 fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := registerOne(t, path, "application/pdf")
+	called := false
+	inspector, err := artifact.NewInspector([]work.InputArtifact{input}, artifact.WithPDFExtractor(func(context.Context, string, int) (artifact.PDFText, error) {
+		called = true
+		return artifact.PDFText{Text: "must not be read"}, nil
+	}), artifact.WithoutProcessExtractors())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspector.ExecuteWithImages(context.Background(), pathArgs(t, path)); err == nil || called {
+		t.Fatalf("disabled extractor called=%v err=%v", called, err)
 	}
 }
 

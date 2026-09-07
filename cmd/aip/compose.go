@@ -20,16 +20,17 @@ import (
 )
 
 type ComposeOptions struct {
-	Models              *model.Options
-	InteractionProvider provider.Provider
-	ExecutionProvider   provider.Provider
-	ExecutionTools      []string
-	ExecutionPlugins    []config.PluginEntry
-	Harness             outcome.Harness
-	StateRoot           string
-	CandidateRoot       string
-	Clock               host.Clock
-	IDs                 host.IDSource
+	Models               *model.Options
+	InteractionProvider  provider.Provider
+	ExecutionProvider    provider.Provider
+	VerificationProvider provider.Provider
+	ExecutionTools       []string
+	ExecutionPlugins     []config.PluginEntry
+	Harness              outcome.Harness
+	StateRoot            string
+	CandidateRoot        string
+	Clock                host.Clock
+	IDs                  host.IDSource
 }
 
 func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error) {
@@ -46,8 +47,22 @@ func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error
 			return nil, err
 		}
 	}
-	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
-		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")
+	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Clock == nil || options.IDs == nil {
+		return nil, fmt.Errorf("interaction provider, execution provider, Clock, and ID source are required")
+	}
+	if options.Harness != nil && options.VerificationProvider != nil {
+		return nil, fmt.Errorf("choose an explicit Harness or verification provider, not both")
+	}
+	if options.Harness == nil {
+		verificationModel := options.VerificationProvider
+		if verificationModel == nil {
+			verificationModel = options.ExecutionProvider
+		}
+		var err error
+		options.Harness, err = outcome.NewInspectionHarness(verificationModel)
+		if err != nil {
+			return nil, err
+		}
 	}
 	engine, err := execution.NewEngineWithPlugins(options.ExecutionProvider, options.ExecutionTools, options.ExecutionPlugins)
 	if err != nil {

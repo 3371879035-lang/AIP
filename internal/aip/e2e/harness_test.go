@@ -48,6 +48,10 @@ func newAppConfigHarness(t *testing.T, sourcePath string) appConfigHarness {
 }
 
 func (h appConfigHarness) Verify(_ context.Context, request outcome.VerifyRequest) ([]outcome.Finding, error) {
+	return h.verifyPath(request.Candidate.WorkspacePath())
+}
+
+func (h appConfigHarness) verifyPath(root string) ([]outcome.Finding, error) {
 	findings := []outcome.Finding{
 		{ID: "config-readable", Condition: "configuration is valid JSON", Required: true, Status: outcome.FindingUnavailable},
 		{ID: "export-enabled", Condition: "export is enabled", Required: true, Status: outcome.FindingUnavailable},
@@ -55,7 +59,7 @@ func (h appConfigHarness) Verify(_ context.Context, request outcome.VerifyReques
 		{ID: "unrelated-values", Condition: "preserve unrelated configuration values", Required: true, Status: outcome.FindingUnavailable},
 		{ID: "source-unchanged", Condition: "source workspace is unchanged", Required: true, Status: outcome.FindingUnavailable},
 	}
-	data, readErr := os.ReadFile(filepath.Join(request.CandidateRoot, "config", "app.json"))
+	data, readErr := os.ReadFile(filepath.Join(root, "config", "app.json"))
 	var config appConfig
 	if readErr != nil {
 		findings[0].Status = outcome.FindingFail
@@ -120,7 +124,7 @@ func TestAppConfigHarness(t *testing.T) {
 			candidate := copyFixture(t)
 			harness := newAppConfigHarness(t, source)
 			tc.mutate(t, source, candidate)
-			findings, err := harness.Verify(context.Background(), outcome.VerifyRequest{CandidateRoot: candidate})
+			findings, err := harness.verifyPath(candidate)
 			if err != nil {
 				t.Fatal(err)
 			}

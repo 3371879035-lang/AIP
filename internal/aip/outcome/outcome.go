@@ -63,10 +63,29 @@ func (f Finding) Validate() error {
 }
 
 type VerifyRequest struct {
-	RunID         string
-	AttemptID     string
-	CandidateRoot string
-	Contract      work.TaskContractRevision
+	Run       work.RunRecord
+	Attempt   work.AttemptRecord
+	Candidate work.Candidate
+	Contract  work.TaskContractRevision
+	Authority authority.Grant
+}
+
+func (r VerifyRequest) Validate() error {
+	attempts := r.Run.AttemptIDs()
+	if r.Run.Status() != work.RunRunning || len(attempts) == 0 || attempts[len(attempts)-1] != r.Attempt.ID() {
+		return fmt.Errorf("verification requires the current Attempt of a running Run")
+	}
+	if r.Contract.RunID() != r.Run.ID() || r.Contract.ID() != r.Run.ContractRevisionID() ||
+		r.Contract.Identity() != r.Run.ContractIdentity() {
+		return fmt.Errorf("verification contract does not belong to the current Run")
+	}
+	if err := authority.ValidateForRun(r.Authority, r.Run); err != nil {
+		return err
+	}
+	if err := work.ValidateInputsCurrent(r.Contract.Inputs()); err != nil {
+		return fmt.Errorf("verification reference inputs changed: %w", err)
+	}
+	return work.ValidateSealedCandidate(r.Run, r.Attempt, r.Candidate)
 }
 
 type Harness interface {

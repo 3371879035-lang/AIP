@@ -181,10 +181,14 @@ func newSucceededChain(t *testing.T, runID string) chain {
 }
 
 func newSucceededChainWithDraft(t *testing.T, runID string, draft work.ContractDraft) chain {
+	return newSucceededChainWithInputs(t, runID, draft, nil)
+}
+
+func newSucceededChainWithInputs(t *testing.T, runID string, draft work.ContractDraft, inputs []work.InputArtifact) chain {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
-	contract, err := governor.NewTaskContractRevision(runID, 1, draft, createdAt)
+	contract, err := governor.NewTaskContractRevisionWithInputs(runID, 1, draft, inputs, createdAt)
 	if err != nil {
 		t.Fatal(err)
 	}

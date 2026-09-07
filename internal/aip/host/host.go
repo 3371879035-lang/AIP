@@ -429,7 +429,7 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 		if loadErr != nil {
 			return Receipt{}, fmt.Errorf("restore verification Evidence: %w", loadErr)
 		}
-		return h.verifyAttempt(ctx, contract, resumedRun, previousAttempt, candidate, evidence)
+		return h.verifyAttempt(ctx, contract, resumedRun, previousAttempt, grant, candidate, evidence)
 	}
 	history, err := h.attemptHistory(blockedRun)
 	if err != nil {
@@ -623,10 +623,14 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 		}
 		evidence = append(evidence, record)
 	}
-	return h.verifyAttempt(ctx, contract, run, finishedAttempt, candidate, evidence)
+	return h.verifyAttempt(ctx, contract, run, finishedAttempt, grant, candidate, evidence)
 }
 
-func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, finishedAttempt work.AttemptRecord, candidate work.Candidate, evidence []outcome.EvidenceRecord) (Receipt, error) {
+func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, finishedAttempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, evidence []outcome.EvidenceRecord) (Receipt, error) {
+	request := outcome.VerifyRequest{Run: run, Attempt: finishedAttempt, Candidate: candidate, Contract: contract, Authority: grant}
+	if err := request.Validate(); err != nil {
+		return Receipt{}, fmt.Errorf("validate verification work: %w", err)
+	}
 	// Earlier verification remains in the immutable ledger, not in this
 	// decision's evidence batch. Execution facts still refer to the same seal.
 	currentEvidence := make([]outcome.EvidenceRecord, 0, len(evidence))
@@ -636,11 +640,22 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 		}
 	}
 	evidence = currentEvidence
-	findings, err := h.dependencies.Harness.Verify(ctx, outcome.VerifyRequest{
-		RunID: run.ID(), AttemptID: finishedAttempt.ID(), CandidateRoot: candidate.WorkspacePath(), Contract: contract,
-	})
-	if err != nil {
-		return Receipt{}, fmt.Errorf("verify candidate: %w", err)
+	findings, verifyErr := h.dependencies.Harness.Verify(ctx, request)
+	if err := request.Validate(); err != nil {
+		return Receipt{}, fmt.Errorf("verification changed sealed work: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		verifyErr = err
+		// Only durable finalization outlives cancellation, never model/tool work.
+		finalizeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		ctx = finalizeContext
+	}
+	if verifyErr != nil {
+		// An interrupted verifier supplies no trusted result batch. Do not
+		// publish raw provider errors, which may contain credentials.
+		findings = []outcome.Finding{{ID: "verification-unavailable", Condition: "independent verification is available",
+			Status: outcome.FindingUnavailable, Required: true, Detail: "Independent verification could not complete; retry verification on the preserved candidate."}}
 	}
 	for _, finding := range findings {
 		record, recordErr := h.recordHarnessEvidence(ctx, contract, run, finishedAttempt, finding)
@@ -662,7 +677,9 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	}
 
 	var finalRun work.RunRecord
-	if acceptance.BlocksCompletion() {
+	if verifyErr != nil {
+		finalRun, err = h.dependencies.WorkGovernor.BlockRun(run, "independent verification is unavailable", h.now())
+	} else if acceptance.BlocksCompletion() {
 		finalRun, err = h.dependencies.WorkGovernor.BlockRun(run, "required verification did not pass", h.now())
 	} else {
 		finalRun, err = h.dependencies.WorkGovernor.CompleteRun(run, acceptance.ID(), h.now())

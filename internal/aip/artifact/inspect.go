@@ -37,6 +37,12 @@ type PDFExtractor func(context.Context, string, int) (PDFText, error)
 
 type Option func(*Inspector)
 
+// WithoutProcessExtractors composes in-process materializers only. Callers
+// that cannot supply a process execution boundary must not launch extractors.
+func WithoutProcessExtractors() Option {
+	return func(inspector *Inspector) { inspector.extractPDF = nil }
+}
+
 func WithPDFExtractor(extractor PDFExtractor) Option {
 	return func(inspector *Inspector) {
 		if extractor != nil {
@@ -116,12 +122,15 @@ func (i *Inspector) ExecuteWithImages(ctx context.Context, args json.RawMessage)
 		}
 		return formatTextResult("DOCX", input, "standard-library ZIP/XML", text, truncated), nil, nil
 	case "pdf":
+		if i.extractPDF == nil {
+			return "", nil, fmt.Errorf("PDF text extraction unavailable: process extractor is not composed")
+		}
 		if err := validateCurrent(input); err != nil {
 			return "", nil, err
 		}
 		result, err := i.extractPDF(ctx, input.Path, MaxExtractedTextBytes)
 		if err != nil {
-			return fmt.Sprintf("[PDF task input %s: text extraction unavailable: %v. A scanned or image-only PDF requires an OCR or vision capability.]", input.DisplayName, err), nil, nil
+			return "", nil, fmt.Errorf("PDF task input %s: text extraction unavailable: %w", input.DisplayName, err)
 		}
 		if err := validateCurrent(input); err != nil {
 			return "", nil, err

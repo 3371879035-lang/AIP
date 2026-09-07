@@ -117,11 +117,16 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compose AIP conversation store: %w", err)
 	}
+	eventJournal, err := host.NewEventJournal(filepath.Join(stateRoot, "events"))
+	if err != nil {
+		return nil, fmt.Errorf("compose AIP event journal: %w", err)
+	}
 	return host.New(host.Dependencies{
 		Decider: decider, Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
 		Store: store, WorkGovernor: workGovernor,
 		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,
+		EventJournal: eventJournal,
 	})
 }
 

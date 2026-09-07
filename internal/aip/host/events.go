@@ -1,0 +1,275 @@
+package host
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	lowevent "reasonix/internal/event"
+	"reasonix/internal/fileutil"
+)
+
+type EventKind string
+
+const (
+	EventExecutionStarted          EventKind = "execution_started"
+	EventToolStarted               EventKind = "tool_started"
+	EventToolProgress              EventKind = "tool_progress"
+	EventToolFinished              EventKind = "tool_finished"
+	EventWorkerReported            EventKind = "worker_reported"
+	EventUsageUpdated              EventKind = "usage_updated"
+	EventApprovalRequested         EventKind = "approval_requested"
+	EventExecutionCallbackFinished EventKind = "execution_callback_finished"
+)
+
+// Event is a public product projection. It carries correlation and concise
+// progress only; raw tool output and private model reasoning never enter it.
+type Event struct {
+	ConversationID string    `json:"conversation_id"`
+	RequestID      string    `json:"request_id,omitempty"`
+	TurnID         string    `json:"turn_id,omitempty"`
+	RunID          string    `json:"run_id,omitempty"`
+	AttemptID      string    `json:"attempt_id,omitempty"`
+	Sequence       uint64    `json:"sequence"`
+	Kind           EventKind `json:"kind"`
+	Public         string    `json:"public"`
+	Detail         string    `json:"detail,omitempty"`
+}
+
+type EventJournal struct {
+	root string
+}
+
+func NewEventJournal(root string) (*EventJournal, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil, fmt.Errorf("event journal root is required")
+	}
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve event journal root: %w", err)
+	}
+	return &EventJournal{root: filepath.Clean(absolute)}, nil
+}
+
+func (journal *EventJournal) append(item Event) error {
+	if err := validateEvent(item); err != nil {
+		return err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	path := filepath.Join(journal.conversationDirectory(item.ConversationID), fmt.Sprintf("%020d.json", item.Sequence))
+	return fileutil.AtomicCreateFile(path, data, 0o600)
+}
+
+func (journal *EventJournal) load(conversationID string) ([]Event, error) {
+	directory := journal.conversationDirectory(conversationID)
+	entries, err := os.ReadDir(directory)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	items := make([]Event, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			return nil, fmt.Errorf("event journal contains invalid entry %q", entry.Name())
+		}
+		sequence, err := strconv.ParseUint(strings.TrimSuffix(entry.Name(), ".json"), 10, 64)
+		if err != nil || sequence != uint64(len(items)+1) {
+			return nil, fmt.Errorf("event journal sequence is not contiguous")
+		}
+		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var item Event
+		if err := json.Unmarshal(data, &item); err != nil {
+			return nil, err
+		}
+		if err := validateEvent(item); err != nil || item.ConversationID != conversationID || item.Sequence != sequence {
+			return nil, fmt.Errorf("event journal record %d is invalid", sequence)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (journal *EventJournal) conversationDirectory(conversationID string) string {
+	digest := sha256.Sum256([]byte(conversationID))
+	return filepath.Join(journal.root, hex.EncodeToString(digest[:]))
+}
+
+type eventBus struct {
+	mu          sync.Mutex
+	journal     *EventJournal
+	next        map[string]uint64
+	memory      map[string][]Event
+	subscribers map[string]map[uint64]chan Event
+	nextSub     uint64
+}
+
+func newEventBus(journal *EventJournal) *eventBus {
+	return &eventBus{
+		journal: journal, next: map[string]uint64{}, memory: map[string][]Event{},
+		subscribers: map[string]map[uint64]chan Event{},
+	}
+}
+
+func (bus *eventBus) history(conversationID string) ([]Event, error) {
+	if bus.journal != nil {
+		return bus.journal.load(conversationID)
+	}
+	return append([]Event(nil), bus.memory[conversationID]...), nil
+}
+
+func (bus *eventBus) subscribe(ctx context.Context, conversationID string, after uint64) (<-chan Event, func(), error) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return nil, nil, fmt.Errorf("conversation ID is required")
+	}
+	bus.mu.Lock()
+	history, err := bus.history(conversationID)
+	if err != nil {
+		bus.mu.Unlock()
+		return nil, nil, err
+	}
+	if len(history) != 0 && bus.next[conversationID] < history[len(history)-1].Sequence {
+		bus.next[conversationID] = history[len(history)-1].Sequence
+	}
+	pending := make([]Event, 0, len(history))
+	for _, item := range history {
+		if item.Sequence > after {
+			pending = append(pending, item)
+		}
+	}
+	channel := make(chan Event, len(pending)+64)
+	for _, item := range pending {
+		channel <- item
+	}
+	bus.nextSub++
+	id := bus.nextSub
+	if bus.subscribers[conversationID] == nil {
+		bus.subscribers[conversationID] = map[uint64]chan Event{}
+	}
+	bus.subscribers[conversationID][id] = channel
+	bus.mu.Unlock()
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			bus.mu.Lock()
+			if current, ok := bus.subscribers[conversationID][id]; ok {
+				delete(bus.subscribers[conversationID], id)
+				close(current)
+			}
+			bus.mu.Unlock()
+		})
+	}
+	if ctx != nil && ctx.Done() != nil {
+		go func() {
+			<-ctx.Done()
+			cancel()
+		}()
+	}
+	return channel, cancel, nil
+}
+
+func (bus *eventBus) publish(item Event) {
+	bus.mu.Lock()
+	defer bus.mu.Unlock()
+	if bus.next[item.ConversationID] == 0 {
+		if history, err := bus.history(item.ConversationID); err == nil && len(history) != 0 {
+			bus.next[item.ConversationID] = history[len(history)-1].Sequence
+		}
+	}
+	item.Sequence = bus.next[item.ConversationID] + 1
+	if err := validateEvent(item); err != nil {
+		return
+	}
+	if bus.journal != nil {
+		if err := bus.journal.append(item); err != nil {
+			return
+		}
+	} else {
+		bus.memory[item.ConversationID] = append(bus.memory[item.ConversationID], item)
+	}
+	bus.next[item.ConversationID] = item.Sequence
+	for _, channel := range bus.subscribers[item.ConversationID] {
+		select {
+		case channel <- item:
+		default:
+		}
+	}
+}
+
+type eventIdentity struct {
+	conversationID string
+	requestID      string
+	turnID         string
+	runID          string
+	attemptID      string
+}
+
+func (bus *eventBus) executionSink(identity eventIdentity) lowevent.Sink {
+	return lowevent.FuncSink(func(source lowevent.Event) {
+		item, ok := projectExecutionEvent(identity, source)
+		if ok {
+			bus.publish(item)
+		}
+	})
+}
+
+func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event, bool) {
+	item := Event{
+		ConversationID: identity.conversationID, RequestID: identity.requestID, TurnID: identity.turnID,
+		RunID: identity.runID, AttemptID: identity.attemptID,
+	}
+	switch source.Kind {
+	case lowevent.TurnStarted:
+		item.Kind, item.Public = EventExecutionStarted, "Work started."
+	case lowevent.ToolDispatch:
+		if source.Tool.Partial || source.Tool.Refreshed {
+			return Event{}, false
+		}
+		item.Kind, item.Public = EventToolStarted, source.Tool.Name+" started."
+	case lowevent.ToolProgress:
+		item.Kind, item.Public = EventToolProgress, source.Tool.Name+" is running."
+	case lowevent.ToolResult:
+		item.Kind, item.Public = EventToolFinished, source.Tool.Name+" finished."
+		if strings.TrimSpace(source.Tool.Err) != "" {
+			item.Public = source.Tool.Name + " failed."
+		}
+	case lowevent.Message:
+		item.Kind, item.Public = EventWorkerReported, "The execution worker reported a candidate result."
+	case lowevent.Usage:
+		item.Kind, item.Public = EventUsageUpdated, "Usage updated."
+	case lowevent.ApprovalRequest:
+		item.Kind, item.Public = EventApprovalRequested, "An action needs your approval."
+	case lowevent.TurnDone:
+		item.Kind, item.Public = EventExecutionCallbackFinished, "The execution callback finished."
+	default:
+		return Event{}, false
+	}
+	return item, true
+}
+
+func validateEvent(item Event) error {
+	if strings.TrimSpace(item.ConversationID) == "" || item.Sequence == 0 || item.Kind == "" || strings.TrimSpace(item.Public) == "" {
+		return fmt.Errorf("invalid AIP product event")
+	}
+	return nil
+}

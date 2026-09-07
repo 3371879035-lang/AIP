@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/config"
+	"reasonix/internal/event"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/plugin"
 	"reasonix/internal/provider"
@@ -94,7 +95,8 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		processFacts.writeRoots = nil
 		processFacts.network = "uncontrolled"
 	}
-	sink := newEventFacts(request.Workspace, processFacts, registry)
+	facts := newEventFacts(request.Workspace, processFacts, registry)
+	sink := event.NewFanOut(facts, request.Sink)
 	workspace := builtin.Workspace{
 		Dir:        request.Workspace,
 		WriteRoots: request.Authority.WriteRoots(),
@@ -104,7 +106,7 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		return Result{}, err
 	}
 	if terminal, ok := registry.Get("bash"); ok {
-		observed, observeErr := observeProcessExecution(terminal, sink.recordProcessBoundary)
+		observed, observeErr := observeProcessExecution(terminal, facts.recordProcessBoundary)
 		if observeErr != nil {
 			return Result{}, observeErr
 		}
@@ -118,15 +120,15 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		registry.Add(inspector)
 	}
 
-	gate, err := authority.NewGate(request.Authority, registry, request.Workspace, sink.recordDenial)
+	gate, err := authority.NewGate(request.Authority, registry, request.Workspace, facts.recordDenial)
 	if err != nil {
 		return Result{}, err
 	}
 	pluginHost := &plugin.Host{}
 	pluginCtx, cancelPlugins := context.WithCancel(ctx)
 	defer func() { cancelPlugins(); pluginHost.Close() }()
-	if !e.connectPlugins(pluginCtx, pluginHost, gate, sink) {
-		return sink.result(request.Workspace), nil
+	if !e.connectPlugins(pluginCtx, pluginHost, gate, facts) {
+		return facts.result(request.Workspace), nil
 	}
 	session := agent.NewSession(executionPrompt(request))
 	session.Add(provider.Message{Role: provider.RoleUser, Content: "Carry out the authorized task in the candidate workspace and report the work performed."})
@@ -134,9 +136,9 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		Provider: e.model, Messages: session.Snapshot(), Tools: registry, Gate: gate, Sink: sink, MaxSteps: 32,
 	})
 	if err != nil {
-		sink.recordExecutionError(err)
+		facts.recordExecutionError(err)
 	}
-	return sink.result(request.Workspace), nil
+	return facts.result(request.Workspace), nil
 }
 
 func executionPrompt(request Request) string {

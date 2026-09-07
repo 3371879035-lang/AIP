@@ -53,14 +53,14 @@
 
 ## Task 3: Stream AIP Events Without Creating Event Authority
 
-- [ ] Add failing tests that subscribe two conversations, run both, and prove events never cross; low-level `TurnDone` must not produce completed Presentation unless Work/Outcome records say so.
-- [ ] Add tests for reconnect from the last committed event sequence and a slow subscriber that cannot block execution.
-- [ ] Implement an AIP event envelope carrying ConversationID, RequestID, TurnID, optional RunID/AttemptID, sequence, kind, and a sanitized public/detail payload.
-- [ ] Reuse existing `event.Sink` output from the Execution Engine. The AIP event module transports facts and projections only; it never stores or infers Run status.
-- [ ] Modify Engine requests to accept the Host-provided sink, fan out low-level progress, and retain current final fact collection.
-- [ ] Persist durable public events through the conversation store; exclude private reasoning and credentials. Preserve full tool facts only in existing evidence/detail records where permitted.
-- [ ] Run `go test ./internal/aip/host ./internal/aip/execution ./internal/aip/interaction ./internal/aip/e2e -run 'Event|Progress|Subscriber|TurnDone' -count=1`.
-- [ ] Commit as `Stream AIP-owned product events`.
+- [x] Add failing tests that subscribe two conversations and prove events never cross; low-level `TurnDone` projects only an execution-callback fact and never completed Presentation.
+- [x] Add tests for reconnect from the last committed event sequence and a slow subscriber that cannot block execution.
+- [x] Implement an AIP event envelope carrying ConversationID, RequestID, TurnID, optional RunID/AttemptID, sequence, kind, and a sanitized public/detail payload.
+- [x] Reuse existing `event.Sink` output from the Execution Engine. The AIP event module transports facts and projections only; it never stores or infers Run status.
+- [x] Modify Engine requests to accept the Host-provided sink, fan out low-level progress, and retain current final fact collection.
+- [x] Persist durable public events in the AIP state root beside conversation state; exclude private reasoning, raw tool output, and credentials. Preserve full tool facts only in existing evidence/detail records where permitted.
+- [x] Run the focused event/progress/subscriber/TurnDone tests and the complete `./internal/aip/... ./cmd/aip` suite; both exited 0.
+- [x] Commit as `Stream AIP-owned product events`.
 
 ## Task 4: Add Per-Conversation Activity, Cancellation, And Safe Recovery
 

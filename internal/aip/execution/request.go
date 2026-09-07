@@ -7,6 +7,7 @@ import (
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/event"
 )
 
 type Request struct {
@@ -15,6 +16,7 @@ type Request struct {
 	Workspace string
 	Contract  work.TaskContractRevision
 	Authority authority.Grant
+	Sink      event.Sink
 }
 
 type Result struct {

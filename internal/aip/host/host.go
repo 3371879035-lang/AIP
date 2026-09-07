@@ -50,6 +50,7 @@ type Dependencies struct {
 	CandidateRoot     string
 	Clock             Clock
 	IDs               IDSource
+	EventJournal      *EventJournal
 }
 
 type TurnHost struct {
@@ -57,6 +58,7 @@ type TurnHost struct {
 	resourcesMu    sync.Mutex
 	identityMu     sync.Mutex
 	conversationID string
+	events         *eventBus
 }
 
 type TurnRequest struct {
@@ -102,7 +104,14 @@ func New(dependencies Dependencies) (*TurnHost, error) {
 		return nil, fmt.Errorf("candidate root must be an absolute clean path")
 	}
 	dependencies.CandidateRoot = root
-	return &TurnHost{dependencies: dependencies}, nil
+	return &TurnHost{dependencies: dependencies, events: newEventBus(dependencies.EventJournal)}, nil
+}
+
+func (h *TurnHost) SubscribeEvents(ctx context.Context, conversationID string, after uint64) (<-chan Event, func(), error) {
+	if h == nil || h.events == nil {
+		return nil, nil, fmt.Errorf("AIP TurnHost event stream is unavailable")
+	}
+	return h.events.subscribe(ctx, conversationID, after)
 }
 
 func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt, error) {
@@ -619,6 +628,10 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
 		Contract: contract, Authority: grant,
+		Sink: h.events.executionSink(eventIdentity{
+			conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
+			runID: run.ID(), attemptID: attempt.ID(),
+		}),
 	}
 	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
 	if err != nil {

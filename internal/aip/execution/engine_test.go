@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/event"
 	"reasonix/internal/provider"
 	"reasonix/internal/sandbox"
 )
@@ -37,6 +38,35 @@ func TestEngineReturnsProviderFailureAsExecutionFact(t *testing.T) {
 	if len(result.Facts) != 1 || result.Facts[0].Kind != execution.FactExecutionError ||
 		result.Facts[0].ExecutionFailure == nil || result.Facts[0].ExecutionFailure.Message != "provider unavailable" {
 		t.Fatalf("execution facts = %+v", result.Facts)
+	}
+}
+
+func TestEngineStreamsLowLevelFactsToHostSuppliedSink(t *testing.T) {
+	request, _ := newRequest(t)
+	model := testutil.NewMock("aip-execution",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{
+			ID: "write-1", Name: "write_file", Arguments: `{"path":"result.txt","content":"done"}`,
+		}}},
+		testutil.Turn{Text: "candidate ready"},
+	)
+	var events []event.Event
+	request.Sink = event.FuncSink(func(item event.Event) {
+		events = append(events, item)
+	})
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	var dispatch, result bool
+	for _, item := range events {
+		dispatch = dispatch || item.Kind == event.ToolDispatch
+		result = result || item.Kind == event.ToolResult
+	}
+	if !dispatch || !result {
+		t.Fatalf("streamed events = %+v", events)
 	}
 }
 

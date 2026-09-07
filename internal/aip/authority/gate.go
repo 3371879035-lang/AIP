@@ -57,6 +57,22 @@ var actionPolicies = map[string]actionPolicy{
 	"bash":             {required: []Capability{ExecuteLocalProcess}},
 }
 
+// ValidateTool checks composition against the same action catalog used by Gate.
+// Tool availability never grants a capability.
+func ValidateTool(candidate tool.Tool) error {
+	if candidate == nil {
+		return fmt.Errorf("tool is required")
+	}
+	policy, ok := actionPolicies[candidate.Name()]
+	if !ok {
+		return fmt.Errorf("tool %q has not been integrated with AIP Authority", candidate.Name())
+	}
+	if candidate.ReadOnly() != policy.readOnly {
+		return fmt.Errorf("registered tool metadata does not match the AIP action")
+	}
+	return nil
+}
+
 // Check implements agent.Gate. The mapping describes generic execution
 // capabilities, not tasks, languages, command forms, or user types.
 func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {

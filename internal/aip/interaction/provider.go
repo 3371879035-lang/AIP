@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/artifact"
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 	"reasonix/internal/tool"
@@ -231,8 +232,8 @@ func interactionTools(request Request) (*tool.Registry, agent.Gate, error) {
 	registry := tool.NewRegistry()
 	if request.Workspace != "" && request.Authority.AllowsReadPath(request.Workspace) &&
 		request.Authority.AllowsDisclosurePath(request.Workspace) {
-		for _, candidate := range (builtin.Workspace{Dir: request.Workspace}).Tools("read_file", "ls") {
-			registry.Add(candidate)
+		if err := toolset.AddBuiltins(registry, builtin.Workspace{Dir: request.Workspace}, []string{"read_file", "ls"}); err != nil {
+			return nil, nil, err
 		}
 	}
 	if len(request.Inputs) != 0 {

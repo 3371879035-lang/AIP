@@ -23,6 +23,7 @@ import (
 
 	"reasonix/internal/agent"
 	aipmodel "reasonix/internal/aip/model"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/capability"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -503,11 +504,27 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		enabledBuiltins = tokenEconomyBuiltins(enabledBuiltins)
 	}
 	readPathResolver := builtin.NewPathResolver()
-	// An explicit Economy allowlist can contain only on-demand tools, leaving no
-	// startup built-ins. Do not pass that filtered empty slice to addBuiltins,
-	// where an empty list intentionally means "all built-ins".
-	if !tokenEconomy || len(cfg.Tools.Enabled) == 0 || len(enabledBuiltins) > 0 {
-		addBuiltins(reg, enabledBuiltins, writeRoots, bashSpec, bashTimeout, searchSpec, stderr, root, proxySpec, forbidReadRoots, readPathResolver, sessionGuard, managedConfig, opts.FileOverlay, opts.TerminalRunner)
+	// Preserve the legacy empty-config default; a filtered Economy set may be empty.
+	if len(cfg.Tools.Enabled) == 0 && len(enabledBuiltins) == 0 {
+		enabledBuiltins = nil
+	}
+	// Legacy config also names product-injected tools. Bind only the built-in
+	// portion here; the existing product assembly below still consumes cfg.
+	if enabledBuiltins != nil {
+		selected := make([]string, 0, len(enabledBuiltins))
+		for _, name := range enabledBuiltins {
+			if _, ok := tool.LookupBuiltin(name); ok {
+				selected = append(selected, name)
+			}
+		}
+		enabledBuiltins = selected
+	}
+	if err := toolset.AddBuiltins(reg, builtin.Workspace{
+		Dir: root, WriteRoots: writeRoots, ForbidReadRoots: forbidReadRoots, Bash: bashSpec,
+		BashTimeout: bashTimeout, Search: searchSpec, ProxySpec: proxySpec, ReadPaths: readPathResolver,
+		SessionGuard: sessionGuard, ManagedConfig: managedConfig, FileOverlay: opts.FileOverlay, Terminal: opts.TerminalRunner,
+	}, enabledBuiltins); err != nil {
+		return nil, err
 	}
 	// Use the caller-supplied shared host when set, so controllers for the same
 	// workspace root reuse running MCP processes (e.g. one CodeGraph daemon
@@ -2230,59 +2247,6 @@ func subagentEffectiveIdentity(cfg *config.Config, resolver provider.Resolver, b
 		modelID = ref
 	}
 	return modelID, strings.TrimSpace(config.EffectiveEffort(&entry))
-}
-
-// addBuiltins adds enabled built-in tools to reg. An empty list means all of
-// them. writeRoots confines the file-writing built-ins to the workspace: after
-// the (unconfined) defaults are added, each enabled writer is replaced by an
-// instance bound to writeRoots (preserving registry order).
-// forbidReadRoots confines the read/list/search built-ins so they cannot peek at
-// the listed directories.
-// When workDir is non-empty, tools resolve relative paths against it instead of
-// the process cwd, enabling concurrent multi-project sessions.
-// sessionGuard blocks writer-tool targets inside Reasonix's own session stores
-// and makes bash warn when a command references them. managedConfig names the
-// Reasonix-owned config files writable outside writeRoots after a fresh
-// per-write human approval.
-func addBuiltins(reg *tool.Registry, enabled, writeRoots []string, bashSpec sandbox.Spec, bashTimeout time.Duration, searchSpec builtin.SearchSpec, stderr io.Writer, workDir string, proxySpec netclient.ProxySpec, forbidReadRoots []string, readPathResolver *builtin.PathResolver, sessionGuard builtin.SessionDataGuard, managedConfig builtin.ManagedConfigPaths, overlay builtin.FileOverlay, terminal builtin.TerminalRunner) {
-	// If a workspace directory is set, use workspace-bound tools that resolve
-	// paths relative to that directory. Otherwise fall back to the process-cwd
-	// compile-time builtins.
-	if workDir != "" {
-		ws := builtin.Workspace{Dir: workDir, WriteRoots: writeRoots, ForbidReadRoots: forbidReadRoots, Bash: bashSpec, BashTimeout: bashTimeout, Search: searchSpec, ProxySpec: proxySpec, ReadPaths: readPathResolver, SessionGuard: sessionGuard, ManagedConfig: managedConfig, FileOverlay: overlay, Terminal: terminal}
-		for _, t := range ws.Tools(enabled...) {
-			reg.Add(t)
-		}
-		return
-	}
-
-	if len(enabled) == 0 {
-		for _, t := range tool.Builtins() {
-			reg.Add(t)
-		}
-	} else {
-		for _, name := range enabled {
-			if t, ok := tool.LookupBuiltin(name); ok {
-				reg.Add(t)
-			} else {
-				fmt.Fprintf(stderr, "warning: unknown built-in tool %q\n", name)
-			}
-		}
-	}
-	// Replace the unconfined defaults with confined instances (registry order is
-	// preserved on replace): file-writers bound to the workspace, read tools
-	// bound to forbid-read roots, bash to the OS sandbox, web_fetch to the proxy.
-	// Only replace tools actually enabled/present.
-	confined := append(builtin.ConfineWriters(writeRoots, sessionGuard, managedConfig),
-		builtin.ConfineBash(bashSpec, sessionGuard, bashTimeout),
-		builtin.ConfineSearch(searchSpec, bashSpec, forbidReadRoots),
-		builtin.ConfineWebFetch(proxySpec))
-	confined = append(confined, builtin.ConfineReaders(forbidReadRoots)...)
-	for _, t := range confined {
-		if _, ok := reg.Get(t.Name()); ok {
-			reg.Add(t)
-		}
-	}
 }
 
 func builtinToolEnabled(enabled []string, name string) bool {

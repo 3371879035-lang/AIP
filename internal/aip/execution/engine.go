@@ -12,6 +12,7 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/artifact"
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
@@ -25,13 +26,32 @@ import (
 // not product-policy owners.
 type Engine struct {
 	model provider.Provider
+	tools []string
 }
 
 func NewEngine(model provider.Provider) (*Engine, error) {
+	return NewEngineWithTools(model, nil)
+}
+
+// NewEngineWithTools selects available implementations, not permissions. Nil
+// preserves the default catalog; an explicit empty slice enables no built-ins.
+func NewEngineWithTools(model provider.Provider, enabled []string) (*Engine, error) {
 	if nilutil.IsNil(model) {
 		return nil, fmt.Errorf("AIP Execution Engine provider is required")
 	}
-	return &Engine{model: model}, nil
+	if enabled == nil {
+		enabled = []string{"read_file", "write_file", "edit_file", "bash"}
+	}
+	for _, name := range enabled {
+		candidate, ok := tool.LookupBuiltin(name)
+		if !ok {
+			return nil, fmt.Errorf("unknown built-in tool %q", name)
+		}
+		if err := authority.ValidateTool(candidate); err != nil {
+			return nil, err
+		}
+	}
+	return &Engine{model: model, tools: append([]string{}, enabled...)}, nil
 }
 
 func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
@@ -68,15 +88,15 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		WriteRoots: request.Authority.WriteRoots(),
 		Bash:       processSandbox,
 	}
-	for _, candidate := range workspace.Tools("read_file", "write_file", "edit_file", "bash") {
-		if candidate.Name() == "bash" {
-			observed, observeErr := observeProcessExecution(candidate, sink.recordProcessBoundary)
-			if observeErr != nil {
-				return Result{}, observeErr
-			}
-			candidate = observed
+	if err := toolset.AddBuiltins(registry, workspace, e.tools); err != nil {
+		return Result{}, err
+	}
+	if terminal, ok := registry.Get("bash"); ok {
+		observed, observeErr := observeProcessExecution(terminal, sink.recordProcessBoundary)
+		if observeErr != nil {
+			return Result{}, observeErr
 		}
-		registry.Add(candidate)
+		registry.Add(observed)
 	}
 	if inputs := request.Contract.Inputs(); len(inputs) != 0 {
 		inspector, err := artifact.NewInspector(inputs)

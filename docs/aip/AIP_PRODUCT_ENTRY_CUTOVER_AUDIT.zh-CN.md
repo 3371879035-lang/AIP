@@ -81,6 +81,12 @@ Recovery 和 Controller 一次性装成旧产品。2026-09-07 已将配置到 Pr
 凭据来源和旧模型重定向有针对性回归，详见
 `AIP_CONFIGURED_MODEL_COMPOSITION_STAGE_RESULT.zh-CN.md`。
 
+同日又将内置工具工作区组装迁入唯一 `toolset.AddBuiltins`，删除旧
+`boot.addBuiltins` 和 cwd 备用路径。Compose 可显式选择已接入的执行工具，
+可用性不改变 Authority，尚不是所有工具或插件的产品化。插件里配置来源
+授权、启动批准持久化、默认 host 进程与 Controller 生命周期的混合责任
+已列入 `AIP_BUILTIN_COMPOSITION_STAGE_RESULT.zh-CN.md`。
+
 剩余关闭方式：继续从成熟实现中拆出 Plugin Host 和工具发现，
 组合进 AIP 的 Interaction/Execution；通用 Harness 仍需独立产品化。
 禁止把 `boot.Build` 或完整 Controller 放在新的 AIP Adapter 后面。
@@ -144,5 +150,6 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 第 1 项“非 Run Interaction”和第 2 项“唯一 Authority 输入编译”已经在
 Clean Core 本地源码闭环，仍不能替代完整产品验收。下一阶段处理真实
 Composition Root：配置与 Provider 构造已完成本地迁入，下一步是
-Plugin/Tool 组合，不能创建包装完整 Controller 的启动器。通用 Harness、
+插件配置/启动/生命周期及其余工具迁入；内置组装已闭环。
+不能创建包装完整 Controller 的启动器。通用 Harness、
 会话控制和实际产品入口依次迁移；当前不会替换安装版或 Sandbox。

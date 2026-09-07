@@ -22,6 +22,7 @@ type ComposeOptions struct {
 	Models              *model.Options
 	InteractionProvider provider.Provider
 	ExecutionProvider   provider.Provider
+	ExecutionTools      []string
 	Harness             outcome.Harness
 	StateRoot           string
 	CandidateRoot       string
@@ -45,6 +46,10 @@ func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error
 	}
 	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
 		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")
+	}
+	engine, err := execution.NewEngineWithTools(options.ExecutionProvider, options.ExecutionTools)
+	if err != nil {
+		return nil, err
 	}
 	stateRoot, err := absoluteRoot("state", options.StateRoot)
 	if err != nil {
@@ -76,10 +81,6 @@ func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error
 		return nil, err
 	}
 	outcomeGovernor, err := outcome.NewGovernorWithOwner(outcomeOwner)
-	if err != nil {
-		return nil, err
-	}
-	engine, err := execution.NewEngine(options.ExecutionProvider)
 	if err != nil {
 		return nil, err
 	}

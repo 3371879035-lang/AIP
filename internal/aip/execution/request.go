@@ -16,6 +16,7 @@ type Request struct {
 	Workspace string
 	Contract  work.TaskContractRevision
 	Authority authority.Grant
+	Approver  authority.ActionApprover
 	Sink      event.Sink
 }
 

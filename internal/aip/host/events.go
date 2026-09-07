@@ -27,6 +27,8 @@ const (
 	EventWorkerReported            EventKind = "worker_reported"
 	EventUsageUpdated              EventKind = "usage_updated"
 	EventApprovalRequested         EventKind = "approval_requested"
+	EventApprovalResolved          EventKind = "approval_resolved"
+	EventApprovalCancelled         EventKind = "approval_cancelled"
 	EventExecutionCallbackFinished EventKind = "execution_callback_finished"
 )
 
@@ -38,6 +40,7 @@ type Event struct {
 	TurnID         string    `json:"turn_id,omitempty"`
 	RunID          string    `json:"run_id,omitempty"`
 	AttemptID      string    `json:"attempt_id,omitempty"`
+	ApprovalID     string    `json:"approval_id,omitempty"`
 	Sequence       uint64    `json:"sequence"`
 	Kind           EventKind `json:"kind"`
 	Public         string    `json:"public"`
@@ -259,6 +262,7 @@ func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event
 		item.Kind, item.Public = EventUsageUpdated, "Usage updated."
 	case lowevent.ApprovalRequest:
 		item.Kind, item.Public = EventApprovalRequested, "An action needs your approval."
+		item.ApprovalID = source.Approval.ID
 	case lowevent.TurnDone:
 		item.Kind, item.Public = EventExecutionCallbackFinished, "The execution callback finished."
 	default:
@@ -270,6 +274,9 @@ func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event
 func validateEvent(item Event) error {
 	if strings.TrimSpace(item.ConversationID) == "" || item.Sequence == 0 || item.Kind == "" || strings.TrimSpace(item.Public) == "" {
 		return fmt.Errorf("invalid AIP product event")
+	}
+	if (item.Kind == EventApprovalRequested || item.Kind == EventApprovalResolved || item.Kind == EventApprovalCancelled) && strings.TrimSpace(item.ApprovalID) == "" {
+		return fmt.Errorf("approval event requires an approval ID")
 	}
 	return nil
 }

@@ -424,8 +424,9 @@ func (g *Governor) RestoreGrant(data []byte) (Grant, error) {
 	})
 }
 
-// Request describes an action denied by the current Grant. It is data for an
-// execution Fact; recording it cannot mutate or replace the Grant.
+// Request describes an action that Authority did not immediately allow. It is
+// either a denied execution fact or a one-call user decision request; recording
+// or approving it cannot mutate or replace the Grant.
 type Request struct {
 	GrantID              string       `json:"grant_id"`
 	RunID                string       `json:"run_id"`

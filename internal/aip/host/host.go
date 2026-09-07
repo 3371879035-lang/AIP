@@ -61,6 +61,7 @@ type TurnHost struct {
 	events         *eventBus
 	activityMu     sync.Mutex
 	activities     map[string]*runActivity
+	approvals      *approvalBroker
 }
 
 type TurnRequest struct {
@@ -106,10 +107,12 @@ func New(dependencies Dependencies) (*TurnHost, error) {
 		return nil, fmt.Errorf("candidate root must be an absolute clean path")
 	}
 	dependencies.CandidateRoot = root
-	return &TurnHost{
+	host := &TurnHost{
 		dependencies: dependencies, events: newEventBus(dependencies.EventJournal),
 		activities: map[string]*runActivity{},
-	}, nil
+	}
+	host.approvals = newApprovalBroker(host.nextID, host.events)
+	return host, nil
 }
 
 func (h *TurnHost) SubscribeEvents(ctx context.Context, conversationID string, after uint64) (<-chan Event, func(), error) {
@@ -656,13 +659,14 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 }
 
 func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate) (Receipt, error) {
+	identity := eventIdentity{
+		conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
+		runID: run.ID(), attemptID: attempt.ID(),
+	}
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
-		Contract: contract, Authority: grant,
-		Sink: h.events.executionSink(eventIdentity{
-			conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
-			runID: run.ID(), attemptID: attempt.ID(),
-		}),
+		Contract: contract, Authority: grant, Approver: h.approvals.bind(identity),
+		Sink: h.events.executionSink(identity),
 	}
 	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
 	if err != nil {

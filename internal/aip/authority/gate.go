@@ -15,13 +15,26 @@ import (
 
 type requestSink func(Request)
 
+// ActionApprover resolves one permission.Policy Ask decision. It cannot grant
+// capabilities, change the Grant, or remember a broader rule.
+type ActionApprover interface {
+	ApproveAction(context.Context, Request, json.RawMessage) (allow bool, reason string, err error)
+}
+
 type Gate struct {
 	grant     Grant
 	tools     *tool.Registry
 	workDir   string
 	onDeny    requestSink
+	approver  ActionApprover
 	plugins   map[string]actionPolicy
 	readScope *validatedScope
+}
+
+func (g *Gate) SetApprover(approver ActionApprover) {
+	if g != nil {
+		g.approver = approver
+	}
 }
 
 func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Request)) (*Gate, error) {
@@ -113,13 +126,6 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		reason := "tool is not an inspection read"
 		return g.deny(toolName, "", policy.required, reason), reason, nil
 	}
-	if g.grant.toolPolicy != nil {
-		decision := g.grant.toolPolicy.Decide(toolName, readOnly, args)
-		if decision != permission.Allow {
-			reason := "tool permission: " + decision.String()
-			return g.deny(toolName, "", policy.required, reason), reason, nil
-		}
-	}
 	required := append([]Capability(nil), policy.required...)
 	if toolName == "bash" && !sandbox.Available() {
 		required = append(required, UnconfinedHostProcess)
@@ -130,8 +136,12 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 			return g.deny(toolName, "", required, reason), reason, nil
 		}
 	}
+	decision := permission.Allow
+	if g.grant.toolPolicy != nil {
+		decision = g.grant.toolPolicy.Decide(toolName, readOnly, args)
+	}
 	if !policy.pathBound {
-		return true, "", nil
+		return g.resolvePolicyDecision(ctx, decision, toolName, "", required, args)
 	}
 	var parameters struct {
 		Path string `json:"path"`
@@ -165,11 +175,7 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		// second writer fallback after the raw call was already allowed.
 		aliases := *g.grant.toolPolicy
 		aliases.Mode = permission.Allow
-		decision := aliases.DecideSubjects(toolName, readOnly, []string{path, resolved})
-		if decision != permission.Allow {
-			reason := "tool permission: " + decision.String()
-			return g.deny(toolName, path, required, reason), reason, nil
-		}
+		decision = mergeDecision(decision, aliases.DecideSubjects(toolName, readOnly, []string{path, resolved}))
 	}
 	allowed := false
 	switch toolName {
@@ -182,17 +188,56 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		reason := "path is outside the roots authorized for this action"
 		return g.deny(toolName, path, required, reason), reason, nil
 	}
+	return g.resolvePolicyDecision(ctx, decision, toolName, path, required, args)
+}
+
+func mergeDecision(left, right permission.Decision) permission.Decision {
+	if left == permission.Deny || right == permission.Deny {
+		return permission.Deny
+	}
+	if left == permission.Ask || right == permission.Ask {
+		return permission.Ask
+	}
+	return permission.Allow
+}
+
+func (g *Gate) resolvePolicyDecision(ctx context.Context, decision permission.Decision, toolName, path string, required []Capability, args json.RawMessage) (bool, string, error) {
+	if decision == permission.Allow {
+		return true, "", nil
+	}
+	reason := "tool permission: " + decision.String()
+	request := g.request(toolName, path, required, reason)
+	if decision == permission.Deny || g.approver == nil {
+		return g.denyRequest(request), reason, nil
+	}
+	allowed, approvalReason, err := g.approver.ApproveAction(ctx, request, append(json.RawMessage(nil), args...))
+	if err != nil {
+		return false, "approval aborted", err
+	}
+	if !allowed {
+		if strings.TrimSpace(approvalReason) != "" {
+			reason = strings.TrimSpace(approvalReason)
+		}
+		return g.denyRequest(g.request(toolName, path, required, reason)), reason, nil
+	}
 	return true, "", nil
 }
 
-func (g *Gate) deny(toolName, path string, required []Capability, reason string) bool {
+func (g *Gate) request(toolName, path string, required []Capability, reason string) Request {
+	return Request{
+		GrantID: g.grant.ID(), RunID: g.grant.RunID(), RunLineageID: g.grant.RunLineageID(),
+		ConversationID: g.grant.ConversationID(), TurnID: g.grant.TurnID(), ToolName: toolName, Path: path,
+		RequiredCapabilities: append([]Capability(nil), required...), Reason: reason,
+	}
+}
+
+func (g *Gate) denyRequest(request Request) bool {
 	if g.onDeny != nil {
-		g.onDeny(Request{
-			GrantID: g.grant.ID(), RunID: g.grant.RunID(), RunLineageID: g.grant.RunLineageID(),
-			ConversationID: g.grant.ConversationID(), TurnID: g.grant.TurnID(),
-			ToolName: toolName, Path: path,
-			RequiredCapabilities: append([]Capability(nil), required...), Reason: reason,
-		})
+		g.onDeny(request)
 	}
 	return false
+}
+
+func (g *Gate) deny(toolName, path string, required []Capability, reason string) bool {
+	return g.denyRequest(g.request(toolName, path, required, reason))
 }

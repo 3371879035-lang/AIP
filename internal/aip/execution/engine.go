@@ -124,6 +124,7 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	gate.SetApprover(request.Approver)
 	pluginHost := &plugin.Host{}
 	pluginCtx, cancelPlugins := context.WithCancel(ctx)
 	defer func() { cancelPlugins(); pluginHost.Close() }()

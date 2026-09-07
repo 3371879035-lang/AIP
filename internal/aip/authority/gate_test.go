@@ -9,6 +9,7 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/permission"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 )
@@ -18,6 +19,18 @@ var _ agent.Gate = (*authority.Gate)(nil)
 type fakeTool struct {
 	name     string
 	readOnly bool
+}
+
+type recordingActionApprover struct {
+	calls   int
+	request authority.Request
+	allow   bool
+}
+
+func (approver *recordingActionApprover) ApproveAction(_ context.Context, request authority.Request, _ json.RawMessage) (bool, string, error) {
+	approver.calls++
+	approver.request = request
+	return approver.allow, "declined for test", nil
 }
 
 func (f fakeTool) Name() string                                             { return f.name }
@@ -282,5 +295,68 @@ func TestNewGateRejectsMissingWorkspace(t *testing.T) {
 	}
 	if _, err := authority.NewGate(grant, fileRegistry("read_file"), filepath.Join(t.TempDir(), "missing"), nil); err == nil {
 		t.Fatal("NewGate accepted a missing execution workspace")
+	}
+}
+
+func TestGateAsksOnlyAfterAuthorityAllowsTheExactAction(t *testing.T) {
+	root := t.TempDir()
+	run := newRun(t, "authority-1", root)
+	policy := permission.New("ask", nil, nil, nil)
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{
+			authority.WriteOrDelete, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess,
+		},
+		ToolPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approver := &recordingActionApprover{allow: true}
+	gate, err := authority.NewGate(grant, fileRegistry("write_file"), root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.SetApprover(approver)
+	allowed, reason, err := gate.Check(context.Background(), "write_file", json.RawMessage(`{"path":"result.txt"}`), false)
+	if err != nil || !allowed || reason != "" {
+		t.Fatalf("approved action = %v, %q, %v", allowed, reason, err)
+	}
+	if approver.calls != 1 || approver.request.ToolName != "write_file" || approver.request.Path != filepath.Join(root, "result.txt") {
+		t.Fatalf("approval request = calls %d, %+v", approver.calls, approver.request)
+	}
+}
+
+func TestGateNeverAsksUserToOverrideDenyOrMissingCapability(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		policy permission.Policy
+		caps   []authority.Capability
+	}{
+		{name: "explicit deny", policy: permission.New("ask", nil, nil, []string{"write_file"}), caps: []authority.Capability{authority.WriteOrDelete}},
+		{name: "missing capability", policy: permission.New("ask", nil, nil, nil)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			run := newRun(t, "authority-1", root)
+			grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+				Capabilities: test.caps, ToolPolicy: &test.policy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			approver := &recordingActionApprover{allow: true}
+			gate, err := authority.NewGate(grant, fileRegistry("write_file"), root, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate.SetApprover(approver)
+			allowed, _, err := gate.Check(context.Background(), "write_file", json.RawMessage(`{"path":"result.txt"}`), false)
+			if err != nil || allowed {
+				t.Fatalf("protected action allowed=%v err=%v", allowed, err)
+			}
+			if approver.calls != 0 {
+				t.Fatalf("protected action asked the user %d times", approver.calls)
+			}
+		})
 	}
 }

@@ -72,16 +72,16 @@
 - [x] Reuse existing lease mechanics for one execution owner per Run. Recovery sequence is non-blocking acquire, reload, classify stale, publish interruption, release; skipped leases are not errors.
 - [x] Add Work Governor cancellation transitions and Store atomic publication for explicit whole-Run cancellation. Do not map an execution error or a UI close into cancellation.
 - [x] Run `go test ./internal/aip/host ./internal/aip/state ./internal/aip/work ./internal/aip/e2e -run 'Parallel|Duplicate|Cancel|Recover|Lease' -count=1` and the race detector for these packages where supported. Focused and complete AIP suites passed; this Windows Go environment reports `-race requires cgo`.
-- [ ] Commit as `Own AIP activity cancellation and recovery`.
+- [x] Commit as `Own AIP activity cancellation and recovery` (`857ca2dfa`).
 
 ## Task 5: Reconnect Existing Approval Semantics
 
-- [ ] Add failing end-to-end tests for a policy `ask`: one pending card, a correlated allow resumes the same tool call without a second model turn, deny returns a tool denial, cancellation releases the waiter, and stale/cross-conversation replies fail.
-- [ ] Add tests proving explicit `deny` and missing capabilities cannot be approved; one action approval does not widen Grant capabilities or persist into a resumed process.
-- [ ] Extract the waiting/decision mechanism from existing approval code if it is mixed with Controller. Keep `permission.Policy` as the only rule evaluator.
-- [ ] Make the AIP Authority owner persist only the pending request correlation needed for the current action. On process restart, discard one-time approval and recreate the action request when explicitly continuing.
-- [ ] Emit public approval events and connect Host action methods. Do not add a second permission setting or change standard profiles.
-- [ ] Run `go test ./internal/permission ./internal/aip/authority ./internal/aip/host ./internal/aip/e2e -run 'Approval|Ask|Deny|Capability' -count=1`.
+- [x] Add failing end-to-end tests for a policy `ask`: one pending card, a correlated allow resumes the same tool call without a second model turn, deny returns a tool denial, cancellation releases the waiter, and stale/cross-conversation replies fail.
+- [x] Add tests proving explicit `deny` and missing capabilities cannot be approved; one action approval does not widen Grant capabilities or persist into a resumed process.
+- [x] Extract the waiting/decision mechanism from existing approval code if it is mixed with Controller. Keep `permission.Policy` as the only rule evaluator.
+- [x] Make the AIP Authority owner persist only the pending request correlation needed for the current action. On process restart, discard one-time approval and recreate the action request when explicitly continuing.
+- [x] Emit public approval events and connect Host action methods. Do not add a second permission setting or change standard profiles.
+- [x] Run `go test ./internal/permission ./internal/aip/authority ./internal/aip/host ./internal/aip/e2e -run 'Approval|Ask|Deny|Capability' -count=1` and the complete `./internal/aip/... ./cmd/aip` suite; both exited 0.
 - [ ] Commit as `Connect approvals to AIP authority`.
 
 ## Task 6: Build A Real Development CLI

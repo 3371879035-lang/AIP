@@ -152,6 +152,12 @@ func executionPrompt(request Request) string {
 		"Task Contract: " + string(draft),
 		"Candidate workspace: " + request.Workspace,
 	}
+	if !request.Authority.Allows(authority.SendToNetwork) {
+		parts = append(parts, "Network access is not authorized. Do not make network requests or install dependencies from the network.")
+	}
+	if !sandbox.Available() && request.Authority.Allows(authority.UnconfinedHostProcess) {
+		parts = append(parts, "Local processes run with host permissions, not hard filesystem or network isolation. Keep modifications inside the authorized write roots; do not claim offline or confinement guarantees from successful execution.")
+	}
 	disclosed := make([]work.InputArtifact, 0)
 	for _, input := range request.Contract.Inputs() {
 		if request.Authority.AllowsDisclosurePath(input.Path) {

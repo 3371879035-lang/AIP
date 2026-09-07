@@ -72,6 +72,13 @@ Desktop、CLI、ACP 选择器仍未迁移，因此这不是跨产品入口验证
 它们后续只提供用户选择、工作区、显式附件和外部目标事实，不能重新解释
 权限。没有新增 Grant、Gate、Sandbox 或权限状态机。
 
+2026-09-08 权限实现进一步复用现有 `internal/permission.Policy`，不再为
+标准模式逐项列出普通读取文件。任务、父会话和恢复消费同一份签名策略；
+自定义显式范围仍然保留。已有文件写入边界、Sandbox、工具执行器不替换。
+本机执行与网络选项分离，缺少硬隔离时诚实报告 host/uncontrolled，而非
+阻止已授权普通工作。独立验收只看到候选与显式输入，不能读取执行者叙事。
+详见 `AIP_PERMISSION_REUSE_STAGE_RESULT.zh-CN.md`；以上仍不是安装版入口切换。
+
 ### 3. 模型配置组合已迁入，完整 Composition Root 尚未形成
 
 现有 `boot.Build` 把 Provider、Tools、Plugins、Session、审批、Goal、

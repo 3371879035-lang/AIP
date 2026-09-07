@@ -170,6 +170,41 @@ func TestInspectionCannotDiscloseOutsideGrant(t *testing.T) {
 	}
 }
 
+func TestInspectionOpenExecutionPolicyDoesNotExposeWorkerNarrative(t *testing.T) {
+	r := inspectionRequest(t)
+	outside := filepath.Join(t.TempDir(), "worker-narrative.txt")
+	if err := os.WriteFile(outside, []byte("worker-private-justification"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := authority.CompileSelection(authority.Selection{Profile: authority.FullAccess}, r.Candidate.WorkspacePath(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Authority, err = authority.NewGovernor().NewRunGrant(r.Run.AuthorityGrantID(), r.Run, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Authority.AllowsReadPath(outside) {
+		t.Fatal("parent execution permission was not broad")
+	}
+	args, _ := json.Marshal(map[string]string{"path": outside})
+	p := testutil.NewMock("checker", inspectCall("outside", "read_file", string(args)), inspectCall("candidate", "read_file", `{"path":"result.txt"}`), inspectAnswer("pass", "candidate"))
+	h, _ := outcome.NewInspectionHarness(p)
+	if _, err := h.Verify(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range p.Requests() {
+		for _, message := range req.Messages {
+			if message.Role == provider.RoleTool && strings.Contains(message.Content, "worker-private-justification") {
+				t.Fatal("worker narrative reached independent inspection")
+			}
+		}
+	}
+	if !r.Authority.AllowsReadPath(outside) {
+		t.Fatal("inspection mutated parent authority")
+	}
+}
+
 type mutatingInspectionProvider struct {
 	*testutil.MockProvider
 	path  string

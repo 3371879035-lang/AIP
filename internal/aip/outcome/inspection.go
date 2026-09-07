@@ -80,6 +80,13 @@ func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) (
 	if err != nil {
 		return nil, err
 	}
+	inputPaths := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		inputPaths = append(inputPaths, input.Path)
+	}
+	if err := gate.RestrictReads([]string{root}, inputPaths); err != nil {
+		return nil, err
+	}
 	payload, err := json.Marshal(struct {
 		Contract  work.ContractDraft   `json:"confirmed_contract"`
 		Candidate string               `json:"candidate_workspace"`

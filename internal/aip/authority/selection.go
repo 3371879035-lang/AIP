@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"reasonix/internal/aip/work"
+	"reasonix/internal/permission"
 )
 
 type Profile string
@@ -16,9 +17,9 @@ const (
 	Custom     Profile = "custom"
 )
 
-// Selection is a user decision, not a Worker proposal. AccessRoots are the
-// host-resolved roots explicitly included in a full-access selection. No
-// machine-wide scope is inferred from the process working directory.
+// Selection is a user decision, not a Worker proposal. AccessRoots extend
+// writes beyond the task candidate in full-access mode. Standard local reads
+// use the existing permission policy, not a per-task evidence allowlist.
 type Selection struct {
 	Profile     Profile
 	Network     bool
@@ -46,39 +47,27 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 		if selection.Custom != nil || (selection.Profile != FullAccess && len(selection.AccessRoots) != 0) {
 			return Scope{}, fmt.Errorf("selection contains conflicting permission fields")
 		}
+		policy := permission.New("allow", nil, nil, nil).WithAllowDynamicBashFallback(true)
 		switch selection.Profile {
 		case Protected:
+			policy.Mode = permission.Deny
 		case Auto, FullAccess:
-			scope.Capabilities = append(scope.Capabilities, WriteOrDelete, ExecuteLocalProcess)
+			scope.Capabilities = append(scope.Capabilities, WriteOrDelete, ExecuteLocalProcess, UnconfinedHostProcess)
 		default:
 			return Scope{}, fmt.Errorf("unknown authority profile %q", selection.Profile)
 		}
+		scope.ToolPolicy = &policy
 		if selection.Profile == FullAccess {
-			if len(selection.AccessRoots) == 0 {
-				return Scope{}, fmt.Errorf("full access requires explicit host-resolved access roots")
-			}
-			scope.ReadRoots = append(scope.ReadRoots, selection.AccessRoots...)
 			scope.WriteRoots = append(scope.WriteRoots, selection.AccessRoots...)
 			scope.Capabilities = append(scope.Capabilities, UseCredential, ExternalEffect)
-			// An unconfined process cannot honor an offline promise. Where no
-			// sandbox is available the existing process gate must report that fact.
-			if selection.Network {
-				scope.Capabilities = append(scope.Capabilities, UnconfinedHostProcess)
-			}
-		}
-		if strings.TrimSpace(workspace) != "" {
-			scope.ReadRoots = append(scope.ReadRoots, workspace)
 		}
 		for _, input := range inputs {
 			if strings.TrimSpace(input.Path) == "" {
 				return Scope{}, fmt.Errorf("task input path is required")
 			}
-			scope.ReadFiles = append(scope.ReadFiles, input.Path)
 		}
-		if len(scope.ReadRoots)+len(scope.ReadFiles) != 0 {
+		if strings.TrimSpace(workspace) != "" || len(inputs) != 0 {
 			scope.Capabilities = append(scope.Capabilities, ReadLocal, DiscloseToModel)
-			scope.DisclosureRoots = scope.ReadRoots
-			scope.DisclosureFiles = scope.ReadFiles
 		}
 		if selection.Network {
 			scope.Capabilities = append(scope.Capabilities, SendToNetwork)
@@ -95,6 +84,7 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 		}
 	}
 	return Scope{
+		ToolPolicy:   cloneToolPolicy(scope.ToolPolicy),
 		Capabilities: capabilities, ReadRoots: validated.readRoots, ReadFiles: validated.readFiles,
 		DisclosureRoots: validated.disclosureRoots, DisclosureFiles: validated.disclosureFiles,
 		WriteRoots: validated.writeRoots,

@@ -12,6 +12,7 @@ import (
 
 	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/permission"
 )
 
 type Capability string
@@ -45,6 +46,7 @@ func NewGovernorWithOwner(owner *recordauth.Owner) (*Governor, error) {
 }
 
 type GrantSpec struct {
+	ToolPolicy      *permission.Policy
 	ID              string
 	RunID           string
 	RunLineageID    string
@@ -62,6 +64,9 @@ type GrantSpec struct {
 // subject identity; the Governor narrows and binds it to exactly one persistent
 // Run or one ephemeral Interaction Turn.
 type Scope struct {
+	// ToolPolicy reuses the existing allow/ask/deny evaluator. Nil retains
+	// explicit-root semantics for custom scopes and historical grants.
+	ToolPolicy      *permission.Policy
 	Capabilities    []Capability
 	ReadRoots       []string
 	ReadFiles       []string
@@ -73,18 +78,13 @@ type Scope struct {
 // Grant is immutable after construction. Collections are private and
 // accessors return copies, so a Worker request cannot enlarge Authority.
 type Grant struct {
-	owner           *recordauth.Owner
-	id              string
-	runID           string
-	runLineageID    string
-	conversationID  string
-	turnID          string
-	capabilities    map[Capability]struct{}
-	readRoots       []string
-	readFiles       []string
-	disclosureRoots []string
-	disclosureFiles []string
-	writeRoots      []string
+	validatedScope
+	owner          *recordauth.Owner
+	id             string
+	runID          string
+	runLineageID   string
+	conversationID string
+	turnID         string
 }
 
 func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
@@ -94,53 +94,24 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if !safeID(spec.ID) || !validSubject(spec) {
 		return Grant{}, fmt.Errorf("valid authority and exactly one Run or Interaction subject are required")
 	}
-	capabilities := make(map[Capability]struct{}, len(spec.Capabilities))
-	for _, capability := range spec.Capabilities {
-		if !validCapability(capability) {
-			return Grant{}, fmt.Errorf("unknown capability %q", capability)
-		}
-		capabilities[capability] = struct{}{}
-	}
-	readRoots, err := canonicalRoots(spec.ReadRoots)
+	scope, err := validateScope(Scope{
+		ToolPolicy: spec.ToolPolicy, Capabilities: spec.Capabilities,
+		ReadRoots: spec.ReadRoots, ReadFiles: spec.ReadFiles,
+		DisclosureRoots: spec.DisclosureRoots, DisclosureFiles: spec.DisclosureFiles, WriteRoots: spec.WriteRoots,
+	})
 	if err != nil {
-		return Grant{}, fmt.Errorf("read roots: %w", err)
-	}
-	disclosureRoots, err := canonicalRoots(spec.DisclosureRoots)
-	if err != nil {
-		return Grant{}, fmt.Errorf("disclosure roots: %w", err)
-	}
-	writeRoots, err := canonicalRoots(spec.WriteRoots)
-	if err != nil {
-		return Grant{}, fmt.Errorf("write roots: %w", err)
-	}
-	readFiles, err := canonicalFiles(spec.ReadFiles)
-	if err != nil {
-		return Grant{}, fmt.Errorf("read files: %w", err)
-	}
-	disclosureFiles, err := canonicalFiles(spec.DisclosureFiles)
-	if err != nil {
-		return Grant{}, fmt.Errorf("disclosure files: %w", err)
-	}
-	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles); err != nil {
 		return Grant{}, err
 	}
-	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles); err != nil {
+	if err := requireRootCapability(scope.capabilities, WriteOrDelete, scope.writeRoots); err != nil {
 		return Grant{}, err
 	}
-	if err := requireRootCapability(capabilities, WriteOrDelete, writeRoots); err != nil {
-		return Grant{}, err
-	}
-	if spec.TurnID != "" && (len(writeRoots) != 0 || containsCapability(spec.Capabilities, WriteOrDelete)) {
+	if spec.TurnID != "" && (len(scope.writeRoots) != 0 || containsCapability(spec.Capabilities, WriteOrDelete)) {
 		return Grant{}, fmt.Errorf("Interaction Authority cannot grant writes")
 	}
-	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
-		return Grant{}, err
-	}
 	return Grant{
-		owner: g.identity, id: spec.ID, runID: spec.RunID, runLineageID: spec.RunLineageID,
+		validatedScope: scope,
+		owner:          g.identity, id: spec.ID, runID: spec.RunID, runLineageID: spec.RunLineageID,
 		conversationID: spec.ConversationID, turnID: spec.TurnID,
-		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
-		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
 }
 
@@ -158,6 +129,7 @@ func (g *Governor) NewInteractionGrant(id, conversationID, turnID string, scope 
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, ConversationID: conversationID, TurnID: turnID,
+		ToolPolicy:   scope.ToolPolicy,
 		Capabilities: capabilities,
 		ReadRoots:    scope.ReadRoots, ReadFiles: scope.ReadFiles,
 		DisclosureRoots: scope.DisclosureRoots, DisclosureFiles: scope.DisclosureFiles,
@@ -174,10 +146,10 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 	disclosureRoots := append([]string(nil), scope.DisclosureRoots...)
 	disclosureFiles := append([]string(nil), scope.DisclosureFiles...)
 	writeRoots := append([]string(nil), scope.WriteRoots...)
-	if containsCapability(scope.Capabilities, ReadLocal) {
+	if containsCapability(scope.Capabilities, ReadLocal) && (scope.ToolPolicy == nil || len(readRoots)+len(readFiles) != 0) {
 		readRoots = append(readRoots, candidateRoot)
 	}
-	if containsCapability(scope.Capabilities, DiscloseToModel) {
+	if containsCapability(scope.Capabilities, DiscloseToModel) && (scope.ToolPolicy == nil || len(disclosureRoots)+len(disclosureFiles) != 0) {
 		disclosureRoots = append(disclosureRoots, candidateRoot)
 	}
 	if containsCapability(scope.Capabilities, WriteOrDelete) {
@@ -185,6 +157,7 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
+		ToolPolicy:   scope.ToolPolicy,
 		Capabilities: scope.Capabilities, ReadRoots: readRoots, ReadFiles: readFiles,
 		DisclosureRoots: disclosureRoots, DisclosureFiles: disclosureFiles, WriteRoots: writeRoots,
 	})
@@ -198,10 +171,10 @@ func ValidateScopeForWorkspace(scope Scope, workspace string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := validated.capabilities[ReadLocal]; !ok || !pathWithinRoots(workspace, validated.readRoots) {
+	if !validated.allowsPath(ReadLocal, workspace) {
 		return fmt.Errorf("workspace is not covered by explicit READ_LOCAL Authority")
 	}
-	if _, ok := validated.capabilities[DiscloseToModel]; !ok || !pathWithinRoots(workspace, validated.disclosureRoots) {
+	if !validated.allowsPath(DiscloseToModel, workspace) {
 		return fmt.Errorf("workspace is not covered by explicit DISCLOSE_TO_MODEL Authority")
 	}
 	return nil
@@ -224,8 +197,7 @@ func ValidateScopeForInputSpecs(scope Scope, specs []work.InputSpec) error {
 		if err != nil {
 			return fmt.Errorf("resolve task input %d: %w", index+1, err)
 		}
-		if _, ok := validated.capabilities[ReadLocal]; !ok ||
-			(!pathWithinRoots(resolved, validated.readRoots) && !pathMatchesFiles(resolved, validated.readFiles)) {
+		if !validated.allowsPath(ReadLocal, resolved) {
 			return fmt.Errorf("task input %d is not covered by explicit READ_LOCAL Authority", index+1)
 		}
 	}
@@ -238,8 +210,7 @@ func ValidateScopeForInputs(scope Scope, inputs []work.InputArtifact) error {
 		return err
 	}
 	for _, input := range inputs {
-		if _, ok := validated.capabilities[ReadLocal]; !ok ||
-			(!pathWithinRoots(input.Path, validated.readRoots) && !pathMatchesFiles(input.Path, validated.readFiles)) {
+		if !validated.allowsPath(ReadLocal, input.Path) {
 			return fmt.Errorf("task input %s is not covered by explicit READ_LOCAL Authority", input.ID)
 		}
 	}
@@ -252,8 +223,7 @@ func ValidateScopeForDisclosureInputs(scope Scope, inputs []work.InputArtifact) 
 		return err
 	}
 	for _, input := range inputs {
-		if _, ok := validated.capabilities[DiscloseToModel]; !ok ||
-			(!pathWithinRoots(input.Path, validated.disclosureRoots) && !pathMatchesFiles(input.Path, validated.disclosureFiles)) {
+		if !validated.allowsPath(DiscloseToModel, input.Path) {
 			return fmt.Errorf("task input %s is not covered by explicit DISCLOSE_TO_MODEL Authority", input.ID)
 		}
 	}
@@ -261,6 +231,7 @@ func ValidateScopeForDisclosureInputs(scope Scope, inputs []work.InputArtifact) 
 }
 
 type validatedScope struct {
+	toolPolicy      *permission.Policy
 	capabilities    map[Capability]struct{}
 	readRoots       []string
 	readFiles       []string
@@ -270,6 +241,9 @@ type validatedScope struct {
 }
 
 func validateScope(scope Scope) (validatedScope, error) {
+	if err := validateToolPolicy(scope.ToolPolicy); err != nil {
+		return validatedScope{}, err
+	}
 	capabilities := make(map[Capability]struct{}, len(scope.Capabilities))
 	for _, capability := range scope.Capabilities {
 		if !validCapability(capability) {
@@ -301,16 +275,17 @@ func validateScope(scope Scope) (validatedScope, error) {
 	if len(writeRoots) != 0 && !containsCapability(scope.Capabilities, WriteOrDelete) {
 		return validatedScope{}, fmt.Errorf("write roots supplied without WRITE_OR_DELETE")
 	}
-	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles); err != nil {
+	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles, scope.ToolPolicy); err != nil {
 		return validatedScope{}, err
 	}
-	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles); err != nil {
+	if err := requirePathCapability(capabilities, DiscloseToModel, disclosureRoots, disclosureFiles, scope.ToolPolicy); err != nil {
 		return validatedScope{}, err
 	}
 	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
 		return validatedScope{}, err
 	}
 	return validatedScope{
+		toolPolicy:   cloneToolPolicy(scope.ToolPolicy),
 		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
 		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
@@ -353,15 +328,15 @@ func (g Grant) Allows(capability Capability) bool {
 }
 
 func (g Grant) AllowsReadPath(path string) bool {
-	return g.Allows(ReadLocal) && (pathWithinRoots(path, g.readRoots) || pathMatchesFiles(path, g.readFiles))
+	return g.allowsPath(ReadLocal, path)
 }
 
 func (g Grant) AllowsDisclosurePath(path string) bool {
-	return g.Allows(DiscloseToModel) && (pathWithinRoots(path, g.disclosureRoots) || pathMatchesFiles(path, g.disclosureFiles))
+	return g.allowsPath(DiscloseToModel, path)
 }
 
 func (g Grant) AllowsWritePath(path string) bool {
-	return g.Allows(WriteOrDelete) && pathWithinRoots(path, g.writeRoots)
+	return g.allowsPath(WriteOrDelete, path)
 }
 
 // ValidateForRun ensures that the persisted Grant is the one selected by this
@@ -392,17 +367,18 @@ func ValidateForTurn(grant Grant, conversationID, turnID string) error {
 }
 
 type grantWire struct {
-	GovernorID      string       `json:"governor_id"`
-	ID              string       `json:"id"`
-	RunID           string       `json:"run_id"`
-	RunLineageID    string       `json:"run_lineage_id"`
-	Capabilities    []Capability `json:"capabilities"`
-	ReadRoots       []string     `json:"read_roots,omitempty"`
-	ReadFiles       []string     `json:"read_files,omitempty"`
-	DisclosureRoots []string     `json:"disclosure_roots,omitempty"`
-	DisclosureFiles []string     `json:"disclosure_files,omitempty"`
-	WriteRoots      []string     `json:"write_roots,omitempty"`
-	AuthTag         string       `json:"auth_tag"`
+	ToolPolicy      *permission.Policy `json:"tool_policy,omitempty"`
+	GovernorID      string             `json:"governor_id"`
+	ID              string             `json:"id"`
+	RunID           string             `json:"run_id"`
+	RunLineageID    string             `json:"run_lineage_id"`
+	Capabilities    []Capability       `json:"capabilities"`
+	ReadRoots       []string           `json:"read_roots,omitempty"`
+	ReadFiles       []string           `json:"read_files,omitempty"`
+	DisclosureRoots []string           `json:"disclosure_roots,omitempty"`
+	DisclosureFiles []string           `json:"disclosure_files,omitempty"`
+	WriteRoots      []string           `json:"write_roots,omitempty"`
+	AuthTag         string             `json:"auth_tag"`
 }
 
 func (g Grant) MarshalJSON() ([]byte, error) {
@@ -413,6 +389,7 @@ func (g Grant) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("Interaction Authority is ephemeral and cannot be persisted")
 	}
 	wire := grantWire{
+		ToolPolicy: cloneToolPolicy(g.toolPolicy),
 		GovernorID: g.owner.ID(), ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
 		Capabilities: g.Capabilities(), ReadRoots: g.ReadRoots(), ReadFiles: g.ReadFiles(),
 		DisclosureRoots: g.DisclosureRoots(), DisclosureFiles: g.DisclosureFiles(), WriteRoots: g.WriteRoots(),
@@ -440,7 +417,8 @@ func (g *Governor) RestoreGrant(data []byte) (Grant, error) {
 		return Grant{}, fmt.Errorf("Authority Grant authentication failed")
 	}
 	return g.NewGrant(GrantSpec{
-		ID: wire.ID, RunID: wire.RunID, RunLineageID: wire.RunLineageID,
+		ToolPolicy: wire.ToolPolicy,
+		ID:         wire.ID, RunID: wire.RunID, RunLineageID: wire.RunLineageID,
 		Capabilities: wire.Capabilities, ReadRoots: wire.ReadRoots, ReadFiles: wire.ReadFiles,
 		DisclosureRoots: wire.DisclosureRoots, DisclosureFiles: wire.DisclosureFiles, WriteRoots: wire.WriteRoots,
 	})
@@ -484,10 +462,13 @@ func validateGrant(grant Grant) error {
 			return fmt.Errorf("invalid Authority Grant capability %q", capability)
 		}
 	}
-	if err := requirePathCapability(grant.capabilities, ReadLocal, grant.readRoots, grant.readFiles); err != nil {
+	if err := validateToolPolicy(grant.toolPolicy); err != nil {
 		return err
 	}
-	if err := requirePathCapability(grant.capabilities, DiscloseToModel, grant.disclosureRoots, grant.disclosureFiles); err != nil {
+	if err := requirePathCapability(grant.capabilities, ReadLocal, grant.readRoots, grant.readFiles, grant.toolPolicy); err != nil {
+		return err
+	}
+	if err := requirePathCapability(grant.capabilities, DiscloseToModel, grant.disclosureRoots, grant.disclosureFiles, grant.toolPolicy); err != nil {
 		return err
 	}
 	if err := requireCapabilityDependency(grant.capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
@@ -576,9 +557,9 @@ func canonicalFiles(files []string) ([]string, error) {
 	return result, nil
 }
 
-func requirePathCapability(capabilities map[Capability]struct{}, capability Capability, roots, files []string) error {
+func requirePathCapability(capabilities map[Capability]struct{}, capability Capability, roots, files []string, policy *permission.Policy) error {
 	_, allowed := capabilities[capability]
-	if allowed && len(roots) == 0 && len(files) == 0 {
+	if allowed && len(roots) == 0 && len(files) == 0 && policy == nil {
 		return fmt.Errorf("%s requires at least one root or file", capability)
 	}
 	if !allowed && (len(roots) != 0 || len(files) != 0) {

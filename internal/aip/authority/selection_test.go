@@ -22,7 +22,7 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 		write, process, outside, unconfined bool
 	}{
 		{authority.Protected, false, false, false, false},
-		{authority.Auto, true, true, false, false},
+		{authority.Auto, true, true, false, true},
 		{authority.FullAccess, true, true, true, true},
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
@@ -42,8 +42,8 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 			if !grant.AllowsReadPath(input) || !grant.AllowsDisclosurePath(input) {
 				t.Fatal("explicit input unavailable")
 			}
-			if grant.AllowsReadPath(filepath.Join(external, "sibling.txt")) != tc.outside {
-				t.Fatal("input file expanded to sibling authority")
+			if !grant.AllowsReadPath(filepath.Join(external, "sibling.txt")) {
+				t.Fatal("standard profile restricted ordinary local reads")
 			}
 			if grant.AllowsWritePath(run.CandidateWorkspaceRoot()) != tc.write || grant.Allows(authority.ExecuteLocalProcess) != tc.process || grant.Allows(authority.UnconfinedHostProcess) != tc.unconfined {
 				t.Fatalf("wrong capabilities: %v", grant.Capabilities())
@@ -51,8 +51,8 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 			if grant.AllowsWritePath(project) != tc.outside {
 				t.Fatal("source write scope mismatch")
 			}
-			if grant.AllowsReadPath(unselected) || grant.AllowsDisclosurePath(unselected) || grant.AllowsWritePath(unselected) {
-				t.Fatal("profile escaped the selected roots")
+			if !grant.AllowsReadPath(unselected) || !grant.AllowsDisclosurePath(unselected) || grant.AllowsWritePath(unselected) {
+				t.Fatal("read policy and write scope were conflated")
 			}
 			if !grant.Allows(authority.SendToNetwork) {
 				t.Fatal("explicit network choice was lost")
@@ -78,7 +78,6 @@ func TestSelectionRejectsAmbiguousOrInvalidSelections(t *testing.T) {
 	root := t.TempDir()
 	for _, selection := range []authority.Selection{
 		{Profile: "yolo"},
-		{Profile: authority.FullAccess},
 		{Profile: authority.FullAccess, AccessRoots: []string{" "}},
 		{Profile: authority.Auto, AccessRoots: []string{root}},
 		{Profile: authority.Protected, Custom: &authority.Scope{}},
@@ -100,14 +99,14 @@ func TestSelectionZeroDoesNotInferAuthorityFromInputs(t *testing.T) {
 	}
 }
 
-func TestSelectionOfflineDoesNotGrantUnconfinedProcesses(t *testing.T) {
+func TestSelectionOfflineDoesNotGrantNetwork(t *testing.T) {
 	root := t.TempDir()
 	scope, err := authority.CompileSelection(authority.Selection{Profile: authority.FullAccess, AccessRoots: []string{root}}, root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, cap := range scope.Capabilities {
-		if cap == authority.SendToNetwork || cap == authority.UnconfinedHostProcess {
+		if cap == authority.SendToNetwork {
 			t.Fatalf("offline choice implied %s", cap)
 		}
 	}

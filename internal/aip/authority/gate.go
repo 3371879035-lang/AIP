@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"reasonix/internal/permission"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 )
@@ -15,11 +16,12 @@ import (
 type requestSink func(Request)
 
 type Gate struct {
-	grant   Grant
-	tools   *tool.Registry
-	workDir string
-	onDeny  requestSink
-	plugins map[string]actionPolicy
+	grant     Grant
+	tools     *tool.Registry
+	workDir   string
+	onDeny    requestSink
+	plugins   map[string]actionPolicy
+	readScope *validatedScope
 }
 
 func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Request)) (*Gate, error) {
@@ -41,6 +43,17 @@ func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Requ
 		return nil, fmt.Errorf("execution workspace is not a directory")
 	}
 	return &Gate{grant: grant, tools: tools, workDir: resolved, onDeny: onDeny}, nil
+}
+
+// RestrictReads narrows a verifier's observation surface during composition.
+// It does not change the parent Grant or normal task execution permissions.
+func (g *Gate) RestrictReads(roots, files []string) error {
+	scope, err := validateScope(Scope{Capabilities: []Capability{ReadLocal}, ReadRoots: roots, ReadFiles: files})
+	if err != nil {
+		return err
+	}
+	g.readScope = &scope
+	return nil
 }
 
 type actionPolicy struct {
@@ -96,6 +109,17 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		reason := "registered tool metadata does not match the AIP action"
 		return g.deny(toolName, "", policy.required, reason), reason, nil
 	}
+	if g.readScope != nil && (!readOnly || !policy.pathBound) {
+		reason := "tool is not an inspection read"
+		return g.deny(toolName, "", policy.required, reason), reason, nil
+	}
+	if g.grant.toolPolicy != nil {
+		decision := g.grant.toolPolicy.Decide(toolName, readOnly, args)
+		if decision != permission.Allow {
+			reason := "tool permission: " + decision.String()
+			return g.deny(toolName, "", policy.required, reason), reason, nil
+		}
+	}
 	required := append([]Capability(nil), policy.required...)
 	if toolName == "bash" && !sandbox.Available() {
 		required = append(required, UnconfinedHostProcess)
@@ -126,6 +150,26 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(g.workDir, path)
+	}
+	if g.readScope != nil && !g.readScope.allowsPath(ReadLocal, path) {
+		reason := "path is outside this independent inspection's artifacts"
+		return g.deny(toolName, path, required, reason), reason, nil
+	}
+	if g.grant.toolPolicy != nil {
+		resolved, err := resolvePathWithExistingParent(path)
+		if err != nil {
+			return false, "cannot resolve tool path", err
+		}
+		// Aliases are the same resource, not additional authorization requests.
+		// Retain explicit deny/ask rules on canonical paths without applying a
+		// second writer fallback after the raw call was already allowed.
+		aliases := *g.grant.toolPolicy
+		aliases.Mode = permission.Allow
+		decision := aliases.DecideSubjects(toolName, readOnly, []string{path, resolved})
+		if decision != permission.Allow {
+			reason := "tool permission: " + decision.String()
+			return g.deny(toolName, path, required, reason), reason, nil
+		}
 	}
 	allowed := false
 	switch toolName {

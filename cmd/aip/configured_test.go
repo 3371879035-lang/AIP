@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"reasonix/internal/agent/testutil"
+	aipapp "reasonix/internal/aip/app"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/model"
@@ -38,7 +39,7 @@ func TestConfiguredComposeStreamsIntoAIPWithoutController(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AIP_COMPOSE_TEST_KEY", "test-only-key")
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		Models: &model.Options{ConfigPath: path}, Harness: composeHarness{},
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
@@ -70,7 +71,7 @@ func TestConfiguredComposeStreamsIntoAIPWithoutController(t *testing.T) {
 
 func TestConfiguredComposeRejectsAmbiguousProviderSources(t *testing.T) {
 	root := t.TempDir()
-	_, err := Compose(context.Background(), ComposeOptions{
+	_, err := aipapp.Compose(context.Background(), aipapp.Options{
 		Models: &model.Options{ConfigPath: "unused"}, InteractionProvider: testutil.NewMock("unused"),
 		Harness: composeHarness{}, StateRoot: root, CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
@@ -89,7 +90,7 @@ func TestConfiguredComposeRejectsInvalidConfigBeforeStateCreation(t *testing.T) 
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	_, err := Compose(context.Background(), ComposeOptions{
+	_, err := aipapp.Compose(context.Background(), aipapp.Options{
 		Models: &model.Options{ConfigPath: path}, Harness: composeHarness{},
 		StateRoot: root, CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})

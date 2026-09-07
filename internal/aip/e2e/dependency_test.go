@@ -28,6 +28,7 @@ var forbiddenProductDependencies = []string{
 func TestScenarioH_CleanCompositionExcludesOldProductLifecycle(t *testing.T) {
 	root := moduleRoot(t)
 	assertGoListHasNoForbiddenDependencies(t, root, "-deps", "./cmd/aip")
+	assertGoListHasNoForbiddenDependencies(t, root, "-deps", "./internal/aip/app")
 	assertGoListHasNoForbiddenDependencies(t, root, "-deps", "./internal/aip/...")
 	assertPathAbsent(t, root, "internal/aip/execution/reasonix")
 	assertExecutionHasNoWholeRuntimeType(t, root)

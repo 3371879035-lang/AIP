@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"reasonix/internal/agent/testutil"
+	aipapp "reasonix/internal/aip/app"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/outcome"
@@ -23,7 +24,7 @@ func TestPluginDeniedStartupCannotCompleteRun(t *testing.T) {
 	root := t.TempDir()
 	interactionModel := testutil.NewMock("interaction", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "decision", Name: "aip_submit_turn", Arguments: `{"disposition":"run","message":"Inspect the project.","task_contract":{"goal":"Inspect project","observable_results":["A project report"]}}`}}})
 	engineModel := testutil.NewMock("execution", testutil.Turn{Text: "done"})
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: interactionModel, ExecutionProvider: engineModel,
 		ExecutionTools: []string{}, ExecutionPlugins: []config.PluginEntry{{Name: "remote", Type: "http", URL: "http://127.0.0.1:1"}},
 		Harness: composeHarness{}, StateRoot: root, CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &toolsetIDs{},
@@ -92,7 +93,7 @@ func TestPluginSetupRecoveryPreservesRunAndImplementationBudget(t *testing.T) {
 	source, root := t.TempDir(), t.TempDir()
 	interactionModel := testutil.NewMock("interaction", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "decision", Name: "aip_submit_turn", Arguments: `{"disposition":"run","message":"Inspect project.","task_contract":{"goal":"Inspect project","observable_results":["A report"]}}`}}})
 	engineModel := testutil.NewMock("execution", testutil.ErrorTurn(errors.New("implementation failed")), testutil.Turn{Text: "report prepared"})
-	turnHost, err := Compose(context.Background(), ComposeOptions{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{},
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{},
 		ExecutionPlugins: []config.PluginEntry{{Name: "fixture", Type: "http", URL: server.URL}}, Harness: composeHarness{}, StateRoot: root, CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &toolsetIDs{}})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +134,7 @@ func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "diagnosis", Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"local","explanation":"The failure has one bounded cause.","next_step":"Correct the bounded cause."}`}}},
 		testutil.Turn{Text: "report prepared"},
 	)
-	turnHost, err := Compose(context.Background(), ComposeOptions{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{},
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{},
 		ExecutionPlugins: []config.PluginEntry{{Name: "fixture", Type: "http", URL: server.URL}}, Harness: composeHarness{}, StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &toolsetIDs{}})
 	if err != nil {
 		t.Fatal(err)

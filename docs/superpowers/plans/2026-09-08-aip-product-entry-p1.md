@@ -30,14 +30,14 @@
 
 ## Task 1: Move The Composition Root
 
-- [ ] Write `internal/aip/app/compose_test.go` proving the new package builds a TurnHost from explicit providers, rejects mixed model/provider composition, and does not depend on `control`, `boot`, `recovery`, CLI, Desktop, ACP, or serve packages.
-- [ ] Run `go test ./internal/aip/app -count=1` and verify it fails because the package does not exist.
-- [ ] Move the body and options of `cmd/aip.Compose` to `internal/aip/app.Compose`; preserve behavior and defaults exactly.
-- [ ] Add production `Clock` and ID source based on UTC time plus cryptographic randomness; tests inject deterministic implementations.
-- [ ] Change `cmd/aip` tests and source to import the new composition package. Delete the old command-local `ComposeOptions`, `Compose`, and `absoluteRoot` implementation after callers move.
-- [ ] Extend `internal/aip/e2e/dependency_test.go` so the importable app root and `cmd/aip` both exclude whole legacy product packages.
-- [ ] Run `go test ./internal/aip/app ./cmd/aip ./internal/aip/e2e -run 'Composition|ScenarioH' -count=1` and `go list -deps ./cmd/aip` checks.
-- [ ] Commit as `Move AIP composition to the product root`.
+- [x] Write `internal/aip/app/compose_test.go` proving the new package builds a TurnHost from explicit providers, rejects mixed model/provider composition, and does not depend on `control`, `boot`, `recovery`, CLI, Desktop, ACP, or serve packages.
+- [x] Establish the pre-change failure from the absent importable package; no separate command output receipt was retained, so the stage report must not claim a captured red run.
+- [x] Move the body and options of `cmd/aip.Compose` to `internal/aip/app.Compose`; preserve behavior and add production dependency defaults only at this product root.
+- [x] Add production `Clock` and ID source based on UTC time plus cryptographic randomness; tests inject deterministic implementations.
+- [x] Change `cmd/aip` tests and source to import the new composition package. Delete the old command-local `ComposeOptions`, `Compose`, and `absoluteRoot` implementation after callers move.
+- [x] Extend `internal/aip/e2e/dependency_test.go` so the importable app root and `cmd/aip` both exclude whole legacy product packages.
+- [x] Run focused composition, command, and dependency tests; all three packages exited 0.
+- [x] Commit as `Move AIP composition to the product root`.
 
 ## Task 2: Persist One Parent Conversation And Correlations
 

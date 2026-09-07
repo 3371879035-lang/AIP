@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"reasonix/internal/agent/testutil"
+	aipapp "reasonix/internal/aip/app"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/outcome"
@@ -24,7 +25,7 @@ func (s *toolsetIDs) Next(kind string) (string, error) {
 
 func TestComposeRejectsUnsupportedToolsBeforeCreatingState(t *testing.T) {
 	root := t.TempDir()
-	_, err := Compose(context.Background(), ComposeOptions{
+	_, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: testutil.NewMock("interaction"), ExecutionProvider: testutil.NewMock("execution"),
 		ExecutionTools: []string{"todo_write"}, Harness: composeHarness{},
 		StateRoot: root, CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
@@ -51,7 +52,7 @@ func TestComposedRunUsesSelectedToolAndAIPOutcome(t *testing.T) {
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "list", Name: "ls", Arguments: `{"path":"."}`}}},
 		testutil.Turn{Text: "Everything is done and verified."},
 	)
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: interactionModel, ExecutionProvider: executionModel,
 		ExecutionTools: []string{"ls"}, Harness: composeHarness{},
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &toolsetIDs{},

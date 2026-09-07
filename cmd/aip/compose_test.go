@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"reasonix/internal/agent/testutil"
+	aipapp "reasonix/internal/aip/app"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/outcome"
@@ -19,7 +20,7 @@ import (
 )
 
 func TestComposeOptionsDoNotAcceptWholeRuntime(t *testing.T) {
-	typ := reflect.TypeOf(ComposeOptions{})
+	typ := reflect.TypeOf(aipapp.Options{})
 	if _, ok := typ.FieldByName("Runtime"); ok {
 		t.Fatal("ComposeOptions still accepts a whole Runtime")
 	}
@@ -47,7 +48,7 @@ func (composeIDs) Next(string) (string, error) { return "id-1", nil }
 func TestComposeBuildsAIPTurnHostFromExplicitPorts(t *testing.T) {
 	interactionModel := testutil.NewMock("interaction")
 	executionModel := testutil.NewMock("execution")
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: interactionModel, ExecutionProvider: executionModel, Harness: composeHarness{},
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
@@ -57,13 +58,13 @@ func TestComposeBuildsAIPTurnHostFromExplicitPorts(t *testing.T) {
 }
 
 func TestComposeRejectsImplicitOwnership(t *testing.T) {
-	if _, err := Compose(context.Background(), ComposeOptions{}); err == nil {
+	if _, err := aipapp.Compose(context.Background(), aipapp.Options{}); err == nil {
 		t.Fatal("Compose accepted missing explicit ports")
 	}
 }
 
 func TestComposeHasConcreteDefaultHarness(t *testing.T) {
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: testutil.NewMock("interaction"), ExecutionProvider: testutil.NewMock("execution"),
 		StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: composeIDs{},
 	})
@@ -90,7 +91,7 @@ func TestComposeDefaultInspectionRunsThroughHost(t *testing.T) {
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read", Name: "read_file", Arguments: `{"path":"marker.txt"}`}}},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "findings", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"marker","condition":"the release marker says ready","status":"pass","explanation":"The current marker contains ready.","observation_ids":["read"]}]}`}}},
 	)
-	turnHost, err := Compose(context.Background(), ComposeOptions{
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: interactionModel, ExecutionProvider: sharedModel, StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &advancingComposeIDs{},
 	})
 	if err != nil {
@@ -117,7 +118,7 @@ func TestComposeDefaultInspectionRunsThroughHost(t *testing.T) {
 }
 
 func TestComposeRejectsCompetingVerificationOwners(t *testing.T) {
-	_, err := Compose(context.Background(), ComposeOptions{
+	_, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: testutil.NewMock("interaction"), ExecutionProvider: testutil.NewMock("execution"),
 		VerificationProvider: testutil.NewMock("verification"), Harness: composeHarness{}, Clock: composeClock{}, IDs: composeIDs{},
 	})

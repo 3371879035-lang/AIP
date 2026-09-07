@@ -1,4 +1,6 @@
-package main
+// Package app is the importable AIP product composition root. It assembles
+// capabilities under AIP owners without constructing the legacy Controller.
+package app
 
 import (
 	"context"
@@ -19,7 +21,7 @@ import (
 	"reasonix/internal/provider"
 )
 
-type ComposeOptions struct {
+type Options struct {
 	Models               *model.Options
 	InteractionProvider  provider.Provider
 	ExecutionProvider    provider.Provider
@@ -33,7 +35,7 @@ type ComposeOptions struct {
 	IDs                  host.IDSource
 }
 
-func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error) {
+func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("composition context is required")
 	}
@@ -47,8 +49,14 @@ func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error
 			return nil, err
 		}
 	}
-	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Clock == nil || options.IDs == nil {
-		return nil, fmt.Errorf("interaction provider, execution provider, Clock, and ID source are required")
+	if options.InteractionProvider == nil || options.ExecutionProvider == nil {
+		return nil, fmt.Errorf("interaction and execution providers are required")
+	}
+	if options.Clock == nil {
+		options.Clock = systemClock{}
+	}
+	if options.IDs == nil {
+		options.IDs = randomIDs{}
 	}
 	if options.Harness != nil && options.VerificationProvider != nil {
 		return nil, fmt.Errorf("choose an explicit Harness or verification provider, not both")

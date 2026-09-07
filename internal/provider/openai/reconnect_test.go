@@ -96,26 +96,72 @@ func TestStreamReconnectsOnEarlyConnReset(t *testing.T) {
 	}
 }
 
+type closeObservedConn struct {
+	net.Conn
+	closed chan<- error
+}
+
+func (c *closeObservedConn) Close() error {
+	err := c.Conn.Close()
+	select {
+	case c.closed <- err:
+	default:
+	}
+	return err
+}
+
 func TestStreamCancelDoesNotReconnect(t *testing.T) {
+	for _, afterOutput := range []bool{false, true} {
+		name := "before-output"
+		if afterOutput {
+			name = "after-output"
+		}
+		t.Run(name, func(t *testing.T) { testStreamCancel(t, afterOutput) })
+	}
+}
+
+func testStreamCancel(t *testing.T, afterOutput bool) {
+	t.Helper()
 	var reqs atomic.Int32
 	ready := make(chan struct{})
+	fixtureDone := make(chan struct{})
+	connectionClosed := make(chan error, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		first := reqs.Add(1) == 1
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, ": keep-alive\n\n")
+		if afterOutput {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		}
 		flush(w)
 		if first {
 			close(ready)
 		}
-		<-r.Context().Done()
+		// A peer disconnect is not a reliable server-side context notification
+		// on every transport. End the fixture only after client assertions.
+		select {
+		case <-r.Context().Done():
+		case <-fixtureDone:
+		}
 	}))
-	defer srv.Close()
+	defer func() { close(fixtureDone); srv.Close() }()
 
 	p, err := New(provider.Config{Name: "deepseek", BaseURL: srv.URL, Model: "deepseek-v4", APIKey: "k"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	transport := p.(*client).http.Transport.(*http.Transport)
+	defer transport.CloseIdleConnections()
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &closeObservedConn{Conn: conn, closed: connectionClosed}, nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	ch, err := p.Stream(ctx, provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}}})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
@@ -125,17 +171,46 @@ func TestStreamCancelDoesNotReconnect(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not receive the streaming request")
 	}
+	if afterOutput {
+		select {
+		case chunk, ok := <-ch:
+			if !ok || chunk.Type != provider.ChunkText || chunk.Text != "partial" {
+				t.Fatalf("first chunk = %+v, open=%v", chunk, ok)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("model output did not arrive before cancellation")
+		}
+	}
 	cancel()
 
 	var got error
-	for chunk := range ch {
-		if chunk.Type == provider.ChunkError {
-			got = chunk.Err
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+drain:
+	for {
+		select {
+		case chunk, ok := <-ch:
+			if !ok {
+				break drain
+			}
+			if chunk.Type == provider.ChunkError {
+				got = chunk.Err
+			}
+		case <-timer.C:
+			t.Fatal("cancelled stream did not end")
 		}
+	}
+	select {
+	case err := <-connectionClosed:
+		if err != nil {
+			t.Fatalf("close streaming connection: %v", err)
+		}
+	case <-timer.C:
+		t.Fatal("cancelled stream left the client connection open")
 	}
 	// Depending on whether the server close or the client watchdog observes
 	// cancellation first, the stream may close silently or surface cancellation.
-	// The contract guarded here is that cancellation never triggers a replay.
+	// Cancellation must end the stream, close the connection and never replay.
 	if got != nil && !errors.Is(got, context.Canceled) {
 		t.Fatalf("stream error = %v, want nil or context.Canceled", got)
 	}

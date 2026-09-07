@@ -19,6 +19,7 @@ type Gate struct {
 	tools   *tool.Registry
 	workDir string
 	onDeny  requestSink
+	plugins map[string]actionPolicy
 }
 
 func NewGate(grant Grant, tools *tool.Registry, workDir string, onDeny func(Request)) (*Gate, error) {
@@ -84,6 +85,9 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	}
 	registered, exists := g.tools.Get(toolName)
 	policy, supported := actionPolicies[toolName]
+	if !supported {
+		policy, supported = g.plugins[toolName]
+	}
 	if !exists || !supported {
 		reason := "tool is unavailable in this AIP runtime"
 		return g.deny(toolName, "", nil, reason), reason, nil

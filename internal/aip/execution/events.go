@@ -8,13 +8,14 @@ import (
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/event"
+	"reasonix/internal/tool"
 )
 
 type dispatchedTool struct {
-	name     string
-	path     string
-	diff     string
-	readOnly bool
+	name       string
+	path       string
+	diff       string
+	fileWriter bool
 }
 
 type eventFacts struct {
@@ -23,6 +24,7 @@ type eventFacts struct {
 	facts     []Fact
 	dispatch  map[string]dispatchedTool
 	message   string
+	tools     *tool.Registry
 }
 
 type processBoundaryFacts struct {
@@ -31,9 +33,9 @@ type processBoundaryFacts struct {
 	network     string
 }
 
-func newEventFacts(workspace string, process processBoundaryFacts) *eventFacts {
+func newEventFacts(workspace string, process processBoundaryFacts, tools *tool.Registry) *eventFacts {
 	process.writeRoots = append([]string(nil), process.writeRoots...)
-	return &eventFacts{workspace: workspace, process: process, dispatch: map[string]dispatchedTool{}}
+	return &eventFacts{workspace: workspace, process: process, dispatch: map[string]dispatchedTool{}, tools: tools}
 }
 
 func (s *eventFacts) Emit(item event.Event) {
@@ -43,11 +45,17 @@ func (s *eventFacts) Emit(item event.Event) {
 			return
 		}
 		path := s.resolvePath(item.Tool.Args)
+		var fileWriter bool
+		if registered, ok := s.tools.Get(item.Tool.Name); ok && !registered.ReadOnly() {
+			_, fileWriter = registered.(tool.Previewer)
+		}
+		// Opaque tools may also accept a path; their successful RPC is not
+		// proof that a local file changed. File writers expose that capability.
 		s.dispatch[item.Tool.ID] = dispatchedTool{
-			name:     item.Tool.Name,
-			path:     path,
-			diff:     item.Tool.Diff,
-			readOnly: item.Tool.ReadOnly,
+			name:       item.Tool.Name,
+			path:       path,
+			diff:       item.Tool.Diff,
+			fileWriter: fileWriter,
 		}
 		s.facts = append(s.facts, NewToolActionFact(item.Tool.Name, path))
 	case event.ToolResult:
@@ -57,7 +65,7 @@ func (s *eventFacts) Emit(item event.Event) {
 		}
 		s.facts = append(s.facts, NewToolResultFact(item.Tool.Name, item.Tool.Output, resultErr))
 		dispatch := s.dispatch[item.Tool.ID]
-		if resultErr == nil && !dispatch.readOnly && dispatch.path != "" {
+		if resultErr == nil && dispatch.fileWriter && dispatch.path != "" {
 			change := strings.TrimSpace(dispatch.diff)
 			if change == "" {
 				change = "write completed"

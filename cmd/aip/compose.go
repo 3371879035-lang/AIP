@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/config"
 	"reasonix/internal/provider"
 )
 
@@ -23,6 +24,7 @@ type ComposeOptions struct {
 	InteractionProvider provider.Provider
 	ExecutionProvider   provider.Provider
 	ExecutionTools      []string
+	ExecutionPlugins    []config.PluginEntry
 	Harness             outcome.Harness
 	StateRoot           string
 	CandidateRoot       string
@@ -47,7 +49,7 @@ func Compose(ctx context.Context, options ComposeOptions) (*host.TurnHost, error
 	if options.InteractionProvider == nil || options.ExecutionProvider == nil || options.Harness == nil || options.Clock == nil || options.IDs == nil {
 		return nil, fmt.Errorf("interaction provider, execution provider, Harness, Clock, and ID source are required")
 	}
-	engine, err := execution.NewEngineWithTools(options.ExecutionProvider, options.ExecutionTools)
+	engine, err := execution.NewEngineWithPlugins(options.ExecutionProvider, options.ExecutionTools, options.ExecutionPlugins)
 	if err != nil {
 		return nil, err
 	}

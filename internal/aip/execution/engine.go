@@ -14,7 +14,9 @@ import (
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/config"
 	"reasonix/internal/nilutil"
+	"reasonix/internal/plugin"
 	"reasonix/internal/provider"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
@@ -25,8 +27,9 @@ import (
 // Its provider, Session, Agent Loop, registry, and tools are implementations,
 // not product-policy owners.
 type Engine struct {
-	model provider.Provider
-	tools []string
+	model   provider.Provider
+	tools   []string
+	plugins []plugin.Spec
 }
 
 func NewEngine(model provider.Provider) (*Engine, error) {
@@ -36,6 +39,11 @@ func NewEngine(model provider.Provider) (*Engine, error) {
 // NewEngineWithTools selects available implementations, not permissions. Nil
 // preserves the default catalog; an explicit empty slice enables no built-ins.
 func NewEngineWithTools(model provider.Provider, enabled []string) (*Engine, error) {
+	return NewEngineWithPlugins(model, enabled, nil)
+}
+
+// Plugin entries are explicit composition inputs, not Worker proposals.
+func NewEngineWithPlugins(model provider.Provider, enabled []string, entries []config.PluginEntry) (*Engine, error) {
 	if nilutil.IsNil(model) {
 		return nil, fmt.Errorf("AIP Execution Engine provider is required")
 	}
@@ -51,7 +59,11 @@ func NewEngineWithTools(model provider.Provider, enabled []string) (*Engine, err
 			return nil, err
 		}
 	}
-	return &Engine{model: model, tools: append([]string{}, enabled...)}, nil
+	plugins, err := configuredPlugins(entries)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{model: model, tools: append([]string{}, enabled...), plugins: plugins}, nil
 }
 
 func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
@@ -82,7 +94,7 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		processFacts.writeRoots = nil
 		processFacts.network = "uncontrolled"
 	}
-	sink := newEventFacts(request.Workspace, processFacts)
+	sink := newEventFacts(request.Workspace, processFacts, registry)
 	workspace := builtin.Workspace{
 		Dir:        request.Workspace,
 		WriteRoots: request.Authority.WriteRoots(),
@@ -109,6 +121,12 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 	gate, err := authority.NewGate(request.Authority, registry, request.Workspace, sink.recordDenial)
 	if err != nil {
 		return Result{}, err
+	}
+	pluginHost := &plugin.Host{}
+	pluginCtx, cancelPlugins := context.WithCancel(ctx)
+	defer func() { cancelPlugins(); pluginHost.Close() }()
+	if !e.connectPlugins(pluginCtx, pluginHost, gate, sink) {
+		return sink.result(request.Workspace), nil
 	}
 	session := agent.NewSession(executionPrompt(request))
 	session.Add(provider.Message{Role: provider.RoleUser, Content: "Carry out the authorized task in the candidate workspace and report the work performed."})

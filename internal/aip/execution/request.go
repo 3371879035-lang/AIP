@@ -64,9 +64,15 @@ func ValidateResult(request Request, result Result) error {
 		}
 	}
 	workerMessageFacts := 0
+	setupFailure, implementationObserved := false, false
 	for index, fact := range result.Facts {
 		if err := fact.Validate(); err != nil {
 			return fmt.Errorf("Fact %d: %w", index, err)
+		}
+		if fact.ExecutionFailure != nil && fact.ExecutionFailure.BeforeWork {
+			setupFailure = true
+		} else if fact.ExecutionFailure != nil || fact.ToolAction != nil || fact.ToolResult != nil || fact.FileChange != nil || fact.WorkerOutput != nil {
+			implementationObserved = true
 		}
 		if fact.FileChange != nil && !request.Authority.AllowsWritePath(fact.FileChange.Path) {
 			return fmt.Errorf("Fact %d reports a file change outside current Authority", index)
@@ -83,6 +89,9 @@ func ValidateResult(request Request, result Result) error {
 				return fmt.Errorf("Fact %d worker message does not match Result", index)
 			}
 		}
+	}
+	if setupFailure && implementationObserved {
+		return fmt.Errorf("setup failure contradicts observed implementation facts")
 	}
 	if strings.TrimSpace(result.WorkerMessage) != "" && workerMessageFacts != 1 {
 		return fmt.Errorf("WorkerMessage requires exactly one matching Fact")

@@ -18,7 +18,7 @@ import (
 // rstAfter writes a 200 SSE head plus the given prelude, then forces a TCP RST
 // (SetLinger(0) + Close) so the client read fails like a proxy that idle-drops
 // the long-lived connection (wsarecv: forcibly closed), not a clean EOF.
-func rstAfter(t *testing.T, w http.ResponseWriter, prelude string) {
+func rstAfter(t *testing.T, w http.ResponseWriter, prelude string, observed ...<-chan struct{}) {
 	t.Helper()
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -31,6 +31,13 @@ func rstAfter(t *testing.T, w http.ResponseWriter, prelude string) {
 	_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
 	_, _ = buf.WriteString(prelude)
 	_ = buf.Flush()
+	if len(observed) != 0 {
+		select {
+		case <-observed[0]:
+		case <-time.After(5 * time.Second):
+			t.Error("client did not observe the prelude before reset")
+		}
+	}
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.SetLinger(0)
 	}
@@ -253,10 +260,11 @@ func TestStreamAcceptsFinishReasonWithoutDone(t *testing.T) {
 // token has streamed, a mid-stream reset must surface as an error rather than
 // replaying the request (which would re-emit the already-shown text).
 func TestStreamDoesNotReplayAfterOutput(t *testing.T) {
-	var reqs int
+	var reqs atomic.Int32
+	observed := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqs++
-		rstAfter(t, w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		reqs.Add(1)
+		rstAfter(t, w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n", observed)
 	}))
 	defer srv.Close()
 
@@ -275,6 +283,11 @@ func TestStreamDoesNotReplayAfterOutput(t *testing.T) {
 	for chunk := range ch {
 		switch chunk.Type {
 		case provider.ChunkText:
+			// A socket Flush alone does not establish that output reached the
+			// consumer. The RST must happen after this test's actual premise.
+			if text.Len() == 0 {
+				close(observed)
+			}
 			text.WriteString(chunk.Text)
 		case provider.ChunkError:
 			gotErr = true
@@ -291,7 +304,7 @@ func TestStreamDoesNotReplayAfterOutput(t *testing.T) {
 	if !gotInterrupted {
 		t.Error("a reset after output should be marked as a stream interruption")
 	}
-	if reqs != 1 {
-		t.Errorf("server saw %d requests, want 1 (no replay after output)", reqs)
+	if reqs.Load() != 1 {
+		t.Errorf("server saw %d requests, want 1 (no replay after output)", reqs.Load())
 	}
 }

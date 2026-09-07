@@ -2,6 +2,7 @@ package execution_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -19,6 +20,21 @@ func TestRuntimeResultCannotOwnProductOutcomes(t *testing.T) {
 	forbidden := []string{"runstate", "completed", "verified", "delivery", "authorityapproved", "userstatus", "acceptance"}
 	checkFields(t, reflect.TypeOf(execution.Result{}), forbidden)
 	checkFields(t, reflect.TypeOf(execution.Fact{}), forbidden)
+}
+
+func TestSetupFailureCannotEraseImplementationFacts(t *testing.T) {
+	request, _ := newRequest(t)
+	for _, fact := range []execution.Fact{
+		execution.NewToolActionFact("write_file", ""),
+		execution.NewToolResultFact("write_file", "ok", nil),
+		execution.NewFileChangeFact(filepath.Join(request.Workspace, "x"), "created"),
+		execution.NewExecutionErrorFact(errors.New("implementation failed")),
+	} {
+		result := execution.Result{CandidateRoot: request.Workspace, Facts: []execution.Fact{fact, execution.NewSetupErrorFact(errors.New("not started"))}}
+		if err := execution.ValidateResult(request, result); err == nil {
+			t.Errorf("setup claim erased %s", fact.Kind)
+		}
+	}
 }
 
 func checkFields(t *testing.T, typ reflect.Type, forbidden []string) {

@@ -431,7 +431,17 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 		}
 		return h.verifyAttempt(ctx, contract, resumedRun, previousAttempt, candidate, evidence)
 	}
-	if previousAttempt.Status() == work.AttemptFailed && previousAttempt.Sequence() >= 3 {
+	history, err := h.attemptHistory(blockedRun)
+	if err != nil {
+		return Receipt{}, err
+	}
+	failures := 0
+	for _, item := range history {
+		if item.Status() == work.AttemptFailed {
+			failures++
+		}
+	}
+	if failures >= 3 {
 		evidence, loadErr := h.dependencies.Store.LoadAttemptEvidence(
 			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, runID, previousAttempt.Sequence(),
 		)
@@ -449,7 +459,7 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 			Delivery: outcome.DeliveryNone, View: &view,
 		}, nil
 	}
-	repairDiagnosis, diagnosisEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt)
+	repairDiagnosis, diagnosisEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt, history)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -478,25 +488,37 @@ func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receip
 	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate)
 }
 
-func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, latest work.AttemptRecord) (*outcome.RepairDiagnosis, []string, error) {
-	if latest.Sequence() < 2 {
+func (h *TurnHost) attemptHistory(run work.RunRecord) ([]work.AttemptRecord, error) {
+	history := make([]work.AttemptRecord, 0, len(run.AttemptIDs()))
+	for sequence := 1; sequence <= len(run.AttemptIDs()); sequence++ {
+		attempt, err := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, run.ID(), sequence)
+		if err != nil {
+			return nil, fmt.Errorf("restore implementation history: %w", err)
+		}
+		history = append(history, attempt)
+	}
+	return history, nil
+}
+
+func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, latest work.AttemptRecord, history []work.AttemptRecord) (*outcome.RepairDiagnosis, []string, error) {
+	var failed []work.AttemptRecord
+	for _, attempt := range history {
+		if attempt.Status() == work.AttemptFailed {
+			failed = append(failed, attempt)
+		}
+	}
+	if len(failed) < 2 {
 		return nil, nil, nil
 	}
-	previous, err := h.dependencies.Store.LoadAttempt(h.dependencies.WorkGovernor, run.ID(), latest.Sequence()-1)
-	if err != nil {
-		return nil, nil, fmt.Errorf("restore previous failed Attempt: %w", err)
-	}
-	if previous.Status() != work.AttemptFailed || latest.Status() != work.AttemptFailed {
-		return nil, nil, nil
-	}
+	previous, lastFailure := failed[len(failed)-2], failed[len(failed)-1]
 	previousEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
 		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), previous.Sequence(),
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("restore previous failure Evidence: %w", err)
 	}
-	latestEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
-		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), latest.Sequence(),
+	failureEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
+		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), lastFailure.Sequence(),
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("restore latest failure Evidence: %w", err)
@@ -504,7 +526,8 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 	request, err := diagnosis.NewRequest(
 		contract,
 		diagnosis.AttemptFacts{Attempt: previous, Evidence: previousEvidence},
-		diagnosis.AttemptFacts{Attempt: latest, Evidence: latestEvidence},
+		diagnosis.AttemptFacts{Attempt: lastFailure, Evidence: failureEvidence},
+		history[previous.Sequence():lastFailure.Sequence()-1]...,
 	)
 	if errors.Is(err, diagnosis.ErrFailuresDiffer) {
 		return nil, nil, nil
@@ -512,12 +535,28 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 	if err != nil {
 		return nil, nil, fmt.Errorf("build Repair diagnosis: %w", err)
 	}
-	for _, record := range latestEvidence {
-		if existing, ok := record.RepairDiagnosis(); ok {
-			if err := request.ValidateResult(existing); err != nil {
-				return nil, nil, fmt.Errorf("validate persisted Repair diagnosis: %w", err)
+	latestEvidence, err := h.dependencies.Store.LoadAttemptEvidence(
+		h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), latest.Sequence(),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("restore current Attempt Evidence: %w", err)
+	}
+	// A setup interruption does not change the failure pair. The diagnosis
+	// belongs to that pair even when a newer interrupted record now exists.
+	for _, item := range history[lastFailure.Sequence()-1:] {
+		records, err := h.dependencies.Store.LoadAttemptEvidence(
+			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), item.Sequence(),
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("restore persisted Repair diagnosis: %w", err)
+		}
+		for _, record := range records {
+			if existing, ok := record.RepairDiagnosis(); ok {
+				if err := request.ValidateResult(existing); err != nil {
+					return nil, nil, fmt.Errorf("validate persisted Repair diagnosis: %w", err)
+				}
+				return &existing, evidenceIDs(records), nil
 			}
-			return &existing, evidenceIDs(latestEvidence), nil
 		}
 	}
 	result, err := h.dependencies.Diagnoser.Diagnose(ctx, request)
@@ -565,8 +604,8 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 			CandidateRoot: candidate.WorkspacePath(),
 		}
 	}
-	if failure := executionFailure(executionResult.Facts); failure != "" {
-		return h.finishFailedAttempt(ctx, contract, run, attempt, executionResult.Facts, failure)
+	if failure, beforeWork := executionFailure(executionResult.Facts); failure != "" {
+		return h.finishStoppedAttempt(ctx, contract, run, attempt, executionResult.Facts, failure, beforeWork)
 	}
 	finishedAttempt, err := h.dependencies.WorkGovernor.SucceedAttempt(run, attempt, candidate, h.now())
 	if err != nil {
@@ -650,17 +689,25 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	}, nil
 }
 
-func (h *TurnHost) finishFailedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, failure string) (Receipt, error) {
+func (h *TurnHost) finishStoppedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, failure string, beforeWork bool) (Receipt, error) {
 	finishedAt := h.now()
-	failedAttempt, err := h.dependencies.WorkGovernor.FailAttempt(run, attempt, failure, finishedAt)
+	closeAttempt := h.dependencies.WorkGovernor.FailAttempt
+	persist := h.dependencies.Store.SaveFailureAndBlock
+	reason := "execution did not finish"
+	if beforeWork {
+		closeAttempt = h.dependencies.WorkGovernor.InterruptAttempt
+		persist = h.dependencies.Store.SaveInterruptionAndBlock
+		reason = "execution could not start"
+	}
+	failedAttempt, err := closeAttempt(run, attempt, failure, finishedAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("fail Attempt: %w", err)
 	}
-	blockedRun, err := h.dependencies.WorkGovernor.BlockRun(run, "execution did not finish", finishedAt)
+	blockedRun, err := h.dependencies.WorkGovernor.BlockRun(run, reason, finishedAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("block Run: %w", err)
 	}
-	if err := h.dependencies.Store.SaveFailureAndBlock(ctx, run, attempt, failedAttempt, blockedRun); err != nil {
+	if err := persist(ctx, run, attempt, failedAttempt, blockedRun); err != nil {
 		return Receipt{}, fmt.Errorf("persist execution failure: %w", err)
 	}
 	evidence := make([]outcome.EvidenceRecord, 0, len(facts))
@@ -684,13 +731,13 @@ func (h *TurnHost) finishFailedAttempt(ctx context.Context, contract work.TaskCo
 	}, nil
 }
 
-func executionFailure(facts []execution.Fact) string {
+func executionFailure(facts []execution.Fact) (string, bool) {
 	for _, fact := range facts {
 		if fact.Kind == execution.FactExecutionError && fact.ExecutionFailure != nil {
-			return fact.ExecutionFailure.Message
+			return fact.ExecutionFailure.Message, fact.ExecutionFailure.BeforeWork
 		}
 	}
-	return ""
+	return "", false
 }
 
 func (h *TurnHost) recordExecutionEvidence(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, fact execution.Fact) (outcome.EvidenceRecord, error) {

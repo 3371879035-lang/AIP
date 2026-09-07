@@ -52,6 +52,8 @@ type ProcessBoundary struct {
 
 type ExecutionFailure struct {
 	Message string `json:"message"`
+	// BeforeWork is set only by capability setup before the Agent Loop starts.
+	BeforeWork bool `json:"before_work,omitempty"`
 }
 
 type Fact struct {
@@ -105,6 +107,12 @@ func NewExecutionErrorFact(err error) Fact {
 		message = secrets.RedactError(err)
 	}
 	return Fact{Kind: FactExecutionError, ExecutionFailure: &ExecutionFailure{Message: message}}
+}
+
+func NewSetupErrorFact(err error) Fact {
+	fact := NewExecutionErrorFact(err)
+	fact.ExecutionFailure.BeforeWork = true
+	return fact
 }
 
 func (f Fact) Validate() error {

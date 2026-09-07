@@ -89,6 +89,39 @@ func TestRequestRejectsDiagnoserChangingAIPFailureFacts(t *testing.T) {
 
 func repeatedFailureRequest(t *testing.T) diagnosis.Request {
 	t.Helper()
+	contract, first, second, _ := repeatedFailureInputs(t, false)
+	request, err := diagnosis.NewRequest(contract, first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
+func TestDiagnosisRequiresEvidenceForInterruptedGaps(t *testing.T) {
+	contract, first, second, interruptions := repeatedFailureInputs(t, true)
+	if _, err := diagnosis.NewRequest(contract, first, second); err == nil {
+		t.Fatal("unexplained gap accepted")
+	}
+	if _, err := diagnosis.NewRequest(contract, first, second, first.Attempt); err == nil {
+		t.Fatal("failure treated as setup interruption")
+	}
+	request, err := diagnosis.NewRequest(contract, first, second, interruptions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("diagnosis", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "diagnose", Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"local","explanation":"Two implementations failed.","next_step":"Repair the bounded defect."}`}}})
+	diagnoser, _ := diagnosis.NewProviderDiagnoser(model)
+	result, err := diagnoser.Diagnose(context.Background(), request)
+	if err != nil || result.Metrics.SameFailureCount != 2 {
+		t.Fatalf("diagnosis: %+v %v", result, err)
+	}
+	if len(result.AttemptIDs) != 2 || result.AttemptIDs[1] != "attempt-0003" {
+		t.Fatalf("wrong implementation identities: %+v", result.AttemptIDs)
+	}
+}
+
+func repeatedFailureInputs(t *testing.T, withInterruption bool) (work.TaskContractRevision, diagnosis.AttemptFacts, diagnosis.AttemptFacts, []work.AttemptRecord) {
+	t.Helper()
 	now := time.Unix(100, 0).UTC()
 	workGovernor := work.NewGovernor()
 	contract, err := workGovernor.NewTaskContractRevision("run-1", 1, work.ContractDraft{
@@ -124,24 +157,35 @@ func repeatedFailureRequest(t *testing.T) diagnosis.Request {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed2, err := workGovernor.FailAttempt(run2, attempt2, "same edit failed", now.Add(3*time.Second))
+	var interruptions []work.AttemptRecord
+	if withInterruption {
+		interrupted, err := workGovernor.InterruptAttempt(run2, attempt2, "service unavailable", now.Add(3*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked, err := workGovernor.BlockRun(run2, "setup unavailable", now.Add(3*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		interruptions = append(interruptions, interrupted)
+		run2, attempt2, err = workGovernor.ResumeRun(blocked, now.Add(4*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed2, err := workGovernor.FailAttempt(run2, attempt2, "same edit failed", now.Add(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked2, err := workGovernor.BlockRun(run2, "execution did not finish", now.Add(3*time.Second))
+	blocked2, err := workGovernor.BlockRun(run2, "execution did not finish", now.Add(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	evidence2 := failureEvidence(t, outcomeGovernor, contract, blocked2, failed2, "2")
 
-	request, err := diagnosis.NewRequest(contract,
+	return contract,
 		diagnosis.AttemptFacts{Attempt: failed1, Evidence: evidence1},
-		diagnosis.AttemptFacts{Attempt: failed2, Evidence: evidence2},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return request
+		diagnosis.AttemptFacts{Attempt: failed2, Evidence: evidence2}, interruptions
 }
 
 func failureEvidence(t *testing.T, governor *outcome.Governor, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, suffix string) []outcome.EvidenceRecord {

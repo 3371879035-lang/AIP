@@ -2315,30 +2315,17 @@ func PluginSpecsForRootWithOptions(entries []config.PluginEntry, workspaceRoot s
 }
 
 func pluginSpecFromEntryWithOptions(e config.PluginEntry, workspaceRoot string, opts PluginSpecOptions) plugin.Spec {
-	e = e.ExpandedPlugin() // resolve ${VAR} / ${VAR:-default} from the environment
 	configSource := strings.TrimSpace(string(e.Source))
 	if configSource == "" {
 		configSource = opts.ConfigSource
 	}
-	spec := plugin.ApplyKnownOverrides(plugin.Spec{
-		Name:                  e.Name,
-		Package:               strings.TrimSpace(opts.PackageOwners[e.Name]),
-		Type:                  e.Type,
-		Command:               e.Command,
-		Args:                  e.Args,
-		Env:                   e.Env,
-		URL:                   e.URL,
-		Headers:               e.Headers,
-		DefaultStartupTimeout: opts.DefaultStartupTimeout,
-		StartupTimeout:        secondsDuration(e.StartupTimeoutSeconds),
-		DefaultCallTimeout:    opts.DefaultCallTimeout,
-		CallTimeout:           secondsDuration(e.CallTimeoutSeconds),
-		ToolTimeouts:          toolTimeoutDurations(e.ToolTimeoutSeconds),
-		WorkspaceRoot:         strings.TrimSpace(workspaceRoot),
-		LaunchManager:         opts.LaunchManager,
-		ConfigSource:          configSource,
-		Authorized:            e.Source.UserAuthorized(),
-	}, workspaceRoot)
+	spec := toolset.PluginSpec(e, workspaceRoot, opts.DefaultStartupTimeout, opts.DefaultCallTimeout)
+	// These are remaining legacy product decisions, not transport configuration.
+	spec.Package = strings.TrimSpace(opts.PackageOwners[e.Name])
+	spec.LaunchManager = opts.LaunchManager
+	spec.ConfigSource = configSource
+	spec.Authorized = e.Source.UserAuthorized()
+	spec = plugin.ApplyKnownOverrides(spec, workspaceRoot)
 	if e.Source.ProjectScoped() && strings.TrimSpace(spec.Dir) == "" {
 		spec.Dir = workspaceRoot
 	}
@@ -2429,31 +2416,6 @@ func applyMCPIsolation(spec *plugin.Spec, workspaceRoot string, opts PluginSpecO
 		ForbidReadRoots:        append([]string(nil), opts.ForbidReadRoots...),
 		Network:                opts.Network, MinimalWrites: true,
 	}
-}
-
-func secondsDuration(seconds int) time.Duration {
-	if seconds <= 0 {
-		return 0
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-func toolTimeoutDurations(seconds map[string]int) map[string]time.Duration {
-	if len(seconds) == 0 {
-		return nil
-	}
-	out := make(map[string]time.Duration, len(seconds))
-	for name, sec := range seconds {
-		name = strings.TrimSpace(name)
-		if name == "" || sec <= 0 {
-			continue
-		}
-		out[name] = time.Duration(sec) * time.Second
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func applyKnownPluginOverrides(specs []plugin.Spec, workspaceRoot string) []plugin.Spec {

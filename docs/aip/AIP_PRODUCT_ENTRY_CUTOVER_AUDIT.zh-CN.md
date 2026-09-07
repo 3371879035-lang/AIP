@@ -87,8 +87,14 @@ Recovery 和 Controller 一次性装成旧产品。2026-09-07 已将配置到 Pr
 授权、启动批准持久化、默认 host 进程与 Controller 生命周期的混合责任
 已列入 `AIP_BUILTIN_COMPOSITION_STAGE_RESULT.zh-CN.md`。
 
-剩余关闭方式：继续从成熟实现中拆出 Plugin Host 和工具发现，
-组合进 AIP 的 Interaction/Execution；通用 Harness 仍需独立产品化。
+2026-09-07 的插件切片进一步复用了现有 MCP Host、传输与工具发现，
+显式组合到 AIP Execution Engine，配置映射退出 boot 的重复实现。
+授权仍由当前 Grant 决定；每次执行独立连接并关闭，不携带旧产品批准记录。
+详见 `AIP_PLUGIN_COMPOSITION_STAGE_RESULT.zh-CN.md`。当前不透明插件只接受
+相应显式能力，不能证明窄路径隔离；不是产品设置或全部插件生态迁移完成。
+
+剩余关闭方式：插件产品选择与 Interaction 接入、通用 Harness 产品化，
+以及后续产品事件和动作接线。
 禁止把 `boot.Build` 或完整 Controller 放在新的 AIP Adapter 后面。
 
 ### 4. 通用验证 Harness 尚未产品化

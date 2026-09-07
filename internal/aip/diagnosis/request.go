@@ -60,15 +60,24 @@ func (r Request) ValidateResult(result outcome.RepairDiagnosis) error {
 	return nil
 }
 
-func NewRequest(contract work.TaskContractRevision, first, second AttemptFacts) (Request, error) {
+func NewRequest(contract work.TaskContractRevision, first, second AttemptFacts, interruptions ...work.AttemptRecord) (Request, error) {
 	if contract.ID() == "" || first.Attempt.Status() != work.AttemptFailed || second.Attempt.Status() != work.AttemptFailed {
 		return Request{}, fmt.Errorf("confirmed contract and two failed Attempts are required")
 	}
 	if first.Attempt.RunID() != contract.RunID() || second.Attempt.RunID() != contract.RunID() ||
 		first.Attempt.ContractRevisionID() != contract.ID() || second.Attempt.ContractRevisionID() != contract.ID() ||
 		first.Attempt.ContractIdentity() != contract.Identity() || second.Attempt.ContractIdentity() != contract.Identity() ||
-		first.Attempt.RunLineageID() != second.Attempt.RunLineageID() || second.Attempt.Sequence() != first.Attempt.Sequence()+1 {
+		first.Attempt.RunLineageID() != second.Attempt.RunLineageID() || second.Attempt.Sequence() != first.Attempt.Sequence()+len(interruptions)+1 {
 		return Request{}, fmt.Errorf("diagnosis inputs do not form one adjacent AIP work chain")
+	}
+	// Setup interruptions retain their record identity but are not code attempts.
+	// Every gap must be proven by the actual authenticated interrupted records.
+	for index, item := range interruptions {
+		if item.Status() != work.AttemptInterrupted || item.Sequence() != first.Attempt.Sequence()+index+1 ||
+			item.RunID() != contract.RunID() || item.RunLineageID() != first.Attempt.RunLineageID() ||
+			item.ContractRevisionID() != contract.ID() || item.ContractIdentity() != contract.Identity() {
+			return Request{}, fmt.Errorf("diagnosis gap is not an interrupted AIP work record")
+		}
 	}
 	firstView, firstFailure, firstFiles, firstMetrics, err := publicAttempt(first)
 	if err != nil {

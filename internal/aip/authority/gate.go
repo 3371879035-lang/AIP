@@ -50,6 +50,7 @@ type actionPolicy struct {
 
 var actionPolicies = map[string]actionPolicy{
 	"read_file":        {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"ls":               {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
 	"inspect_artifact": {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
 	"write_file":       {pathBound: true, required: []Capability{WriteOrDelete}},
 	"edit_file":        {pathBound: true, required: []Capability{WriteOrDelete}},
@@ -91,17 +92,24 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	var parameters struct {
 		Path string `json:"path"`
 	}
-	if err := json.Unmarshal(args, &parameters); err != nil || strings.TrimSpace(parameters.Path) == "" {
+	if err := json.Unmarshal(args, &parameters); err != nil {
 		reason := "tool path is missing or malformed"
 		return g.deny(toolName, "", required, reason), reason, nil
 	}
 	path := strings.TrimSpace(parameters.Path)
+	if path == "" && toolName == "ls" {
+		path = "."
+	}
+	if path == "" {
+		reason := "tool path is missing or malformed"
+		return g.deny(toolName, "", required, reason), reason, nil
+	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(g.workDir, path)
 	}
 	allowed := false
 	switch toolName {
-	case "read_file", "inspect_artifact":
+	case "read_file", "inspect_artifact", "ls":
 		allowed = g.grant.AllowsReadPath(path) && g.grant.AllowsDisclosurePath(path)
 	case "write_file", "edit_file":
 		allowed = g.grant.AllowsWritePath(path)
@@ -117,6 +125,7 @@ func (g *Gate) deny(toolName, path string, required []Capability, reason string)
 	if g.onDeny != nil {
 		g.onDeny(Request{
 			GrantID: g.grant.ID(), RunID: g.grant.RunID(), RunLineageID: g.grant.RunLineageID(),
+			ConversationID: g.grant.ConversationID(), TurnID: g.grant.TurnID(),
 			ToolName: toolName, Path: path,
 			RequiredCapabilities: append([]Capability(nil), required...), Reason: reason,
 		})

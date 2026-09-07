@@ -23,7 +23,7 @@ import (
 )
 
 type Decider interface {
-	Decide(context.Context, string) (interaction.Result, error)
+	Decide(context.Context, interaction.Request) (interaction.Result, error)
 }
 
 type Diagnoser interface {
@@ -53,32 +53,40 @@ type Dependencies struct {
 }
 
 type TurnHost struct {
-	dependencies Dependencies
-	resourcesMu  sync.Mutex
+	dependencies   Dependencies
+	resourcesMu    sync.Mutex
+	identityMu     sync.Mutex
+	conversationID string
 }
 
 type TurnRequest struct {
-	UserInput     string
-	Workspace     string
-	Inputs        []work.InputSpec
-	Authority     authority.Scope
-	ContinueRunID string
+	ConversationID         string
+	UserInput              string
+	InReplyToTurnID        string
+	ConfirmUnderstandingID string
+	Workspace              string
+	Inputs                 []work.InputSpec
+	Authority              authority.Scope
+	ContinueRunID          string
 }
 
 // Receipt is a read-only snapshot of the typed records formed by this turn.
 // It is not a second persistence model.
 type Receipt struct {
-	Disposition  interaction.Disposition
-	Message      string
-	RunID        string
-	AttemptID    string
-	EvidenceIDs  []string
-	AcceptanceID string
-	DeliveryID   string
-	RunStatus    work.RunStatus
-	Verification outcome.VerificationStrength
-	Delivery     outcome.DeliveryStatus
-	View         *presentation.View
+	Disposition     interaction.Disposition
+	Message         string
+	TurnID          string
+	UnderstandingID string
+	Understanding   *work.ContractDraft
+	RunID           string
+	AttemptID       string
+	EvidenceIDs     []string
+	AcceptanceID    string
+	DeliveryID      string
+	RunStatus       work.RunStatus
+	Verification    outcome.VerificationStrength
+	Delivery        outcome.DeliveryStatus
+	View            *presentation.View
 }
 
 func New(dependencies Dependencies) (*TurnHost, error) {
@@ -100,9 +108,19 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
 	}
 	if strings.TrimSpace(request.ContinueRunID) != "" {
-		return h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID))
+		_, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		receipt, continuationErr := h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID))
+		receipt.TurnID = turnID
+		return receipt, continuationErr
 	}
-	result, err := h.dependencies.Decider.Decide(ctx, request.UserInput)
+	prepared, err := h.prepareInteraction(request)
+	if err != nil {
+		return Receipt{}, err
+	}
+	result, err := h.dependencies.Decider.Decide(ctx, prepared.request)
 	if err != nil {
 		if errors.Is(err, interaction.ErrInteractionFormat) {
 			return Receipt{Message: "AIP could not form a valid turn. No work was started."}, err
@@ -114,12 +132,123 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 	}
 	switch result.Disposition {
 	case interaction.Chat:
-		return Receipt{Disposition: interaction.Chat, Message: result.Message}, nil
+		return Receipt{Disposition: interaction.Chat, Message: result.Message, TurnID: prepared.request.TurnID}, nil
+	case interaction.Explore:
+		return Receipt{Disposition: interaction.Explore, Message: result.Message, TurnID: prepared.request.TurnID}, nil
+	case interaction.Clarify:
+		return Receipt{
+			Disposition: interaction.Clarify, Message: result.Message, TurnID: prepared.request.TurnID,
+			UnderstandingID: result.UnderstandingID, Understanding: cloneDraft(result.Contract),
+		}, nil
 	case interaction.Run:
-		return h.handleRun(ctx, request, result)
+		receipt, runErr := h.handleRun(ctx, request, result, prepared.inputs)
+		receipt.TurnID = prepared.request.TurnID
+		receipt.UnderstandingID = result.UnderstandingID
+		receipt.Understanding = cloneDraft(result.Contract)
+		return receipt, runErr
 	default:
 		return Receipt{}, fmt.Errorf("disposition %q is not part of the first persistent-work slice", result.Disposition)
 	}
+}
+
+func cloneDraft(draft *work.ContractDraft) *work.ContractDraft {
+	if draft == nil {
+		return nil
+	}
+	copy := *draft
+	copy.ObservableResults = append([]string(nil), draft.ObservableResults...)
+	copy.Constraints = append([]string(nil), draft.Constraints...)
+	copy.NonGoals = append([]string(nil), draft.NonGoals...)
+	copy.UnresolvedDecisions = append([]string(nil), draft.UnresolvedDecisions...)
+	return &copy
+}
+
+type preparedInteraction struct {
+	request interaction.Request
+	inputs  []work.InputArtifact
+}
+
+func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction, error) {
+	conversationID, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
+	if err != nil {
+		return preparedInteraction{}, err
+	}
+	prepared := preparedInteraction{request: interaction.Request{
+		ConversationID: conversationID, TurnID: turnID, UserInput: request.UserInput,
+		InReplyToTurnID:        request.InReplyToTurnID,
+		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
+	}}
+	if len(request.Inputs) != 0 {
+		if err := authority.ValidateScopeForInputSpecs(request.Authority, request.Inputs); err != nil {
+			return preparedInteraction{}, fmt.Errorf("authorize interaction inputs before registration: %w", err)
+		}
+		prepared.inputs, err = work.RegisterInputs(request.Inputs)
+		if err != nil {
+			return preparedInteraction{}, fmt.Errorf("register interaction inputs: %w", err)
+		}
+		if err := authority.ValidateScopeForDisclosureInputs(request.Authority, prepared.inputs); err != nil {
+			return preparedInteraction{}, fmt.Errorf("authorize interaction input disclosure: %w", err)
+		}
+	}
+	workspace := strings.TrimSpace(request.Workspace)
+	if !interactionScopeRequested(request.Authority) || (workspace == "" && len(prepared.inputs) == 0) {
+		prepared.request.Inputs = append([]work.InputArtifact(nil), prepared.inputs...)
+		return prepared, nil
+	}
+	if workspace != "" {
+		workspace, err = filepath.Abs(workspace)
+		if err != nil {
+			return preparedInteraction{}, fmt.Errorf("resolve interaction workspace: %w", err)
+		}
+		if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
+			return preparedInteraction{}, fmt.Errorf("validate interaction workspace Authority: %w", err)
+		}
+	}
+	authorityID, err := h.nextID("authority")
+	if err != nil {
+		return preparedInteraction{}, err
+	}
+	grant, err := h.dependencies.AuthorityGovernor.NewInteractionGrant(authorityID, conversationID, turnID, request.Authority)
+	if err != nil {
+		return preparedInteraction{}, fmt.Errorf("create Interaction Authority Grant: %w", err)
+	}
+	prepared.request.Workspace = workspace
+	prepared.request.Inputs = append([]work.InputArtifact(nil), prepared.inputs...)
+	prepared.request.Authority = grant
+	return prepared, nil
+}
+
+func (h *TurnHost) allocateInteractionIdentity(requestedConversationID string) (string, string, error) {
+	h.identityMu.Lock()
+	defer h.identityMu.Unlock()
+	requestedConversationID = strings.TrimSpace(requestedConversationID)
+	if h.conversationID == "" {
+		if requestedConversationID != "" {
+			h.conversationID = requestedConversationID
+		} else {
+			id, err := h.nextID("conversation")
+			if err != nil {
+				return "", "", err
+			}
+			h.conversationID = id
+		}
+	} else if requestedConversationID != "" && requestedConversationID != h.conversationID {
+		return "", "", fmt.Errorf("AIP TurnHost is bound to conversation %q", h.conversationID)
+	}
+	turnID, err := h.nextID("turn")
+	if err != nil {
+		return "", "", err
+	}
+	return h.conversationID, turnID, nil
+}
+
+func interactionScopeRequested(scope authority.Scope) bool {
+	for _, capability := range scope.Capabilities {
+		if capability == authority.ReadLocal || capability == authority.DiscloseToModel {
+			return true
+		}
+	}
+	return false
 }
 
 // RecoverInterruptedRuns pauses work that was left running by a previous
@@ -183,9 +312,13 @@ func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error
 	return receipts, nil
 }
 
-func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result) (Receipt, error) {
-	workspace, err := filepath.Abs(strings.TrimSpace(request.Workspace))
-	if err != nil || workspace == "" {
+func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result, inputs []work.InputArtifact) (Receipt, error) {
+	requestedWorkspace := strings.TrimSpace(request.Workspace)
+	if requestedWorkspace == "" {
+		return Receipt{}, fmt.Errorf("source workspace is required for a Run")
+	}
+	workspace, err := filepath.Abs(requestedWorkspace)
+	if err != nil {
 		return Receipt{}, fmt.Errorf("resolve source workspace: %w", err)
 	}
 	info, err := os.Stat(workspace)
@@ -195,9 +328,8 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
 		return Receipt{}, fmt.Errorf("validate explicit Authority: %w", err)
 	}
-	inputs, err := work.RegisterInputs(request.Inputs)
-	if err != nil {
-		return Receipt{}, fmt.Errorf("register task inputs: %w", err)
+	if err := work.ValidateInputsCurrent(inputs); err != nil {
+		return Receipt{}, fmt.Errorf("validate task inputs before Run: %w", err)
 	}
 	if err := authority.ValidateScopeForInputs(request.Authority, inputs); err != nil {
 		return Receipt{}, fmt.Errorf("validate task input Authority: %w", err)

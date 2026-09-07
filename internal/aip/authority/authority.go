@@ -48,6 +48,8 @@ type GrantSpec struct {
 	ID              string
 	RunID           string
 	RunLineageID    string
+	ConversationID  string
+	TurnID          string
 	Capabilities    []Capability
 	ReadRoots       []string
 	ReadFiles       []string
@@ -56,9 +58,9 @@ type GrantSpec struct {
 	WriteRoots      []string
 }
 
-// Scope is the product entry's explicit Authority decision for a new Run. It
-// carries no Run identity and is not persisted beside the authenticated Grant.
-// The Governor binds it to exactly one Run and its isolated Candidate.
+// Scope is the product entry's explicit Authority decision. It carries no
+// subject identity; the Governor narrows and binds it to exactly one persistent
+// Run or one ephemeral Interaction Turn.
 type Scope struct {
 	Capabilities    []Capability
 	ReadRoots       []string
@@ -74,6 +76,8 @@ type Grant struct {
 	id              string
 	runID           string
 	runLineageID    string
+	conversationID  string
+	turnID          string
 	capabilities    map[Capability]struct{}
 	readRoots       []string
 	readFiles       []string
@@ -86,8 +90,8 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if g == nil || g.identity == nil {
 		return Grant{}, fmt.Errorf("Authority Governor is required")
 	}
-	if !safeID(spec.ID) || !safeID(spec.RunID) || !safeID(spec.RunLineageID) {
-		return Grant{}, fmt.Errorf("valid authority, Run, and Run lineage ids are required")
+	if !safeID(spec.ID) || !validSubject(spec) {
+		return Grant{}, fmt.Errorf("valid authority and exactly one Run or Interaction subject are required")
 	}
 	capabilities := make(map[Capability]struct{}, len(spec.Capabilities))
 	for _, capability := range spec.Capabilities {
@@ -125,14 +129,38 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if err := requireRootCapability(capabilities, WriteOrDelete, writeRoots); err != nil {
 		return Grant{}, err
 	}
+	if spec.TurnID != "" && (len(writeRoots) != 0 || containsCapability(spec.Capabilities, WriteOrDelete)) {
+		return Grant{}, fmt.Errorf("Interaction Authority cannot grant writes")
+	}
 	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
 		return Grant{}, err
 	}
 	return Grant{
 		owner: g.identity, id: spec.ID, runID: spec.RunID, runLineageID: spec.RunLineageID,
+		conversationID: spec.ConversationID, turnID: spec.TurnID,
 		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
 		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
+}
+
+// NewInteractionGrant narrows a product Scope to the local read and model
+// disclosure capabilities required by one non-persistent Interaction Turn. It
+// uses the same Governor and path semantics as Run Authority and cannot grant
+// writes, processes, networking, credentials, or external effects.
+func (g *Governor) NewInteractionGrant(id, conversationID, turnID string, scope Scope) (Grant, error) {
+	capabilities := make([]Capability, 0, 2)
+	if containsCapability(scope.Capabilities, ReadLocal) {
+		capabilities = append(capabilities, ReadLocal)
+	}
+	if containsCapability(scope.Capabilities, DiscloseToModel) {
+		capabilities = append(capabilities, DiscloseToModel)
+	}
+	return g.NewGrant(GrantSpec{
+		ID: id, ConversationID: conversationID, TurnID: turnID,
+		Capabilities: capabilities,
+		ReadRoots:    scope.ReadRoots, ReadFiles: scope.ReadFiles,
+		DisclosureRoots: scope.DisclosureRoots, DisclosureFiles: scope.DisclosureFiles,
+	})
 }
 
 func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Grant, error) {
@@ -175,6 +203,31 @@ func ValidateScopeForWorkspace(scope Scope, workspace string) error {
 	return nil
 }
 
+// ValidateScopeForInputSpecs authorizes input paths before RegisterInputs opens
+// and hashes their contents. Local identification is independent from model
+// disclosure, which is checked when a model-facing capability is constructed.
+func ValidateScopeForInputSpecs(scope Scope, specs []work.InputSpec) error {
+	validated, err := validateScope(scope)
+	if err != nil {
+		return err
+	}
+	for index, spec := range specs {
+		path := strings.TrimSpace(spec.Path)
+		if path == "" {
+			return fmt.Errorf("task input %d path is required", index+1)
+		}
+		resolved, err := resolvePathWithExistingParent(path)
+		if err != nil {
+			return fmt.Errorf("resolve task input %d: %w", index+1, err)
+		}
+		if _, ok := validated.capabilities[ReadLocal]; !ok ||
+			(!pathWithinRoots(resolved, validated.readRoots) && !pathMatchesFiles(resolved, validated.readFiles)) {
+			return fmt.Errorf("task input %d is not covered by explicit READ_LOCAL Authority", index+1)
+		}
+	}
+	return nil
+}
+
 func ValidateScopeForInputs(scope Scope, inputs []work.InputArtifact) error {
 	validated, err := validateScope(scope)
 	if err != nil {
@@ -184,6 +237,20 @@ func ValidateScopeForInputs(scope Scope, inputs []work.InputArtifact) error {
 		if _, ok := validated.capabilities[ReadLocal]; !ok ||
 			(!pathWithinRoots(input.Path, validated.readRoots) && !pathMatchesFiles(input.Path, validated.readFiles)) {
 			return fmt.Errorf("task input %s is not covered by explicit READ_LOCAL Authority", input.ID)
+		}
+	}
+	return nil
+}
+
+func ValidateScopeForDisclosureInputs(scope Scope, inputs []work.InputArtifact) error {
+	validated, err := validateScope(scope)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		if _, ok := validated.capabilities[DiscloseToModel]; !ok ||
+			(!pathWithinRoots(input.Path, validated.disclosureRoots) && !pathMatchesFiles(input.Path, validated.disclosureFiles)) {
+			return fmt.Errorf("task input %s is not covered by explicit DISCLOSE_TO_MODEL Authority", input.ID)
 		}
 	}
 	return nil
@@ -245,9 +312,11 @@ func containsCapability(capabilities []Capability, expected Capability) bool {
 	return false
 }
 
-func (g Grant) ID() string           { return g.id }
-func (g Grant) RunID() string        { return g.runID }
-func (g Grant) RunLineageID() string { return g.runLineageID }
+func (g Grant) ID() string             { return g.id }
+func (g Grant) RunID() string          { return g.runID }
+func (g Grant) RunLineageID() string   { return g.runLineageID }
+func (g Grant) ConversationID() string { return g.conversationID }
+func (g Grant) TurnID() string         { return g.turnID }
 
 func (g Grant) Capabilities() []Capability {
 	result := make([]Capability, 0, len(g.capabilities))
@@ -298,6 +367,17 @@ func ValidateForRun(grant Grant, run work.RunRecord) error {
 	return nil
 }
 
+func ValidateForTurn(grant Grant, conversationID, turnID string) error {
+	if err := validateGrant(grant); err != nil {
+		return err
+	}
+	if !safeID(conversationID) || !safeID(turnID) || grant.ConversationID() != conversationID ||
+		grant.TurnID() != turnID || grant.RunID() != "" || grant.RunLineageID() != "" {
+		return fmt.Errorf("Authority Grant does not belong to this Interaction Turn")
+	}
+	return nil
+}
+
 type grantWire struct {
 	GovernorID      string       `json:"governor_id"`
 	ID              string       `json:"id"`
@@ -315,6 +395,9 @@ type grantWire struct {
 func (g Grant) MarshalJSON() ([]byte, error) {
 	if err := validateGrant(g); err != nil {
 		return nil, err
+	}
+	if g.TurnID() != "" {
+		return nil, fmt.Errorf("Interaction Authority is ephemeral and cannot be persisted")
 	}
 	wire := grantWire{
 		GovernorID: g.owner.ID(), ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
@@ -356,6 +439,8 @@ type Request struct {
 	GrantID              string       `json:"grant_id"`
 	RunID                string       `json:"run_id"`
 	RunLineageID         string       `json:"run_lineage_id"`
+	ConversationID       string       `json:"conversation_id,omitempty"`
+	TurnID               string       `json:"turn_id,omitempty"`
 	ToolName             string       `json:"tool_name"`
 	Path                 string       `json:"path,omitempty"`
 	RequiredCapabilities []Capability `json:"required_capabilities,omitempty"`
@@ -378,7 +463,7 @@ func validCapability(capability Capability) bool {
 
 func validateGrant(grant Grant) error {
 	if grant.owner == nil || !safeID(grant.owner.ID()) || !safeID(grant.id) ||
-		!safeID(grant.runID) || !safeID(grant.runLineageID) {
+		!validGrantSubject(grant) {
 		return fmt.Errorf("invalid Authority Grant identity")
 	}
 	for capability := range grant.capabilities {
@@ -396,6 +481,18 @@ func validateGrant(grant Grant) error {
 		return err
 	}
 	return requireRootCapability(grant.capabilities, WriteOrDelete, grant.writeRoots)
+}
+
+func validSubject(spec GrantSpec) bool {
+	run := safeID(spec.RunID) && safeID(spec.RunLineageID) && spec.ConversationID == "" && spec.TurnID == ""
+	turn := safeID(spec.ConversationID) && safeID(spec.TurnID) && spec.RunID == "" && spec.RunLineageID == ""
+	return run != turn
+}
+
+func validGrantSubject(grant Grant) bool {
+	run := safeID(grant.runID) && safeID(grant.runLineageID) && grant.conversationID == "" && grant.turnID == ""
+	turn := safeID(grant.conversationID) && safeID(grant.turnID) && grant.runID == "" && grant.runLineageID == ""
+	return run != turn
 }
 
 func canonicalRoots(roots []string) ([]string, error) {

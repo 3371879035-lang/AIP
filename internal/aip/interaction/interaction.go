@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 )
 
@@ -18,12 +19,27 @@ const (
 	Run     Disposition = "run"
 )
 
+// Request is the AIP-owned context for one parent-conversation turn. Authority
+// is ephemeral and may only expose the already registered inputs and workspace
+// granted for this exact turn.
+type Request struct {
+	ConversationID         string
+	TurnID                 string
+	UserInput              string
+	InReplyToTurnID        string
+	ConfirmUnderstandingID string
+	Workspace              string
+	Inputs                 []work.InputArtifact
+	Authority              authority.Grant
+}
+
 // Result carries the user-visible response and, only for persistent work or a
 // clarification of such work, a user-meaningful contract draft.
 type Result struct {
-	Disposition Disposition         `json:"disposition"`
-	Message     string              `json:"message"`
-	Contract    *work.ContractDraft `json:"task_contract,omitempty"`
+	Disposition     Disposition         `json:"disposition"`
+	Message         string              `json:"message"`
+	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
+	UnderstandingID string              `json:"-"`
 }
 
 // Validate checks result structure. It does not route by keyword or user type.
@@ -44,7 +60,7 @@ func Validate(result Result) error {
 		if result.Contract == nil {
 			return fmt.Errorf("clarify requires a task contract with exactly one unresolved decision")
 		}
-		if err := work.ValidateDraft(*result.Contract); err != nil {
+		if err := work.ValidateProvisionalDraft(*result.Contract); err != nil {
 			return err
 		}
 		if len(result.Contract.UnresolvedDecisions) != 1 {

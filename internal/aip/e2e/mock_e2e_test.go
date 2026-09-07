@@ -28,7 +28,7 @@ func (rejectingDiagnoser) Diagnose(context.Context, diagnosis.Request) (outcome.
 	return outcome.RepairDiagnosis{}, fmt.Errorf("unexpected repair diagnosis")
 }
 
-func (d fixedDecider) Decide(context.Context, string) (interaction.Result, error) {
+func (d fixedDecider) Decide(context.Context, interaction.Request) (interaction.Result, error) {
 	return d.result, nil
 }
 

@@ -46,19 +46,18 @@ Presentation、恢复与独立 Run 并发。但正式产品切换仍有六项结
 
 ## 产品切换阻塞项
 
-### 1. 非 Run Interaction 尚未闭环
+### 1. 非 Run Interaction 本地源码闭环已完成，产品入口尚未切换
 
-`interaction` 已定义 `chat / explore / clarify / run`，但 `TurnHost` 目前
-只处理 `chat` 和 `run`。合法的 `explore` 或 `clarify` 结果会返回“不属于
-当前切片”的错误。
+2026-09-05 的本地切片已经让 `TurnHost` 处理 `chat / explore / clarify /
+run`。Interaction 可以使用同一 Governor 签发的临时只读 Grant，通过
+现有 `read_file`、`ls` 和 `inspect_artifact` 在模型提交 disposition 前读取
+获准项目与精确附件；普通 chat 仍保持一次模型调用并且不创建持久工作。
 
-更根本的是，`ProviderDecider.Decide` 只接收用户文本。它没有工作区、
-输入 Artifact 或只读 Authority，因而无法完成“先检查附件和项目，再
-决定信息是否充分”的真实 Explore。
+详细证据见 `docs/aip/AIP_LOCAL_INTERACTION_STAGE_RESULT.zh-CN.md`。这只关闭
+Clean Core 本地源码能力：Desktop、CLI、ACP 仍未调用该入口，父会话也尚未
+跨进程持久化，因此产品切换状态仍为未完成。
 
-正确关闭方式：Interaction 在同一个 AIP 父会话中获得受限的只读能力；
-普通 chat 仍保持一次模型调用且不创建 Run，Explore 可以在不获得写权限
-的情况下读取已授权资料，Clarify 只返回一个真正需要用户决定的问题。
+后续不得重新在 Shell 里实现附件路径、读权限或 disposition 路由。
 
 ### 2. 产品 Authority 编译尚不存在
 
@@ -120,7 +119,7 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 
 ## 建议切换顺序
 
-1. 补齐 AIP 非 Run Interaction：chat、真实只读 Explore、Clarify。
+1. 保持已闭环的 AIP 非 Run Interaction，不在产品 Shell 建兼容副本。
 2. 建立唯一 Authority 输入编译，并用跨 Shell 契约测试固定语义。
 3. 从 `boot.Build` 拆出 Provider、Plugin/Tool 和配置能力的非 Controller
    组合入口。
@@ -135,7 +134,7 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 
 ## 下一阶段边界
 
-下一阶段只处理第 1 项“非 Run Interaction”。它可以修改 Interaction 与
-TurnHost，但不能触碰 Desktop/CLI/ACP、`boot.Build`、Sandbox、旧
-Controller 或产品 UI。若真实只读 Explore 必须借回完整旧 Controller，
-则停止并先拆低层只读能力，不能用 Wrapper 继续。
+第 1 项“非 Run Interaction”已经在 Clean Core 本地源码闭环。下一阶段只
+处理第 2 项“唯一 Authority 输入编译”：把各产品 Shell 的用户权限选择、
+工作区和显式输入事实编译成现有 `authority.Scope`。不得触碰 Sandbox、
+新增 Grant/Gate，或让 Desktop、CLI、ACP 分别保留自己的权限解释。

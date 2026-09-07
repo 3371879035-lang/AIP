@@ -24,7 +24,8 @@ import (
 
 type runDecider struct{}
 
-func (runDecider) Decide(_ context.Context, input string) (interaction.Result, error) {
+func (runDecider) Decide(_ context.Context, request interaction.Request) (interaction.Result, error) {
+	input := request.UserInput
 	draft := work.ContractDraft{
 		Goal:              strings.TrimSpace(input),
 		ObservableResults: []string{"export is enabled", "export directory is output"},

@@ -192,6 +192,59 @@ func TestReadAndDisclosureFilesDoNotImplyOneAnother(t *testing.T) {
 	}
 }
 
+func TestInteractionGrantUsesTheExistingGovernorWithoutRunAuthority(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "input.txt")
+	if err := os.WriteFile(input, []byte("input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	governor := authority.NewGovernor()
+	grant, err := governor.NewInteractionGrant("authority-turn-1", "conversation-1", "turn-1", authority.Scope{
+		Capabilities: []authority.Capability{
+			authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete,
+			authority.ExecuteLocalProcess, authority.SendToNetwork,
+		},
+		ReadFiles:       []string{input},
+		DisclosureFiles: []string{input},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.ValidateForTurn(grant, "conversation-1", "turn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if grant.RunID() != "" || grant.RunLineageID() != "" {
+		t.Fatalf("interaction Grant has Run identity: %+v", grant)
+	}
+	if !grant.Allows(authority.ReadLocal) || !grant.Allows(authority.DiscloseToModel) {
+		t.Fatalf("interaction Grant lost read capabilities: %v", grant.Capabilities())
+	}
+	for _, denied := range []authority.Capability{
+		authority.WriteOrDelete, authority.ExecuteLocalProcess, authority.SendToNetwork,
+	} {
+		if grant.Allows(denied) {
+			t.Fatalf("interaction Grant retained %s", denied)
+		}
+	}
+	if _, err := json.Marshal(grant); err == nil {
+		t.Fatal("ephemeral interaction Grant was persisted")
+	}
+	if err := authority.ValidateForTurn(grant, "conversation-1", "turn-2"); err == nil {
+		t.Fatal("interaction Grant was replayed into another turn")
+	}
+}
+
+func TestGrantRejectsMixedRunAndInteractionSubjects(t *testing.T) {
+	root := t.TempDir()
+	_, err := authority.NewGovernor().NewGrant(authority.GrantSpec{
+		ID: "authority-1", RunID: "run-1", RunLineageID: "lineage-1",
+		ConversationID: "conversation-1", TurnID: "turn-1",
+		Capabilities: []authority.Capability{authority.ReadLocal}, ReadRoots: []string{root},
+	})
+	if err == nil {
+		t.Fatal("Grant accepted both Run and Interaction subjects")
+	}
+}
+
 func TestValidateScopeForInputsRequiresOnlyLocalReadAuthority(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "input.txt")
 	if err := os.WriteFile(input, []byte("input"), 0o600); err != nil {
@@ -212,6 +265,28 @@ func TestValidateScopeForInputsRequiresOnlyLocalReadAuthority(t *testing.T) {
 	}
 	if err := authority.ValidateScopeForInputs(complete, inputs); err != nil {
 		t.Fatalf("explicit task input Authority rejected: %v", err)
+	}
+}
+
+func TestValidateScopeForInputSpecsRunsBeforeContentRegistration(t *testing.T) {
+	allowedRoot := t.TempDir()
+	allowed := filepath.Join(allowedRoot, "allowed.txt")
+	if err := os.WriteFile(allowed, []byte("allowed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scope := authority.Scope{
+		Capabilities: []authority.Capability{authority.ReadLocal},
+		ReadRoots:    []string{allowedRoot},
+	}
+	if err := authority.ValidateScopeForInputSpecs(scope, []work.InputSpec{{Path: allowed}}); err != nil {
+		t.Fatalf("authorized input spec: %v", err)
+	}
+	if err := authority.ValidateScopeForInputSpecs(scope, []work.InputSpec{{Path: outside}}); err == nil {
+		t.Fatal("input outside READ_LOCAL Authority was accepted before registration")
 	}
 }
 

@@ -25,7 +25,7 @@ type countingDecider struct {
 	calls  int
 }
 
-func (d *countingDecider) Decide(context.Context, string) (interaction.Result, error) {
+func (d *countingDecider) Decide(context.Context, interaction.Request) (interaction.Result, error) {
 	d.calls++
 	return d.result, nil
 }

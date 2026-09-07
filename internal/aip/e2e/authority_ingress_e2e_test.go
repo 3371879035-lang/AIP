@@ -62,6 +62,34 @@ func TestNewRunWithoutExplicitAuthorityStopsBeforePublication(t *testing.T) {
 	assertDirectoryEmpty(t, candidateRoot)
 }
 
+func TestNewRunWithoutExplicitWorkspaceStopsBeforePublication(t *testing.T) {
+	currentDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := t.TempDir()
+	candidateRoot := t.TempDir()
+	draft := work.ContractDraft{Goal: "enable export", ObservableResults: []string{"export is enabled"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update it.", Contract: &draft}},
+		Engine:  mustEngine(t, testutil.NewMock("must-not-run")), Diagnoser: rejectingDiagnoser{}, Harness: unusedHarness{},
+		Store: state.NewStore(stateRoot), WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(),
+		OutcomeGovernor: outcome.NewGovernor(), CandidateRoot: candidateRoot,
+		Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		UserInput: "Enable export.", Authority: runScope(currentDirectory),
+	})
+	if err == nil {
+		t.Fatal("new Run silently treated the process directory as its workspace")
+	}
+	assertDirectoryEmpty(t, stateRoot)
+	assertDirectoryEmpty(t, candidateRoot)
+}
+
 func TestUnapprovedTaskInputStopsBeforePublication(t *testing.T) {
 	source := copyFixture(t)
 	externalInput := filepath.Join(t.TempDir(), "brief.txt")

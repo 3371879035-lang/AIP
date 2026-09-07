@@ -20,11 +20,21 @@ type ContractDraft struct {
 
 // ValidateDraft checks mechanical completeness without classifying user text.
 func ValidateDraft(draft ContractDraft) error {
-	if strings.TrimSpace(draft.Goal) == "" {
-		return fmt.Errorf("task contract goal is required")
+	if err := ValidateProvisionalDraft(draft); err != nil {
+		return err
 	}
 	if len(draft.ObservableResults) == 0 {
 		return fmt.Errorf("task contract requires at least one observable result")
+	}
+	return nil
+}
+
+// ValidateProvisionalDraft checks a conversation-stage understanding. It may
+// still lack observable results while AIP is asking one genuine question; a
+// Run must pass the stricter ValidateDraft before work can begin.
+func ValidateProvisionalDraft(draft ContractDraft) error {
+	if strings.TrimSpace(draft.Goal) == "" {
+		return fmt.Errorf("task contract goal is required")
 	}
 	for _, field := range []struct {
 		name   string

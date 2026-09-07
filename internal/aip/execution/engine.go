@@ -91,8 +91,11 @@ func (e *Engine) Execute(ctx context.Context, request Request) (Result, error) {
 		return Result{}, err
 	}
 	session := agent.NewSession(executionPrompt(request))
-	loop := agent.New(e.model, registry, session, agent.Options{Gate: gate}, sink)
-	if err := loop.Run(ctx, "Carry out the authorized task in the candidate workspace and report the work performed."); err != nil {
+	session.Add(provider.Message{Role: provider.RoleUser, Content: "Carry out the authorized task in the candidate workspace and report the work performed."})
+	_, err = agent.RunProtocol(ctx, agent.ProtocolRequest{
+		Provider: e.model, Messages: session.Snapshot(), Tools: registry, Gate: gate, Sink: sink, MaxSteps: 32,
+	})
+	if err != nil {
 		sink.recordExecutionError(err)
 	}
 	return sink.result(request.Workspace), nil

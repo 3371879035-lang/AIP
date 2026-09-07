@@ -3,12 +3,19 @@ package interaction
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"reasonix/internal/agent/testutil"
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/provider"
 )
+
+func interactionRequest(input string) Request {
+	return Request{ConversationID: "conversation-1", TurnID: "turn-1", UserInput: input}
+}
 
 func submitTurn(arguments string) testutil.Turn {
 	return testutil.Turn{ToolCalls: []provider.ToolCall{{
@@ -25,7 +32,7 @@ func TestProviderDeciderReturnsValidChatInOneCall(t *testing.T) {
 	}`))
 	decider := NewProviderDecider(model)
 
-	result, err := decider.Decide(context.Background(), "Explain this function.")
+	result, err := decider.Decide(context.Background(), interactionRequest("Explain this function."))
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -52,7 +59,7 @@ func TestProviderDeciderReturnsValidRunInOneCall(t *testing.T) {
 		}
 	}`))
 
-	result, err := NewProviderDecider(model).Decide(context.Background(), "Enable export and preserve unrelated settings.")
+	result, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Enable export and preserve unrelated settings."))
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -68,7 +75,7 @@ func TestProviderDeciderRepairsSingleJSONFenceLocally(t *testing.T) {
 	model := testutil.NewMock("interaction", submitTurn("```json\n"+
 		`{"disposition":"chat","message":"Repaired without reinterpretation."}`+"\n```"))
 
-	result, err := NewProviderDecider(model).Decide(context.Background(), "Explain this function.")
+	result, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Explain this function."))
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -86,7 +93,7 @@ func TestProviderDeciderDoesNotRetrySemanticFailure(t *testing.T) {
 		"message":"working"
 	}`))
 
-	_, err := NewProviderDecider(model).Decide(context.Background(), "Do persistent work.")
+	_, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Do persistent work."))
 	if !errors.Is(err, ErrInteractionSemantics) {
 		t.Fatalf("error = %v, want ErrInteractionSemantics", err)
 	}
@@ -98,7 +105,7 @@ func TestProviderDeciderDoesNotRetrySemanticFailure(t *testing.T) {
 func TestProviderDeciderTreatsMissingDispositionAsFormatFailure(t *testing.T) {
 	model := testutil.NewMock("interaction", submitTurn(`{"message":"missing disposition"}`))
 
-	_, err := NewProviderDecider(model).Decide(context.Background(), "Hello.")
+	_, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Hello."))
 	if !errors.Is(err, ErrInteractionFormat) {
 		t.Fatalf("error = %v, want ErrInteractionFormat", err)
 	}
@@ -118,7 +125,7 @@ func TestProviderDeciderRejectsUnknownContractFieldsWithoutRetry(t *testing.T) {
 		}
 	}`))
 
-	_, err := NewProviderDecider(model).Decide(context.Background(), "Change the configuration.")
+	_, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Change the configuration."))
 	if !errors.Is(err, ErrInteractionFormat) {
 		t.Fatalf("error = %v, want ErrInteractionFormat", err)
 	}
@@ -146,7 +153,7 @@ func TestProviderDeciderRejectsMixedOrIncompleteStreams(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			model := testutil.NewMock("interaction", tc.turn)
-			_, err := NewProviderDecider(model).Decide(context.Background(), "hello")
+			_, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("hello"))
 			if !errors.Is(err, ErrInteractionFormat) {
 				t.Fatalf("error = %v, want ErrInteractionFormat", err)
 			}
@@ -161,7 +168,7 @@ func TestProviderDeciderReturnsStreamFailureWithoutRetry(t *testing.T) {
 	streamErr := errors.New("stream interrupted")
 	model := testutil.NewMock("interaction", testutil.Turn{ChunkError: streamErr})
 
-	_, err := NewProviderDecider(model).Decide(context.Background(), "hello")
+	_, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("hello"))
 	if !errors.Is(err, streamErr) {
 		t.Fatalf("error = %v, want stream failure", err)
 	}
@@ -177,10 +184,10 @@ func TestProviderDeciderCarriesValidatedTurnsInOneParentConversation(t *testing.
 	)
 	decider := NewProviderDecider(model)
 
-	if _, err := decider.Decide(context.Background(), "What is AIP?"); err != nil {
+	if _, err := decider.Decide(context.Background(), interactionRequest("What is AIP?")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decider.Decide(context.Background(), "What were we discussing?"); err != nil {
+	if _, err := decider.Decide(context.Background(), interactionRequest("What were we discussing?")); err != nil {
 		t.Fatal(err)
 	}
 	if model.CallCount() != 2 {
@@ -205,10 +212,10 @@ func TestProviderDeciderDoesNotCommitInvalidTurnToConversation(t *testing.T) {
 	)
 	decider := NewProviderDecider(model)
 
-	if _, err := decider.Decide(context.Background(), "Invalid turn"); !errors.Is(err, ErrInteractionSemantics) {
+	if _, err := decider.Decide(context.Background(), interactionRequest("Invalid turn")); !errors.Is(err, ErrInteractionSemantics) {
 		t.Fatalf("first error = %v", err)
 	}
-	if _, err := decider.Decide(context.Background(), "Start clean"); err != nil {
+	if _, err := decider.Decide(context.Background(), interactionRequest("Start clean")); err != nil {
 		t.Fatal(err)
 	}
 	second := model.Requests()[1].Messages
@@ -226,13 +233,13 @@ func TestProviderDeciderConversationsAreIsolated(t *testing.T) {
 	left := NewProviderDecider(leftModel)
 	right := NewProviderDecider(rightModel)
 
-	if _, err := left.Decide(context.Background(), "left history"); err != nil {
+	if _, err := left.Decide(context.Background(), interactionRequest("left history")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := right.Decide(context.Background(), "right history"); err != nil {
+	if _, err := right.Decide(context.Background(), interactionRequest("right history")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := left.Decide(context.Background(), "left follow-up"); err != nil {
+	if _, err := left.Decide(context.Background(), interactionRequest("left follow-up")); err != nil {
 		t.Fatal(err)
 	}
 	if got := rightModel.Requests()[0].Messages; len(got) != 2 || strings.Contains(got[1].Content, "left") {
@@ -267,11 +274,11 @@ func TestProviderDeciderCarriesClarificationMeaningIntoCorrectionTurn(t *testing
 	)
 	decider := NewProviderDecider(model)
 
-	first, err := decider.Decide(context.Background(), "Create an offline task summary.")
+	first, err := decider.Decide(context.Background(), interactionRequest("Create an offline task summary."))
 	if err != nil || first.Disposition != Clarify {
 		t.Fatalf("first result = %+v, %v", first, err)
 	}
-	second, err := decider.Decide(context.Background(), "Use JSON.")
+	second, err := decider.Decide(context.Background(), interactionRequest("Use JSON."))
 	if err != nil || second.Disposition != Run {
 		t.Fatalf("second result = %+v, %v", second, err)
 	}
@@ -284,5 +291,144 @@ func TestProviderDeciderCarriesClarificationMeaningIntoCorrectionTurn(t *testing
 		if !strings.Contains(contextRecord, required) {
 			t.Fatalf("prior clarification lost %s: %s", required, contextRecord)
 		}
+	}
+}
+
+func TestProviderDeciderRejectsStaleUnderstandingBeforeCallingModel(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"clarify",
+		"message":"Does this understanding match?",
+		"task_contract":{
+			"goal":"Create the report.",
+			"observable_results":["A readable report exists."],
+			"unresolved_decisions":["Does this understanding match?"]
+		}
+	}`))
+	decider := NewProviderDecider(model)
+	first, err := decider.Decide(context.Background(), interactionRequest("Create a report."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		ConversationID: "conversation-1", TurnID: "turn-2", UserInput: "Yes.",
+		InReplyToTurnID: "turn-1", ConfirmUnderstandingID: "understanding-stale",
+	}
+	if _, err := decider.Decide(context.Background(), request); !errors.Is(err, ErrInteractionSemantics) {
+		t.Fatalf("error = %v, want stale understanding rejection", err)
+	}
+	if first.UnderstandingID == "" || model.CallCount() != 1 {
+		t.Fatalf("first understanding/calls = %q/%d", first.UnderstandingID, model.CallCount())
+	}
+}
+
+func TestProviderDeciderConfirmationCannotChangeMeaning(t *testing.T) {
+	model := testutil.NewMock("interaction",
+		submitTurn(`{
+			"disposition":"clarify",
+			"message":"Does this understanding match?",
+			"task_contract":{
+				"goal":"Create the report.",
+				"observable_results":["A readable report exists."],
+				"unresolved_decisions":["Does this understanding match?"]
+			}
+		}`),
+		submitTurn(`{
+			"disposition":"run",
+			"message":"I will build a dashboard instead.",
+			"task_contract":{
+				"goal":"Build a dashboard.",
+				"observable_results":["An interactive dashboard exists."]
+			}
+		}`),
+	)
+	decider := NewProviderDecider(model)
+	first, err := decider.Decide(context.Background(), interactionRequest("Create a report."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		ConversationID: "conversation-1", TurnID: "turn-2", UserInput: "Yes.",
+		InReplyToTurnID: "turn-1", ConfirmUnderstandingID: first.UnderstandingID,
+	}
+	if _, err := decider.Decide(context.Background(), request); !errors.Is(err, ErrInteractionSemantics) {
+		t.Fatalf("error = %v, want changed-meaning rejection", err)
+	}
+}
+
+func TestProviderDeciderConfirmationAdmitsUnchangedMeaning(t *testing.T) {
+	model := testutil.NewMock("interaction",
+		submitTurn(`{
+			"disposition":"clarify",
+			"message":"Does this understanding match?",
+			"task_contract":{
+				"goal":"Create the report.",
+				"observable_results":["A readable report exists."],
+				"unresolved_decisions":["Does this understanding match?"]
+			}
+		}`),
+		submitTurn(`{
+			"disposition":"run",
+			"message":"I will create the report.",
+			"task_contract":{
+				"goal":"Create the report.",
+				"observable_results":["A readable report exists."]
+			}
+		}`),
+	)
+	decider := NewProviderDecider(model)
+	first, err := decider.Decide(context.Background(), interactionRequest("Create a report."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		ConversationID: "conversation-1", TurnID: "turn-2", UserInput: "Yes.",
+		InReplyToTurnID: "turn-1", ConfirmUnderstandingID: first.UnderstandingID,
+	}
+	second, err := decider.Decide(context.Background(), request)
+	if err != nil || second.Disposition != Run || second.UnderstandingID != first.UnderstandingID {
+		t.Fatalf("confirmed result = %+v, %v", second, err)
+	}
+}
+
+func TestProviderDeciderAllowsOneQuestionBeforeObservableResultsAreKnown(t *testing.T) {
+	model := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"clarify",
+		"message":"What result would be useful to you first?",
+		"task_contract":{
+			"goal":"Shape the user's early idea.",
+			"unresolved_decisions":["What result would be useful first?"]
+		}
+	}`))
+	result, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("I only have a rough idea."))
+	if err != nil || result.Disposition != Clarify || result.Contract == nil || len(result.Contract.ObservableResults) != 0 {
+		t.Fatalf("provisional understanding = %+v, %v", result, err)
+	}
+}
+
+func TestProviderDeciderRecordsReadToolUseAsExploreFact(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "facts.txt")
+	if err := os.WriteFile(path, []byte("fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	governor := authority.NewGovernor()
+	grant, err := governor.NewInteractionGrant("authority-1", "conversation-1", "turn-1", authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
+		ReadRoots:       []string{root},
+		DisclosureRoots: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := testutil.NewMock("interaction",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read_file", Arguments: `{"path":"facts.txt"}`}}},
+		submitTurn(`{"disposition":"chat","message":"The fact was read."}`),
+	)
+	result, err := NewProviderDecider(model).Decide(context.Background(), Request{
+		ConversationID: "conversation-1", TurnID: "turn-1", UserInput: "Read the facts.",
+		Workspace: root, Authority: grant,
+	})
+	if err != nil || result.Disposition != Explore {
+		t.Fatalf("read interaction = %+v, %v", result, err)
 	}
 }

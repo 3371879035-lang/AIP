@@ -201,6 +201,21 @@ ordered migration blockers, not reasons to add a Controller wrapper. The exact
 call-path inventory and prohibited shortcuts are recorded in
 `docs/aip/AIP_PRODUCT_ENTRY_CUTOVER_AUDIT.zh-CN.md`.
 
+On 2026-09-05, the local Interaction closure in
+`docs/superpowers/plans/2026-09-05-aip-non-run-interaction.md` was implemented.
+Host now accepts Chat, Explore, Clarify, and Run; the Decider receives a typed
+Turn request and may use the existing read, listing, and artifact capabilities
+under an ephemeral Grant from the same Authority Governor. Input paths are
+authorized before content registration, and disclosure remains independent.
+A bounded `RunProtocol` replaced both AIP calls to the complete legacy Agent
+product loop and the old private one-shot Interaction completion path. It owns
+only provider/tool mechanics. The persistent Run wire format remains
+compatible and no new Agent, Sandbox, permission framework, or persistent
+state machine was introduced. Deterministic local evidence is recorded in
+`docs/aip/AIP_LOCAL_INTERACTION_STAGE_RESULT.zh-CN.md`. Installed product
+entries, Desktop/CLI/ACP cutover, cross-process conversation persistence, and
+real-model behavior remain unverified or unmigrated.
+
 ## 4. Retained First-Slice Assets
 
 The next transfer keeps:

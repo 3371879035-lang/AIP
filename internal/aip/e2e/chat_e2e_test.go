@@ -29,7 +29,7 @@ func interactionTurn(arguments string) testutil.Turn {
 	}}}
 }
 
-func newInteractionHost(t *testing.T, model *testutil.MockProvider, stateRoot string) *host.TurnHost {
+func newInteractionHost(t *testing.T, model provider.Provider, stateRoot string) *host.TurnHost {
 	t.Helper()
 	turnHost, err := host.New(host.Dependencies{
 		Decider: interaction.NewProviderDecider(model), Engine: mustEngine(t, testutil.NewMock("unused-execution")), Diagnoser: rejectingDiagnoser{}, Harness: unusedHarness{},

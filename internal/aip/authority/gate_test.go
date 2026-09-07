@@ -29,9 +29,30 @@ func (f fakeTool) ReadOnly() bool                                           { re
 func fileRegistry(names ...string) *tool.Registry {
 	registry := tool.NewRegistry()
 	for _, name := range names {
-		registry.Add(fakeTool{name: name, readOnly: name == "read_file"})
+		registry.Add(fakeTool{name: name, readOnly: name == "read_file" || name == "inspect_artifact" || name == "ls"})
 	}
 	return registry
+}
+
+func TestGateResolvesListDefaultInsideAuthorizedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+		ReadRoots:       []string{root},
+		DisclosureRoots: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := authority.NewGate(grant, fileRegistry("ls"), root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, _, err := gate.Check(context.Background(), "ls", json.RawMessage(`{}`), true)
+	if err != nil || !allowed {
+		t.Fatalf("default workspace list allowed = %v, %v", allowed, err)
+	}
 }
 
 func TestGateRequiresReadAndDisclosureForReadFile(t *testing.T) {

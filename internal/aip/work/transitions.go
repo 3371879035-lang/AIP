@@ -86,8 +86,14 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if next.predecessorTag != previous.authenticationTag() {
 		return fmt.Errorf("Run successor is not linked to its authenticated predecessor")
 	}
-	if !equalStrings(previous.checkpointIDs, next.checkpointIDs) || !equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs) {
+	if !equalStrings(previous.checkpointIDs, next.checkpointIDs) {
 		return fmt.Errorf("Run successor changed links without their owner transition")
+	}
+	deliveryStable := equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs)
+	deliveryOffered := len(next.deliveryRecordIDs) == len(previous.deliveryRecordIDs)+1 &&
+		equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs[:len(previous.deliveryRecordIDs)])
+	if !deliveryStable && !deliveryOffered {
+		return fmt.Errorf("Run successor changed Delivery links without one offered candidate")
 	}
 	sameAttempts := equalStrings(previous.attemptIDs, next.attemptIDs)
 	resumedAttempt := previous.status == RunBlocked && next.status == RunRunning &&
@@ -99,9 +105,9 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	switch {
 	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts:
 	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts:
-	case resumedAttempt && next.blockReason == "":
-	case resumedVerification && next.blockReason == "":
-	case cancelled && next.blockReason == "":
+	case resumedAttempt && next.blockReason == "" && deliveryStable:
+	case resumedVerification && next.blockReason == "" && deliveryStable:
+	case cancelled && next.blockReason == "" && deliveryStable:
 	default:
 		return fmt.Errorf("unsupported Run transition or Attempt chain change")
 	}
@@ -261,6 +267,29 @@ func (g *Governor) CompleteRun(run RunRecord, acceptanceID string, updatedAt tim
 	run.acceptanceID = acceptanceID
 	run.updatedAt = updatedAt
 	run.version++
+	return run, validateRun(run)
+}
+
+// AttachOutcomeDelivery links the candidate offered by the Outcome owner to
+// the same, not-yet-published terminal or blocked Run transition. It does not
+// create another Run version or own the Delivery record.
+func (g *Governor) AttachOutcomeDelivery(run RunRecord, deliveryID string) (RunRecord, error) {
+	if !g.owns(run.owner) {
+		return RunRecord{}, fmt.Errorf("run belongs to another Governor")
+	}
+	if run.status != RunCompleted && run.status != RunBlocked {
+		return RunRecord{}, fmt.Errorf("Run must be completed or blocked before offering a candidate")
+	}
+	if !validRecordID(deliveryID) {
+		return RunRecord{}, fmt.Errorf("valid Delivery id is required")
+	}
+	for _, existing := range run.deliveryRecordIDs {
+		if existing == deliveryID {
+			return RunRecord{}, fmt.Errorf("Delivery %q is already linked", deliveryID)
+		}
+	}
+	run = cloneRun(run)
+	run.deliveryRecordIDs = append(run.deliveryRecordIDs, deliveryID)
 	return run, validateRun(run)
 }
 

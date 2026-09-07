@@ -1,0 +1,84 @@
+package host
+
+import (
+	"fmt"
+	"strings"
+
+	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/presentation"
+)
+
+type conversationHistoryReader interface {
+	History(string) ([]interaction.HistoryItem, error)
+}
+
+// ConversationHistory returns validated user-facing turn records, never the
+// provider's private reasoning or tool transcript.
+func (h *TurnHost) ConversationHistory(conversationID string) ([]interaction.HistoryItem, error) {
+	if h == nil {
+		return nil, fmt.Errorf("AIP TurnHost is required")
+	}
+	reader, ok := h.dependencies.Decider.(conversationHistoryReader)
+	if !ok {
+		return nil, fmt.Errorf("AIP conversation history is unavailable")
+	}
+	return reader.History(strings.TrimSpace(conversationID))
+}
+
+// InspectRun projects the current authoritative records without changing the
+// Run or starting execution.
+func (h *TurnHost) InspectRun(runID string) (Receipt, error) {
+	if h == nil {
+		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return Receipt{}, fmt.Errorf("Run ID is required")
+	}
+	run, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("load Run: %w", err)
+	}
+	verification := outcome.Unverified
+	var evidenceIDs []string
+	if run.AcceptanceID() != "" {
+		acceptance, loadErr := h.dependencies.Store.LoadAcceptance(
+			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), run.AcceptanceID(),
+		)
+		if loadErr != nil {
+			return Receipt{}, fmt.Errorf("load Acceptance: %w", loadErr)
+		}
+		verification = acceptance.Strength()
+		evidenceIDs = acceptance.EvidenceIDs()
+	}
+	var delivery *outcome.DeliveryRecord
+	deliveryIDs := run.DeliveryRecordIDs()
+	if len(deliveryIDs) != 0 {
+		loaded, loadErr := h.dependencies.Store.LoadDelivery(
+			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), deliveryIDs[len(deliveryIDs)-1],
+		)
+		if loadErr != nil {
+			return Receipt{}, fmt.Errorf("load Delivery: %w", loadErr)
+		}
+		delivery = &loaded
+	}
+	view, err := presentation.Project(run, verification, delivery, evidenceIDs)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("project Run: %w", err)
+	}
+	receipt := Receipt{
+		Disposition: interaction.Run, Message: view.Summary, RunID: run.ID(),
+		RunStatus: run.Status(), Verification: verification, Delivery: outcome.DeliveryNone,
+		EvidenceIDs: append([]string(nil), evidenceIDs...), AcceptanceID: run.AcceptanceID(), View: &view,
+	}
+	attemptIDs := run.AttemptIDs()
+	if len(attemptIDs) != 0 {
+		receipt.AttemptID = attemptIDs[len(attemptIDs)-1]
+	}
+	if delivery != nil {
+		receipt.DeliveryID = delivery.ID()
+		receipt.Delivery = delivery.Status()
+	}
+	return receipt, nil
+}

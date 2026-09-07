@@ -228,6 +228,10 @@ func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun wor
 	if delivery.Status() != outcome.DeliveryCandidate || delivery.Version() != 1 {
 		return fmt.Errorf("Run outcome publication requires an initial Delivery candidate")
 	}
+	deliveryIDs := finalRun.DeliveryRecordIDs()
+	if len(deliveryIDs) == 0 || deliveryIDs[len(deliveryIDs)-1] != delivery.ID() {
+		return fmt.Errorf("Run outcome publication requires the offered Delivery link")
+	}
 	if err := work.ValidateRunSuccessor(previousRun, finalRun); err != nil {
 		return err
 	}

@@ -587,10 +587,10 @@ func TestPersistentProviderDeciderDetectsStaleConversationWriter(t *testing.T) {
 	rightRequest := interactionRequest("right")
 	rightRequest.RequestID, rightRequest.TurnID = "request-3", "turn-3"
 	// Both runtimes first restore the same committed prefix.
-	if err := left.loadConversation("conversation-1"); err != nil {
+	if err := left.loadConversation(left.conversation("conversation-1"), "conversation-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := right.loadConversation("conversation-1"); err != nil {
+	if err := right.loadConversation(right.conversation("conversation-1"), "conversation-1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := left.Decide(context.Background(), leftRequest); err != nil {
@@ -598,6 +598,40 @@ func TestPersistentProviderDeciderDetectsStaleConversationWriter(t *testing.T) {
 	}
 	if _, err := right.Decide(context.Background(), rightRequest); err == nil {
 		t.Fatal("stale conversation writer replaced newer history")
+	}
+}
+
+func TestPersistentProviderDeciderHostsMultipleConversations(t *testing.T) {
+	model := testutil.NewMock("shared",
+		submitTurn(`{"disposition":"chat","message":"left"}`),
+		submitTurn(`{"disposition":"chat","message":"right"}`),
+		submitTurn(`{"disposition":"chat","message":"left again"}`),
+	)
+	decider, err := NewPersistentProviderDecider(model, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := interactionRequest("left one")
+	left.RequestID = "left-1"
+	if _, err := decider.Decide(context.Background(), left); err != nil {
+		t.Fatal(err)
+	}
+	right := interactionRequest("right one")
+	right.ConversationID, right.RequestID = "conversation-2", "right-1"
+	if _, err := decider.Decide(context.Background(), right); err != nil {
+		t.Fatal(err)
+	}
+	left.UserInput, left.RequestID, left.TurnID = "left two", "left-2", "turn-2"
+	if _, err := decider.Decide(context.Background(), left); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := model.Requests()
+	if got := requests[1].Messages; len(got) != 2 || strings.Contains(got[1].Content, "left") {
+		t.Fatalf("right conversation contains left history: %+v", got)
+	}
+	if got := requests[2].Messages; len(got) != 4 || strings.Contains(got[2].Content, "right") {
+		t.Fatalf("left conversation contains right history: %+v", got)
 	}
 }
 

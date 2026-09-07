@@ -1,29 +1,84 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+
+	aipapp "reasonix/internal/aip/app"
+	"reasonix/internal/aip/model"
 )
 
-const version = "clean-core-first-slice"
+var (
+	version  = "dev"
+	revision = "unknown"
+)
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(arguments []string, stdout, stderr io.Writer) int {
-	if len(arguments) == 1 {
-		switch arguments[0] {
-		case "version", "--version", "-v":
-			fmt.Fprintln(stdout, version)
-			return 0
-		case "help", "--help", "-h":
-			fmt.Fprintln(stdout, "aip [help|version]")
-			fmt.Fprintln(stdout, "Development-only Clean Core composition; it does not replace an installed AIP release.")
-			return 0
-		}
+func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(arguments) == 0 {
+		printHelp(stderr)
+		return 2
 	}
-	fmt.Fprintln(stderr, "AIP Clean Core is a development slice, not a complete product launcher.")
-	return 2
+	switch arguments[0] {
+	case "help", "--help", "-h":
+		printHelp(stdout)
+		return 0
+	case "version", "--version", "-v":
+		fmt.Fprintf(stdout, "AIP %s (%s)\n", version, revision)
+		return 0
+	case "serve":
+		return runServe(ctx, arguments[1:], stdin, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "unknown AIP command %q\n", arguments[0])
+		printHelp(stderr)
+		return 2
+	}
+}
+
+func runServe(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("aip serve", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", "", "explicit AIP model configuration")
+	stateRoot := flags.String("state-root", "", "AIP state directory")
+	candidateRoot := flags.String("candidate-root", "", "AIP candidate directory")
+	interactionModel := flags.String("interaction-model", "", "optional interaction model reference")
+	executionModel := flags.String("execution-model", "", "optional execution model reference")
+	if err := flags.Parse(arguments); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 || *configPath == "" || *stateRoot == "" || *candidateRoot == "" {
+		fmt.Fprintln(stderr, "aip serve requires --config, --state-root, and --candidate-root")
+		return 2
+	}
+	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
+		Models: &model.Options{
+			ConfigPath:  *configPath,
+			Interaction: modelSelection(*interactionModel),
+			Execution:   modelSelection(*executionModel),
+		},
+		StateRoot: *stateRoot, CandidateRoot: *candidateRoot,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "start AIP: %v\n", err)
+		return 1
+	}
+	if err := serveNDJSON(ctx, turnHost, stdin, stdout); err != nil {
+		fmt.Fprintf(stderr, "serve AIP: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func printHelp(output io.Writer) {
+	fmt.Fprintln(output, "AIP development command")
+	fmt.Fprintln(output, "usage:")
+	fmt.Fprintln(output, "  aip version")
+	fmt.Fprintln(output, "  aip serve --config PATH --state-root PATH --candidate-root PATH")
+	fmt.Fprintln(output, "serve reads and writes newline-delimited JSON on stdin/stdout.")
 }

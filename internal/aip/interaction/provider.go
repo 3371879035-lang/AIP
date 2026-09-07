@@ -72,14 +72,18 @@ Do not place implementation choices such as language, framework, algorithm, file
 // ProviderDecider obtains the visible response and explicit disposition from
 // the same provider turn. It does not perform a separate classification call.
 type ProviderDecider struct {
-	provider       provider.Provider
-	session        *agent.Session
-	store          *conversationStore
-	state          conversationState
-	loaded         bool
-	turnMu         sync.Mutex
-	conversationID string
-	pending        *pendingUnderstanding
+	provider        provider.Provider
+	store           *conversationStore
+	conversationsMu sync.Mutex
+	conversations   map[string]*conversationRuntime
+}
+
+type conversationRuntime struct {
+	mu      sync.Mutex
+	session *agent.Session
+	state   conversationState
+	loaded  bool
+	pending *pendingUnderstanding
 }
 
 type pendingUnderstanding struct {
@@ -87,8 +91,21 @@ type pendingUnderstanding struct {
 	turnID string
 }
 
+// HistoryItem is the public, validated result of one parent-conversation
+// turn. It excludes provider reasoning, tool traces, and hidden protocol data.
+type HistoryItem struct {
+	Sequence        uint64              `json:"sequence"`
+	RequestID       string              `json:"request_id"`
+	TurnID          string              `json:"turn_id"`
+	UserInput       string              `json:"user_input,omitempty"`
+	Disposition     Disposition         `json:"disposition"`
+	Message         string              `json:"message"`
+	UnderstandingID string              `json:"understanding_id,omitempty"`
+	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
+}
+
 func NewProviderDecider(model provider.Provider) *ProviderDecider {
-	return &ProviderDecider{provider: model, session: agent.NewSession(initialSystemPrompt)}
+	return &ProviderDecider{provider: model, conversations: map[string]*conversationRuntime{}}
 }
 
 func NewPersistentProviderDecider(model provider.Provider, root string) (*ProviderDecider, error) {
@@ -96,7 +113,7 @@ func NewPersistentProviderDecider(model provider.Provider, root string) (*Provid
 	if err != nil {
 		return nil, err
 	}
-	return &ProviderDecider{provider: model, store: store}, nil
+	return &ProviderDecider{provider: model, store: store, conversations: map[string]*conversationRuntime{}}, nil
 }
 
 // Decide performs one model call. A narrowly mechanical repair may remove one
@@ -106,24 +123,20 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	if d == nil || d.provider == nil {
 		return Result{}, fmt.Errorf("interaction provider is required")
 	}
-	d.turnMu.Lock()
-	defer d.turnMu.Unlock()
 	if strings.TrimSpace(request.ConversationID) == "" || strings.TrimSpace(request.TurnID) == "" {
 		return Result{}, fmt.Errorf("interaction conversation and turn IDs are required")
 	}
-	if err := d.loadConversation(request.ConversationID); err != nil {
+	runtime := d.conversation(request.ConversationID)
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if err := d.loadConversation(runtime, request.ConversationID); err != nil {
 		return Result{}, err
 	}
-	if d.conversationID == "" {
-		d.conversationID = request.ConversationID
-	} else if d.conversationID != request.ConversationID {
-		return Result{}, fmt.Errorf("interaction provider is bound to conversation %q", d.conversationID)
-	}
-	if err := d.validateCorrelation(request); err != nil {
+	if err := validateCorrelation(runtime, request); err != nil {
 		return Result{}, err
 	}
 	if d.store != nil {
-		if result, found, err := d.state.committed(request); err != nil {
+		if result, found, err := runtime.state.committed(request); err != nil {
 			return Result{}, err
 		} else if found {
 			return result, nil
@@ -133,7 +146,7 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
-	messages := d.session.Snapshot()
+	messages := runtime.session.Snapshot()
 	baseMessageCount := len(messages)
 	userMessage := interactionUserMessage(request)
 	messages = append(messages, provider.Message{Role: provider.RoleUser, Content: userMessage})
@@ -173,38 +186,78 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 		return Result{}, fmt.Errorf("encode AIP interaction result: %w", err)
 	}
 	for _, message := range protocolResult.Messages[baseMessageCount : len(protocolResult.Messages)-1] {
-		d.session.Add(message)
+		runtime.session.Add(message)
 	}
-	d.session.Add(provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
-	d.commitUnderstanding(request, result)
+	runtime.session.Add(provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
+	commitUnderstanding(runtime, request, result)
 	if d.store != nil {
-		if err := d.state.commit(request, result); err != nil {
+		if err := runtime.state.commit(request, result); err != nil {
 			return Result{}, err
 		}
-		if err := d.store.save(d.session, d.state); err != nil {
+		if err := d.store.save(runtime.session, runtime.state); err != nil {
 			return Result{}, err
 		}
 	}
 	return result, nil
 }
 
-func (d *ProviderDecider) loadConversation(conversationID string) error {
-	if d.loaded || d.store == nil {
-		if d.session == nil {
-			return fmt.Errorf("interaction conversation is required")
-		}
+// History returns only committed AIP interaction records. The model's private
+// reasoning and low-level tool transcript never cross this product boundary.
+func (d *ProviderDecider) History(conversationID string) ([]HistoryItem, error) {
+	if d == nil || strings.TrimSpace(conversationID) == "" {
+		return nil, fmt.Errorf("conversation ID is required")
+	}
+	runtime := d.conversation(conversationID)
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if err := d.loadConversation(runtime, conversationID); err != nil {
+		return nil, err
+	}
+	items := make([]HistoryItem, 0, len(runtime.state.Turns))
+	for _, turn := range runtime.state.Turns {
+		items = append(items, HistoryItem{
+			Sequence: turn.Sequence, RequestID: turn.RequestID, TurnID: turn.TurnID,
+			UserInput: turn.UserInput, Disposition: turn.Disposition, Message: turn.Message,
+			UnderstandingID: turn.UnderstandingID, Contract: cloneContract(turn.Contract),
+		})
+	}
+	return items, nil
+}
+
+func (d *ProviderDecider) conversation(conversationID string) *conversationRuntime {
+	d.conversationsMu.Lock()
+	defer d.conversationsMu.Unlock()
+	if d.conversations == nil {
+		d.conversations = map[string]*conversationRuntime{}
+	}
+	runtime := d.conversations[conversationID]
+	if runtime == nil {
+		runtime = &conversationRuntime{}
+		d.conversations[conversationID] = runtime
+	}
+	return runtime
+}
+
+func (d *ProviderDecider) loadConversation(runtime *conversationRuntime, conversationID string) error {
+	if runtime.loaded {
+		return nil
+	}
+	if d.store == nil {
+		runtime.session = agent.NewSession(initialSystemPrompt)
+		runtime.state = newConversationState(conversationID)
+		runtime.loaded = true
 		return nil
 	}
 	session, state, err := d.store.load(conversationID)
 	if err != nil {
 		return err
 	}
-	d.session = session
-	d.state = state
+	runtime.session = session
+	runtime.state = state
 	if state.PendingUnderstandingID != "" {
-		d.pending = &pendingUnderstanding{id: state.PendingUnderstandingID, turnID: state.PendingUnderstandingTurnID}
+		runtime.pending = &pendingUnderstanding{id: state.PendingUnderstandingID, turnID: state.PendingUnderstandingTurnID}
 	}
-	d.loaded = true
+	runtime.loaded = true
 	return nil
 }
 
@@ -217,35 +270,35 @@ func protocolUsedExecutableTool(messages []provider.Message) bool {
 	return false
 }
 
-func (d *ProviderDecider) validateCorrelation(request Request) error {
+func validateCorrelation(runtime *conversationRuntime, request Request) error {
 	if request.InReplyToTurnID == "" && request.ConfirmUnderstandingID == "" {
 		return nil
 	}
-	if d.pending == nil {
+	if runtime.pending == nil {
 		return fmt.Errorf("%w: no current understanding is awaiting this response", ErrInteractionSemantics)
 	}
-	if request.InReplyToTurnID != "" && request.InReplyToTurnID != d.pending.turnID {
+	if request.InReplyToTurnID != "" && request.InReplyToTurnID != runtime.pending.turnID {
 		return fmt.Errorf("%w: response targets a stale interaction turn", ErrInteractionSemantics)
 	}
-	if request.ConfirmUnderstandingID != "" && request.ConfirmUnderstandingID != d.pending.id {
+	if request.ConfirmUnderstandingID != "" && request.ConfirmUnderstandingID != runtime.pending.id {
 		return fmt.Errorf("%w: confirmation targets a stale understanding", ErrInteractionSemantics)
 	}
 	return nil
 }
 
-func (d *ProviderDecider) commitUnderstanding(request Request, result Result) {
+func commitUnderstanding(runtime *conversationRuntime, request Request, result Result) {
 	if result.Disposition == Clarify && result.Contract != nil {
-		d.pending = &pendingUnderstanding{
+		runtime.pending = &pendingUnderstanding{
 			id: result.UnderstandingID, turnID: request.TurnID,
 		}
-		d.state.PendingUnderstandingID = result.UnderstandingID
-		d.state.PendingUnderstandingTurnID = request.TurnID
+		runtime.state.PendingUnderstandingID = result.UnderstandingID
+		runtime.state.PendingUnderstandingTurnID = request.TurnID
 		return
 	}
 	if request.InReplyToTurnID != "" || request.ConfirmUnderstandingID != "" || result.Disposition == Run {
-		d.pending = nil
-		d.state.PendingUnderstandingID = ""
-		d.state.PendingUnderstandingTurnID = ""
+		runtime.pending = nil
+		runtime.state.PendingUnderstandingID = ""
+		runtime.state.PendingUnderstandingTurnID = ""
 	}
 }
 

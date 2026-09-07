@@ -54,14 +54,14 @@ type Dependencies struct {
 }
 
 type TurnHost struct {
-	dependencies   Dependencies
-	resourcesMu    sync.Mutex
-	identityMu     sync.Mutex
-	conversationID string
-	events         *eventBus
-	activityMu     sync.Mutex
-	activities     map[string]*runActivity
-	approvals      *approvalBroker
+	dependencies          Dependencies
+	resourcesMu           sync.Mutex
+	identityMu            sync.Mutex
+	defaultConversationID string
+	events                *eventBus
+	activityMu            sync.Mutex
+	activities            map[string]*runActivity
+	approvals             *approvalBroker
 }
 
 type TurnRequest struct {
@@ -79,21 +79,21 @@ type TurnRequest struct {
 // Receipt is a read-only snapshot of the typed records formed by this turn.
 // It is not a second persistence model.
 type Receipt struct {
-	Disposition     interaction.Disposition
-	Message         string
-	RequestID       string
-	TurnID          string
-	UnderstandingID string
-	Understanding   *work.ContractDraft
-	RunID           string
-	AttemptID       string
-	EvidenceIDs     []string
-	AcceptanceID    string
-	DeliveryID      string
-	RunStatus       work.RunStatus
-	Verification    outcome.VerificationStrength
-	Delivery        outcome.DeliveryStatus
-	View            *presentation.View
+	Disposition     interaction.Disposition      `json:"disposition"`
+	Message         string                       `json:"message"`
+	RequestID       string                       `json:"request_id,omitempty"`
+	TurnID          string                       `json:"turn_id,omitempty"`
+	UnderstandingID string                       `json:"understanding_id,omitempty"`
+	Understanding   *work.ContractDraft          `json:"understanding,omitempty"`
+	RunID           string                       `json:"run_id,omitempty"`
+	AttemptID       string                       `json:"attempt_id,omitempty"`
+	EvidenceIDs     []string                     `json:"evidence_ids,omitempty"`
+	AcceptanceID    string                       `json:"acceptance_id,omitempty"`
+	DeliveryID      string                       `json:"delivery_id,omitempty"`
+	RunStatus       work.RunStatus               `json:"run_status,omitempty"`
+	Verification    outcome.VerificationStrength `json:"verification,omitempty"`
+	Delivery        outcome.DeliveryStatus       `json:"delivery,omitempty"`
+	View            *presentation.View           `json:"view,omitempty"`
 }
 
 func New(dependencies Dependencies) (*TurnHost, error) {
@@ -130,11 +130,26 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 		if !request.Authority.IsZero() {
 			return Receipt{}, fmt.Errorf("continuation uses the persisted Run Authority; a new permission selection cannot replace it")
 		}
-		_, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
+		requestedConversationID := strings.TrimSpace(request.ConversationID)
+		if requestedConversationID == "" {
+			run, loadErr := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, strings.TrimSpace(request.ContinueRunID))
+			if loadErr != nil {
+				return Receipt{}, fmt.Errorf("restore Run conversation: %w", loadErr)
+			}
+			requestedConversationID = run.ConversationID()
+		}
+		conversationID, turnID, err := h.allocateInteractionIdentity(requestedConversationID)
 		if err != nil {
 			return Receipt{}, err
 		}
-		receipt, continuationErr := h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID))
+		requestID := strings.TrimSpace(request.RequestID)
+		if requestID == "" {
+			requestID = turnID
+		}
+		receipt, continuationErr := h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID), eventIdentity{
+			conversationID: conversationID, requestID: requestID, turnID: turnID,
+		})
+		receipt.RequestID = requestID
 		receipt.TurnID = turnID
 		return receipt, continuationErr
 	}
@@ -258,25 +273,22 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 func (h *TurnHost) allocateInteractionIdentity(requestedConversationID string) (string, string, error) {
 	h.identityMu.Lock()
 	defer h.identityMu.Unlock()
-	requestedConversationID = strings.TrimSpace(requestedConversationID)
-	if h.conversationID == "" {
-		if requestedConversationID != "" {
-			h.conversationID = requestedConversationID
-		} else {
+	conversationID := strings.TrimSpace(requestedConversationID)
+	if conversationID == "" {
+		if h.defaultConversationID == "" {
 			id, err := h.nextID("conversation")
 			if err != nil {
 				return "", "", err
 			}
-			h.conversationID = id
+			h.defaultConversationID = id
 		}
-	} else if requestedConversationID != "" && requestedConversationID != h.conversationID {
-		return "", "", fmt.Errorf("AIP TurnHost is bound to conversation %q", h.conversationID)
+		conversationID = h.defaultConversationID
 	}
 	turnID, err := h.nextID("turn")
 	if err != nil {
 		return "", "", err
 	}
-	return h.conversationID, turnID, nil
+	return conversationID, turnID, nil
 }
 
 func interactionScopeRequested(scope authority.Scope) bool {
@@ -431,7 +443,9 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
 	}
 	return h.executeWithActivity(ctx, run.ID(), func(runCtx context.Context) (Receipt, error) {
-		return h.executeAttempt(runCtx, contract, run, attempt, grant, candidate)
+		return h.executeAttempt(runCtx, contract, run, attempt, grant, candidate, eventIdentity{
+			conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
+		})
 	})
 }
 
@@ -455,16 +469,19 @@ func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction
 	}
 }
 
-func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receipt, error) {
+func (h *TurnHost) handleContinuation(ctx context.Context, runID string, identity eventIdentity) (Receipt, error) {
 	return h.executeWithActivity(ctx, runID, func(runCtx context.Context) (Receipt, error) {
-		return h.continueRun(runCtx, runID)
+		return h.continueRun(runCtx, runID, identity)
 	})
 }
 
-func (h *TurnHost) continueRun(ctx context.Context, runID string) (Receipt, error) {
+func (h *TurnHost) continueRun(ctx context.Context, runID string, identity eventIdentity) (Receipt, error) {
 	blockedRun, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("restore Run: %w", err)
+	}
+	if blockedRun.ConversationID() != "" && identity.conversationID != blockedRun.ConversationID() {
+		return Receipt{}, fmt.Errorf("Run %q belongs to another conversation", runID)
 	}
 	if blockedRun.Status() != work.RunBlocked {
 		return Receipt{}, fmt.Errorf("Run %q is %q, not blocked", runID, blockedRun.Status())
@@ -562,7 +579,7 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string) (Receipt, erro
 	if err := h.dependencies.Store.SaveResumption(ctx, blockedRun, resumedRun, nextAttempt); err != nil {
 		return Receipt{}, fmt.Errorf("persist Run resumption: %w", err)
 	}
-	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate)
+	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate, identity)
 }
 
 func (h *TurnHost) attemptHistory(run work.RunRecord) ([]work.AttemptRecord, error) {
@@ -658,11 +675,9 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 	return &result, evidenceIDs(latestEvidence), nil
 }
 
-func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate) (Receipt, error) {
-	identity := eventIdentity{
-		conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
-		runID: run.ID(), attemptID: attempt.ID(),
-	}
+func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity) (Receipt, error) {
+	identity.runID = run.ID()
+	identity.attemptID = attempt.ID()
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
 		Contract: contract, Authority: grant, Approver: h.approvals.bind(identity),
@@ -816,6 +831,10 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	delivery, err := h.dependencies.OutcomeGovernor.OfferCandidate(deliveryID, finalRun, finishedAttempt, candidate, acceptance, limits)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("offer candidate: %w", err)
+	}
+	finalRun, err = h.dependencies.WorkGovernor.AttachOutcomeDelivery(finalRun, delivery.ID())
+	if err != nil {
+		return Receipt{}, fmt.Errorf("link Delivery candidate: %w", err)
 	}
 	if err := h.dependencies.Store.PublishRunOutcome(ctx, run, finalRun, finishedAttempt, acceptance, delivery); err != nil {
 		return Receipt{}, fmt.Errorf("publish Run outcome: %w", err)

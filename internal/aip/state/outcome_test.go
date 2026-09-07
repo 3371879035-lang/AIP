@@ -64,6 +64,10 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	completed, err = workGovernor.AttachOutcomeDelivery(completed, delivery.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Simulate a process ending after the retry-safe Delivery write but before
 	// the authoritative Run commit.
 	if err := store.SaveDeliveryCandidate(ctx, run, finished, acceptance, delivery); err != nil {
@@ -73,7 +77,7 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	loadedRun, err := store.LoadRun(workGovernor, "run-1")
-	if err != nil || loadedRun.Status() != work.RunCompleted {
+	if err != nil || loadedRun.Status() != work.RunCompleted || len(loadedRun.DeliveryRecordIDs()) != 1 {
 		t.Fatalf("LoadRun = %#v, %v", loadedRun, err)
 	}
 

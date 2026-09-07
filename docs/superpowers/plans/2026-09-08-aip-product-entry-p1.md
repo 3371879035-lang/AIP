@@ -82,16 +82,16 @@
 - [x] Make the AIP Authority owner persist only the pending request correlation needed for the current action. On process restart, discard one-time approval and recreate the action request when explicitly continuing.
 - [x] Emit public approval events and connect Host action methods. Do not add a second permission setting or change standard profiles.
 - [x] Run `go test ./internal/permission ./internal/aip/authority ./internal/aip/host ./internal/aip/e2e -run 'Approval|Ask|Deny|Capability' -count=1` and the complete `./internal/aip/... ./cmd/aip` suite; both exited 0.
-- [ ] Commit as `Connect approvals to AIP authority`.
+- [x] Commit as `Connect approvals to AIP authority` (`f65c85c2d`).
 
 ## Task 6: Build A Real Development CLI
 
-- [ ] Add black-box failing tests that compile `cmd/aip`, launch it twice against a local scripted HTTP provider, and drive newline-delimited JSON or stable subcommands for: create/open conversation, submit text and exact attachments, confirm understanding, subscribe to progress, answer approval, stop, continue, list status, show candidate, and read history.
-- [ ] Add black-box tests for a normal chat with exactly one provider request and no Run files, a Word attachment inspected before Run, a task that modifies a candidate, process restart and continuation, and two concurrent conversations.
-- [ ] Replace the help-only command with the minimal stable CLI. Required roots and config are explicit flags or AIP environment settings; no fallback to old home directories, boot.Build, Controller, or legacy session commands.
-- [ ] Make output concise by default and expose technical details separately. Do not print private reasoning or serialize raw internal records as the normal answer.
-- [ ] Keep `help` and `version`; report source revision/build identity in version output. Do not claim this development CLI replaced the installed desktop application.
-- [ ] Run the compiled binary tests, then manually run the binary against the scripted local provider and inspect state/candidate files.
+- [x] Add black-box failing tests that compile `cmd/aip`, launch it twice against a local scripted HTTP provider, and drive newline-delimited JSON or stable subcommands for: create/open conversation, submit text and exact attachments, confirm understanding, subscribe to progress, answer approval, stop, continue, list status, show candidate, and read history.
+- [x] Add black-box tests for a normal chat with exactly one provider request and no Run files, a Word attachment inspected before Run, a task that modifies a candidate, process restart and continuation, and two concurrent conversations.
+- [x] Replace the help-only command with the minimal stable CLI. Required roots and config are explicit flags or AIP environment settings; no fallback to old home directories, boot.Build, Controller, or legacy session commands.
+- [x] Make output concise by default and expose technical details separately. Do not print private reasoning or serialize raw internal records as the normal answer.
+- [x] Keep `help` and `version`; report source revision/build identity in version output. Do not claim this development CLI replaced the installed desktop application.
+- [x] Run the compiled binary tests against the scripted local provider and inspect their persisted state/candidate files.
 - [ ] Commit as `Make the AIP development command usable`.
 
 ## Task 7: P1 Regression And Independent Review

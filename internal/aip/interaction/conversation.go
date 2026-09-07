@@ -26,6 +26,7 @@ type committedTurn struct {
 	RequestID       string              `json:"request_id"`
 	RequestHash     string              `json:"request_hash"`
 	TurnID          string              `json:"turn_id"`
+	UserInput       string              `json:"user_input,omitempty"`
 	Disposition     Disposition         `json:"disposition"`
 	Message         string              `json:"message"`
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
@@ -96,7 +97,7 @@ func (state *conversationState) commit(request Request, result Result) error {
 	}
 	state.Turns = append(state.Turns, committedTurn{
 		Sequence: uint64(len(state.Turns) + 1), RequestID: request.RequestID, RequestHash: hash,
-		TurnID: request.TurnID, Disposition: result.Disposition, Message: result.Message,
+		TurnID: request.TurnID, UserInput: request.UserInput, Disposition: result.Disposition, Message: result.Message,
 		Contract: cloneContract(result.Contract), UnderstandingID: result.UnderstandingID,
 	})
 	return nil

@@ -291,6 +291,34 @@ func (s *Store) ListRunIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// FindRunByRequest resolves a committed top-level request through authenticated
+// Work records. It deliberately keeps no second correlation index.
+func (s *Store) FindRunByRequest(ctx context.Context, governor *work.Governor, conversationID, requestID string) (work.RunRecord, bool, error) {
+	if strings.TrimSpace(conversationID) == "" || strings.TrimSpace(requestID) == "" {
+		return work.RunRecord{}, false, nil
+	}
+	ids, err := s.ListRunIDs(ctx)
+	if err != nil {
+		return work.RunRecord{}, false, err
+	}
+	var match work.RunRecord
+	found := false
+	for _, id := range ids {
+		run, err := s.LoadRun(governor, id)
+		if err != nil {
+			return work.RunRecord{}, false, err
+		}
+		if run.ConversationID() != conversationID || run.RequestID() != requestID {
+			continue
+		}
+		if found {
+			return work.RunRecord{}, false, fmt.Errorf("request %q is linked to more than one Run", requestID)
+		}
+		match, found = run, true
+	}
+	return match, found, nil
+}
+
 // SaveResumption publishes a fresh running Attempt and then commits the
 // blocked-to-running Run successor that links it.
 func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, nextAttempt work.AttemptRecord) error {

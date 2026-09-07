@@ -74,6 +74,9 @@ Do not place implementation choices such as language, framework, algorithm, file
 type ProviderDecider struct {
 	provider       provider.Provider
 	session        *agent.Session
+	store          *conversationStore
+	state          conversationState
+	loaded         bool
 	turnMu         sync.Mutex
 	conversationID string
 	pending        *pendingUnderstanding
@@ -88,6 +91,14 @@ func NewProviderDecider(model provider.Provider) *ProviderDecider {
 	return &ProviderDecider{provider: model, session: agent.NewSession(initialSystemPrompt)}
 }
 
+func NewPersistentProviderDecider(model provider.Provider, root string) (*ProviderDecider, error) {
+	store, err := newConversationStore(root)
+	if err != nil {
+		return nil, err
+	}
+	return &ProviderDecider{provider: model, store: store}, nil
+}
+
 // Decide performs one model call. A narrowly mechanical repair may remove one
 // surrounding JSON code fence, but semantic validation never triggers another
 // provider call or a new interpretation of the user's request.
@@ -97,11 +108,11 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	}
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
-	if d.session == nil {
-		return Result{}, fmt.Errorf("interaction conversation is required")
-	}
 	if strings.TrimSpace(request.ConversationID) == "" || strings.TrimSpace(request.TurnID) == "" {
 		return Result{}, fmt.Errorf("interaction conversation and turn IDs are required")
+	}
+	if err := d.loadConversation(request.ConversationID); err != nil {
+		return Result{}, err
 	}
 	if d.conversationID == "" {
 		d.conversationID = request.ConversationID
@@ -110,6 +121,13 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	}
 	if err := d.validateCorrelation(request); err != nil {
 		return Result{}, err
+	}
+	if d.store != nil {
+		if result, found, err := d.state.committed(request); err != nil {
+			return Result{}, err
+		} else if found {
+			return result, nil
+		}
 	}
 	registry, gate, err := interactionTools(request)
 	if err != nil {
@@ -159,7 +177,35 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	}
 	d.session.Add(provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
 	d.commitUnderstanding(request, result)
+	if d.store != nil {
+		if err := d.state.commit(request, result); err != nil {
+			return Result{}, err
+		}
+		if err := d.store.save(d.session, d.state); err != nil {
+			return Result{}, err
+		}
+	}
 	return result, nil
+}
+
+func (d *ProviderDecider) loadConversation(conversationID string) error {
+	if d.loaded || d.store == nil {
+		if d.session == nil {
+			return fmt.Errorf("interaction conversation is required")
+		}
+		return nil
+	}
+	session, state, err := d.store.load(conversationID)
+	if err != nil {
+		return err
+	}
+	d.session = session
+	d.state = state
+	if state.PendingUnderstandingID != "" {
+		d.pending = &pendingUnderstanding{id: state.PendingUnderstandingID, turnID: state.PendingUnderstandingTurnID}
+	}
+	d.loaded = true
+	return nil
 }
 
 func protocolUsedExecutableTool(messages []provider.Message) bool {
@@ -192,10 +238,14 @@ func (d *ProviderDecider) commitUnderstanding(request Request, result Result) {
 		d.pending = &pendingUnderstanding{
 			id: result.UnderstandingID, turnID: request.TurnID,
 		}
+		d.state.PendingUnderstandingID = result.UnderstandingID
+		d.state.PendingUnderstandingTurnID = request.TurnID
 		return
 	}
 	if request.InReplyToTurnID != "" || request.ConfirmUnderstandingID != "" || result.Disposition == Run {
 		d.pending = nil
+		d.state.PendingUnderstandingID = ""
+		d.state.PendingUnderstandingTurnID = ""
 	}
 }
 

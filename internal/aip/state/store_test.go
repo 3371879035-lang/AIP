@@ -56,6 +56,48 @@ func TestImmutableRecordsCannotBeOverwritten(t *testing.T) {
 	}
 }
 
+func TestFindRunByRequestUsesAuthenticatedWorkCorrelation(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	governor := work.NewGovernor()
+	authorityGovernor := authority.NewGovernor()
+	createdAt := time.Unix(100, 0).UTC()
+	contract, err := governor.NewTaskContractRevision("run-correlated", 1, work.ContractDraft{
+		Goal: "produce a report", ObservableResults: []string{"the report exists"},
+	}, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := governor.NewRun(work.NewRunParams{
+		ID: "run-correlated", ConversationID: "conversation-1", RequestID: "request-1", TurnID: "turn-1",
+		ContractRevision: contract, AuthorityGrantID: "authority-0001",
+		CandidateWorkspaceRoot: t.TempDir(), CreatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := governor.NewAttempt(run, 1, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := newRunGrant(t, authorityGovernor, run, run.CandidateWorkspaceRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+
+	got, found, err := store.FindRunByRequest(ctx, governor, "conversation-1", "request-1")
+	if err != nil || !found || got.ID() != run.ID() {
+		t.Fatalf("FindRunByRequest = %q, %v, %v", got.ID(), found, err)
+	}
+	if _, found, err := store.FindRunByRequest(ctx, governor, "conversation-2", "request-1"); err != nil || found {
+		t.Fatalf("cross-conversation lookup = found %v, err %v", found, err)
+	}
+}
+
 func TestLoadAuthorityRejectsTampering(t *testing.T) {
 	root := t.TempDir()
 	workGovernor, authorityGovernor, contract, run, attempt, grant := newRecords(t, "run-1")

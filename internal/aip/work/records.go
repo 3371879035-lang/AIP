@@ -154,6 +154,10 @@ func (g *Governor) RestoreTaskContractRevision(data []byte) (TaskContractRevisio
 
 type NewRunParams struct {
 	ID                     string
+	ConversationID         string
+	RequestID              string
+	TurnID                 string
+	UnderstandingID        string
 	ContractRevision       TaskContractRevision
 	AuthorityGrantID       string
 	CandidateWorkspaceRoot string
@@ -167,6 +171,10 @@ type RunRecord struct {
 	contractRevisionID     string
 	contractIdentity       string
 	authorityGrantID       string
+	conversationID         string
+	requestID              string
+	turnID                 string
+	understandingID        string
 	attemptIDs             []string
 	checkpointIDs          []string
 	deliveryRecordIDs      []string
@@ -206,6 +214,8 @@ func (g *Governor) NewRun(params NewRunParams) (RunRecord, error) {
 		owner: g.identity, id: params.ID, lineageID: newOpaqueID("run-lineage"),
 		contractRevisionID: params.ContractRevision.id, contractIdentity: params.ContractRevision.identity,
 		authorityGrantID: params.AuthorityGrantID, attemptIDs: []string{"attempt-0001"},
+		conversationID: params.ConversationID, requestID: params.RequestID,
+		turnID: params.TurnID, understandingID: params.UnderstandingID,
 		candidateWorkspaceRoot: params.CandidateWorkspaceRoot,
 		createdAt:              params.CreatedAt, updatedAt: params.CreatedAt, version: 1, status: RunRunning,
 	}
@@ -217,6 +227,10 @@ func (r RunRecord) LineageID() string              { return r.lineageID }
 func (r RunRecord) ContractRevisionID() string     { return r.contractRevisionID }
 func (r RunRecord) ContractIdentity() string       { return r.contractIdentity }
 func (r RunRecord) AuthorityGrantID() string       { return r.authorityGrantID }
+func (r RunRecord) ConversationID() string         { return r.conversationID }
+func (r RunRecord) RequestID() string              { return r.requestID }
+func (r RunRecord) TurnID() string                 { return r.turnID }
+func (r RunRecord) UnderstandingID() string        { return r.understandingID }
 func (r RunRecord) CandidateWorkspaceRoot() string { return r.candidateWorkspaceRoot }
 func (r RunRecord) AcceptanceID() string           { return r.acceptanceID }
 func (r RunRecord) BlockReason() string            { return r.blockReason }
@@ -236,6 +250,10 @@ type runWire struct {
 	ContractRevisionID     string    `json:"contract_revision_id"`
 	ContractIdentity       string    `json:"contract_identity"`
 	AuthorityGrantID       string    `json:"authority_grant_id"`
+	ConversationID         string    `json:"conversation_id,omitempty"`
+	RequestID              string    `json:"request_id,omitempty"`
+	TurnID                 string    `json:"turn_id,omitempty"`
+	UnderstandingID        string    `json:"understanding_id,omitempty"`
 	AttemptIDs             []string  `json:"attempt_ids"`
 	CheckpointIDs          []string  `json:"checkpoint_ids,omitempty"`
 	DeliveryRecordIDs      []string  `json:"delivery_record_ids,omitempty"`
@@ -259,7 +277,9 @@ func (r RunRecord) MarshalJSON() ([]byte, error) {
 		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID,
-		AttemptIDs:       r.AttemptIDs(), CheckpointIDs: r.CheckpointIDs(),
+		ConversationID:   r.conversationID, RequestID: r.requestID,
+		TurnID: r.turnID, UnderstandingID: r.understandingID,
+		AttemptIDs: r.AttemptIDs(), CheckpointIDs: r.CheckpointIDs(),
 		DeliveryRecordIDs: r.DeliveryRecordIDs(), CandidateWorkspaceRoot: r.candidateWorkspaceRoot,
 		AcceptanceID: r.acceptanceID, BlockReason: r.blockReason, TerminalReason: r.terminalReason,
 		CreatedAt: r.createdAt, UpdatedAt: r.updatedAt, Version: r.version,
@@ -291,6 +311,8 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 		owner: g.identity, id: wire.ID, lineageID: wire.LineageID,
 		contractRevisionID: wire.ContractRevisionID, contractIdentity: wire.ContractIdentity,
 		authorityGrantID: wire.AuthorityGrantID, attemptIDs: append([]string(nil), wire.AttemptIDs...),
+		conversationID: wire.ConversationID, requestID: wire.RequestID,
+		turnID: wire.TurnID, understandingID: wire.UnderstandingID,
 		checkpointIDs:          append([]string(nil), wire.CheckpointIDs...),
 		deliveryRecordIDs:      append([]string(nil), wire.DeliveryRecordIDs...),
 		candidateWorkspaceRoot: wire.CandidateWorkspaceRoot, acceptanceID: wire.AcceptanceID,
@@ -484,6 +506,8 @@ func (r RunRecord) authenticationTag() string {
 		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID, AttemptIDs: r.AttemptIDs(),
+		ConversationID: r.conversationID, RequestID: r.requestID,
+		TurnID: r.turnID, UnderstandingID: r.understandingID,
 		CheckpointIDs: r.CheckpointIDs(), DeliveryRecordIDs: r.DeliveryRecordIDs(),
 		CandidateWorkspaceRoot: r.candidateWorkspaceRoot, AcceptanceID: r.acceptanceID,
 		BlockReason: r.blockReason, TerminalReason: r.terminalReason, CreatedAt: r.createdAt,
@@ -565,6 +589,18 @@ func validateContract(record TaskContractRevision) error {
 }
 
 func validateRun(run RunRecord) error {
+	correlationFields := []string{run.conversationID, run.requestID, run.turnID}
+	correlated := false
+	for _, value := range correlationFields {
+		correlated = correlated || strings.TrimSpace(value) != ""
+	}
+	if correlated {
+		for _, value := range correlationFields {
+			if strings.TrimSpace(value) == "" {
+				return fmt.Errorf("correlated run requires conversation, request, and turn IDs")
+			}
+		}
+	}
 	if run.owner == nil || run.owner.ID() == "" || !validRecordID(run.id) || !validRecordID(run.lineageID) ||
 		!validRecordID(run.contractRevisionID) || !validDigest(run.contractIdentity) ||
 		!validRecordID(run.authorityGrantID) ||

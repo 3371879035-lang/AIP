@@ -24,6 +24,7 @@ const (
 // granted for this exact turn.
 type Request struct {
 	ConversationID         string
+	RequestID              string
 	TurnID                 string
 	UserInput              string
 	InReplyToTurnID        string

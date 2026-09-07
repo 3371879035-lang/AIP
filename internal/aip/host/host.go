@@ -61,6 +61,7 @@ type TurnHost struct {
 
 type TurnRequest struct {
 	ConversationID         string
+	RequestID              string
 	UserInput              string
 	InReplyToTurnID        string
 	ConfirmUnderstandingID string
@@ -75,6 +76,7 @@ type TurnRequest struct {
 type Receipt struct {
 	Disposition     interaction.Disposition
 	Message         string
+	RequestID       string
 	TurnID          string
 	UnderstandingID string
 	Understanding   *work.ContractDraft
@@ -123,6 +125,11 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 	if err != nil {
 		return Receipt{}, err
 	}
+	if existing, found, err := h.dependencies.Store.FindRunByRequest(ctx, h.dependencies.WorkGovernor, prepared.request.ConversationID, prepared.request.RequestID); err != nil {
+		return Receipt{}, fmt.Errorf("resolve committed request: %w", err)
+	} else if found {
+		return h.receiptForExistingRun(existing, prepared.request), nil
+	}
 	result, err := h.dependencies.Decider.Decide(ctx, prepared.request)
 	if err != nil {
 		if errors.Is(err, interaction.ErrInteractionFormat) {
@@ -135,16 +142,17 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 	}
 	switch result.Disposition {
 	case interaction.Chat:
-		return Receipt{Disposition: interaction.Chat, Message: result.Message, TurnID: prepared.request.TurnID}, nil
+		return Receipt{Disposition: interaction.Chat, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
 	case interaction.Explore:
-		return Receipt{Disposition: interaction.Explore, Message: result.Message, TurnID: prepared.request.TurnID}, nil
+		return Receipt{Disposition: interaction.Explore, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
 	case interaction.Clarify:
 		return Receipt{
-			Disposition: interaction.Clarify, Message: result.Message, TurnID: prepared.request.TurnID,
+			Disposition: interaction.Clarify, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID,
 			UnderstandingID: result.UnderstandingID, Understanding: cloneDraft(result.Contract),
 		}, nil
 	case interaction.Run:
-		receipt, runErr := h.handleRun(ctx, request, result, prepared.inputs, prepared.scope)
+		receipt, runErr := h.handleRun(ctx, request, prepared.request, result, prepared.inputs, prepared.scope)
+		receipt.RequestID = prepared.request.RequestID
 		receipt.TurnID = prepared.request.TurnID
 		receipt.UnderstandingID = result.UnderstandingID
 		receipt.Understanding = cloneDraft(result.Contract)
@@ -186,6 +194,10 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 		InReplyToTurnID:        request.InReplyToTurnID,
 		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
 	}}
+	prepared.request.RequestID = strings.TrimSpace(request.RequestID)
+	if prepared.request.RequestID == "" {
+		prepared.request.RequestID = turnID
+	}
 	if len(request.Inputs) != 0 {
 		if err := authority.ValidateScopeForInputSpecs(scope, request.Inputs); err != nil {
 			return preparedInteraction{}, fmt.Errorf("authorize interaction inputs before registration: %w", err)
@@ -320,7 +332,7 @@ func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error
 	return receipts, nil
 }
 
-func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (Receipt, error) {
+func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionRequest interaction.Request, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (Receipt, error) {
 	requestedWorkspace := strings.TrimSpace(request.Workspace)
 	if requestedWorkspace == "" {
 		return Receipt{}, fmt.Errorf("source workspace is required for a Run")
@@ -361,6 +373,8 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	}
 	run, err := h.dependencies.WorkGovernor.NewRun(work.NewRunParams{
 		ID: runID, ContractRevision: contract, AuthorityGrantID: authorityID,
+		ConversationID: interactionRequest.ConversationID, RequestID: interactionRequest.RequestID,
+		TurnID: interactionRequest.TurnID, UnderstandingID: interactionResult.UnderstandingID,
 		CandidateWorkspaceRoot: runRoot, CreatedAt: createdAt,
 	})
 	if err != nil {
@@ -382,6 +396,26 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
 	}
 	return h.executeAttempt(ctx, contract, run, attempt, grant, candidate)
+}
+
+func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction.Request) Receipt {
+	message := "This request already owns an AIP Run."
+	switch run.Status() {
+	case work.RunRunning:
+		message = "This task is already running."
+	case work.RunBlocked:
+		message = "This task is paused and can be continued."
+	case work.RunCompleted:
+		message = "This task is already completed."
+	case work.RunCancelled:
+		message = "This task was cancelled."
+	case work.RunFailed:
+		message = "This task has ended without completion."
+	}
+	return Receipt{
+		Disposition: interaction.Run, Message: message, RequestID: request.RequestID,
+		TurnID: run.TurnID(), UnderstandingID: run.UnderstandingID(), RunID: run.ID(), RunStatus: run.Status(),
+	}
 }
 
 func (h *TurnHost) handleContinuation(ctx context.Context, runID string) (Receipt, error) {

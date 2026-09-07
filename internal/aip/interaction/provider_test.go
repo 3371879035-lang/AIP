@@ -11,6 +11,7 @@ import (
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/provider"
+	sessionstore "reasonix/internal/store"
 )
 
 func interactionRequest(input string) Request {
@@ -430,5 +431,250 @@ func TestProviderDeciderRecordsReadToolUseAsExploreFact(t *testing.T) {
 	})
 	if err != nil || result.Disposition != Explore {
 		t.Fatalf("read interaction = %+v, %v", result, err)
+	}
+}
+
+func TestPersistentProviderDeciderRestoresConversationAndPendingUnderstanding(t *testing.T) {
+	root := t.TempDir()
+	firstModel := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"clarify",
+		"message":"Should the output be JSON?",
+		"task_contract":{
+			"goal":"Create a task summary.",
+			"observable_results":["A readable summary exists."],
+			"unresolved_decisions":["Should the output be JSON?"]
+		}
+	}`))
+	first, err := NewPersistentProviderDecider(firstModel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("Create a summary.")
+	request.RequestID = "request-1"
+	result, err := first.Decide(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secondModel := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"run",
+		"message":"I will create the JSON summary.",
+		"task_contract":{
+			"goal":"Create a task summary.",
+			"observable_results":["A readable summary exists."]
+		}
+	}`))
+	restored, err := NewPersistentProviderDecider(secondModel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := restored.Decide(context.Background(), Request{
+		ConversationID: "conversation-1", RequestID: "request-2", TurnID: "turn-2", UserInput: "Yes.",
+		InReplyToTurnID: "turn-1", ConfirmUnderstandingID: result.UnderstandingID,
+	})
+	if err != nil || confirmed.Disposition != Run {
+		t.Fatalf("restored decision = %+v, %v", confirmed, err)
+	}
+	if got := secondModel.Requests()[0].Messages; len(got) < 4 || !strings.Contains(got[2].Content, "Should the output be JSON?") {
+		t.Fatalf("restored parent conversation = %+v", got)
+	}
+}
+
+func TestPersistentProviderDeciderReturnsCommittedRequestWithoutModelCall(t *testing.T) {
+	root := t.TempDir()
+	model := testutil.NewMock("interaction", submitTurn(`{"disposition":"chat","message":"Persisted answer."}`))
+	first, err := NewPersistentProviderDecider(model, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("What is AIP?")
+	request.RequestID = "request-1"
+	want, err := first.Decide(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	retryModel := testutil.NewMock("must-not-run")
+	restored, err := NewPersistentProviderDecider(retryModel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.Decide(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Message != want.Message || got.Disposition != want.Disposition || retryModel.CallCount() != 0 {
+		t.Fatalf("deduplicated result = %+v, calls=%d", got, retryModel.CallCount())
+	}
+}
+
+func TestPersistentProviderDeciderRejectsRequestIDReuseWithDifferentInput(t *testing.T) {
+	root := t.TempDir()
+	model := testutil.NewMock("interaction", submitTurn(`{"disposition":"chat","message":"Persisted answer."}`))
+	decider, err := NewPersistentProviderDecider(model, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("First input.")
+	request.RequestID = "request-1"
+	if _, err := decider.Decide(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewPersistentProviderDecider(testutil.NewMock("must-not-run"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = interactionRequest("Different input.")
+	request.RequestID = "request-1"
+	if _, err := restored.Decide(context.Background(), request); !errors.Is(err, ErrInteractionSemantics) {
+		t.Fatalf("request ID reuse error = %v", err)
+	}
+}
+
+func TestPersistentProviderDeciderRejectsCorruptConversationMetadata(t *testing.T) {
+	root := t.TempDir()
+	model := testutil.NewMock("interaction", submitTurn(`{"disposition":"chat","message":"Persisted answer."}`))
+	decider, err := NewPersistentProviderDecider(model, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("First input.")
+	request.RequestID = "request-1"
+	if _, err := decider.Decide(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := filepath.Glob(filepath.Join(root, "*.meta.json"))
+	if err != nil || len(metadata) != 1 {
+		t.Fatalf("metadata paths = %v, %v", metadata, err)
+	}
+	if err := os.WriteFile(metadata[0], []byte(`{"schema":1,"conversation_id":"other"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewPersistentProviderDecider(testutil.NewMock("must-not-run"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.RequestID = "request-2"
+	request.TurnID = "turn-2"
+	if _, err := restored.Decide(context.Background(), request); err == nil {
+		t.Fatal("corrupt conversation metadata was accepted")
+	}
+}
+
+func TestPersistentProviderDeciderDetectsStaleConversationWriter(t *testing.T) {
+	root := t.TempDir()
+	seed := testutil.NewMock("seed", submitTurn(`{"disposition":"chat","message":"seed"}`))
+	first, err := NewPersistentProviderDecider(seed, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("seed")
+	request.RequestID = "request-1"
+	if _, err := first.Decide(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	left, err := NewPersistentProviderDecider(testutil.NewMock("left", submitTurn(`{"disposition":"chat","message":"left"}`)), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := NewPersistentProviderDecider(testutil.NewMock("right", submitTurn(`{"disposition":"chat","message":"right"}`)), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftRequest := interactionRequest("left")
+	leftRequest.RequestID, leftRequest.TurnID = "request-2", "turn-2"
+	rightRequest := interactionRequest("right")
+	rightRequest.RequestID, rightRequest.TurnID = "request-3", "turn-3"
+	// Both runtimes first restore the same committed prefix.
+	if err := left.loadConversation("conversation-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := right.loadConversation("conversation-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := left.Decide(context.Background(), leftRequest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := right.Decide(context.Background(), rightRequest); err == nil {
+		t.Fatal("stale conversation writer replaced newer history")
+	}
+}
+
+func TestPersistentProviderDeciderKeepsConversationsIsolatedOnDisk(t *testing.T) {
+	root := t.TempDir()
+	left, err := NewPersistentProviderDecider(testutil.NewMock("left", submitTurn(`{"disposition":"chat","message":"left"}`)), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := NewPersistentProviderDecider(testutil.NewMock("right", submitTurn(`{"disposition":"chat","message":"right"}`)), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftRequest := interactionRequest("left")
+	leftRequest.RequestID = "request-left"
+	rightRequest := interactionRequest("right")
+	rightRequest.ConversationID, rightRequest.RequestID = "conversation-2", "request-right"
+	if _, err := left.Decide(context.Background(), leftRequest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := right.Decide(context.Background(), rightRequest); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := filepath.Glob(filepath.Join(root, "*.meta.json"))
+	if err != nil || len(metadata) != 2 {
+		t.Fatalf("conversation metadata = %v, %v", metadata, err)
+	}
+}
+
+func TestPersistentProviderDeciderRecoversTruncatedSessionEventTail(t *testing.T) {
+	root := t.TempDir()
+	seed := testutil.NewMock("seed", submitTurn(`{"disposition":"chat","message":"seed answer"}`))
+	first, err := NewPersistentProviderDecider(seed, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("seed question")
+	request.RequestID = "request-1"
+	if _, err := first.Decide(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := filepath.Glob(filepath.Join(root, "*.jsonl"))
+	if err == nil {
+		filtered := sessions[:0]
+		for _, path := range sessions {
+			if !strings.HasSuffix(path, ".events.jsonl") {
+				filtered = append(filtered, path)
+			}
+		}
+		sessions = filtered
+	}
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("session paths = %v, %v", sessions, err)
+	}
+	events, err := os.OpenFile(sessionstore.SessionEventLog(sessions[0]), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := events.WriteString(`{"schema_version":1`); err != nil {
+		_ = events.Close()
+		t.Fatal(err)
+	}
+	if err := events.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	nextModel := testutil.NewMock("next", submitTurn(`{"disposition":"chat","message":"continued"}`))
+	restored, err := NewPersistentProviderDecider(nextModel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := interactionRequest("continue")
+	next.RequestID, next.TurnID = "request-2", "turn-2"
+	if _, err := restored.Decide(context.Background(), next); err != nil {
+		t.Fatalf("continue after truncated event tail: %v", err)
+	}
+	if got := nextModel.Requests()[0].Messages; len(got) < 4 || !strings.Contains(got[2].Content, "seed answer") {
+		t.Fatalf("recovered conversation = %+v", got)
 	}
 }

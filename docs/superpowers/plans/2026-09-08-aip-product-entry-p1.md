@@ -41,15 +41,15 @@
 
 ## Task 2: Persist One Parent Conversation And Correlations
 
-- [ ] Add failing tests for save/load of conversation ID, validated message sequence, pending UnderstandingID/TurnID, monotonically committed turns, and RequestID-to-RunID correlation.
-- [ ] Add a crash-window test: initial Run and committed request correlation exist but the visible assistant result is absent; the same RequestID must recover the original Run and must not call the model or create another Run.
-- [ ] Add corruption, truncated-tail, stale-rewrite, and cross-conversation correlation tests using the existing session/event-log behavior. Secrets and tool output remain data, never persistence instructions.
-- [ ] Implement typed records in `interaction/conversation.go`. They may contain IDs, request hashes, message commit positions, and correlation IDs; they must not contain RunStatus, Verification, Delivery, Authority decisions, or cloned Work records.
-- [ ] Reuse `agent.Session` save/load and event-log mechanics through `interaction/store.go`; centralize AIP paths under the explicit state root. Do not call legacy session discovery or recovery policy.
-- [ ] Extend ProviderDecider construction/restoration so the model receives the single restored parent session and the current pending understanding. Reject stale replies after reload.
-- [ ] Change initial work publication so request correlation and initial Work records are committed together or are deterministically reconcilable before model/tool execution. A retry first looks up the committed correlation.
-- [ ] Run `go test ./internal/aip/interaction ./internal/aip/state ./internal/aip/e2e -run 'Conversation|Correlation|CrashWindow|Understanding' -count=1`.
-- [ ] Commit as `Persist AIP parent conversations`.
+- [x] Add failing tests for save/load of conversation ID, validated message sequence, pending UnderstandingID/TurnID, monotonically committed turns, and RequestID-to-RunID correlation.
+- [x] Add a crash-window test: initial Run and committed request correlation exist but the visible assistant result is absent; the same RequestID must recover the original Run and must not call the model or create another Run.
+- [x] Add corruption, truncated-tail, stale-rewrite, and cross-conversation correlation tests using the existing session/event-log behavior. Secrets and tool output remain data, never persistence instructions.
+- [x] Implement typed records in `interaction/conversation.go`. They may contain IDs, request hashes, message commit positions, and correlation IDs; they must not contain RunStatus, Verification, Delivery, Authority decisions, or cloned Work records.
+- [x] Reuse `agent.Session` save/load and event-log mechanics through `interaction/store.go`; centralize AIP paths under the explicit state root. Do not call legacy session discovery or recovery policy.
+- [x] Extend ProviderDecider construction/restoration so the model receives the single restored parent session and the current pending understanding. Reject stale replies after reload.
+- [x] Change initial work publication so request correlation and initial Work records are committed together or are deterministically reconcilable before model/tool execution. A retry first looks up the committed correlation.
+- [x] Run the focused conversation/correlation/crash-window/understanding tests and the complete `./internal/aip/... ./cmd/aip` suite; both exited 0.
+- [x] Commit as `Persist AIP parent conversations`.
 
 ## Task 3: Stream AIP Events Without Creating Event Authority
 

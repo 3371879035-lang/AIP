@@ -113,8 +113,12 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, err
 	}
+	decider, err := interaction.NewPersistentProviderDecider(options.InteractionProvider, filepath.Join(stateRoot, "conversations"))
+	if err != nil {
+		return nil, fmt.Errorf("compose AIP conversation store: %w", err)
+	}
 	return host.New(host.Dependencies{
-		Decider: interaction.NewProviderDecider(options.InteractionProvider), Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
+		Decider: decider, Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
 		Store: store, WorkGovernor: workGovernor,
 		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,

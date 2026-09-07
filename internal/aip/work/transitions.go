@@ -75,6 +75,8 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if previous.owner != next.owner || previous.id != next.id || previous.lineageID != next.lineageID ||
 		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
 		previous.authorityGrantID != next.authorityGrantID ||
+		previous.conversationID != next.conversationID || previous.requestID != next.requestID ||
+		previous.turnID != next.turnID || previous.understandingID != next.understandingID ||
 		previous.candidateWorkspaceRoot != next.candidateWorkspaceRoot || !previous.createdAt.Equal(next.createdAt) {
 		return fmt.Errorf("Run successor changed ownership or immutable identity")
 	}

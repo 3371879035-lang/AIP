@@ -1,0 +1,150 @@
+package interaction
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"reasonix/internal/aip/work"
+)
+
+const conversationSchema = 1
+
+type conversationState struct {
+	Schema                     int             `json:"schema"`
+	ConversationID             string          `json:"conversation_id"`
+	PendingUnderstandingID     string          `json:"pending_understanding_id,omitempty"`
+	PendingUnderstandingTurnID string          `json:"pending_understanding_turn_id,omitempty"`
+	MessageCount               int             `json:"message_count"`
+	Turns                      []committedTurn `json:"turns,omitempty"`
+}
+
+type committedTurn struct {
+	Sequence        uint64              `json:"sequence"`
+	RequestID       string              `json:"request_id"`
+	RequestHash     string              `json:"request_hash"`
+	TurnID          string              `json:"turn_id"`
+	Disposition     Disposition         `json:"disposition"`
+	Message         string              `json:"message"`
+	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
+	UnderstandingID string              `json:"understanding_id,omitempty"`
+}
+
+func newConversationState(conversationID string) conversationState {
+	return conversationState{Schema: conversationSchema, ConversationID: conversationID}
+}
+
+func (state conversationState) validate(conversationID string) error {
+	if state.Schema != conversationSchema || strings.TrimSpace(state.ConversationID) == "" || state.ConversationID != conversationID || state.MessageCount < 0 {
+		return fmt.Errorf("conversation metadata identity is invalid")
+	}
+	if (state.PendingUnderstandingID == "") != (state.PendingUnderstandingTurnID == "") {
+		return fmt.Errorf("conversation pending understanding is incomplete")
+	}
+	seenRequests := make(map[string]struct{}, len(state.Turns))
+	for index, turn := range state.Turns {
+		if turn.Sequence != uint64(index+1) || strings.TrimSpace(turn.RequestID) == "" ||
+			strings.TrimSpace(turn.TurnID) == "" || !validHash(turn.RequestHash) {
+			return fmt.Errorf("conversation turn %d is invalid", index+1)
+		}
+		if _, exists := seenRequests[turn.RequestID]; exists {
+			return fmt.Errorf("conversation request %q is committed more than once", turn.RequestID)
+		}
+		seenRequests[turn.RequestID] = struct{}{}
+		if err := Validate(turn.result()); err != nil {
+			return fmt.Errorf("conversation turn %d result is invalid: %w", index+1, err)
+		}
+	}
+	return nil
+}
+
+func (state conversationState) committed(request Request) (Result, bool, error) {
+	if strings.TrimSpace(request.RequestID) == "" {
+		return Result{}, false, nil
+	}
+	want, err := requestHash(request)
+	if err != nil {
+		return Result{}, false, err
+	}
+	for _, turn := range state.Turns {
+		if turn.RequestID != request.RequestID {
+			continue
+		}
+		if turn.RequestHash != want {
+			return Result{}, false, fmt.Errorf("%w: request ID was already committed with different input", ErrInteractionSemantics)
+		}
+		return turn.result(), true, nil
+	}
+	return Result{}, false, nil
+}
+
+func (state *conversationState) commit(request Request, result Result) error {
+	if strings.TrimSpace(request.RequestID) == "" {
+		return fmt.Errorf("persistent AIP interaction requires a request ID")
+	}
+	hash, err := requestHash(request)
+	if err != nil {
+		return err
+	}
+	if _, found, err := state.committed(request); err != nil || found {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: request ID is already committed", ErrInteractionSemantics)
+	}
+	state.Turns = append(state.Turns, committedTurn{
+		Sequence: uint64(len(state.Turns) + 1), RequestID: request.RequestID, RequestHash: hash,
+		TurnID: request.TurnID, Disposition: result.Disposition, Message: result.Message,
+		Contract: cloneContract(result.Contract), UnderstandingID: result.UnderstandingID,
+	})
+	return nil
+}
+
+func (turn committedTurn) result() Result {
+	return Result{
+		Disposition: turn.Disposition, Message: turn.Message,
+		Contract: cloneContract(turn.Contract), UnderstandingID: turn.UnderstandingID,
+	}
+}
+
+func requestHash(request Request) (string, error) {
+	payload := struct {
+		UserInput              string               `json:"user_input"`
+		InReplyToTurnID        string               `json:"in_reply_to_turn_id,omitempty"`
+		ConfirmUnderstandingID string               `json:"confirm_understanding_id,omitempty"`
+		Workspace              string               `json:"workspace,omitempty"`
+		Inputs                 []work.InputArtifact `json:"inputs,omitempty"`
+	}{
+		UserInput: request.UserInput, InReplyToTurnID: request.InReplyToTurnID,
+		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
+		Workspace:              request.Workspace, Inputs: append([]work.InputArtifact(nil), request.Inputs...),
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode AIP interaction request: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func cloneContract(contract *work.ContractDraft) *work.ContractDraft {
+	if contract == nil {
+		return nil
+	}
+	copy := *contract
+	copy.ObservableResults = append([]string(nil), contract.ObservableResults...)
+	copy.Constraints = append([]string(nil), contract.Constraints...)
+	copy.NonGoals = append([]string(nil), contract.NonGoals...)
+	copy.UnresolvedDecisions = append([]string(nil), contract.UnresolvedDecisions...)
+	return &copy
+}
+
+func validHash(value string) bool {
+	if !strings.HasPrefix(value, "sha256:") || len(value) != len("sha256:")+sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(value, "sha256:"))
+	return err == nil
+}

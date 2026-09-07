@@ -67,6 +67,7 @@ type Scope struct {
 	ReadFiles       []string
 	DisclosureRoots []string
 	DisclosureFiles []string
+	WriteRoots      []string
 }
 
 // Grant is immutable after construction. Collections are private and
@@ -164,12 +165,15 @@ func (g *Governor) NewInteractionGrant(id, conversationID, turnID string, scope 
 }
 
 func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Grant, error) {
+	if _, err := validateScope(scope); err != nil {
+		return Grant{}, err
+	}
 	candidateRoot := run.CandidateWorkspaceRoot()
 	readRoots := append([]string(nil), scope.ReadRoots...)
 	readFiles := append([]string(nil), scope.ReadFiles...)
 	disclosureRoots := append([]string(nil), scope.DisclosureRoots...)
 	disclosureFiles := append([]string(nil), scope.DisclosureFiles...)
-	var writeRoots []string
+	writeRoots := append([]string(nil), scope.WriteRoots...)
 	if containsCapability(scope.Capabilities, ReadLocal) {
 		readRoots = append(readRoots, candidateRoot)
 	}
@@ -177,7 +181,7 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 		disclosureRoots = append(disclosureRoots, candidateRoot)
 	}
 	if containsCapability(scope.Capabilities, WriteOrDelete) {
-		writeRoots = []string{candidateRoot}
+		writeRoots = append(writeRoots, candidateRoot)
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
@@ -262,6 +266,7 @@ type validatedScope struct {
 	readFiles       []string
 	disclosureRoots []string
 	disclosureFiles []string
+	writeRoots      []string
 }
 
 func validateScope(scope Scope) (validatedScope, error) {
@@ -288,6 +293,14 @@ func validateScope(scope Scope) (validatedScope, error) {
 	if err != nil {
 		return validatedScope{}, fmt.Errorf("disclosure files: %w", err)
 	}
+	writeRoots, err := canonicalRoots(scope.WriteRoots)
+	if err != nil {
+		return validatedScope{}, fmt.Errorf("write roots: %w", err)
+	}
+	// An empty write scope binds only to the Run's isolated candidate later.
+	if len(writeRoots) != 0 && !containsCapability(scope.Capabilities, WriteOrDelete) {
+		return validatedScope{}, fmt.Errorf("write roots supplied without WRITE_OR_DELETE")
+	}
 	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles); err != nil {
 		return validatedScope{}, err
 	}
@@ -299,7 +312,7 @@ func validateScope(scope Scope) (validatedScope, error) {
 	}
 	return validatedScope{
 		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
-		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles,
+		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
 }
 
@@ -352,7 +365,7 @@ func (g Grant) AllowsWritePath(path string) bool {
 }
 
 // ValidateForRun ensures that the persisted Grant is the one selected by this
-// exact Run lineage and authorizes only its isolated candidate for writes.
+// exact Run lineage and, when writes are granted, covers its candidate.
 func ValidateForRun(grant Grant, run work.RunRecord) error {
 	if err := validateGrant(grant); err != nil {
 		return err
@@ -361,7 +374,7 @@ func ValidateForRun(grant Grant, run work.RunRecord) error {
 		grant.RunLineageID() != run.LineageID() {
 		return fmt.Errorf("Authority Grant does not belong to this Run lineage")
 	}
-	if !grant.AllowsWritePath(run.CandidateWorkspaceRoot()) {
+	if grant.Allows(WriteOrDelete) && !grant.AllowsWritePath(run.CandidateWorkspaceRoot()) {
 		return fmt.Errorf("Authority Grant does not permit the Run candidate workspace")
 	}
 	return nil
@@ -499,6 +512,9 @@ func canonicalRoots(roots []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(roots))
 	result := make([]string, 0, len(roots))
 	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			return nil, fmt.Errorf("authority root must not be blank")
+		}
 		abs, err := filepath.Abs(strings.TrimSpace(root))
 		if err != nil {
 			return nil, err

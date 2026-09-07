@@ -49,7 +49,7 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewRunGrant("authority-1", run, runScope(source))
+	grant, err := authorityGovernor.NewRunGrant("authority-1", run, rawRunScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewRunGrant("authority-2", run1, runScope(source))
+	grant, err := authorityGovernor.NewRunGrant("authority-2", run1, rawRunScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := authorityGovernor.NewRunGrant("authority-verify", run, runScope(source))
+	grant, err := authorityGovernor.NewRunGrant("authority-verify", run, rawRunScope(source))
 	if err != nil {
 		t.Fatal(err)
 	}

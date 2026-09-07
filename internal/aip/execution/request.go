@@ -34,7 +34,8 @@ func ValidateRequest(request Request) error {
 	if err != nil {
 		return fmt.Errorf("resolve execution workspace: %w", err)
 	}
-	if !request.Authority.AllowsWritePath(abs) {
+	if !request.Authority.AllowsWritePath(abs) &&
+		(!request.Authority.AllowsReadPath(abs) || !request.Authority.AllowsDisclosurePath(abs)) {
 		return fmt.Errorf("execution workspace is outside current Authority")
 	}
 	for _, input := range request.Contract.Inputs() {

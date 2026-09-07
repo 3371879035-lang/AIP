@@ -66,7 +66,7 @@ type TurnRequest struct {
 	ConfirmUnderstandingID string
 	Workspace              string
 	Inputs                 []work.InputSpec
-	Authority              authority.Scope
+	Authority              authority.Selection
 	ContinueRunID          string
 }
 
@@ -108,6 +108,9 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
 	}
 	if strings.TrimSpace(request.ContinueRunID) != "" {
+		if !request.Authority.IsZero() {
+			return Receipt{}, fmt.Errorf("continuation uses the persisted Run Authority; a new permission selection cannot replace it")
+		}
 		_, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
 		if err != nil {
 			return Receipt{}, err
@@ -141,7 +144,7 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 			UnderstandingID: result.UnderstandingID, Understanding: cloneDraft(result.Contract),
 		}, nil
 	case interaction.Run:
-		receipt, runErr := h.handleRun(ctx, request, result, prepared.inputs)
+		receipt, runErr := h.handleRun(ctx, request, result, prepared.inputs, prepared.scope)
 		receipt.TurnID = prepared.request.TurnID
 		receipt.UnderstandingID = result.UnderstandingID
 		receipt.Understanding = cloneDraft(result.Contract)
@@ -166,32 +169,37 @@ func cloneDraft(draft *work.ContractDraft) *work.ContractDraft {
 type preparedInteraction struct {
 	request interaction.Request
 	inputs  []work.InputArtifact
+	scope   authority.Scope
 }
 
 func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction, error) {
+	scope, err := authority.CompileSelection(request.Authority, request.Workspace, request.Inputs)
+	if err != nil {
+		return preparedInteraction{}, fmt.Errorf("compile Authority selection: %w", err)
+	}
 	conversationID, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
 	if err != nil {
 		return preparedInteraction{}, err
 	}
-	prepared := preparedInteraction{request: interaction.Request{
+	prepared := preparedInteraction{scope: scope, request: interaction.Request{
 		ConversationID: conversationID, TurnID: turnID, UserInput: request.UserInput,
 		InReplyToTurnID:        request.InReplyToTurnID,
 		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
 	}}
 	if len(request.Inputs) != 0 {
-		if err := authority.ValidateScopeForInputSpecs(request.Authority, request.Inputs); err != nil {
+		if err := authority.ValidateScopeForInputSpecs(scope, request.Inputs); err != nil {
 			return preparedInteraction{}, fmt.Errorf("authorize interaction inputs before registration: %w", err)
 		}
 		prepared.inputs, err = work.RegisterInputs(request.Inputs)
 		if err != nil {
 			return preparedInteraction{}, fmt.Errorf("register interaction inputs: %w", err)
 		}
-		if err := authority.ValidateScopeForDisclosureInputs(request.Authority, prepared.inputs); err != nil {
+		if err := authority.ValidateScopeForDisclosureInputs(scope, prepared.inputs); err != nil {
 			return preparedInteraction{}, fmt.Errorf("authorize interaction input disclosure: %w", err)
 		}
 	}
 	workspace := strings.TrimSpace(request.Workspace)
-	if !interactionScopeRequested(request.Authority) || (workspace == "" && len(prepared.inputs) == 0) {
+	if !interactionScopeRequested(scope) || (workspace == "" && len(prepared.inputs) == 0) {
 		prepared.request.Inputs = append([]work.InputArtifact(nil), prepared.inputs...)
 		return prepared, nil
 	}
@@ -200,7 +208,7 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 		if err != nil {
 			return preparedInteraction{}, fmt.Errorf("resolve interaction workspace: %w", err)
 		}
-		if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
+		if err := authority.ValidateScopeForWorkspace(scope, workspace); err != nil {
 			return preparedInteraction{}, fmt.Errorf("validate interaction workspace Authority: %w", err)
 		}
 	}
@@ -208,7 +216,7 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 	if err != nil {
 		return preparedInteraction{}, err
 	}
-	grant, err := h.dependencies.AuthorityGovernor.NewInteractionGrant(authorityID, conversationID, turnID, request.Authority)
+	grant, err := h.dependencies.AuthorityGovernor.NewInteractionGrant(authorityID, conversationID, turnID, scope)
 	if err != nil {
 		return preparedInteraction{}, fmt.Errorf("create Interaction Authority Grant: %w", err)
 	}
@@ -312,7 +320,7 @@ func (h *TurnHost) RecoverInterruptedRuns(ctx context.Context) ([]Receipt, error
 	return receipts, nil
 }
 
-func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result, inputs []work.InputArtifact) (Receipt, error) {
+func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (Receipt, error) {
 	requestedWorkspace := strings.TrimSpace(request.Workspace)
 	if requestedWorkspace == "" {
 		return Receipt{}, fmt.Errorf("source workspace is required for a Run")
@@ -325,13 +333,13 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil || !info.IsDir() {
 		return Receipt{}, fmt.Errorf("source workspace must be a directory: %w", err)
 	}
-	if err := authority.ValidateScopeForWorkspace(request.Authority, workspace); err != nil {
+	if err := authority.ValidateScopeForWorkspace(scope, workspace); err != nil {
 		return Receipt{}, fmt.Errorf("validate explicit Authority: %w", err)
 	}
 	if err := work.ValidateInputsCurrent(inputs); err != nil {
 		return Receipt{}, fmt.Errorf("validate task inputs before Run: %w", err)
 	}
-	if err := authority.ValidateScopeForInputs(request.Authority, inputs); err != nil {
+	if err := authority.ValidateScopeForInputs(scope, inputs); err != nil {
 		return Receipt{}, fmt.Errorf("validate task input Authority: %w", err)
 	}
 	runID, err := h.nextID("run")
@@ -362,7 +370,7 @@ func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interacti
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Attempt: %w", err)
 	}
-	grant, err := h.dependencies.AuthorityGovernor.NewRunGrant(authorityID, run, request.Authority)
+	grant, err := h.dependencies.AuthorityGovernor.NewRunGrant(authorityID, run, scope)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("create Authority Grant: %w", err)
 	}

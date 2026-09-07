@@ -21,7 +21,15 @@ import (
 	"reasonix/internal/provider"
 )
 
-func runScope(workspace string, additionalReadRoots ...string) authority.Scope {
+func customSelection(scope authority.Scope) authority.Selection {
+	return authority.Selection{Profile: authority.Custom, Custom: &scope}
+}
+
+func runScope(workspace string, additionalReadRoots ...string) authority.Selection {
+	return customSelection(rawRunScope(workspace, additionalReadRoots...))
+}
+
+func rawRunScope(workspace string, additionalReadRoots ...string) authority.Scope {
 	roots := append([]string{workspace}, additionalReadRoots...)
 	return authority.Scope{
 		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
@@ -30,14 +38,14 @@ func runScope(workspace string, additionalReadRoots ...string) authority.Scope {
 	}
 }
 
-func inputScope(workspace string, inputs ...string) authority.Scope {
-	return authority.Scope{
+func inputScope(workspace string, inputs ...string) authority.Selection {
+	return customSelection(authority.Scope{
 		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
 		ReadRoots:       []string{workspace},
 		ReadFiles:       append([]string(nil), inputs...),
 		DisclosureRoots: []string{workspace},
 		DisclosureFiles: append([]string(nil), inputs...),
-	}
+	})
 }
 
 func TestNewRunWithoutExplicitAuthorityStopsBeforePublication(t *testing.T) {

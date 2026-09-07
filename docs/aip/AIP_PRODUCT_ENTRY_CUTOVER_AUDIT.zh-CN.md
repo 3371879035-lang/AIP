@@ -59,15 +59,18 @@ Clean Core 本地源码能力：Desktop、CLI、ACP 仍未调用该入口，父�
 
 后续不得重新在 Shell 里实现附件路径、读权限或 disposition 路由。
 
-### 2. 产品 Authority 编译尚不存在
+### 2. Authority 共同编译已落入本地 Host，产品选择器尚未接入
 
-Clean Core 接收一份明确 `authority.Scope`，但 Desktop 的
-保护/自动/完全访问/自定义、CLI 参数和 ACP capability 还没有共同编译为
-这同一份 Scope。任何 Shell 自己重新解释权限都会恢复第二份产品策略。
+2026-09-07 本地 Host 已改为接收 `authority.Selection`，在模型调用和输入
+登记以前，通过唯一 `CompileSelection` 得到 Scope。旧的 Host 直接接收
+Scope 的生产签名已经移除；恢复请求继续使用原 Run 的持久 Grant，不接受
+夹带的新权限选择。Authority 同时修正只读 Run 不应强制需要写权限的前提。
 
-正确关闭方式：建立一个产品无关的 Authority 输入编译器；Shell 只提供
-用户选择、工作区、显式附件和外部目标事实，编译结果仍是现有 Scope，
-不新增 Grant、Gate 或权限状态机。
+文件工具的四档位行为、明确外部写入、精确 Word 输入与恢复授权不变已经有
+本地 E2E 证据，详见 `AIP_AUTHORITY_SELECTION_STAGE_RESULT.zh-CN.md`。
+Desktop、CLI、ACP 选择器仍未迁移，因此这不是跨产品入口验证完成。
+它们后续只提供用户选择、工作区、显式附件和外部目标事实，不能重新解释
+权限。没有新增 Grant、Gate、Sandbox 或权限状态机。
 
 ### 3. 真实 Composition Root 尚未形成
 
@@ -120,7 +123,8 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 ## 建议切换顺序
 
 1. 保持已闭环的 AIP 非 Run Interaction，不在产品 Shell 建兼容副本。
-2. 建立唯一 Authority 输入编译，并用跨 Shell 契约测试固定语义。
+2. 使用已实现的唯一 Authority 输入编译；产品入口迁移时补齐跨 Shell
+   契约测试，不建立第二份映射。
 3. 从 `boot.Build` 拆出 Provider、Plugin/Tool 和配置能力的非 Controller
    组合入口。
 4. 产品化通用 Harness，保持 Verification 与 Delivery 独立。
@@ -134,7 +138,8 @@ State/Work Governor。一个 Attempt 失败不得自动结束 Run；崩溃恢复
 
 ## 下一阶段边界
 
-第 1 项“非 Run Interaction”已经在 Clean Core 本地源码闭环。下一阶段只
-处理第 2 项“唯一 Authority 输入编译”：把各产品 Shell 的用户权限选择、
-工作区和显式输入事实编译成现有 `authority.Scope`。不得触碰 Sandbox、
-新增 Grant/Gate，或让 Desktop、CLI、ACP 分别保留自己的权限解释。
+第 1 项“非 Run Interaction”和第 2 项“唯一 Authority 输入编译”已经在
+Clean Core 本地源码闭环，仍不能替代完整产品验收。下一阶段处理真实
+Composition Root：先审计 `boot.Build` 的依赖，按能力迁入配置与 Provider
+构造，不能创建包装完整 Controller 的启动器。Plugin/Tool、通用 Harness、
+会话控制和实际产品入口依次迁移；当前不会替换安装版或 Sandbox。

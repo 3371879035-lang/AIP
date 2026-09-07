@@ -73,11 +73,11 @@ func TestInteractionExploreReadsAuthorizedExternalInputWithoutRun(t *testing.T) 
 	receipt, err := newInteractionHost(t, model, stateRoot).HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Read the supplied file before answering.",
 		Inputs:    []work.InputSpec{{Path: input, MediaType: "text/plain"}},
-		Authority: authority.Scope{
+		Authority: customSelection(authority.Scope{
 			Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
 			ReadFiles:       []string{input},
 			DisclosureFiles: []string{input},
-		},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestInteractionInputWithoutDisclosureNeverReachesProvider(t *testing.T) {
 	model := testutil.NewMock("no-disclosure", interactionTurn(`{"disposition":"explore","message":"unused"}`))
 	_, err := newInteractionHost(t, model, t.TempDir()).HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Use the supplied file.", Inputs: []work.InputSpec{{Path: input}},
-		Authority: authority.Scope{Capabilities: []authority.Capability{authority.ReadLocal}, ReadFiles: []string{input}},
+		Authority: customSelection(authority.Scope{Capabilities: []authority.Capability{authority.ReadLocal}, ReadFiles: []string{input}}),
 	})
 	if err == nil || !strings.Contains(err.Error(), "DISCLOSE_TO_MODEL") {
 		t.Fatalf("error = %v, want missing disclosure capability", err)
@@ -136,11 +136,11 @@ func TestInteractionExploreUsesAuthorizedProjectDiscoveryWithoutWriting(t *testi
 	)
 	receipt, err := newInteractionHost(t, model, t.TempDir()).HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Inspect this project before answering.", Workspace: workspace,
-		Authority: authority.Scope{
+		Authority: customSelection(authority.Scope{
 			Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
 			ReadRoots:       []string{workspace},
 			DisclosureRoots: []string{workspace},
-		},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,11 +169,7 @@ func TestInteractionExploreExtractsAuthorizedExternalDOCXWithoutShell(t *testing
 	receipt, err := newInteractionHost(t, model, t.TempDir()).HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Read this Word file before deciding what is missing.",
 		Inputs:    []work.InputSpec{{Path: path, MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}},
-		Authority: authority.Scope{
-			Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
-			ReadFiles:       []string{path},
-			DisclosureFiles: []string{path},
-		},
+		Authority: authority.Selection{Profile: authority.Protected},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,12 +272,12 @@ func TestInteractionExploreExtractsTextLayerPDFWhenLocalCapabilityExists(t *test
 	}
 }
 
-func exactInputScope(path string) authority.Scope {
-	return authority.Scope{
+func exactInputScope(path string) authority.Selection {
+	return customSelection(authority.Scope{
 		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
 		ReadFiles:       []string{path},
 		DisclosureFiles: []string{path},
-	}
+	})
 }
 
 func TestInteractionCorrectionInvalidatesTheOldUnderstanding(t *testing.T) {

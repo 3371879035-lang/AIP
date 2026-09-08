@@ -27,6 +27,7 @@ type committedTurn struct {
 	RequestHash     string              `json:"request_hash"`
 	TurnID          string              `json:"turn_id"`
 	UserInput       string              `json:"user_input,omitempty"`
+	ModelInput      string              `json:"model_input,omitempty"`
 	Disposition     Disposition         `json:"disposition"`
 	Message         string              `json:"message"`
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
@@ -81,7 +82,7 @@ func (state conversationState) committed(request Request) (Result, bool, error) 
 	return Result{}, false, nil
 }
 
-func (state *conversationState) commit(request Request, result Result) error {
+func (state *conversationState) commit(request Request, modelInput string, result Result) error {
 	if strings.TrimSpace(request.RequestID) == "" {
 		return fmt.Errorf("persistent AIP interaction requires a request ID")
 	}
@@ -97,7 +98,8 @@ func (state *conversationState) commit(request Request, result Result) error {
 	}
 	state.Turns = append(state.Turns, committedTurn{
 		Sequence: uint64(len(state.Turns) + 1), RequestID: request.RequestID, RequestHash: hash,
-		TurnID: request.TurnID, UserInput: request.UserInput, Disposition: result.Disposition, Message: result.Message,
+		TurnID: request.TurnID, UserInput: request.UserInput, ModelInput: modelInput,
+		Disposition: result.Disposition, Message: result.Message,
 		Contract: cloneContract(result.Contract), UnderstandingID: result.UnderstandingID,
 	})
 	return nil
@@ -106,28 +108,55 @@ func (state *conversationState) commit(request Request, result Result) error {
 func (turn committedTurn) result() Result {
 	return Result{
 		Disposition: turn.Disposition, Message: turn.Message,
-		Contract: cloneContract(turn.Contract), UnderstandingID: turn.UnderstandingID,
+		Contract: cloneContract(turn.Contract), UnderstandingID: turn.UnderstandingID, TurnID: turn.TurnID,
 	}
 }
 
-func requestHash(request Request) (string, error) {
+// RequestFingerprint identifies the user-controlled semantics of one
+// top-level request without including generated correlation IDs.
+func RequestFingerprint(request Request) (string, error) {
 	payload := struct {
 		UserInput              string               `json:"user_input"`
 		InReplyToTurnID        string               `json:"in_reply_to_turn_id,omitempty"`
 		ConfirmUnderstandingID string               `json:"confirm_understanding_id,omitempty"`
 		Workspace              string               `json:"workspace,omitempty"`
 		Inputs                 []work.InputArtifact `json:"inputs,omitempty"`
+		AuthorityFingerprint   string               `json:"authority_fingerprint,omitempty"`
 	}{
 		UserInput: request.UserInput, InReplyToTurnID: request.InReplyToTurnID,
 		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
 		Workspace:              request.Workspace, Inputs: append([]work.InputArtifact(nil), request.Inputs...),
+		AuthorityFingerprint: request.AuthorityFingerprint,
 	}
+	return fingerprint(payload, "AIP interaction request")
+}
+
+// ContinuationFingerprint identifies the exact Run targeted by one explicit
+// continuation request. Generated Turn IDs are deliberately excluded so a
+// transport retry can recover the first committed result.
+func ContinuationFingerprint(conversationID, runID string) (string, error) {
+	payload := struct {
+		Kind           string `json:"kind"`
+		ConversationID string `json:"conversation_id"`
+		RunID          string `json:"run_id"`
+	}{Kind: "continue_run", ConversationID: strings.TrimSpace(conversationID), RunID: strings.TrimSpace(runID)}
+	if payload.ConversationID == "" || payload.RunID == "" {
+		return "", fmt.Errorf("continuation fingerprint requires conversation and Run IDs")
+	}
+	return fingerprint(payload, "AIP continuation request")
+}
+
+func fingerprint(payload any, label string) (string, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("encode AIP interaction request: %w", err)
+		return "", fmt.Errorf("encode %s: %w", label, err)
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func requestHash(request Request) (string, error) {
+	return RequestFingerprint(request)
 }
 
 func cloneContract(contract *work.ContractDraft) *work.ContractDraft {

@@ -75,7 +75,7 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if previous.owner != next.owner || previous.id != next.id || previous.lineageID != next.lineageID ||
 		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
 		previous.authorityGrantID != next.authorityGrantID ||
-		previous.conversationID != next.conversationID || previous.requestID != next.requestID ||
+		previous.conversationID != next.conversationID || previous.requestID != next.requestID || previous.requestHash != next.requestHash ||
 		previous.turnID != next.turnID || previous.understandingID != next.understandingID ||
 		previous.candidateWorkspaceRoot != next.candidateWorkspaceRoot || !previous.createdAt.Equal(next.createdAt) {
 		return fmt.Errorf("Run successor changed ownership or immutable identity")
@@ -95,6 +95,10 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if !deliveryStable && !deliveryOffered {
 		return fmt.Errorf("Run successor changed Delivery links without one offered candidate")
 	}
+	actionStable := previous.actionRequestID == next.actionRequestID &&
+		previous.actionRequestHash == next.actionRequestHash && previous.actionTurnID == next.actionTurnID
+	actionAdvanced := !actionStable && validRequestID(next.actionRequestID) &&
+		validDigest(next.actionRequestHash) && validRecordID(next.actionTurnID)
 	sameAttempts := equalStrings(previous.attemptIDs, next.attemptIDs)
 	resumedAttempt := previous.status == RunBlocked && next.status == RunRunning &&
 		len(next.attemptIDs) == len(previous.attemptIDs)+1 &&
@@ -103,11 +107,11 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	resumedVerification := previous.status == RunBlocked && next.status == RunRunning && sameAttempts
 	cancelled := (previous.status == RunRunning || previous.status == RunBlocked) && next.status == RunCancelled && sameAttempts
 	switch {
-	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts:
-	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts:
-	case resumedAttempt && next.blockReason == "" && deliveryStable:
-	case resumedVerification && next.blockReason == "" && deliveryStable:
-	case cancelled && next.blockReason == "" && deliveryStable:
+	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts && actionStable:
+	case previous.status == RunRunning && next.status == RunCompleted && sameAttempts && actionStable:
+	case resumedAttempt && next.blockReason == "" && deliveryStable && (actionStable || actionAdvanced):
+	case resumedVerification && next.blockReason == "" && deliveryStable && (actionStable || actionAdvanced):
+	case cancelled && next.blockReason == "" && deliveryStable && actionStable:
 	default:
 		return fmt.Errorf("unsupported Run transition or Attempt chain change")
 	}
@@ -124,7 +128,8 @@ func ValidateAttemptSuccessor(previous, next AttemptRecord) error {
 	if previous.owner != next.owner || previous.id != next.id || previous.runLineageID != next.runLineageID ||
 		previous.sequence != next.sequence || previous.runID != next.runID ||
 		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
-		previous.authorityGrantID != next.authorityGrantID || !previous.startedAt.Equal(next.startedAt) {
+		previous.authorityGrantID != next.authorityGrantID || previous.requestID != next.requestID ||
+		previous.requestHash != next.requestHash || previous.turnID != next.turnID || !previous.startedAt.Equal(next.startedAt) {
 		return fmt.Errorf("Attempt successor changed ownership or immutable identity")
 	}
 	if previous.status != AttemptRunning || next.version != previous.version+1 {
@@ -156,6 +161,9 @@ func ValidateInitialWork(contract TaskContractRevision, run RunRecord, attempt A
 		attempt.startedAt.Before(run.createdAt) {
 		return fmt.Errorf("initial work records do not form one AIP-owned chain")
 	}
+	if run.requestHash != "" && (attempt.requestID != run.requestID || attempt.requestHash != run.requestHash || attempt.turnID != run.turnID) {
+		return fmt.Errorf("initial Attempt is not bound to its request")
+	}
 	return nil
 }
 
@@ -166,11 +174,19 @@ func ValidateCurrentAttempt(run RunRecord, attempt AttemptRecord) error {
 	if err := validateAttempt(attempt); err != nil {
 		return fmt.Errorf("invalid current Attempt: %w", err)
 	}
+	expectedRequestID, expectedRequestHash, expectedTurnID := "", "", ""
+	if run.requestHash != "" {
+		expectedRequestID, expectedRequestHash, expectedTurnID = run.requestID, run.requestHash, run.turnID
+	}
+	if attempt.sequence > 1 {
+		expectedRequestID, expectedRequestHash, expectedTurnID = run.actionRequestID, run.actionRequestHash, run.actionTurnID
+	}
 	if run.owner != attempt.owner || run.status != RunRunning || len(run.attemptIDs) == 0 ||
 		run.attemptIDs[len(run.attemptIDs)-1] != attempt.id || attempt.sequence != len(run.attemptIDs) ||
 		attempt.version != 1 || attempt.status != AttemptRunning || attempt.runID != run.id ||
 		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
 		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID ||
+		attempt.requestID != expectedRequestID || attempt.requestHash != expectedRequestHash || attempt.turnID != expectedTurnID ||
 		attempt.startedAt.Before(run.updatedAt) {
 		return fmt.Errorf("Attempt does not belong to the current AIP Run")
 	}
@@ -208,6 +224,21 @@ func (g *Governor) BlockRun(run RunRecord, reason string, updatedAt time.Time) (
 // ResumeRun reopens one blocked Run and links exactly one fresh Attempt. The
 // Task Contract, Authority, lineage, and candidate root remain unchanged.
 func (g *Governor) ResumeRun(run RunRecord, updatedAt time.Time) (RunRecord, AttemptRecord, error) {
+	return g.resumeRun(run, "", "", "", updatedAt)
+}
+
+// ResumeRunForRequest binds the fresh Attempt and the Run successor to the
+// exact user action that caused them. The correlation is authenticated work
+// state used for idempotent retries; it does not change task meaning or
+// Authority.
+func (g *Governor) ResumeRunForRequest(run RunRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, AttemptRecord, error) {
+	if !validRequestID(requestID) || !validDigest(requestHash) || !validRecordID(turnID) {
+		return RunRecord{}, AttemptRecord{}, fmt.Errorf("Run resumption requires valid request correlation")
+	}
+	return g.resumeRun(run, requestID, requestHash, turnID, updatedAt)
+}
+
+func (g *Governor) resumeRun(run RunRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, AttemptRecord, error) {
 	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
 		return RunRecord{}, AttemptRecord{}, err
 	}
@@ -217,6 +248,9 @@ func (g *Governor) ResumeRun(run RunRecord, updatedAt time.Time) (RunRecord, Att
 	run.attemptIDs = append(run.attemptIDs, fmt.Sprintf("attempt-%04d", sequence))
 	run.status = RunRunning
 	run.blockReason = ""
+	if requestID != "" {
+		run.actionRequestID, run.actionRequestHash, run.actionTurnID = requestID, requestHash, turnID
+	}
 	run.updatedAt = updatedAt
 	run.version++
 	if err := validateRun(run); err != nil {
@@ -233,6 +267,19 @@ func (g *Governor) ResumeRun(run RunRecord, updatedAt time.Time) (RunRecord, Att
 // produced a sealed candidate. It does not create another implementation
 // Attempt or authorize Worker execution.
 func (g *Governor) ResumeVerification(run RunRecord, attempt AttemptRecord, updatedAt time.Time) (RunRecord, error) {
+	return g.resumeVerification(run, attempt, "", "", "", updatedAt)
+}
+
+// ResumeVerificationForRequest authenticates the user action that retried
+// verification without creating another implementation Attempt.
+func (g *Governor) ResumeVerificationForRequest(run RunRecord, attempt AttemptRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, error) {
+	if !validRequestID(requestID) || !validDigest(requestHash) || !validRecordID(turnID) {
+		return RunRecord{}, fmt.Errorf("verification resumption requires valid request correlation")
+	}
+	return g.resumeVerification(run, attempt, requestID, requestHash, turnID, updatedAt)
+}
+
+func (g *Governor) resumeVerification(run RunRecord, attempt AttemptRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, error) {
 	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
 		return RunRecord{}, err
 	}
@@ -246,6 +293,9 @@ func (g *Governor) ResumeVerification(run RunRecord, attempt AttemptRecord, upda
 	run.predecessorTag = run.authenticationTag()
 	run.status = RunRunning
 	run.blockReason = ""
+	if requestID != "" {
+		run.actionRequestID, run.actionRequestHash, run.actionTurnID = requestID, requestHash, turnID
+	}
 	run.updatedAt = updatedAt
 	run.version++
 	return run, validateRun(run)

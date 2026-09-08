@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
@@ -319,6 +320,62 @@ func (s *Store) FindRunByRequest(ctx context.Context, governor *work.Governor, c
 	return match, found, nil
 }
 
+// FindRunActionByRequest resolves an already committed continuation through
+// authenticated Run history. It returns the current Run plus the original
+// request hash and Turn ID, so replay reports current facts without executing
+// another Attempt.
+func (s *Store) FindRunActionByRequest(ctx context.Context, governor *work.Governor, conversationID, requestID string) (work.RunRecord, string, string, bool, error) {
+	if strings.TrimSpace(conversationID) == "" || strings.TrimSpace(requestID) == "" {
+		return work.RunRecord{}, "", "", false, nil
+	}
+	ids, err := s.ListRunIDs(ctx)
+	if err != nil {
+		return work.RunRecord{}, "", "", false, err
+	}
+	var matched work.RunRecord
+	var requestHash, turnID string
+	matchedRunID := ""
+	found := false
+	for _, id := range ids {
+		root, openErr := s.openRoot(false)
+		if openErr != nil {
+			return work.RunRecord{}, "", "", false, openErr
+		}
+		runDir, prepareErr := prepareRunDirectory(root, id, false)
+		if prepareErr != nil {
+			_ = root.Close()
+			return work.RunRecord{}, "", "", false, prepareErr
+		}
+		runs, loadErr := loadRunChain(root, governor, runDir, id)
+		_ = root.Close()
+		if loadErr != nil {
+			return work.RunRecord{}, "", "", false, loadErr
+		}
+		if len(runs) == 0 || runs[len(runs)-1].ConversationID() != conversationID {
+			continue
+		}
+		matchedThisRun := false
+		for _, version := range runs {
+			if version.ActionRequestID() != requestID {
+				continue
+			}
+			if matchedThisRun && (requestHash != version.ActionRequestHash() || turnID != version.ActionTurnID()) {
+				return work.RunRecord{}, "", "", false, fmt.Errorf("action request %q has conflicting authenticated correlations", requestID)
+			}
+			if found && matchedRunID != id {
+				return work.RunRecord{}, "", "", false, fmt.Errorf("action request %q is linked to more than one Run", requestID)
+			}
+			matchedThisRun, found = true, true
+			matchedRunID = id
+			requestHash, turnID = version.ActionRequestHash(), version.ActionTurnID()
+		}
+		if matchedThisRun {
+			matched = runs[len(runs)-1]
+		}
+	}
+	return matched, requestHash, turnID, found, nil
+}
+
 // SaveResumption publishes a fresh running Attempt and then commits the
 // blocked-to-running Run successor that links it.
 func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, nextAttempt work.AttemptRecord) error {
@@ -355,6 +412,86 @@ func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.
 	return createRunVersion(root, runDir, resumedRun)
 }
 
+// PendingResumptionTime returns the start time of a fully authenticated next
+// Attempt that reached disk before the blocked-to-running Run commit. The
+// record is not authoritative by itself; callers may only use its timestamp
+// to recreate the exact successor and finish the interrupted publication.
+func (s *Store) PendingResumptionTime(governor *work.Governor, blockedRun work.RunRecord) (time.Time, bool, error) {
+	attempt, found, err := s.PendingResumptionAttempt(governor, blockedRun)
+	if err != nil || !found {
+		return time.Time{}, found, err
+	}
+	return attempt.StartedAt(), true, nil
+}
+
+// PendingResumptionAttempt returns the authenticated next Attempt written
+// before its blocked-to-running Run commit. Its request correlation prevents
+// another continuation from adopting that crash window.
+func (s *Store) PendingResumptionAttempt(governor *work.Governor, blockedRun work.RunRecord) (work.AttemptRecord, bool, error) {
+	if blockedRun.Status() != work.RunBlocked {
+		return work.AttemptRecord{}, false, fmt.Errorf("pending resumption requires a blocked Run")
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, blockedRun.ID(), false)
+	if err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	if err := requireLatestRun(root, runDir, blockedRun); err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	sequence := len(blockedRun.AttemptIDs()) + 1
+	attempts, err := loadAttemptChain(root, governor, runDir, blockedRun.ID(), sequence)
+	if errors.Is(err, fs.ErrNotExist) {
+		return work.AttemptRecord{}, false, nil
+	}
+	if err != nil {
+		return work.AttemptRecord{}, false, fmt.Errorf("load pending resumption: %w", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status() != work.AttemptRunning || attempts[0].Sequence() != sequence {
+		return work.AttemptRecord{}, false, fmt.Errorf("pending resumption Attempt is invalid")
+	}
+	return attempts[0], true, nil
+}
+
+// PendingAttemptClosure returns a valid failed/interrupted Attempt successor
+// whose accompanying blocked Run commit did not reach disk. It is exposed only
+// so recovery can finish that exact transition; ordinary LoadAttempt ignores
+// the uncommitted successor.
+func (s *Store) PendingAttemptClosure(governor *work.Governor, runningRun work.RunRecord) (work.AttemptRecord, bool, error) {
+	if runningRun.Status() != work.RunRunning {
+		return work.AttemptRecord{}, false, fmt.Errorf("pending Attempt closure requires a running Run")
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	defer root.Close()
+	runDir, err := prepareRunDirectory(root, runningRun.ID(), false)
+	if err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	if err := requireLatestRun(root, runDir, runningRun); err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	sequence := len(runningRun.AttemptIDs())
+	attempts, err := loadAttemptChain(root, governor, runDir, runningRun.ID(), sequence)
+	if err != nil {
+		return work.AttemptRecord{}, false, err
+	}
+	if len(attempts) < 2 {
+		return work.AttemptRecord{}, false, nil
+	}
+	latest := attempts[len(attempts)-1]
+	if latest.Status() != work.AttemptFailed && latest.Status() != work.AttemptInterrupted {
+		return work.AttemptRecord{}, false, nil
+	}
+	return latest, true, nil
+}
+
 func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int) (work.AttemptRecord, error) {
 	if sequence <= 0 {
 		return work.AttemptRecord{}, fmt.Errorf("positive attempt sequence is required")
@@ -380,6 +517,20 @@ func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int)
 	attempts, err := loadAttemptChain(root, governor, runDir, runID, sequence)
 	if err != nil {
 		return work.AttemptRecord{}, err
+	}
+	// A failed or interrupted Attempt is committed only by the blocked Run
+	// version written after it. If that final write was interrupted, the latest
+	// authoritative Run is still running and must continue to observe the prior
+	// running Attempt version. A succeeded Attempt remains authoritative while
+	// independent verification is in progress.
+	if latestRun.Status() == work.RunRunning && sequence == len(attemptIDs) {
+		for len(attempts) > 1 {
+			status := attempts[len(attempts)-1].Status()
+			if status != work.AttemptFailed && status != work.AttemptInterrupted {
+				break
+			}
+			attempts = attempts[:len(attempts)-1]
+		}
 	}
 	initialAttempts := attempts
 	if sequence != 1 {

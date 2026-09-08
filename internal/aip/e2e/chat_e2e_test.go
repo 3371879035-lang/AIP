@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,8 +50,14 @@ func assertDirectoryEmpty(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("state root contains %d entries: %v", len(entries), entries)
+	for _, entry := range entries {
+		if (entry.Name() != ".conversation-leases" && entry.Name() != ".request-leases") || !entry.IsDir() {
+			t.Fatalf("state root contains %d entries: %v", len(entries), entries)
+		}
+		children, readErr := os.ReadDir(filepath.Join(path, entry.Name()))
+		if readErr != nil || len(children) != 0 {
+			t.Fatalf("lease directory %q is not empty: %v", entry.Name(), children)
+		}
 	}
 }
 

@@ -24,10 +24,13 @@ func askRunScope(workspace string) authority.Selection {
 
 func waitForApprovalEvent(t *testing.T, events <-chan host.Event, kind host.EventKind) host.Event {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
-		case item := <-events:
+		case item, ok := <-events:
+			if !ok {
+				t.Fatalf("event stream closed while waiting for %s", kind)
+			}
 			if item.Kind == kind {
 				return item
 			}
@@ -151,7 +154,7 @@ func TestStoppingExecutionCancelsPendingApproval(t *testing.T) {
 		finished <- runErr
 	}()
 	request := waitForApprovalEvent(t, events, host.EventApprovalRequested)
-	if err := turnHost.StopExecution(context.Background(), request.RunID); err != nil {
+	if err := turnHost.StopExecution(context.Background(), conversationID, request.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-finished; err != nil && !errors.Is(err, context.Canceled) {
@@ -167,7 +170,7 @@ func TestStoppingExecutionCancelsPendingApproval(t *testing.T) {
 	continued := make(chan host.Receipt, 1)
 	continueErrors := make(chan error, 1)
 	go func() {
-		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: request.RunID})
+		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: conversationID, ContinueRunID: request.RunID})
 		continued <- receipt
 		continueErrors <- runErr
 	}()

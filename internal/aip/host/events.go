@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"reasonix/internal/aip/authority"
 	lowevent "reasonix/internal/event"
 	"reasonix/internal/fileutil"
 )
@@ -35,16 +36,26 @@ const (
 // Event is a public product projection. It carries correlation and concise
 // progress only; raw tool output and private model reasoning never enter it.
 type Event struct {
-	ConversationID string    `json:"conversation_id"`
-	RequestID      string    `json:"request_id,omitempty"`
-	TurnID         string    `json:"turn_id,omitempty"`
-	RunID          string    `json:"run_id,omitempty"`
-	AttemptID      string    `json:"attempt_id,omitempty"`
-	ApprovalID     string    `json:"approval_id,omitempty"`
-	Sequence       uint64    `json:"sequence"`
-	Kind           EventKind `json:"kind"`
-	Public         string    `json:"public"`
-	Detail         string    `json:"detail,omitempty"`
+	ConversationID string        `json:"conversation_id"`
+	RequestID      string        `json:"request_id,omitempty"`
+	TurnID         string        `json:"turn_id,omitempty"`
+	RunID          string        `json:"run_id,omitempty"`
+	AttemptID      string        `json:"attempt_id,omitempty"`
+	ApprovalID     string        `json:"approval_id,omitempty"`
+	Sequence       uint64        `json:"sequence"`
+	Kind           EventKind     `json:"kind"`
+	Public         string        `json:"public"`
+	Detail         string        `json:"detail,omitempty"`
+	Approval       *ApprovalView `json:"approval,omitempty"`
+}
+
+// ApprovalView is the user-visible description of one exact proposed action.
+// It carries no authority and cannot broaden the immutable Grant.
+type ApprovalView struct {
+	ToolName             string                 `json:"tool_name"`
+	Path                 string                 `json:"path,omitempty"`
+	RequiredCapabilities []authority.Capability `json:"required_capabilities,omitempty"`
+	ActionPreview        string                 `json:"action_preview,omitempty"`
 }
 
 type EventJournal struct {
@@ -66,6 +77,12 @@ func NewEventJournal(root string) (*EventJournal, error) {
 func (journal *EventJournal) append(item Event) error {
 	if err := validateEvent(item); err != nil {
 		return err
+	}
+	if item.Approval != nil {
+		approval := *item.Approval
+		approval.Path = ""
+		approval.ActionPreview = ""
+		item.Approval = &approval
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -191,21 +208,23 @@ func (bus *eventBus) subscribe(ctx context.Context, conversationID string, after
 	return channel, cancel, nil
 }
 
-func (bus *eventBus) publish(item Event) {
+func (bus *eventBus) publish(item Event) error {
 	bus.mu.Lock()
 	defer bus.mu.Unlock()
 	if bus.next[item.ConversationID] == 0 {
-		if history, err := bus.history(item.ConversationID); err == nil && len(history) != 0 {
+		if history, err := bus.history(item.ConversationID); err != nil {
+			return err
+		} else if len(history) != 0 {
 			bus.next[item.ConversationID] = history[len(history)-1].Sequence
 		}
 	}
 	item.Sequence = bus.next[item.ConversationID] + 1
 	if err := validateEvent(item); err != nil {
-		return
+		return err
 	}
 	if bus.journal != nil {
 		if err := bus.journal.append(item); err != nil {
-			return
+			return err
 		}
 	} else {
 		bus.memory[item.ConversationID] = append(bus.memory[item.ConversationID], item)
@@ -217,11 +236,13 @@ func (bus *eventBus) publish(item Event) {
 		default:
 		}
 	}
+	return nil
 }
 
 type eventIdentity struct {
 	conversationID string
 	requestID      string
+	requestHash    string
 	turnID         string
 	runID          string
 	attemptID      string
@@ -231,7 +252,7 @@ func (bus *eventBus) executionSink(identity eventIdentity) lowevent.Sink {
 	return lowevent.FuncSink(func(source lowevent.Event) {
 		item, ok := projectExecutionEvent(identity, source)
 		if ok {
-			bus.publish(item)
+			_ = bus.publish(item)
 		}
 	})
 }
@@ -261,8 +282,10 @@ func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event
 	case lowevent.Usage:
 		item.Kind, item.Public = EventUsageUpdated, "Usage updated."
 	case lowevent.ApprovalRequest:
-		item.Kind, item.Public = EventApprovalRequested, "An action needs your approval."
-		item.ApprovalID = source.Approval.ID
+		// Authority's approval broker owns the user decision and publishes the
+		// correlated action facts. A low-level worker signal is not a second
+		// product approval path.
+		return Event{}, false
 	case lowevent.TurnDone:
 		item.Kind, item.Public = EventExecutionCallbackFinished, "The execution callback finished."
 	default:
@@ -277,6 +300,9 @@ func validateEvent(item Event) error {
 	}
 	if (item.Kind == EventApprovalRequested || item.Kind == EventApprovalResolved || item.Kind == EventApprovalCancelled) && strings.TrimSpace(item.ApprovalID) == "" {
 		return fmt.Errorf("approval event requires an approval ID")
+	}
+	if item.Kind == EventApprovalRequested && (item.Approval == nil || strings.TrimSpace(item.Approval.ToolName) == "") {
+		return fmt.Errorf("approval request event requires action facts")
 	}
 	return nil
 }

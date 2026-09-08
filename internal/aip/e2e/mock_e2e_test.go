@@ -32,6 +32,10 @@ func (d fixedDecider) Decide(context.Context, interaction.Request) (interaction.
 	return d.result, nil
 }
 
+func (fixedDecider) CommittedRequest(string, string) (string, string, bool, error) {
+	return "", "", false, nil
+}
+
 type sequenceClock struct {
 	next time.Time
 }

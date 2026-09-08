@@ -148,12 +148,12 @@ func TestPermissionContinuationCannotReplacePersistedAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = turnHost.HandleTurn(context.Background(), host.TurnRequest{
-		ContinueRunID: first.RunID, Authority: authority.Selection{Profile: authority.FullAccess, AccessRoots: []string{outside}, Network: true},
+		ConversationID: first.ConversationID, ContinueRunID: first.RunID, Authority: authority.Selection{Profile: authority.FullAccess, AccessRoots: []string{outside}, Network: true},
 	})
 	if err == nil || model.CallCount() != 1 {
 		t.Fatalf("replacement reached execution: %v, calls=%d", err, model.CallCount())
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || second.RunID != first.RunID || second.RunStatus != work.RunCompleted {
 		t.Fatalf("resume = %+v, %v", second, err)
 	}

@@ -41,6 +41,7 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	}
 	run, err := workGovernor.NewRun(work.NewRunParams{
 		ID: "run-1", ContractRevision: contract, AuthorityGrantID: "authority-1",
+		ConversationID: "conversation-1", RequestID: "request-1", TurnID: "turn-1",
 		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
 	})
 	if err != nil {
@@ -116,7 +117,7 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 		t.Fatalf("interrupted Attempt = %+v, %v", interrupted, err)
 	}
 
-	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: run.ID()})
+	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: run.ConversationID(), ContinueRunID: run.ID()})
 	if err != nil {
 		t.Fatalf("continue recovered Run: %v", err)
 	}
@@ -126,6 +127,85 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	preserved := filepath.Join(candidateRoot, run.ID(), "candidates", run.ID(), "attempt-0002", "workspace", "crash-progress.txt")
 	if data, err := os.ReadFile(preserved); err != nil || string(data) != "preserve me" {
 		t.Fatalf("preserved crash progress = %q, %v", data, err)
+	}
+}
+
+func TestRestartFinishesAttemptClosureWhoseRunCommitWasInterrupted(t *testing.T) {
+	ctx := context.Background()
+	stateRoot := t.TempDir()
+	candidateRoot := t.TempDir()
+	source := copyFixture(t)
+	store := state.NewStore(stateRoot)
+	workGovernor, authorityGovernor, _ := persistentGovernors(t, ctx, store)
+	contract, err := workGovernor.NewTaskContractRevision("run-closure", 1, work.ContractDraft{
+		Goal: "preserve a failed Attempt", ObservableResults: []string{"the failure remains auditable"},
+	}, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRoot := filepath.Join(candidateRoot, "run-closure")
+	if err := os.MkdirAll(runRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run, err := workGovernor.NewRun(work.NewRunParams{
+		ID: "run-closure", ContractRevision: contract, AuthorityGrantID: "authority-closure",
+		ConversationID: "conversation-closure", RequestID: "request-closure", TurnID: "turn-closure",
+		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := workGovernor.NewAttempt(run, 1, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := authorityGovernor.NewRunGrant("authority-closure", run, rawRunScope(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := workGovernor.FailAttempt(run, attempt, "worker failed before Run commit", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is the exact crash window: the immutable Attempt successor reached
+	// disk, but the authoritative Run did not yet commit the blocked state.
+	if err := store.SaveAttempt(ctx, run, attempt, failed); err != nil {
+		t.Fatal(err)
+	}
+
+	restartedStore := state.NewStore(stateRoot)
+	restartedWork, restartedAuthority, restartedOutcome := persistentGovernors(t, ctx, restartedStore)
+	model := testutil.NewMock("must-not-run-during-closure-recovery")
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Chat, Message: "unused"}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: restartedStore,
+		WorkGovernor: restartedWork, AuthorityGovernor: restartedAuthority, OutcomeGovernor: restartedOutcome,
+		CandidateRoot: candidateRoot, Clock: &sequenceClock{next: time.Unix(200, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := turnHost.RecoverInterruptedRuns(ctx)
+	if err != nil || len(receipts) != 1 || receipts[0].RunStatus != work.RunBlocked {
+		t.Fatalf("closure recovery = %+v, %v", receipts, err)
+	}
+	recoveredRun, err := restartedStore.LoadRun(restartedWork, run.ID())
+	if err != nil || recoveredRun.Status() != work.RunBlocked {
+		t.Fatalf("recovered Run = %+v, %v", recoveredRun, err)
+	}
+	recoveredAttempt, err := restartedStore.LoadAttempt(restartedWork, run.ID(), 1)
+	if err != nil || recoveredAttempt.Status() != work.AttemptFailed || recoveredAttempt.Failure() != failed.Failure() {
+		t.Fatalf("recovered Attempt = %+v, %v", recoveredAttempt, err)
+	}
+	if len(model.Requests()) != 0 {
+		t.Fatal("closure recovery invoked the Worker")
 	}
 }
 
@@ -148,6 +228,7 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	}
 	run1, err := workGovernor.NewRun(work.NewRunParams{
 		ID: "run-2", ContractRevision: contract, AuthorityGrantID: "authority-2",
+		ConversationID: "conversation-2", RequestID: "request-2", TurnID: "turn-2",
 		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
 	})
 	if err != nil {
@@ -216,7 +297,7 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	if receipts, err := turnHost.RecoverInterruptedRuns(ctx); err != nil || len(receipts) != 1 {
 		t.Fatalf("RecoverInterruptedRuns = %+v, %v", receipts, err)
 	}
-	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: run1.ID()})
+	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: run1.ConversationID(), ContinueRunID: run1.ID()})
 	if err != nil {
 		t.Fatalf("continue interrupted Attempt 2: %v", err)
 	}
@@ -285,6 +366,7 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	}
 	run, err := workGovernor.NewRun(work.NewRunParams{
 		ID: "run-verify", ContractRevision: contract, AuthorityGrantID: "authority-verify",
+		ConversationID: "conversation-verify", RequestID: "request-verify", TurnID: "turn-verify",
 		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
 	})
 	if err != nil {
@@ -335,7 +417,7 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if receipts, err := turnHost.RecoverInterruptedRuns(ctx); err != nil || len(receipts) != 1 || receipts[0].RunStatus != work.RunBlocked {
 		t.Fatalf("RecoverInterruptedRuns = %+v, %v", receipts, err)
 	}
-	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: run.ID()})
+	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: run.ConversationID(), ContinueRunID: run.ID()})
 	if err != nil {
 		t.Fatalf("continue verification: %v", err)
 	}
@@ -425,7 +507,7 @@ func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
 			if first.RunStatus != work.RunBlocked {
 				t.Fatalf("first receipt: %+v", first)
 			}
-			continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: first.RunID})
+			continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 			if err != nil {
 				t.Fatal(err)
 			}

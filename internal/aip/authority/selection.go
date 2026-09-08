@@ -1,7 +1,11 @@
 package authority
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"reasonix/internal/aip/work"
@@ -25,6 +29,62 @@ type Selection struct {
 	Network     bool
 	AccessRoots []string
 	Custom      *Scope
+}
+
+// ScopeFingerprint identifies the complete normalized product Authority
+// selection without binding it to generated Grant or Run identities. It is
+// used only for request idempotency; it grants no capability.
+func ScopeFingerprint(scope Scope) (string, error) {
+	validated, err := validateScope(scope)
+	if err != nil {
+		return "", err
+	}
+	capabilities := make([]Capability, 0, len(validated.capabilities))
+	for _, capability := range allCapabilities {
+		if _, ok := validated.capabilities[capability]; ok {
+			capabilities = append(capabilities, capability)
+		}
+	}
+	payload := Scope{
+		ToolPolicy: normalizedToolPolicy(validated.toolPolicy), Capabilities: capabilities,
+		ReadRoots: append([]string(nil), validated.readRoots...), ReadFiles: append([]string(nil), validated.readFiles...),
+		DisclosureRoots: append([]string(nil), validated.disclosureRoots...), DisclosureFiles: append([]string(nil), validated.disclosureFiles...),
+		WriteRoots: append([]string(nil), validated.writeRoots...),
+	}
+	sort.Strings(payload.ReadRoots)
+	sort.Strings(payload.ReadFiles)
+	sort.Strings(payload.DisclosureRoots)
+	sort.Strings(payload.DisclosureFiles)
+	sort.Strings(payload.WriteRoots)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode normalized Authority: %w", err)
+	}
+	digest := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
+}
+
+func normalizedToolPolicy(policy *permission.Policy) *permission.Policy {
+	copy := cloneToolPolicy(policy)
+	if copy == nil {
+		return nil
+	}
+	less := func(rules []permission.Rule) {
+		sort.Slice(rules, func(i, j int) bool {
+			if rules[i].Tool != rules[j].Tool {
+				return rules[i].Tool < rules[j].Tool
+			}
+			if rules[i].Subject != rules[j].Subject {
+				return rules[i].Subject < rules[j].Subject
+			}
+			return !rules[i].Literal && rules[j].Literal
+		})
+	}
+	less(copy.Allow)
+	less(copy.Ask)
+	less(copy.Deny)
+	less(copy.SessionAllow)
+	return copy
 }
 
 func (s Selection) IsZero() bool {

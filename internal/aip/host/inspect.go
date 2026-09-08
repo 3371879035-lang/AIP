@@ -28,17 +28,21 @@ func (h *TurnHost) ConversationHistory(conversationID string) ([]interaction.His
 
 // InspectRun projects the current authoritative records without changing the
 // Run or starting execution.
-func (h *TurnHost) InspectRun(runID string) (Receipt, error) {
+func (h *TurnHost) InspectRun(conversationID, runID string) (Receipt, error) {
 	if h == nil {
 		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
 	}
 	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		return Receipt{}, fmt.Errorf("Run ID is required")
+	conversationID = strings.TrimSpace(conversationID)
+	if runID == "" || conversationID == "" {
+		return Receipt{}, fmt.Errorf("conversation ID and Run ID are required")
 	}
 	run, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("load Run: %w", err)
+	}
+	if run.ConversationID() != conversationID {
+		return Receipt{}, fmt.Errorf("Run %q belongs to another conversation", runID)
 	}
 	verification := outcome.Unverified
 	var evidenceIDs []string

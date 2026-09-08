@@ -1992,11 +1992,13 @@ func (t *remoteTool) Execute(ctx context.Context, args json.RawMessage) (string,
 // content items, which callers with a structural image channel (the agent)
 // forward to vision models instead of relying on the text placeholders alone.
 func (t *remoteTool) ExecuteWithImages(ctx context.Context, args json.RawMessage) (string, []string, error) {
-	var argMap map[string]any
-	if len(args) > 0 {
-		if err := json.Unmarshal(args, &argMap); err != nil {
-			return "", nil, fmt.Errorf("invalid args: %w", err)
-		}
+	object, err := tool.DecodeArguments(args)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid args: %w", err)
+	}
+	arguments, err := json.Marshal(object)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode args: %w", err)
 	}
 	_, readOnly, destructive := t.securitySnapshot()
 	if tool.HasReaderExecutionIntent(ctx) {
@@ -2020,7 +2022,7 @@ func (t *remoteTool) ExecuteWithImages(ctx context.Context, args json.RawMessage
 	}
 	res, err := t.client.call(ctx, "tools/call", map[string]any{
 		"name":      t.rawName,
-		"arguments": argMap,
+		"arguments": json.RawMessage(arguments),
 	})
 	if err != nil {
 		return "", nil, err

@@ -250,6 +250,77 @@ func TestStorePublishesInterruptionAndBlockAtomically(t *testing.T) {
 	}
 }
 
+func TestUncommittedFailedAttemptDoesNotOverrideRunningRun(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := governor.FailAttempt(run, attempt, "worker failed", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(failed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	path := filepath.Join(root, "runs", run.ID(), "attempt-0001-v00000000000000000002.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.LoadAttempt(governor, run.ID(), 1)
+	if err != nil || loaded.Status() != work.AttemptRunning {
+		t.Fatalf("authoritative Attempt = %+v, %v", loaded, err)
+	}
+	pending, found, err := store.PendingAttemptClosure(governor, run)
+	if err != nil || !found || pending.Status() != work.AttemptFailed {
+		t.Fatalf("pending closure = %+v, found=%v, err=%v", pending, found, err)
+	}
+}
+
+func TestPendingResumptionTimeRecreatesInterruptedSuccessor(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := governor.FailAttempt(run, attempt, "worker failed", time.Unix(101, 0).UTC())
+	blocked, _ := governor.BlockRun(run, "worker failed", time.Unix(101, 0).UTC())
+	if err := store.SaveFailureAndBlock(ctx, run, attempt, failed, blocked); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Unix(102, 0).UTC()
+	_, next, err := governor.ResumeRun(blocked, startedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	path := filepath.Join(root, "runs", run.ID(), "attempt-0002-v00000000000000000001.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := store.PendingResumptionTime(governor, blocked)
+	if err != nil || !found || !got.Equal(startedAt) {
+		t.Fatalf("pending resumption time = %v, found=%v, err=%v", got, found, err)
+	}
+	resumed, recreated, err := governor.ResumeRun(blocked, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveResumption(ctx, blocked, resumed, recreated); err != nil {
+		t.Fatalf("finish interrupted resumption: %v", err)
+	}
+}
+
 func TestStoreListsAuthoritativeRunDirectoriesDeterministically(t *testing.T) {
 	ctx := context.Background()
 	store := state.NewStore(t.TempDir())

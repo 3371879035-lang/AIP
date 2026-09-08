@@ -81,7 +81,18 @@ func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool)
 		if err == nil || first.DeliveryID != "" || first.AcceptanceID != "" {
 			t.Fatalf("cancelled corrupt candidate offered: %+v %v", first, err)
 		}
-		evidence, loadErr := store.LoadAttemptEvidence(og, wg, "run-1", 1)
+		ids, listErr := store.ListRunIDs(ctx)
+		if listErr != nil || len(ids) != 1 {
+			t.Fatalf("list corrupt verification Run: %v ids=%v", listErr, ids)
+		}
+		current, loadErr := store.LoadRun(wg, ids[0])
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if current.Status() != work.RunBlocked {
+			t.Fatalf("corrupt verification resume changed authoritative Run status: %+v", current)
+		}
+		evidence, loadErr := store.LoadAttemptEvidence(og, wg, ids[0], 1)
 		if loadErr != nil {
 			t.Fatal(loadErr)
 		}
@@ -107,7 +118,7 @@ func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool)
 			t.Fatalf("partial or secret provider result persisted: %+v", f)
 		}
 	}
-	next, err := turnHost.HandleTurn(ctx, host.TurnRequest{ContinueRunID: first.RunID})
+	next, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil {
 		t.Fatal(err)
 	}

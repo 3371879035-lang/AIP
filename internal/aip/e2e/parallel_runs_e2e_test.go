@@ -35,6 +35,10 @@ func (runDecider) Decide(_ context.Context, request interaction.Request) (intera
 	return interaction.Result{Disposition: interaction.Run, Message: "The work is ready to run.", Contract: &draft}, nil
 }
 
+func (runDecider) CommittedRequest(string, string) (string, string, bool, error) {
+	return "", "", false, nil
+}
+
 // detectingResources stays race-free itself but records when Host calls an
 // injected identity or clock dependency concurrently. Product entries should
 // not each need their own wrapper around these Host resources.
@@ -150,6 +154,23 @@ type cancellableProvider struct {
 
 type managedCommandProvider struct {
 	command string
+}
+
+type countingWriteProvider struct {
+	initial atomic.Int32
+}
+
+func (p *countingWriteProvider) Name() string { return "counting-write-engine" }
+
+func (p *countingWriteProvider) Stream(ctx context.Context, request provider.Request) (<-chan provider.Chunk, error) {
+	if requestContainsToolResult(request) {
+		return chunkStream(ctx, provider.Chunk{Type: provider.ChunkText, Text: "candidate prepared"}), nil
+	}
+	p.initial.Add(1)
+	return chunkStream(ctx, provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
+		ID: "write-config", Name: "write_file",
+		Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`,
+	}}), nil
 }
 
 func (p *managedCommandProvider) Name() string { return "managed-command-engine" }
@@ -336,6 +357,87 @@ func TestParallelRunsExecuteConcurrentlyAndIsolateSameSource(t *testing.T) {
 	}
 }
 
+func TestConcurrentRetryOfSameRequestCreatesAndExecutesOneRun(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := &countingWriteProvider{}
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	type result struct {
+		receipt host.Receipt
+		err     error
+	}
+	results := make(chan result, 2)
+	request := host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "request-one",
+		UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	}
+	for range 2 {
+		go func() {
+			receipt, err := turnHost.HandleTurn(context.Background(), request)
+			results <- result{receipt: receipt, err: err}
+		}()
+	}
+	var runID string
+	for range 2 {
+		got := <-results
+		if got.err != nil {
+			t.Fatalf("concurrent retry: %v", got.err)
+		}
+		if runID == "" {
+			runID = got.receipt.RunID
+		} else if got.receipt.RunID != runID {
+			t.Fatalf("same request created Runs %q and %q", runID, got.receipt.RunID)
+		}
+	}
+	if calls := model.initial.Load(); calls != 1 {
+		t.Fatalf("same request executed %d times, want one", calls)
+	}
+}
+
+func TestCommittedRequestIDRejectsDifferentInputWithoutCallingModel(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := &countingWriteProvider{}
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	request := host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "request-one",
+		UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	}
+	first, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil || first.RunID == "" {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	request.UserInput = "delete the project instead"
+	if _, err := turnHost.HandleTurn(context.Background(), request); err == nil || !strings.Contains(err.Error(), "different input") {
+		t.Fatalf("modified request replay = %v", err)
+	}
+	if calls := model.initial.Load(); calls != 1 {
+		t.Fatalf("modified replay called model; calls=%d", calls)
+	}
+}
+
+func TestCommittedRequestIDRejectsDifferentAuthorityWithoutCallingModel(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := &countingWriteProvider{}
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	request := host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "request-one",
+		UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	}
+	first, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil || first.RunID == "" {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	request.Authority = authority.Selection{Profile: authority.Protected}
+	if _, err := turnHost.HandleTurn(context.Background(), request); err == nil || !strings.Contains(err.Error(), "different input") {
+		t.Fatalf("modified Authority replay = %v", err)
+	}
+	if calls := model.initial.Load(); calls != 1 {
+		t.Fatalf("modified Authority replay called model; calls=%d", calls)
+	}
+}
+
 func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 	source := copyFixture(t)
 	resources := newDetectingResources()
@@ -354,7 +456,7 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 	}
 	results := make(chan result, 2)
 	go func() {
-		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 		results <- result{receipt: receipt, err: continueErr}
 	}()
 	select {
@@ -363,7 +465,7 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 		t.Fatal("first continuation did not reach Engine")
 	}
 	go func() {
-		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 		results <- result{receipt: receipt, err: continueErr}
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -403,7 +505,7 @@ func TestRecoverySkipsRunHeldByLiveExecutionLease(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+		_, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 		result <- continueErr
 	}()
 	select {
@@ -442,22 +544,51 @@ func TestStopExecutionInterruptsAttemptAndLeavesRunContinuable(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("execution did not start")
 	}
-	if err := turnHost.StopExecution(context.Background(), "run-1"); err != nil {
+	if err := turnHost.StopExecution(context.Background(), "conversation-1", "run-1"); err != nil {
 		t.Fatalf("StopExecution: %v", err)
 	}
 	resultValue := <-finished
 	if resultValue.err != nil || resultValue.receipt.RunStatus != work.RunBlocked {
 		t.Fatalf("stopped Run = %+v, %v", resultValue.receipt, resultValue.err)
 	}
-	cancelled, err := turnHost.CancelRun(context.Background(), resultValue.receipt.RunID, "cancelled by user")
+	cancelled, err := turnHost.CancelRun(context.Background(), "conversation-1", resultValue.receipt.RunID, "cancelled by user")
 	if err != nil {
 		t.Fatalf("CancelRun: %v", err)
 	}
 	if cancelled.RunStatus != work.RunCancelled || cancelled.View == nil || cancelled.View.Summary != "Work was cancelled." {
 		t.Fatalf("cancelled Run = %+v", cancelled)
 	}
-	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: cancelled.RunID}); err == nil {
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: "conversation-1", ContinueRunID: cancelled.RunID}); err == nil {
 		t.Fatal("cancelled Run was continued")
+	}
+}
+
+func TestCancelRunStopsActiveExecutionAndCommitsCancellation(t *testing.T) {
+	source := copyFixture(t)
+	resources := newDetectingResources()
+	model := newCancellableProvider()
+	turnHost, _ := newParallelRunHost(t, model, resources, source)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+			ConversationID: "conversation-cancel", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+		})
+		finished <- err
+	}()
+	select {
+	case <-model.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("execution did not start")
+	}
+	cancelled, err := turnHost.CancelRun(context.Background(), "conversation-cancel", "run-1", "cancelled by user")
+	if err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	if cancelled.RunStatus != work.RunCancelled {
+		t.Fatalf("cancelled Run = %+v", cancelled)
+	}
+	if err := <-finished; err != nil {
+		t.Fatalf("execution stop during cancellation: %v", err)
 	}
 }
 
@@ -495,7 +626,7 @@ func TestStopExecutionCancelsManagedCommand(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if err := turnHost.StopExecution(context.Background(), "run-1"); err != nil {
+	if err := turnHost.StopExecution(context.Background(), "conversation-1", "run-1"); err != nil {
 		t.Fatalf("StopExecution: %v", err)
 	}
 	resultValue := <-finished

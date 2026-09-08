@@ -104,16 +104,16 @@ func TestPluginSetupRecoveryPreservesRunAndImplementationBudget(t *testing.T) {
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("first setup: %+v, %v", first, err)
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || second.RunID != first.RunID || second.RunStatus != work.RunBlocked || len(engineModel.Requests()) != 0 {
 		t.Fatalf("second setup: %+v, %v", second, err)
 	}
 	available.Store(true)
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || third.RunStatus != work.RunBlocked || len(engineModel.Requests()) != 1 {
 		t.Fatalf("first implementation: %+v, %v", third, err)
 	}
-	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || fourth.RunID != first.RunID || fourth.RunStatus != work.RunCompleted || len(engineModel.Requests()) != 2 {
 		t.Fatalf("setup consumed repair budget: %+v, %v", fourth, err)
 	}
@@ -145,19 +145,19 @@ func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("first failure: %+v, %v", first, err)
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || second.RunStatus != work.RunBlocked {
 		t.Fatalf("second failure: %+v, %v", second, err)
 	}
 	available.Store(false)
 	for i := 0; i < 2; i++ {
-		paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+		paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 		if err != nil || paused.RunID != first.RunID || paused.RunStatus != work.RunBlocked || engineModel.CallCount() != 3 {
 			t.Fatalf("setup repeated diagnosis: %+v, %v, calls=%d", paused, err, engineModel.CallCount())
 		}
 	}
 	available.Store(true)
-	resumed, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	resumed, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || resumed.RunID != first.RunID || resumed.RunStatus != work.RunCompleted || engineModel.CallCount() != 4 {
 		t.Fatalf("diagnosed repair did not resume: %+v, %v, calls=%d", resumed, err, engineModel.CallCount())
 	}

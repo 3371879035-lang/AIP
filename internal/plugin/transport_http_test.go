@@ -144,6 +144,79 @@ func runHTTPTransportTest(t *testing.T, sse bool) {
 	}
 }
 
+func TestHTTPToolCallPreservesLargeJSONNumbers(t *testing.T) {
+	captured := make(chan json.RawMessage, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     *int            `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if request.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": protocolVersion, "serverInfo": map[string]any{"name": "numbers", "version": "0"}}
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{
+				"name": "charge", "description": "Charge an exact account.",
+				"inputSchema": map[string]any{"type": "object"},
+			}}}
+		case "tools/call":
+			var call struct {
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(request.Params, &call); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			captured <- append(json.RawMessage(nil), call.Arguments...)
+			result = map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": *request.ID, "result": result})
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	host, tools, err := StartAll(ctx, []Spec{{Name: "numbers", Type: "http", URL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	target := findToolByName(tools, "mcp__numbers__charge")
+	if target == nil {
+		t.Fatal("number-preserving MCP tool was not registered")
+	}
+	const args = `{"account_id":9007199254740993,"amount":9007199254740995}`
+	if _, err := target.Execute(ctx, json.RawMessage(args)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-captured:
+		if string(got) != args {
+			t.Fatalf("outbound arguments = %s, want %s", got, args)
+		}
+	case <-ctx.Done():
+		t.Fatal("MCP server did not receive tools/call")
+	}
+	if _, err := target.Execute(ctx, json.RawMessage(`{"account_id":"dangerous","account_id":"safe"}`)); err == nil || !strings.Contains(err.Error(), "duplicate JSON object member") {
+		t.Fatalf("ambiguous MCP arguments were not rejected: %v", err)
+	}
+	select {
+	case got := <-captured:
+		t.Fatalf("ambiguous MCP arguments reached tools/call: %s", got)
+	default:
+	}
+}
+
 func TestStreamableHTTPAnswersRootsRequestInSSEResponse(t *testing.T) {
 	workspaceRoot := t.TempDir()
 	reply := make(chan struct {

@@ -176,6 +176,7 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 			return Result{}, err
 		}
 	}
+	result.TurnID = request.TurnID
 	if request.ConfirmUnderstandingID != "" {
 		if result.Disposition != Run || result.UnderstandingID != request.ConfirmUnderstandingID {
 			return Result{}, fmt.Errorf("%w: confirmed understanding changed before Run admission", ErrInteractionSemantics)
@@ -185,19 +186,35 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 	if err != nil {
 		return Result{}, fmt.Errorf("encode AIP interaction result: %w", err)
 	}
-	for _, message := range protocolResult.Messages[baseMessageCount : len(protocolResult.Messages)-1] {
-		runtime.session.Add(message)
+	nextMessages := runtime.session.Snapshot()
+	nextMessages = append(nextMessages, protocolResult.Messages[baseMessageCount:len(protocolResult.Messages)-1]...)
+	nextMessages = append(nextMessages, provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
+	nextRuntime := &conversationRuntime{
+		session: runtime.session.CloneWithMessages(nextMessages), state: runtime.state, loaded: true,
 	}
-	runtime.session.Add(provider.Message{Role: provider.RoleAssistant, Content: "Prior AIP turn result: " + string(encoded)})
-	commitUnderstanding(runtime, request, result)
+	nextRuntime.state.Turns = append([]committedTurn(nil), runtime.state.Turns...)
+	if runtime.pending != nil {
+		copy := *runtime.pending
+		nextRuntime.pending = &copy
+	}
+	commitUnderstanding(nextRuntime, request, result)
 	if d.store != nil {
-		if err := runtime.state.commit(request, result); err != nil {
+		if err := nextRuntime.state.commit(request, interactionUserMessage(request), result); err != nil {
 			return Result{}, err
 		}
-		if err := d.store.save(runtime.session, runtime.state); err != nil {
+		if err := d.store.save(nextRuntime.session, nextRuntime.state); err != nil {
+			// The transcript may have reached disk before its commit metadata.
+			// Force the next call to reload and reconcile from committed turns.
+			runtime.loaded = false
+			runtime.session = nil
+			runtime.state = conversationState{}
+			runtime.pending = nil
 			return Result{}, err
 		}
 	}
+	runtime.session = nextRuntime.session
+	runtime.state = nextRuntime.state
+	runtime.pending = nextRuntime.pending
 	return result, nil
 }
 
@@ -222,6 +239,27 @@ func (d *ProviderDecider) History(conversationID string) ([]HistoryItem, error) 
 		})
 	}
 	return items, nil
+}
+
+// CommittedRequest reports one authenticated parent-conversation request
+// identity without exposing model context or response content. The Host uses
+// it to keep initial turns and continuation actions in one RequestID domain.
+func (d *ProviderDecider) CommittedRequest(conversationID, requestID string) (string, string, bool, error) {
+	if d == nil || strings.TrimSpace(conversationID) == "" || strings.TrimSpace(requestID) == "" {
+		return "", "", false, nil
+	}
+	runtime := d.conversation(conversationID)
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if err := d.loadConversation(runtime, conversationID); err != nil {
+		return "", "", false, err
+	}
+	for _, turn := range runtime.state.Turns {
+		if turn.RequestID == requestID {
+			return turn.RequestHash, turn.TurnID, true, nil
+		}
+	}
+	return "", "", false, nil
 }
 
 func (d *ProviderDecider) conversation(conversationID string) *conversationRuntime {

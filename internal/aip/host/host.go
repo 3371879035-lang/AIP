@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/diagnosis"
 	"reasonix/internal/aip/execution"
@@ -24,6 +25,7 @@ import (
 
 type Decider interface {
 	Decide(context.Context, interaction.Request) (interaction.Result, error)
+	CommittedRequest(conversationID, requestID string) (requestHash, turnID string, found bool, err error)
 }
 
 type Diagnoser interface {
@@ -81,6 +83,7 @@ type TurnRequest struct {
 type Receipt struct {
 	Disposition     interaction.Disposition      `json:"disposition"`
 	Message         string                       `json:"message"`
+	ConversationID  string                       `json:"conversation_id,omitempty"`
 	RequestID       string                       `json:"request_id,omitempty"`
 	TurnID          string                       `json:"turn_id,omitempty"`
 	UnderstandingID string                       `json:"understanding_id,omitempty"`
@@ -132,11 +135,7 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 		}
 		requestedConversationID := strings.TrimSpace(request.ConversationID)
 		if requestedConversationID == "" {
-			run, loadErr := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, strings.TrimSpace(request.ContinueRunID))
-			if loadErr != nil {
-				return Receipt{}, fmt.Errorf("restore Run conversation: %w", loadErr)
-			}
-			requestedConversationID = run.ConversationID()
+			return Receipt{}, fmt.Errorf("conversation ID is required to continue an AIP Run")
 		}
 		conversationID, turnID, err := h.allocateInteractionIdentity(requestedConversationID)
 		if err != nil {
@@ -146,50 +145,138 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 		if requestID == "" {
 			requestID = turnID
 		}
-		receipt, continuationErr := h.handleContinuation(ctx, strings.TrimSpace(request.ContinueRunID), eventIdentity{
-			conversationID: conversationID, requestID: requestID, turnID: turnID,
+		runID := strings.TrimSpace(request.ContinueRunID)
+		requestHash, err := interaction.ContinuationFingerprint(conversationID, runID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		requestLease, err := h.acquireRequestLease(ctx, conversationID, requestID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		defer requestLease.Release()
+		if _, found, findErr := h.dependencies.Store.FindRunByRequest(
+			ctx, h.dependencies.WorkGovernor, conversationID, requestID,
+		); findErr != nil {
+			return Receipt{}, fmt.Errorf("resolve initial request before continuation: %w", findErr)
+		} else if found {
+			return Receipt{}, fmt.Errorf("request ID was already committed with different input")
+		}
+		if _, _, found, findErr := h.dependencies.Decider.CommittedRequest(conversationID, requestID); findErr != nil {
+			return Receipt{}, fmt.Errorf("resolve parent-conversation request before continuation: %w", findErr)
+		} else if found {
+			return Receipt{}, fmt.Errorf("request ID was already committed with different input")
+		}
+		if existing, committedHash, committedTurnID, found, findErr := h.dependencies.Store.FindRunActionByRequest(
+			ctx, h.dependencies.WorkGovernor, conversationID, requestID,
+		); findErr != nil {
+			return Receipt{}, fmt.Errorf("resolve committed continuation: %w", findErr)
+		} else if found {
+			if existing.ID() != runID || committedHash != requestHash {
+				return Receipt{}, fmt.Errorf("request ID was already committed with different input")
+			}
+			receipt, inspectErr := h.InspectRun(conversationID, existing.ID())
+			receipt.RequestID = requestID
+			receipt.TurnID = committedTurnID
+			receipt.ConversationID = conversationID
+			return receipt, inspectErr
+		}
+		receipt, continuationErr := h.handleContinuation(ctx, runID, eventIdentity{
+			conversationID: conversationID, requestID: requestID, requestHash: requestHash, turnID: turnID,
 		})
 		receipt.RequestID = requestID
 		receipt.TurnID = turnID
+		if _, committedHash, committedTurnID, found, findErr := h.dependencies.Store.FindRunActionByRequest(
+			ctx, h.dependencies.WorkGovernor, conversationID, requestID,
+		); findErr == nil && found && committedHash == requestHash {
+			receipt.TurnID = committedTurnID
+		}
+		receipt.ConversationID = conversationID
 		return receipt, continuationErr
 	}
 	prepared, err := h.prepareInteraction(request)
 	if err != nil {
 		return Receipt{}, err
 	}
-	if existing, found, err := h.dependencies.Store.FindRunByRequest(ctx, h.dependencies.WorkGovernor, prepared.request.ConversationID, prepared.request.RequestID); err != nil {
-		return Receipt{}, fmt.Errorf("resolve committed request: %w", err)
+	conversationLease, err := h.acquireConversationLease(ctx, prepared.request.ConversationID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	requestHash, err := interaction.RequestFingerprint(prepared.request)
+	if err != nil {
+		conversationLease.Release()
+		return Receipt{}, err
+	}
+	requestLease, err := h.acquireRequestLease(ctx, prepared.request.ConversationID, prepared.request.RequestID)
+	if err != nil {
+		conversationLease.Release()
+		return Receipt{}, err
+	}
+	defer requestLease.Release()
+	if _, _, _, found, findErr := h.dependencies.Store.FindRunActionByRequest(
+		ctx, h.dependencies.WorkGovernor, prepared.request.ConversationID, prepared.request.RequestID,
+	); findErr != nil {
+		conversationLease.Release()
+		return Receipt{}, fmt.Errorf("resolve continuation request before initial turn: %w", findErr)
 	} else if found {
+		conversationLease.Release()
+		return Receipt{}, fmt.Errorf("request ID was already committed with different input")
+	}
+	if existing, found, findErr := h.dependencies.Store.FindRunByRequest(ctx, h.dependencies.WorkGovernor, prepared.request.ConversationID, prepared.request.RequestID); findErr != nil {
+		conversationLease.Release()
+		return Receipt{}, fmt.Errorf("resolve committed request: %w", findErr)
+	} else if found {
+		conversationLease.Release()
+		if existing.RequestHash() != "" && existing.RequestHash() != requestHash {
+			return Receipt{}, fmt.Errorf("request ID was already committed with different input")
+		}
 		return h.receiptForExistingRun(existing, prepared.request), nil
 	}
 	result, err := h.dependencies.Decider.Decide(ctx, prepared.request)
 	if err != nil {
+		conversationLease.Release()
 		if errors.Is(err, interaction.ErrInteractionFormat) {
 			return Receipt{Message: "AIP could not form a valid turn. No work was started."}, err
 		}
 		return Receipt{}, err
 	}
 	if err := interaction.Validate(result); err != nil {
+		conversationLease.Release()
 		return Receipt{}, err
+	}
+	if strings.TrimSpace(result.TurnID) != "" {
+		prepared.request.TurnID = result.TurnID
 	}
 	switch result.Disposition {
 	case interaction.Chat:
-		return Receipt{Disposition: interaction.Chat, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
+		conversationLease.Release()
+		return Receipt{Disposition: interaction.Chat, Message: result.Message, ConversationID: prepared.request.ConversationID, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
 	case interaction.Explore:
-		return Receipt{Disposition: interaction.Explore, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
+		conversationLease.Release()
+		return Receipt{Disposition: interaction.Explore, Message: result.Message, ConversationID: prepared.request.ConversationID, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID}, nil
 	case interaction.Clarify:
+		conversationLease.Release()
 		return Receipt{
-			Disposition: interaction.Clarify, Message: result.Message, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID,
+			Disposition: interaction.Clarify, Message: result.Message, ConversationID: prepared.request.ConversationID, RequestID: prepared.request.RequestID, TurnID: prepared.request.TurnID,
 			UnderstandingID: result.UnderstandingID, Understanding: cloneDraft(result.Contract),
 		}, nil
 	case interaction.Run:
-		receipt, runErr := h.handleRun(ctx, request, prepared.request, result, prepared.inputs, prepared.scope)
+		preparedRun, runLease, prepareErr := h.prepareRun(ctx, request, prepared.request, requestHash, result, prepared.inputs, prepared.scope)
+		conversationLease.Release()
+		if prepareErr != nil {
+			return Receipt{}, prepareErr
+		}
+		receipt, runErr := h.executeWithAcquiredActivity(ctx, preparedRun.run.ConversationID(), preparedRun.run.ID(), runLease, func(runCtx context.Context) (Receipt, error) {
+			return h.executeAttempt(runCtx, preparedRun.contract, preparedRun.run, preparedRun.attempt, preparedRun.grant, preparedRun.candidate, preparedRun.identity)
+		})
 		receipt.RequestID = prepared.request.RequestID
 		receipt.TurnID = prepared.request.TurnID
+		receipt.ConversationID = prepared.request.ConversationID
 		receipt.UnderstandingID = result.UnderstandingID
 		receipt.Understanding = cloneDraft(result.Contract)
 		return receipt, runErr
 	default:
+		conversationLease.Release()
 		return Receipt{}, fmt.Errorf("disposition %q is not part of the first persistent-work slice", result.Disposition)
 	}
 }
@@ -217,6 +304,10 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 	if err != nil {
 		return preparedInteraction{}, fmt.Errorf("compile Authority selection: %w", err)
 	}
+	authorityFingerprint, err := authority.ScopeFingerprint(scope)
+	if err != nil {
+		return preparedInteraction{}, fmt.Errorf("fingerprint Authority selection: %w", err)
+	}
 	conversationID, turnID, err := h.allocateInteractionIdentity(request.ConversationID)
 	if err != nil {
 		return preparedInteraction{}, err
@@ -225,6 +316,7 @@ func (h *TurnHost) prepareInteraction(request TurnRequest) (preparedInteraction,
 		ConversationID: conversationID, TurnID: turnID, UserInput: request.UserInput,
 		InReplyToTurnID:        request.InReplyToTurnID,
 		ConfirmUnderstandingID: request.ConfirmUnderstandingID,
+		AuthorityFingerprint:   authorityFingerprint,
 	}}
 	prepared.request.RequestID = strings.TrimSpace(request.RequestID)
 	if prepared.request.RequestID == "" {
@@ -346,25 +438,45 @@ func (h *TurnHost) recoverInterruptedRun(ctx context.Context, runID string) (Rec
 		return Receipt{}, false, fmt.Errorf("restore current Attempt for Run %q: %w", runID, loadErr)
 	}
 	finishedAt := h.now()
+	pendingClosure, hasPendingClosure, pendingErr := h.dependencies.Store.PendingAttemptClosure(h.dependencies.WorkGovernor, run)
+	if pendingErr != nil {
+		return Receipt{}, false, fmt.Errorf("inspect interrupted Attempt commit for Run %q: %w", runID, pendingErr)
+	}
+	if hasPendingClosure && pendingClosure.FinishedAt() != nil {
+		finishedAt = *pendingClosure.FinishedAt()
+	}
 	blockReason := "execution was interrupted by an AIP process restart"
 	if attempt.Status() == work.AttemptSucceeded {
 		blockReason = "verification was interrupted by an AIP process restart"
+	}
+	if hasPendingClosure && pendingClosure.Status() == work.AttemptFailed {
+		blockReason = "execution stopped before its failed Attempt was fully committed"
 	}
 	blocked, transitionErr := h.dependencies.WorkGovernor.BlockRun(run, blockReason, finishedAt)
 	if transitionErr != nil {
 		return Receipt{}, false, fmt.Errorf("pause Run %q: %w", runID, transitionErr)
 	}
 	recoveredAttempt := attempt
-	switch attempt.Status() {
-	case work.AttemptRunning:
-		recoveredAttempt, transitionErr = h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, "AIP process ended before the Attempt completed", finishedAt)
-		if transitionErr == nil {
-			transitionErr = h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, recoveredAttempt, blocked)
+	if hasPendingClosure {
+		recoveredAttempt = pendingClosure
+		switch pendingClosure.Status() {
+		case work.AttemptFailed:
+			transitionErr = h.dependencies.Store.SaveFailureAndBlock(ctx, run, attempt, pendingClosure, blocked)
+		case work.AttemptInterrupted:
+			transitionErr = h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, pendingClosure, blocked)
 		}
-	case work.AttemptSucceeded:
-		transitionErr = h.dependencies.Store.SaveRun(ctx, run, blocked)
-	default:
-		transitionErr = fmt.Errorf("running Run has non-recoverable current Attempt %q", attempt.Status())
+	} else {
+		switch attempt.Status() {
+		case work.AttemptRunning:
+			recoveredAttempt, transitionErr = h.dependencies.WorkGovernor.InterruptAttempt(run, attempt, "AIP process ended before the Attempt completed", finishedAt)
+			if transitionErr == nil {
+				transitionErr = h.dependencies.Store.SaveInterruptionAndBlock(ctx, run, attempt, recoveredAttempt, blocked)
+			}
+		case work.AttemptSucceeded:
+			transitionErr = h.dependencies.Store.SaveRun(ctx, run, blocked)
+		default:
+			transitionErr = fmt.Errorf("running Run has non-recoverable current Attempt %q", attempt.Status())
+		}
 	}
 	if transitionErr != nil {
 		return Receipt{}, false, fmt.Errorf("persist recovery for Run %q: %w", runID, transitionErr)
@@ -379,74 +491,94 @@ func (h *TurnHost) recoverInterruptedRun(ctx context.Context, runID string) (Rec
 	}, true, nil
 }
 
-func (h *TurnHost) handleRun(ctx context.Context, request TurnRequest, interactionRequest interaction.Request, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (Receipt, error) {
+type preparedRunExecution struct {
+	contract  work.TaskContractRevision
+	run       work.RunRecord
+	attempt   work.AttemptRecord
+	grant     authority.Grant
+	candidate work.Candidate
+	identity  eventIdentity
+}
+
+func (h *TurnHost) prepareRun(ctx context.Context, request TurnRequest, interactionRequest interaction.Request, requestHash string, interactionResult interaction.Result, inputs []work.InputArtifact, scope authority.Scope) (preparedRunExecution, *agent.SessionLease, error) {
 	requestedWorkspace := strings.TrimSpace(request.Workspace)
 	if requestedWorkspace == "" {
-		return Receipt{}, fmt.Errorf("source workspace is required for a Run")
+		return preparedRunExecution{}, nil, fmt.Errorf("source workspace is required for a Run")
 	}
 	workspace, err := filepath.Abs(requestedWorkspace)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("resolve source workspace: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("resolve source workspace: %w", err)
 	}
 	info, err := os.Stat(workspace)
 	if err != nil || !info.IsDir() {
-		return Receipt{}, fmt.Errorf("source workspace must be a directory: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("source workspace must be a directory: %w", err)
 	}
 	if err := authority.ValidateScopeForWorkspace(scope, workspace); err != nil {
-		return Receipt{}, fmt.Errorf("validate explicit Authority: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("validate explicit Authority: %w", err)
 	}
 	if err := work.ValidateInputsCurrent(inputs); err != nil {
-		return Receipt{}, fmt.Errorf("validate task inputs before Run: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("validate task inputs before Run: %w", err)
 	}
 	if err := authority.ValidateScopeForInputs(scope, inputs); err != nil {
-		return Receipt{}, fmt.Errorf("validate task input Authority: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("validate task input Authority: %w", err)
 	}
 	runID, err := h.nextID("run")
 	if err != nil {
-		return Receipt{}, err
+		return preparedRunExecution{}, nil, err
 	}
+	runLease, err := h.acquireRunLease(runID)
+	if err != nil {
+		return preparedRunExecution{}, nil, err
+	}
+	keepLease := false
+	defer func() {
+		if !keepLease {
+			runLease.Release()
+		}
+	}()
 	authorityID, err := h.nextID("authority")
 	if err != nil {
-		return Receipt{}, err
+		return preparedRunExecution{}, nil, err
 	}
 	createdAt := h.now()
 	contract, err := h.dependencies.WorkGovernor.NewTaskContractRevisionWithInputs(runID, 1, *interactionResult.Contract, inputs, createdAt)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("create Task Contract: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create Task Contract: %w", err)
 	}
 	runRoot := filepath.Join(h.dependencies.CandidateRoot, runID)
 	if err := os.MkdirAll(runRoot, 0o700); err != nil {
-		return Receipt{}, fmt.Errorf("create Run candidate root: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create Run candidate root: %w", err)
 	}
 	run, err := h.dependencies.WorkGovernor.NewRun(work.NewRunParams{
 		ID: runID, ContractRevision: contract, AuthorityGrantID: authorityID,
 		ConversationID: interactionRequest.ConversationID, RequestID: interactionRequest.RequestID,
-		TurnID: interactionRequest.TurnID, UnderstandingID: interactionResult.UnderstandingID,
+		RequestHash: requestHash,
+		TurnID:      interactionRequest.TurnID, UnderstandingID: interactionResult.UnderstandingID,
 		CandidateWorkspaceRoot: runRoot, CreatedAt: createdAt,
 	})
 	if err != nil {
-		return Receipt{}, fmt.Errorf("create Run: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create Run: %w", err)
 	}
 	attempt, err := h.dependencies.WorkGovernor.NewAttempt(run, 1, createdAt)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("create Attempt: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create Attempt: %w", err)
 	}
 	grant, err := h.dependencies.AuthorityGovernor.NewRunGrant(authorityID, run, scope)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("create Authority Grant: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create Authority Grant: %w", err)
 	}
 	candidate, err := work.NewCandidateFactory().Create(run, attempt, workspace)
 	if err != nil {
-		return Receipt{}, fmt.Errorf("create candidate: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("create candidate: %w", err)
 	}
 	if err := h.dependencies.Store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
-		return Receipt{}, fmt.Errorf("persist initial work: %w", err)
+		return preparedRunExecution{}, nil, fmt.Errorf("persist initial work: %w", err)
 	}
-	return h.executeWithActivity(ctx, run.ID(), func(runCtx context.Context) (Receipt, error) {
-		return h.executeAttempt(runCtx, contract, run, attempt, grant, candidate, eventIdentity{
-			conversationID: run.ConversationID(), requestID: run.RequestID(), turnID: run.TurnID(),
-		})
-	})
+	keepLease = true
+	return preparedRunExecution{
+		contract: contract, run: run, attempt: attempt, grant: grant, candidate: candidate,
+		identity: eventIdentity{conversationID: run.ConversationID(), requestID: run.RequestID(), requestHash: run.RequestHash(), turnID: run.TurnID()},
+	}, runLease, nil
 }
 
 func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction.Request) Receipt {
@@ -464,13 +596,13 @@ func (h *TurnHost) receiptForExistingRun(run work.RunRecord, request interaction
 		message = "This task has ended without completion."
 	}
 	return Receipt{
-		Disposition: interaction.Run, Message: message, RequestID: request.RequestID,
+		Disposition: interaction.Run, Message: message, ConversationID: run.ConversationID(), RequestID: request.RequestID,
 		TurnID: run.TurnID(), UnderstandingID: run.UnderstandingID(), RunID: run.ID(), RunStatus: run.Status(),
 	}
 }
 
 func (h *TurnHost) handleContinuation(ctx context.Context, runID string, identity eventIdentity) (Receipt, error) {
-	return h.executeWithActivity(ctx, runID, func(runCtx context.Context) (Receipt, error) {
+	return h.executeWithActivity(ctx, identity.conversationID, runID, func(runCtx context.Context) (Receipt, error) {
 		return h.continueRun(runCtx, runID, identity)
 	})
 }
@@ -506,14 +638,7 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 		return Receipt{}, fmt.Errorf("restore Authority: %w", err)
 	}
 	if previousAttempt.Status() == work.AttemptSucceeded {
-		resumedRun, resumeErr := h.dependencies.WorkGovernor.ResumeVerification(blockedRun, previousAttempt, h.now())
-		if resumeErr != nil {
-			return Receipt{}, fmt.Errorf("resume verification: %w", resumeErr)
-		}
-		if saveErr := h.dependencies.Store.SaveRun(ctx, blockedRun, resumedRun); saveErr != nil {
-			return Receipt{}, fmt.Errorf("persist verification resumption: %w", saveErr)
-		}
-		candidate, restoreErr := work.NewCandidateFactory().RestoreSealed(resumedRun, previousAttempt)
+		candidate, restoreErr := work.NewCandidateFactory().RestoreSealed(blockedRun, previousAttempt)
 		if restoreErr != nil {
 			return Receipt{}, fmt.Errorf("restore sealed candidate: %w", restoreErr)
 		}
@@ -522,6 +647,15 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 		)
 		if loadErr != nil {
 			return Receipt{}, fmt.Errorf("restore verification Evidence: %w", loadErr)
+		}
+		resumedRun, resumeErr := h.dependencies.WorkGovernor.ResumeVerificationForRequest(
+			blockedRun, previousAttempt, identity.requestID, identity.requestHash, identity.turnID, h.now(),
+		)
+		if resumeErr != nil {
+			return Receipt{}, fmt.Errorf("resume verification: %w", resumeErr)
+		}
+		if saveErr := h.dependencies.Store.SaveRun(ctx, blockedRun, resumedRun); saveErr != nil {
+			return Receipt{}, fmt.Errorf("persist verification resumption: %w", saveErr)
 		}
 		return h.verifyAttempt(ctx, contract, resumedRun, previousAttempt, grant, candidate, evidence)
 	}
@@ -568,7 +702,19 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 			Delivery: outcome.DeliveryNone, View: &view,
 		}, nil
 	}
-	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRun(blockedRun, h.now())
+	resumeAt := h.now()
+	if pendingAttempt, found, pendingErr := h.dependencies.Store.PendingResumptionAttempt(h.dependencies.WorkGovernor, blockedRun); pendingErr != nil {
+		return Receipt{}, fmt.Errorf("inspect interrupted Run resumption: %w", pendingErr)
+	} else if found {
+		if pendingAttempt.RequestID() != identity.requestID || pendingAttempt.RequestHash() != identity.requestHash {
+			return Receipt{}, fmt.Errorf("Run resumption is already committed to a different request")
+		}
+		resumeAt = pendingAttempt.StartedAt()
+		identity.turnID = pendingAttempt.TurnID()
+	}
+	resumedRun, nextAttempt, err := h.dependencies.WorkGovernor.ResumeRunForRequest(
+		blockedRun, identity.requestID, identity.requestHash, identity.turnID, resumeAt,
+	)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("resume Run: %w", err)
 	}
@@ -775,6 +921,9 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	evidence = currentEvidence
 	findings, verifyErr := h.dependencies.Harness.Verify(ctx, request)
 	if err := request.Validate(); err != nil {
+		if blockErr := h.blockVerificationIntegrityFailure(ctx, run); blockErr != nil {
+			return Receipt{}, fmt.Errorf("verification changed sealed work: %v; persist blocked Run: %w", err, blockErr)
+		}
 		return Receipt{}, fmt.Errorf("verification changed sealed work: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -850,6 +999,14 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 		AcceptanceID: acceptance.ID(), DeliveryID: delivery.ID(), RunStatus: finalRun.Status(),
 		Verification: acceptance.Strength(), Delivery: delivery.Status(), View: &view,
 	}, nil
+}
+
+func (h *TurnHost) blockVerificationIntegrityFailure(ctx context.Context, run work.RunRecord) error {
+	blocked, err := h.dependencies.WorkGovernor.BlockRun(run, "verification changed the sealed candidate", h.now())
+	if err != nil {
+		return err
+	}
+	return h.dependencies.Store.SaveRun(context.WithoutCancel(ctx), run, blocked)
 }
 
 func (h *TurnHost) finishStoppedAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, facts []execution.Fact, failure string, beforeWork bool) (Receipt, error) {

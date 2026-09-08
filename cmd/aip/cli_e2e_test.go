@@ -288,7 +288,7 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	first.send(t, fmt.Sprintf(`{"id":"stop","action":"stop","run_id":%q}`, started.RunID))
+	first.send(t, fmt.Sprintf(`{"id":"stop","action":"stop","conversation_id":"conversation-stop","run_id":%q}`, started.RunID))
 	if response := first.waitResponse(t, "stop"); !response.OK {
 		t.Fatalf("stop = %+v", response)
 	}
@@ -307,6 +307,14 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 	if response := second.waitResponse(t, "wrong-continue"); response.OK || !strings.Contains(response.Error, "another conversation") {
 		t.Fatalf("cross-conversation continuation = %+v", response)
 	}
+	second.send(t, fmt.Sprintf(`{"id":"wrong-status","action":"status","conversation_id":"another-conversation","run_id":%q}`, started.RunID))
+	if response := second.waitResponse(t, "wrong-status"); response.OK || !strings.Contains(response.Error, "another conversation") {
+		t.Fatalf("cross-conversation status = %+v", response)
+	}
+	second.send(t, fmt.Sprintf(`{"id":"wrong-candidate","action":"candidate","conversation_id":"another-conversation","run_id":%q}`, started.RunID))
+	if response := second.waitResponse(t, "wrong-candidate"); response.OK || !strings.Contains(response.Error, "another conversation") {
+		t.Fatalf("cross-conversation candidate = %+v", response)
+	}
 	second.send(t, fmt.Sprintf(`{"id":"continue","action":"continue","conversation_id":"conversation-stop","request_id":"request-continue","run_id":%q}`, started.RunID))
 	continuedResponse := second.waitResponse(t, "continue")
 	if !continuedResponse.OK {
@@ -322,11 +330,11 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 	if data, err := os.ReadFile(filepath.Join(continued.View.Candidate, "done.txt")); err != nil || string(data) != "done\n" {
 		t.Fatalf("continued candidate = %q, %v", data, err)
 	}
-	second.send(t, fmt.Sprintf(`{"id":"status","action":"status","run_id":%q}`, started.RunID))
+	second.send(t, fmt.Sprintf(`{"id":"status","action":"status","conversation_id":"conversation-stop","run_id":%q}`, started.RunID))
 	if response := second.waitResponse(t, "status"); !response.OK {
 		t.Fatalf("status = %+v", response)
 	}
-	second.send(t, fmt.Sprintf(`{"id":"candidate","action":"candidate","run_id":%q}`, started.RunID))
+	second.send(t, fmt.Sprintf(`{"id":"candidate","action":"candidate","conversation_id":"conversation-stop","run_id":%q}`, started.RunID))
 	response := second.waitResponse(t, "candidate")
 	var candidate struct {
 		Path     string `json:"candidate"`
@@ -373,8 +381,14 @@ func TestCompiledCLIApprovalIsCorrelatedAndResumesSameToolCall(t *testing.T) {
 	turn := fmt.Sprintf(`{"id":"turn","action":"turn","conversation_id":"conversation-approval","request_id":"request-approval","user_input":"Create the marker.","workspace":%q,"authority_profile":"custom","custom_authority":{"tool_mode":"ask","capabilities":["READ_LOCAL","DISCLOSE_TO_MODEL","WRITE_OR_DELETE","EXECUTE_LOCAL_PROCESS","UNCONFINED_HOST_PROCESS"],"read_roots":[%q],"disclosure_roots":[%q]}}`, workspace, workspace, workspace)
 	process.send(t, turn)
 	approval := process.waitEvent(t, "approval_requested")
-	if approval.ApprovalID == "" {
-		t.Fatalf("approval event = %+v", approval)
+	if approval.ApprovalID == "" || approval.Approval == nil || approval.Approval.ToolName != "write_file" || filepath.Base(approval.Approval.Path) != "approved.txt" {
+		t.Fatalf("approval event = %+v action=%+v", approval, approval.Approval)
+	}
+	process.send(t, `{"id":"pending","action":"approvals","conversation_id":"conversation-approval"}`)
+	pendingResponse := process.waitResponse(t, "pending")
+	var pending []host.PendingApproval
+	if !pendingResponse.OK || json.Unmarshal(pendingResponse.Data, &pending) != nil || len(pending) != 1 || filepath.Base(pending[0].Action.Path) != "approved.txt" {
+		t.Fatalf("pending approvals = %+v data=%s", pendingResponse, pendingResponse.Data)
 	}
 	process.send(t, fmt.Sprintf(`{"id":"wrong","action":"approval","conversation_id":"another-conversation","approval_id":%q,"allow":true}`, approval.ApprovalID))
 	if response := process.waitResponse(t, "wrong"); response.OK || !strings.Contains(response.Error, "another conversation") {

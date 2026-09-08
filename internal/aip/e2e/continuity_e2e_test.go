@@ -30,6 +30,10 @@ func (d *countingDecider) Decide(context.Context, interaction.Request) (interact
 	return d.result, nil
 }
 
+func (*countingDecider) CommittedRequest(string, string) (string, string, bool, error) {
+	return "", "", false, nil
+}
+
 func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 	source := copyFixture(t)
 	sourceBefore, err := treeHash(source)
@@ -111,7 +115,8 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 	}
 
 	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-		ContinueRunID: first.RunID,
+		ConversationID: first.ConversationID,
+		ContinueRunID:  first.RunID,
 	})
 	if err != nil {
 		t.Fatalf("continue HandleTurn: %v", err)
@@ -146,7 +151,7 @@ func TestExecutionFailureBlocksAttemptAndContinuesSameRun(t *testing.T) {
 		t.Fatal("Attempt 2 did not observe Attempt 1 candidate bytes")
 	}
 	requestCount := len(model.Requests())
-	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID}); err == nil {
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}); err == nil {
 		t.Fatal("completed Run was resumed")
 	}
 	if decider.calls != 1 || len(model.Requests()) != requestCount {
@@ -187,7 +192,7 @@ func TestContinuationRejectsChangedTaskInputBeforeNewAttempt(t *testing.T) {
 	if err := os.WriteFile(input, []byte("second"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID}); err == nil {
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}); err == nil {
 		t.Fatal("continuation accepted changed task input")
 	}
 	run, err := store.LoadRun(workGovernor, first.RunID)

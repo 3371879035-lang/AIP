@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/permission"
 )
 
 func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
@@ -148,5 +149,50 @@ func TestReadOnlyRunDoesNotRequireWriteAuthority(t *testing.T) {
 	}
 	if grant.Allows(authority.WriteOrDelete) {
 		t.Fatal("read-only Run gained writes")
+	}
+}
+
+func TestScopeFingerprintIgnoresEquivalentSetOrder(t *testing.T) {
+	left := authority.Scope{
+		Capabilities: []authority.Capability{authority.WriteOrDelete, authority.ReadLocal},
+		ReadRoots:    []string{t.TempDir(), t.TempDir()},
+		WriteRoots:   []string{t.TempDir(), t.TempDir()},
+	}
+	right := left
+	right.Capabilities = []authority.Capability{authority.ReadLocal, authority.WriteOrDelete}
+	right.ReadRoots = []string{left.ReadRoots[1], left.ReadRoots[0]}
+	right.WriteRoots = []string{left.WriteRoots[1], left.WriteRoots[0]}
+	leftHash, err := authority.ScopeFingerprint(left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightHash, err := authority.ScopeFingerprint(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leftHash != rightHash {
+		t.Fatalf("equivalent scopes differ: %s != %s", leftHash, rightHash)
+	}
+}
+
+func TestScopeFingerprintIgnoresEquivalentToolRuleOrder(t *testing.T) {
+	leftPolicy := permission.Policy{
+		Mode:  permission.Ask,
+		Allow: []permission.Rule{{Tool: "read_file", Subject: "a"}, {Tool: "read_file", Subject: "b"}},
+		Deny:  []permission.Rule{{Tool: "bash", Subject: "rm *"}, {Tool: "bash", Subject: "format *"}},
+	}
+	rightPolicy := leftPolicy
+	rightPolicy.Allow = []permission.Rule{leftPolicy.Allow[1], leftPolicy.Allow[0]}
+	rightPolicy.Deny = []permission.Rule{leftPolicy.Deny[1], leftPolicy.Deny[0]}
+	left, err := authority.ScopeFingerprint(authority.Scope{ToolPolicy: &leftPolicy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := authority.ScopeFingerprint(authority.Scope{ToolPolicy: &rightPolicy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != right {
+		t.Fatalf("equivalent tool policies differ: %s != %s", left, right)
 	}
 }

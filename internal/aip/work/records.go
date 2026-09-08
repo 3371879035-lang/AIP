@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"reasonix/internal/aip/recordauth"
 )
@@ -156,6 +158,7 @@ type NewRunParams struct {
 	ID                     string
 	ConversationID         string
 	RequestID              string
+	RequestHash            string
 	TurnID                 string
 	UnderstandingID        string
 	ContractRevision       TaskContractRevision
@@ -173,7 +176,11 @@ type RunRecord struct {
 	authorityGrantID       string
 	conversationID         string
 	requestID              string
+	requestHash            string
 	turnID                 string
+	actionRequestID        string
+	actionRequestHash      string
+	actionTurnID           string
 	understandingID        string
 	attemptIDs             []string
 	checkpointIDs          []string
@@ -214,7 +221,7 @@ func (g *Governor) NewRun(params NewRunParams) (RunRecord, error) {
 		owner: g.identity, id: params.ID, lineageID: newOpaqueID("run-lineage"),
 		contractRevisionID: params.ContractRevision.id, contractIdentity: params.ContractRevision.identity,
 		authorityGrantID: params.AuthorityGrantID, attemptIDs: []string{"attempt-0001"},
-		conversationID: params.ConversationID, requestID: params.RequestID,
+		conversationID: params.ConversationID, requestID: params.RequestID, requestHash: params.RequestHash,
 		turnID: params.TurnID, understandingID: params.UnderstandingID,
 		candidateWorkspaceRoot: params.CandidateWorkspaceRoot,
 		createdAt:              params.CreatedAt, updatedAt: params.CreatedAt, version: 1, status: RunRunning,
@@ -229,7 +236,11 @@ func (r RunRecord) ContractIdentity() string       { return r.contractIdentity }
 func (r RunRecord) AuthorityGrantID() string       { return r.authorityGrantID }
 func (r RunRecord) ConversationID() string         { return r.conversationID }
 func (r RunRecord) RequestID() string              { return r.requestID }
+func (r RunRecord) RequestHash() string            { return r.requestHash }
 func (r RunRecord) TurnID() string                 { return r.turnID }
+func (r RunRecord) ActionRequestID() string        { return r.actionRequestID }
+func (r RunRecord) ActionRequestHash() string      { return r.actionRequestHash }
+func (r RunRecord) ActionTurnID() string           { return r.actionTurnID }
 func (r RunRecord) UnderstandingID() string        { return r.understandingID }
 func (r RunRecord) CandidateWorkspaceRoot() string { return r.candidateWorkspaceRoot }
 func (r RunRecord) AcceptanceID() string           { return r.acceptanceID }
@@ -252,7 +263,11 @@ type runWire struct {
 	AuthorityGrantID       string    `json:"authority_grant_id"`
 	ConversationID         string    `json:"conversation_id,omitempty"`
 	RequestID              string    `json:"request_id,omitempty"`
+	RequestHash            string    `json:"request_hash,omitempty"`
 	TurnID                 string    `json:"turn_id,omitempty"`
+	ActionRequestID        string    `json:"action_request_id,omitempty"`
+	ActionRequestHash      string    `json:"action_request_hash,omitempty"`
+	ActionTurnID           string    `json:"action_turn_id,omitempty"`
 	UnderstandingID        string    `json:"understanding_id,omitempty"`
 	AttemptIDs             []string  `json:"attempt_ids"`
 	CheckpointIDs          []string  `json:"checkpoint_ids,omitempty"`
@@ -277,8 +292,9 @@ func (r RunRecord) MarshalJSON() ([]byte, error) {
 		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID,
-		ConversationID:   r.conversationID, RequestID: r.requestID,
+		ConversationID:   r.conversationID, RequestID: r.requestID, RequestHash: r.requestHash,
 		TurnID: r.turnID, UnderstandingID: r.understandingID,
+		ActionRequestID: r.actionRequestID, ActionRequestHash: r.actionRequestHash, ActionTurnID: r.actionTurnID,
 		AttemptIDs: r.AttemptIDs(), CheckpointIDs: r.CheckpointIDs(),
 		DeliveryRecordIDs: r.DeliveryRecordIDs(), CandidateWorkspaceRoot: r.candidateWorkspaceRoot,
 		AcceptanceID: r.acceptanceID, BlockReason: r.blockReason, TerminalReason: r.terminalReason,
@@ -311,8 +327,9 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 		owner: g.identity, id: wire.ID, lineageID: wire.LineageID,
 		contractRevisionID: wire.ContractRevisionID, contractIdentity: wire.ContractIdentity,
 		authorityGrantID: wire.AuthorityGrantID, attemptIDs: append([]string(nil), wire.AttemptIDs...),
-		conversationID: wire.ConversationID, requestID: wire.RequestID,
+		conversationID: wire.ConversationID, requestID: wire.RequestID, requestHash: wire.RequestHash,
 		turnID: wire.TurnID, understandingID: wire.UnderstandingID,
+		actionRequestID: wire.ActionRequestID, actionRequestHash: wire.ActionRequestHash, actionTurnID: wire.ActionTurnID,
 		checkpointIDs:          append([]string(nil), wire.CheckpointIDs...),
 		deliveryRecordIDs:      append([]string(nil), wire.DeliveryRecordIDs...),
 		candidateWorkspaceRoot: wire.CandidateWorkspaceRoot, acceptanceID: wire.AcceptanceID,
@@ -339,6 +356,9 @@ type AttemptRecord struct {
 	candidateHash      string
 	failure            string
 	interruption       string
+	requestID          string
+	requestHash        string
+	turnID             string
 	startedAt          time.Time
 	finishedAt         *time.Time
 	version            uint64
@@ -361,12 +381,18 @@ func (g *Governor) NewAttempt(run RunRecord, sequence int, startedAt time.Time) 
 	if !linked {
 		return AttemptRecord{}, fmt.Errorf("attempt %q is not linked from run %q", id, run.id)
 	}
-	return AttemptRecord{
+	attempt := AttemptRecord{
 		owner: g.identity, id: id, runLineageID: run.lineageID, sequence: sequence, runID: run.id,
 		contractRevisionID: run.contractRevisionID, contractIdentity: run.contractIdentity,
 		authorityGrantID: run.authorityGrantID,
 		startedAt:        startedAt, version: 1, status: AttemptRunning,
-	}, nil
+	}
+	if sequence == 1 && run.requestHash != "" {
+		attempt.requestID, attempt.requestHash, attempt.turnID = run.requestID, run.requestHash, run.turnID
+	} else if sequence > 1 && run.actionRequestHash != "" {
+		attempt.requestID, attempt.requestHash, attempt.turnID = run.actionRequestID, run.actionRequestHash, run.actionTurnID
+	}
+	return attempt, validateAttempt(attempt)
 }
 
 func (a AttemptRecord) ID() string                 { return a.id }
@@ -380,6 +406,9 @@ func (a AttemptRecord) CandidateID() string        { return a.candidateID }
 func (a AttemptRecord) CandidateHash() string      { return a.candidateHash }
 func (a AttemptRecord) Failure() string            { return a.failure }
 func (a AttemptRecord) Interruption() string       { return a.interruption }
+func (a AttemptRecord) RequestID() string          { return a.requestID }
+func (a AttemptRecord) RequestHash() string        { return a.requestHash }
+func (a AttemptRecord) TurnID() string             { return a.turnID }
 func (a AttemptRecord) StartedAt() time.Time       { return a.startedAt }
 func (a AttemptRecord) Version() uint64            { return a.version }
 func (a AttemptRecord) Status() AttemptStatus      { return a.status }
@@ -404,6 +433,9 @@ type attemptWire struct {
 	CandidateHash      string        `json:"candidate_hash,omitempty"`
 	Failure            string        `json:"failure,omitempty"`
 	Interruption       string        `json:"interruption,omitempty"`
+	RequestID          string        `json:"request_id,omitempty"`
+	RequestHash        string        `json:"request_hash,omitempty"`
+	TurnID             string        `json:"turn_id,omitempty"`
 	StartedAt          time.Time     `json:"started_at"`
 	FinishedAt         *time.Time    `json:"finished_at,omitempty"`
 	Version            uint64        `json:"version"`
@@ -420,7 +452,9 @@ func (a AttemptRecord) MarshalJSON() ([]byte, error) {
 		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
-		Failure: a.failure, Interruption: a.interruption, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
+		Failure: a.failure, Interruption: a.interruption,
+		RequestID: a.requestID, RequestHash: a.requestHash, TurnID: a.turnID,
+		StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
 		PredecessorTag: a.predecessorTag, Status: a.status,
 	}
 	wire.AuthTag = signWire(a.owner, wire)
@@ -449,7 +483,8 @@ func (g *Governor) RestoreAttempt(data []byte) (AttemptRecord, error) {
 		owner: g.identity, id: wire.ID, runLineageID: wire.RunLineageID, sequence: wire.Sequence,
 		runID: wire.RunID, contractRevisionID: wire.ContractRevisionID, contractIdentity: wire.ContractIdentity,
 		authorityGrantID: wire.AuthorityGrantID, candidateID: wire.CandidateID,
-		candidateHash: wire.CandidateHash, failure: wire.Failure, interruption: wire.Interruption, startedAt: wire.StartedAt,
+		candidateHash: wire.CandidateHash, failure: wire.Failure, interruption: wire.Interruption,
+		requestID: wire.RequestID, requestHash: wire.RequestHash, turnID: wire.TurnID, startedAt: wire.StartedAt,
 		finishedAt: wire.FinishedAt, version: wire.Version, predecessorTag: wire.PredecessorTag,
 		status: wire.Status,
 	}
@@ -506,8 +541,9 @@ func (r RunRecord) authenticationTag() string {
 		GovernorID: r.owner.ID(), ID: r.id, LineageID: r.lineageID,
 		ContractRevisionID: r.contractRevisionID, ContractIdentity: r.contractIdentity,
 		AuthorityGrantID: r.authorityGrantID, AttemptIDs: r.AttemptIDs(),
-		ConversationID: r.conversationID, RequestID: r.requestID,
+		ConversationID: r.conversationID, RequestID: r.requestID, RequestHash: r.requestHash,
 		TurnID: r.turnID, UnderstandingID: r.understandingID,
+		ActionRequestID: r.actionRequestID, ActionRequestHash: r.actionRequestHash, ActionTurnID: r.actionTurnID,
 		CheckpointIDs: r.CheckpointIDs(), DeliveryRecordIDs: r.DeliveryRecordIDs(),
 		CandidateWorkspaceRoot: r.candidateWorkspaceRoot, AcceptanceID: r.acceptanceID,
 		BlockReason: r.blockReason, TerminalReason: r.terminalReason, CreatedAt: r.createdAt,
@@ -521,7 +557,9 @@ func (a AttemptRecord) authenticationTag() string {
 		GovernorID: a.owner.ID(), ID: a.id, RunLineageID: a.runLineageID, Sequence: a.sequence,
 		RunID: a.runID, ContractRevisionID: a.contractRevisionID, ContractIdentity: a.contractIdentity,
 		AuthorityGrantID: a.authorityGrantID, CandidateID: a.candidateID, CandidateHash: a.candidateHash,
-		Failure: a.failure, Interruption: a.interruption, StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
+		Failure: a.failure, Interruption: a.interruption,
+		RequestID: a.requestID, RequestHash: a.requestHash, TurnID: a.turnID,
+		StartedAt: a.startedAt, FinishedAt: a.FinishedAt(), Version: a.version,
 		PredecessorTag: a.predecessorTag, Status: a.status,
 	}
 	return signWire(a.owner, wire)
@@ -576,6 +614,18 @@ func validRecordID(id string) bool {
 	return true
 }
 
+func validRequestID(id string) bool {
+	if id == "" || len(id) > 512 || !utf8.ValidString(id) {
+		return false
+	}
+	for _, char := range id {
+		if unicode.IsControl(char) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateContract(record TaskContractRevision) error {
 	if record.owner == nil || record.owner.ID() == "" || !validRecordID(record.id) || !validRecordID(record.runID) ||
 		record.revision <= 0 || record.id != fmt.Sprintf("task-contract-%04d", record.revision) || record.createdAt.IsZero() ||
@@ -600,6 +650,17 @@ func validateRun(run RunRecord) error {
 				return fmt.Errorf("correlated run requires conversation, request, and turn IDs")
 			}
 		}
+	}
+	if run.requestHash != "" && !validDigest(run.requestHash) {
+		return fmt.Errorf("invalid Run request hash")
+	}
+	actionFields := []string{run.actionRequestID, run.actionRequestHash, run.actionTurnID}
+	actionCorrelated := false
+	for _, value := range actionFields {
+		actionCorrelated = actionCorrelated || strings.TrimSpace(value) != ""
+	}
+	if actionCorrelated && (!validRequestID(run.actionRequestID) || !validDigest(run.actionRequestHash) || !validRecordID(run.actionTurnID)) {
+		return fmt.Errorf("invalid Run action correlation")
 	}
 	if run.owner == nil || run.owner.ID() == "" || !validRecordID(run.id) || !validRecordID(run.lineageID) ||
 		!validRecordID(run.contractRevisionID) || !validDigest(run.contractIdentity) ||
@@ -639,6 +700,14 @@ func validateRun(run RunRecord) error {
 }
 
 func validateAttempt(attempt AttemptRecord) error {
+	requestFields := []string{attempt.requestID, attempt.requestHash, attempt.turnID}
+	requestCorrelated := false
+	for _, value := range requestFields {
+		requestCorrelated = requestCorrelated || strings.TrimSpace(value) != ""
+	}
+	if requestCorrelated && (!validRequestID(attempt.requestID) || !validDigest(attempt.requestHash) || !validRecordID(attempt.turnID)) {
+		return fmt.Errorf("invalid Attempt request correlation")
+	}
 	if attempt.owner == nil || attempt.owner.ID() == "" || !validRecordID(attempt.id) ||
 		!validRecordID(attempt.runLineageID) || attempt.sequence <= 0 ||
 		attempt.id != fmt.Sprintf("attempt-%04d", attempt.sequence) || !validRecordID(attempt.runID) ||

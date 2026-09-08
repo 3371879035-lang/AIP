@@ -32,6 +32,10 @@ type Request struct {
 	Workspace              string
 	Inputs                 []work.InputArtifact
 	Authority              authority.Grant
+	// AuthorityFingerprint binds request idempotency to the complete
+	// normalized product selection. The interaction Grant is intentionally
+	// narrower and cannot represent later Run write/process capabilities.
+	AuthorityFingerprint string
 }
 
 // Result carries the user-visible response and, only for persistent work or a
@@ -41,6 +45,10 @@ type Result struct {
 	Message         string              `json:"message"`
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
 	UnderstandingID string              `json:"-"`
+	// TurnID identifies the committed interaction that produced this result.
+	// It is outside the model protocol and lets idempotent retries return the
+	// original correlation identity.
+	TurnID string `json:"-"`
 }
 
 // Validate checks result structure. It does not route by keyword or user type.

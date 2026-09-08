@@ -28,7 +28,7 @@ func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 	if err != nil || first.RunStatus != work.RunBlocked || first.AttemptID != "attempt-0001" {
 		t.Fatalf("Attempt 1 = %+v, %v", first, err)
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || second.RunStatus != work.RunBlocked || second.AttemptID != "attempt-0002" {
 		t.Fatalf("Attempt 2 = %+v, %v", second, err)
 	}
@@ -36,7 +36,7 @@ func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 		t.Fatal("diagnosis ran before a third write was requested")
 	}
 
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil {
 		t.Fatalf("Attempt 3: %v", err)
 	}
@@ -70,6 +70,82 @@ func TestRepeatedFailureRequiresLocalDiagnosisBeforeAttemptThree(t *testing.T) {
 	}
 }
 
+func TestCompletedContinuationRequestDoesNotCreateAnotherAttempt(t *testing.T) {
+	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, false)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "initial-request",
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("Attempt 1 = %+v, %v", first, err)
+	}
+	request := host.TurnRequest{
+		ConversationID: first.ConversationID, RequestID: "continue-request", ContinueRunID: first.RunID,
+	}
+	second, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil || second.AttemptID != "attempt-0002" || second.RunStatus != work.RunBlocked {
+		t.Fatalf("Attempt 2 = %+v, %v", second, err)
+	}
+	replayed, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil || replayed.RunID != first.RunID || replayed.AttemptID != second.AttemptID || replayed.RunStatus != work.RunBlocked {
+		t.Fatalf("continuation replay = %+v, %v", replayed, err)
+	}
+	if executionModel.CallCount() != 4 || diagnosisModel.CallCount() != 0 {
+		t.Fatalf("continuation replay executed again: execution=%d diagnosis=%d", executionModel.CallCount(), diagnosisModel.CallCount())
+	}
+	if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
+		t.Fatal("continuation replay created Attempt 3")
+	}
+}
+
+func TestRequestIDCannotCrossInitialAndContinuationActions(t *testing.T) {
+	turnHost, source, _, _, _, executionModel, _ := newRepeatedFailureHost(t, outcome.RepairLocal, false)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "initial-request",
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("Attempt 1 = %+v, %v", first, err)
+	}
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: first.ConversationID, RequestID: "initial-request", ContinueRunID: first.RunID,
+	}); err == nil || !strings.Contains(err.Error(), "different input") {
+		t.Fatalf("initial request ID reused for continuation = %v", err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: first.ConversationID, RequestID: "continue-request", ContinueRunID: first.RunID,
+	})
+	if err != nil || second.AttemptID != "attempt-0002" {
+		t.Fatalf("Attempt 2 = %+v, %v", second, err)
+	}
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: first.ConversationID, RequestID: "continue-request",
+		UserInput: "Start another task.", Workspace: source, Authority: runScope(source),
+	}); err == nil || !strings.Contains(err.Error(), "different input") {
+		t.Fatalf("continuation request ID reused for initial turn = %v", err)
+	}
+	if calls := executionModel.CallCount(); calls != 4 {
+		t.Fatalf("cross-action replay executed model; calls=%d", calls)
+	}
+}
+
+func TestOpaqueContinuationRequestIDIsAccepted(t *testing.T) {
+	turnHost, source, _, _, _, _, _ := newRepeatedFailureHost(t, outcome.RepairLocal, false)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: "conversation-one", RequestID: "REQ-INITIAL",
+		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
+	if err != nil {
+		t.Fatalf("initial opaque request ID: %v", err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: first.ConversationID, RequestID: "REQ-CONTINUE-550E8400", ContinueRunID: first.RunID,
+	})
+	if err != nil || second.AttemptID != "attempt-0002" {
+		t.Fatalf("opaque continuation request ID = %+v, %v", second, err)
+	}
+}
+
 func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 	for _, scope := range []outcome.RepairScope{
 		outcome.RepairNoChange, outcome.RepairStructural, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
@@ -82,11 +158,11 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 			if err != nil {
 				t.Fatal(err)
 			}
-			paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 			if err != nil {
 				t.Fatalf("diagnostic continuation: %v", err)
 			}
@@ -100,7 +176,7 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 			if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
 				t.Fatalf("%s diagnosis created Attempt 3", scope)
 			}
-			pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
+			pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 			if err != nil || pausedAgain.AttemptID != second.AttemptID || diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
 				t.Fatalf("persisted diagnosis was not reused: %+v, %v; diagnosis=%d execution=%d", pausedAgain, err, diagnosisModel.CallCount(), executionModel.CallCount())
 			}
@@ -118,12 +194,12 @@ func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
 	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
-	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: second.RunID})
 	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunBlocked {
 		t.Fatalf("diagnosed Attempt 3 = %+v, %v", third, err)
 	}
-	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: third.RunID})
+	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: third.RunID})
 	if err != nil || fourth.AttemptID != third.AttemptID || fourth.RunStatus != work.RunBlocked {
 		t.Fatalf("Attempt 4 refusal = %+v, %v", fourth, err)
 	}
@@ -140,8 +216,8 @@ func TestInvalidDiagnosisFailsClosedBeforeAttemptThree(t *testing.T) {
 	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
-	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
-	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID}); err == nil {
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: second.RunID}); err == nil {
 		t.Fatal("invalid diagnosis was accepted")
 	}
 	run, err := store.LoadRun(workGovernor, first.RunID)
@@ -181,8 +257,8 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
-	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: first.RunID})
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ContinueRunID: second.RunID})
+	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: second.RunID})
 	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunCompleted {
 		t.Fatalf("different failures did not continue normally: %+v, %v", third, err)
 	}

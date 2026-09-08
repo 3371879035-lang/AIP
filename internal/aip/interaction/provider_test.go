@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/provider"
@@ -503,8 +504,91 @@ func TestPersistentProviderDeciderReturnsCommittedRequestWithoutModelCall(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Message != want.Message || got.Disposition != want.Disposition || retryModel.CallCount() != 0 {
+	if got.Message != want.Message || got.Disposition != want.Disposition || got.TurnID != want.TurnID || retryModel.CallCount() != 0 {
 		t.Fatalf("deduplicated result = %+v, calls=%d", got, retryModel.CallCount())
+	}
+}
+
+func TestPersistentClarifyRetryReturnsOriginalTurnIdentity(t *testing.T) {
+	root := t.TempDir()
+	model := testutil.NewMock("interaction", submitTurn(`{
+		"disposition":"clarify",
+		"message":"Which output should be produced?",
+		"task_contract":{"goal":"Produce output.","unresolved_decisions":["Which output should be produced?"]}
+	}`))
+	first, err := NewPersistentProviderDecider(model, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("Produce output.")
+	request.RequestID = "request-clarify"
+	want, err := first.Decide(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := request
+	retry.TurnID = "turn-retry"
+	restored, err := NewPersistentProviderDecider(testutil.NewMock("must-not-run"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.Decide(context.Background(), retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TurnID != want.TurnID || got.TurnID != request.TurnID {
+		t.Fatalf("retry TurnID = %q, want %q", got.TurnID, request.TurnID)
+	}
+}
+
+func TestConversationTranscriptAheadOfMetadataRebuildsFromCommittedTurns(t *testing.T) {
+	root := t.TempDir()
+	seed := testutil.NewMock("seed", submitTurn(`{"disposition":"chat","message":"committed"}`))
+	first, err := NewPersistentProviderDecider(seed, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := interactionRequest("first")
+	request.RequestID = "request-1"
+	if _, err := first.Decide(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := filepath.Glob(filepath.Join(root, "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessionPath string
+	for _, path := range sessions {
+		if !strings.HasSuffix(path, ".events.jsonl") {
+			sessionPath = path
+			break
+		}
+	}
+	if sessionPath == "" {
+		t.Fatal("conversation transcript was not persisted")
+	}
+	session, err := agent.LoadSession(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Add(provider.Message{Role: provider.RoleUser, Content: "uncommitted tail"})
+	if err := session.SaveSnapshot(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	nextModel := testutil.NewMock("next", submitTurn(`{"disposition":"chat","message":"continued"}`))
+	restored, err := NewPersistentProviderDecider(nextModel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := interactionRequest("second")
+	next.RequestID, next.TurnID = "request-2", "turn-2"
+	if _, err := restored.Decide(context.Background(), next); err != nil {
+		t.Fatalf("continue after interrupted transcript commit: %v", err)
+	}
+	for _, message := range nextModel.Requests()[0].Messages {
+		if strings.Contains(message.Content, "uncommitted tail") {
+			t.Fatal("uncommitted transcript tail entered the next model turn")
+		}
 	}
 }
 

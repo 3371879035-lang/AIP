@@ -92,14 +92,14 @@
 - [x] Make output concise by default and expose technical details separately. Do not print private reasoning or serialize raw internal records as the normal answer.
 - [x] Keep `help` and `version`; report source revision/build identity in version output. Do not claim this development CLI replaced the installed desktop application.
 - [x] Run the compiled binary tests against the scripted local provider and inspect their persisted state/candidate files.
-- [ ] Commit as `Make the AIP development command usable`.
+- [x] Commit as `Make the AIP development command usable` (`0d74b360e`).
 
 ## Task 7: P1 Regression And Independent Review
 
-- [ ] Run all new P1 behavioral tests at least three times where concurrency is involved.
-- [ ] Run `go test ./internal/permission ./internal/aip/... ./cmd/aip -count=1`, `go vet ./...`, and `git diff --check`.
-- [ ] Run `go test -p 2 ./... -count=1 -json` and preserve the complete receipt. Do not suppress known Windows symlink/SSH failures or reclassify new failures as pre-existing without targeted reproduction.
-- [ ] Compare production dependencies and diff. Record added/deleted production lines, default model call changes, replaced hot paths, and still-unmigrated paths.
-- [ ] Ask an independent reviewer to inspect ownership, crash windows, cancellation, approval correlation, event privacy, and absence of whole Controller wrapping. Fix concrete P1/P2 findings through the owning module and rerun the relevant red-green tests.
-- [ ] Write `docs/aip/AIP_PRODUCT_ENTRY_P1_STAGE_RESULT.zh-CN.md` with exact evidence and limitations.
+- [x] Run all new P1 behavioral tests at least three times where concurrency is involved.
+- [x] Run `go test ./internal/permission ./internal/aip/... ./cmd/aip -count=1`, `go vet ./...`, and `git diff --check`.
+- [x] Run `go test -p 2 ./... -count=1 -json` and preserve the complete receipt. Do not suppress known Windows symlink/SSH failures or reclassify new failures as pre-existing without targeted reproduction.
+- [x] Compare production dependencies and diff. Record added/deleted production lines, default model call changes, replaced hot paths, and still-unmigrated paths.
+- [x] Ask an independent reviewer to inspect ownership, crash windows, cancellation, approval correlation, event privacy, and absence of whole Controller wrapping. Fix concrete P1/P2 findings through the owning module and rerun the relevant red-green tests. Final review found no remaining reproducible P1 blocker.
+- [x] Write `docs/aip/AIP_PRODUCT_ENTRY_P1_STAGE_RESULT.zh-CN.md` with exact evidence and limitations.
 - [ ] Commit the verified P1 result. Do not install, push, or call P2-P5 complete.

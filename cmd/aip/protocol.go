@@ -151,8 +151,8 @@ func dispatch(ctx context.Context, turnHost *host.TurnHost, item command) (any, 
 		}
 		return turnHost.HandleTurn(ctx, request)
 	case "continue":
-		if strings.TrimSpace(item.RunID) == "" {
-			return nil, fmt.Errorf("run_id is required")
+		if strings.TrimSpace(item.RunID) == "" || strings.TrimSpace(item.ConversationID) == "" {
+			return nil, fmt.Errorf("conversation_id and run_id are required")
 		}
 		return turnHost.HandleTurn(ctx, host.TurnRequest{
 			ConversationID: item.ConversationID, RequestID: item.RequestID,
@@ -163,14 +163,16 @@ func dispatch(ctx context.Context, turnHost *host.TurnHost, item command) (any, 
 			return nil, err
 		}
 		return map[string]any{"approval_id": item.ApprovalID, "allow": item.Allow}, nil
+	case "approvals":
+		return turnHost.PendingApprovals(item.ConversationID)
 	case "stop":
-		return nil, turnHost.StopExecution(ctx, item.RunID)
+		return nil, turnHost.StopExecution(ctx, item.ConversationID, item.RunID)
 	case "cancel":
-		return turnHost.CancelRun(ctx, item.RunID, item.Reason)
+		return turnHost.CancelRun(ctx, item.ConversationID, item.RunID, item.Reason)
 	case "status":
-		return turnHost.InspectRun(item.RunID)
+		return turnHost.InspectRun(item.ConversationID, item.RunID)
 	case "candidate":
-		receipt, err := turnHost.InspectRun(item.RunID)
+		receipt, err := turnHost.InspectRun(item.ConversationID, item.RunID)
 		if err != nil {
 			return nil, err
 		}

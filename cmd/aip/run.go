@@ -66,6 +66,20 @@ func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session,
 	if err != nil {
 		return nil, err
 	}
+	turnHost, err := options.compose(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	selection, err := cliAuthoritySelection(*options.authorityProfile, *options.network, options.accessRoots)
+	if err != nil {
+		return nil, err
+	}
+	return product.NewSession(product.SessionOptions{
+		Host: turnHost, ConversationID: strings.TrimSpace(*options.conversationID), Workspace: root, Authority: selection,
+	})
+}
+
+func (options *productRuntimeFlags) compose(ctx context.Context, root string) (*host.TurnHost, error) {
 	modelOptions, err := productModelOptions(root, *options.configPath)
 	if err != nil {
 		return nil, err
@@ -86,26 +100,32 @@ func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session,
 			*options.candidateRoot = layout.CandidateRoot
 		}
 	}
-	selection, err := cliAuthoritySelection(*options.authorityProfile, *options.network, options.accessRoots)
-	if err != nil {
-		return nil, err
-	}
 	modelSelection := provider.Selection{Ref: strings.TrimSpace(*options.modelRef)}
 	if value := strings.TrimSpace(*options.effort); value != "" {
 		modelSelection.Effort = &value
 	}
 	modelOptions.Interaction = modelSelection
 	modelOptions.Execution = modelSelection
-	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
+	return aipapp.Compose(ctx, aipapp.Options{
 		Models:    modelOptions,
 		StateRoot: strings.TrimSpace(*options.stateRoot), CandidateRoot: strings.TrimSpace(*options.candidateRoot),
 	})
-	if err != nil {
-		return nil, err
+}
+
+func (options *productRuntimeFlags) forSession(workspace, conversationID string) *productRuntimeFlags {
+	configPath := *options.configPath
+	stateRoot := *options.stateRoot
+	candidateRoot := *options.candidateRoot
+	modelRef := *options.modelRef
+	effort := *options.effort
+	authorityProfile := *options.authorityProfile
+	network := *options.network
+	return &productRuntimeFlags{
+		configPath: &configPath, stateRoot: &stateRoot, candidateRoot: &candidateRoot,
+		workspace: &workspace, conversationID: &conversationID, modelRef: &modelRef,
+		effort: &effort, authorityProfile: &authorityProfile, network: &network,
+		accessRoots: append(repeatedStrings(nil), options.accessRoots...),
 	}
-	return product.NewSession(product.SessionOptions{
-		Host: turnHost, ConversationID: strings.TrimSpace(*options.conversationID), Workspace: root, Authority: selection,
-	})
 }
 
 func productModelOptions(workspace, explicitPath string) (*model.Options, error) {

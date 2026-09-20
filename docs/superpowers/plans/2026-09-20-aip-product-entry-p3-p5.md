@@ -184,29 +184,29 @@ its product-level command/approval/session state.
   failing test first.
 - [x] Record production additions/deletions, removed hot paths, default model
   call changes, remaining owners, and exact evidence in a P3 stage report.
-- [ ] Commit P3 before ACP/Remote work. Do not install or publish yet.
+- [x] Commit P3 before ACP/Remote work. Do not install or publish yet.
 
 ## P4: ACP And Remote Cutover
 
 ### Task 8: Migrate ACP And Remote Sessions
 
-- [ ] Add failing ACP and Remote E2E tests for one-turn admission, attachment
+- [x] Add failing ACP and Remote E2E tests for one-turn admission, attachment
   inputs, approval, stop/resume, partial verification, Delivery, and restart.
-- [ ] Replace ACP `ctrl.RunTurn` and Remote old-session submit/resume paths with
+- [x] Replace ACP `ctrl.RunTurn` and Remote old-session submit/resume paths with
   the same importable AIP product session.
-- [ ] Preserve transport authentication, SSH, file transfer, and remote process
+- [x] Preserve transport authentication, SSH, file transfer, and remote process
   capability as infrastructure. They may not own Run/Authority/Completion.
-- [ ] Ensure local and remote shells produce the same AIP receipts and
+- [x] Ensure local and remote shells produce the same AIP receipts and
   Presentation semantics.
-- [ ] Delete retired ACP/Remote Controller hot paths and run the dependency gate.
+- [x] Delete retired ACP/Remote Controller hot paths and run the dependency gate.
 
 ### Task 9: Migrate Serve And Automation Callers
 
-- [ ] Replace the legacy HTTP/SSE Controller server with AIP actions/events, or
+- [x] Replace the legacy HTTP/SSE Controller server with AIP actions/events, or
   remove it from production if no longer a supported product entry.
-- [ ] Migrate bot, heartbeat, recovery, and other top-level submitters to typed
+- [x] Migrate bot, heartbeat, recovery, and other top-level submitters to typed
   AIP actions without creating hidden Runs or restoring old authority.
-- [ ] Prove every remaining top-level input enters AIP exactly once.
+- [x] Prove every remaining top-level input enters AIP exactly once.
 - [ ] Independently review and commit P4.
 
 ## P5: Release Closure

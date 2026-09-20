@@ -2,13 +2,9 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-
-	aipapp "reasonix/internal/aip/app"
-	"reasonix/internal/aip/model"
 )
 
 var (
@@ -38,6 +34,10 @@ func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stder
 		return runProductTurn(ctx, arguments[1:], stdin, stdout, stderr)
 	case "chat":
 		return runProductChat(ctx, arguments[1:], stdin, stdout, stderr)
+	case "acp":
+		return runACP(ctx, arguments[1:], stdin, stdout, stderr)
+	case "remote":
+		return runRemote(ctx, arguments[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown AIP command %q\n", arguments[0])
 		printHelp(stderr)
@@ -46,28 +46,21 @@ func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stder
 }
 
 func runServe(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("aip serve", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	configPath := flags.String("config", "", "explicit AIP model configuration")
-	stateRoot := flags.String("state-root", "", "AIP state directory")
-	candidateRoot := flags.String("candidate-root", "", "AIP candidate directory")
-	interactionModel := flags.String("interaction-model", "", "optional interaction model reference")
-	executionModel := flags.String("execution-model", "", "optional execution model reference")
+	flags := newFlagSet("aip serve", stderr)
+	runtimeOptions := registerProductRuntimeFlags(flags)
 	if err := flags.Parse(arguments); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *configPath == "" || *stateRoot == "" || *candidateRoot == "" {
-		fmt.Fprintln(stderr, "aip serve requires --config, --state-root, and --candidate-root")
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "aip serve accepts flags only")
 		return 2
 	}
-	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
-		Models: &model.Options{
-			ConfigPath:  *configPath,
-			Interaction: modelSelection(*interactionModel),
-			Execution:   modelSelection(*executionModel),
-		},
-		StateRoot: *stateRoot, CandidateRoot: *candidateRoot,
-	})
+	root, err := resolveWorkspace(*runtimeOptions.workspace)
+	if err != nil {
+		fmt.Fprintf(stderr, "start AIP: %v\n", err)
+		return 1
+	}
+	turnHost, err := runtimeOptions.compose(ctx, root)
 	if err != nil {
 		fmt.Fprintf(stderr, "start AIP: %v\n", err)
 		return 1
@@ -85,6 +78,8 @@ func printHelp(output io.Writer) {
 	fmt.Fprintln(output, "  aip version")
 	fmt.Fprintln(output, "  aip run [flags] PROMPT")
 	fmt.Fprintln(output, "  aip chat [flags]")
-	fmt.Fprintln(output, "  aip serve --config PATH --state-root PATH --candidate-root PATH")
+	fmt.Fprintln(output, "  aip acp [flags]")
+	fmt.Fprintln(output, "  aip remote [flags] HOST")
+	fmt.Fprintln(output, "  aip serve [flags]")
 	fmt.Fprintln(output, "serve reads and writes newline-delimited JSON on stdin/stdout.")
 }

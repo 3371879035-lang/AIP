@@ -17,6 +17,7 @@ import (
 
 type Options struct {
 	ConfigPath  string
+	Config      *config.Config
 	Interaction provider.Selection
 	Execution   provider.Selection
 }
@@ -25,6 +26,24 @@ type Options struct {
 // legacy credential files. api_key_env names resolve only from the caller's
 // process environment; migrating credential storage is a separate boundary.
 func Configured(options Options) (provider.Provider, provider.Provider, error) {
+	if options.Config != nil {
+		if strings.TrimSpace(options.ConfigPath) != "" {
+			return nil, nil, fmt.Errorf("choose a loaded model configuration or a configuration path, not both")
+		}
+		cfg := *options.Config
+		// AIP selections are already explicit. Desktop exposure aliases must not
+		// retarget them, and the caller-owned snapshot must remain unchanged.
+		cfg.Desktop.ProviderAccess = nil
+		interaction, err := configuredSnapshotRole(&cfg, options.Interaction)
+		if err != nil {
+			return nil, nil, fmt.Errorf("interaction model: %w", err)
+		}
+		execution, err := configuredSnapshotRole(&cfg, options.Execution)
+		if err != nil {
+			return nil, nil, fmt.Errorf("execution model: %w", err)
+		}
+		return interaction, execution, nil
+	}
 	if strings.TrimSpace(options.ConfigPath) == "" {
 		return nil, nil, fmt.Errorf("model configuration path is required")
 	}
@@ -63,7 +82,27 @@ func Configured(options Options) (provider.Provider, provider.Provider, error) {
 	return interaction, execution, nil
 }
 
+func configuredSnapshotRole(cfg *config.Config, selection provider.Selection) (provider.Provider, error) {
+	entry, err := configuredEntry(cfg, selection)
+	if err != nil {
+		return nil, err
+	}
+	return newProviderWithCredentials(entry, cfg.NetworkProxySpec(), entry.APIKey(), entry.APIKeySourceLabel())
+}
+
 func configuredRole(cfg *config.Config, selection provider.Selection) (provider.Provider, error) {
+	entry, err := configuredEntry(cfg, selection)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.TrimSpace(os.Getenv(entry.APIKeyEnv))
+	if entry.RequiresAPIKey() && key == "" {
+		return nil, fmt.Errorf("selected model requires credential environment variable %q", entry.APIKeyEnv)
+	}
+	return newProviderWithCredentials(entry, cfg.NetworkProxySpec(), key, "process environment")
+}
+
+func configuredEntry(cfg *config.Config, selection provider.Selection) (*config.ProviderEntry, error) {
 	ref := strings.TrimSpace(selection.Ref)
 	if ref == "" {
 		ref = cfg.DefaultModel
@@ -78,12 +117,8 @@ func configuredRole(cfg *config.Config, selection provider.Selection) (provider.
 	if entry.APIKeyEnv != "" && !config.IsValidCredentialKey(entry.APIKeyEnv) {
 		return nil, fmt.Errorf("selected model has an invalid api_key_env name")
 	}
-	key := strings.TrimSpace(os.Getenv(entry.APIKeyEnv))
-	if entry.RequiresAPIKey() && key == "" {
-		return nil, fmt.Errorf("selected model requires credential environment variable %q", entry.APIKeyEnv)
-	}
 	if selection.Effort != nil {
 		entry.Effort = *selection.Effort
 	}
-	return newProviderWithCredentials(entry, cfg.NetworkProxySpec(), key, "process environment")
+	return entry, nil
 }

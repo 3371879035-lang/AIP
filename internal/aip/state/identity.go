@@ -41,7 +41,11 @@ func (s *Store) LoadOrCreateOwner(ctx context.Context, kind OwnerKind) (*recorda
 		return nil, err
 	}
 	defer root.Close()
-	if err := root.MkdirAll("owners", 0o700); err != nil {
+	// owners is one direct child of the already-open state root. A single
+	// create-if-absent operation avoids Windows MkdirAll races when independent
+	// AIP sessions start concurrently; the direct-directory check below remains
+	// the authority against links or non-directories.
+	if err := root.Mkdir("owners", 0o700); err != nil && !os.IsExist(err) {
 		return nil, fmt.Errorf("create record owners directory: %w", err)
 	}
 	if err := requireDirectDirectory(root, "owners"); err != nil {

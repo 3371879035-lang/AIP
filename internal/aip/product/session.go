@@ -112,6 +112,10 @@ func (session *Session) Submit(ctx context.Context, turn Turn) (host.Receipt, er
 	if turn.Authority != nil {
 		selection = cloneSelection(*turn.Authority)
 	}
+	inputs, err := session.resolveInputs(turn.Inputs)
+	if err != nil {
+		return host.Receipt{}, err
+	}
 	return session.endpoint.HandleTurn(ctx, host.TurnRequest{
 		ConversationID:         session.conversationID,
 		RequestID:              strings.TrimSpace(turn.RequestID),
@@ -119,9 +123,32 @@ func (session *Session) Submit(ctx context.Context, turn Turn) (host.Receipt, er
 		InReplyToTurnID:        strings.TrimSpace(turn.ReplyToTurnID),
 		ConfirmUnderstandingID: strings.TrimSpace(turn.ConfirmUnderstandingID),
 		Workspace:              session.workspace,
-		Inputs:                 append([]work.InputSpec(nil), turn.Inputs...),
+		Inputs:                 inputs,
 		Authority:              selection,
 	})
+}
+
+func (session *Session) resolveInputs(inputs []work.InputSpec) ([]work.InputSpec, error) {
+	resolved := append([]work.InputSpec(nil), inputs...)
+	for index := range resolved {
+		path := strings.TrimSpace(resolved[index].Path)
+		if path == "" {
+			return nil, fmt.Errorf("AIP input %d path is required", index+1)
+		}
+		if !filepath.IsAbs(path) {
+			if session.workspace != "" {
+				path = filepath.Join(session.workspace, path)
+			} else {
+				absolute, err := filepath.Abs(path)
+				if err != nil {
+					return nil, fmt.Errorf("resolve AIP input %d: %w", index+1, err)
+				}
+				path = absolute
+			}
+		}
+		resolved[index].Path = filepath.Clean(path)
+	}
+	return resolved, nil
 }
 
 // Continue asks the Host to resume one persisted Run. It deliberately omits

@@ -163,7 +163,8 @@ type WorkspaceTab struct {
 	topicTitleSource    string             // auto or manual; controls localization at API boundaries
 	SessionPath         string             // exact .jsonl file this tab continues
 	ReadOnly            bool               // true for external channel transcripts opened for browsing
-	Ctrl                control.SessionAPI // nil while booting / on error
+	Ctrl                control.SessionAPI // legacy capability runtime; retired from the product turn path during P3
+	AIP                 *desktopAIPSession // sole local product-turn session
 	Label               string             // model label (for the tab badge)
 	Ready               bool               // true once boot.Build completes
 	StartupErr          string             // build error, surfaced to the frontend
@@ -3752,6 +3753,28 @@ func (a *App) buildTabControllerWithContextAdmissionHeld(tab *WorkspaceTab, load
 		goal:             buildGoal,
 		toolApprovalMode: buildToolApprovalMode,
 	}).normalizedRuntime()
+
+	aipSession, err := composeDesktopAIPSession(
+		buildCtx,
+		cfg,
+		root,
+		tab.ID,
+		model,
+		buildEffort,
+		buildToolApprovalMode,
+		buildSink,
+	)
+	if err != nil {
+		a.recordTabStartupFailure(tab, buildGeneration, wailsCtx, err)
+		return
+	}
+	a.mu.Lock()
+	if a.tabBuildSupersededLocked(tab, buildGeneration) {
+		a.mu.Unlock()
+		return
+	}
+	tab.AIP = aipSession
+	a.mu.Unlock()
 
 	sharedHost := a.acquireSharedHost(rootKey)
 	sink := a.desktopControllerSink(buildSink, cfg.Notifications)

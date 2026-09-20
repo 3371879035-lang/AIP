@@ -28,6 +28,8 @@ func (c *runtimeStatusSessionController) RuntimeStatus() control.RuntimeStatus {
 func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	var lastStartupErr string
+	var lastHasController, lastHasAIP bool
 	for time.Now().Before(deadline) {
 		app.mu.RLock()
 		tab := app.tabs[tabID]
@@ -35,7 +37,10 @@ func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 		startupErr := ""
 		if tab != nil {
 			startupErr = tab.StartupErr
+			lastHasController = tab.Ctrl != nil
+			lastHasAIP = tab.AIP != nil
 		}
+		lastStartupErr = startupErr
 		app.mu.RUnlock()
 		if tab == nil {
 			t.Fatalf("tab %q was not found", tabID)
@@ -51,7 +56,7 @@ func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("tab %q was not ready before timeout", tabID)
+	t.Fatalf("tab %q was not ready before timeout (controller=%t aip=%t startupErr=%q)", tabID, lastHasController, lastHasAIP, lastStartupErr)
 	return nil
 }
 

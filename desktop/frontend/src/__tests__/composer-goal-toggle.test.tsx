@@ -9,7 +9,7 @@ import { InvocationMetadataContext, UserMessage } from "../components/Message";
 import { selectionFromDom } from "../components/RichComposerInput";
 import { LocaleProvider } from "../lib/i18n";
 import { ToastProvider } from "../lib/toast";
-import type { AppBindings } from "../lib/bridge";
+import type { AIPInputRequest, AppBindings } from "../lib/bridge";
 import type { ComposerInvocation, StructuredInvocationSubmit } from "../lib/invocationDisplay";
 import type { CollaborationMode, CommandInfo, DirEntry, ToolApprovalMode, TokenMode } from "../lib/types";
 
@@ -93,6 +93,7 @@ async function renderComposer(props: Partial<Parameters<typeof Composer>[0]> = {
     send: string[];
     submit: (string | undefined)[];
     structured: (StructuredInvocationSubmit | undefined)[];
+    inputs: AIPInputRequest[][];
     cancel: number;
     clearGoal: number;
     setCollaborationMode: CollaborationMode[];
@@ -100,6 +101,7 @@ async function renderComposer(props: Partial<Parameters<typeof Composer>[0]> = {
     send: [],
     submit: [],
     structured: [],
+    inputs: [],
     cancel: 0,
     clearGoal: 0,
     setCollaborationMode: [],
@@ -113,10 +115,11 @@ async function renderComposer(props: Partial<Parameters<typeof Composer>[0]> = {
     cwd: "/repo",
     tabId: "tab-a",
     modelLabel: "DeepSeek-R1",
-    onSend: (displayText, submitText, _tabId, structured) => {
+    onSend: (displayText, submitText, _tabId, structured, inputs) => {
       calls.send.push(displayText);
       calls.submit.push(submitText);
       calls.structured.push(structured);
+      calls.inputs.push(inputs ?? []);
     },
     onCancel: () => {
       calls.cancel += 1;
@@ -420,6 +423,8 @@ console.log("\ncomposer goal toggle");
     "attachment-only initial Goal submits the attachment ref",
   );
   eq(calls.structured[0], undefined, "attachment-only initial Goal is not a structured skill submit");
+  eq(calls.inputs[0]?.[0]?.path, ".reasonix/attachments/notes.txt", "attachment is submitted as an explicit AIP input");
+  eq(calls.inputs[0]?.[0]?.displayName, "notes.txt", "explicit AIP input keeps its user-visible name");
 
   await act(async () => {
     root.unmount();

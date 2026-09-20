@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/product"
 	"reasonix/internal/aip/work"
@@ -87,6 +89,39 @@ func TestDesktopAIPSessionsRunIndependentlyAndPreserveExplicitInputs(t *testing.
 	}
 	assertTurnLifecycle(t, firstEvents)
 	assertTurnLifecycle(t, secondEvents)
+}
+
+func TestDesktopProductEntrySubmitsStructuredInputsWithoutLegacyController(t *testing.T) {
+	productEndpoint := &fakeDesktopAIPProduct{
+		conversationID: "conversation-1", started: make(chan product.Turn, 1), release: make(chan struct{}),
+	}
+	session := newDesktopAIPSession(productEndpoint, event.Discard)
+	root := t.TempDir()
+	tab := &WorkspaceTab{
+		ID: "tab-1", Scope: "project", WorkspaceRoot: root, TopicID: "topic-1",
+		Ready: true, AIP: session, toolApprovalMode: "auto",
+	}
+	app := &App{tabs: map[string]*WorkspaceTab{tab.ID: tab}, tabOrder: []string{tab.ID}, activeTabID: tab.ID}
+	if err := app.SubmitAIPTurnToTab(tab.ID, "visible", "use the document", []AIPInputRequest{{
+		Path: filepath.Join(".aip", "attachments", "brief.docx"), DisplayName: "brief.docx",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-productEndpoint.started:
+		if got.Text != "use the document" || len(got.Inputs) != 1 || got.Inputs[0].DisplayName != "brief.docx" {
+			t.Fatalf("turn = %+v", got)
+		}
+		if got.Authority == nil || got.Authority.Profile != authority.Auto {
+			t.Fatalf("Authority = %+v", got.Authority)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AIP product turn did not start")
+	}
+	close(productEndpoint.release)
+	if err := session.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertTurnLifecycle(t *testing.T, events <-chan event.Event) {

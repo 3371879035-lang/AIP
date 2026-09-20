@@ -83,6 +83,33 @@ func TestConcurrentStoresConvergeOnOneOwnerIdentity(t *testing.T) {
 	}
 }
 
+func TestConcurrentOwnerDomainsShareDirectoryCreation(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	kinds := []state.OwnerKind{state.WorkOwner, state.AuthorityOwner, state.OutcomeOwner}
+	start := make(chan struct{})
+	errs := make(chan error, len(kinds))
+	var group sync.WaitGroup
+	for _, kind := range kinds {
+		kind := kind
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			_, err := state.NewStore(root).LoadOrCreateOwner(ctx, kind)
+			errs <- err
+		}()
+	}
+	close(start)
+	group.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent owner domain initialization: %v", err)
+		}
+	}
+}
+
 func TestStoreRejectsCorruptOwnerMaterial(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

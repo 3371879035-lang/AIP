@@ -18,6 +18,12 @@ import { DEFAULT_STATUS_BAR_ITEMS, normalizeStatusBarItems } from "./statusBarIt
 import { registerTrustedThemeBackgroundURLs } from "./themePack";
 import { modeHasAutoApproveTools, modeWithAutoApproveTools, modeWithPlan, normalizeCollaborationMode, normalizeMode, normalizeTokenMode, normalizeToolApprovalMode } from "./types";
 
+export interface AIPInputRequest {
+  path: string;
+  displayName: string;
+  mediaType?: string;
+}
+
 import type {
   AutoResearchFindingView,
   AutoResearchEvidenceView,
@@ -169,6 +175,7 @@ export interface AppBindings {
   SubmitToTab(tabID: string, input: string): Promise<void>;
   SubmitDisplay(display: string, input: string): Promise<void>;
   SubmitDisplayToTab(tabID: string, display: string, input: string): Promise<void>;
+  SubmitAIPTurnToTab(tabID: string, display: string, input: string, inputs: AIPInputRequest[]): Promise<void>;
   SubmitDeliveryRecoveryToTab(tabID: string, display: string, input: string): Promise<void>;
   SubmitInvocationsToTab(tabID: string, display: string, input: string, invocations: InvocationRequest[]): Promise<void>;
   SubmitInitialGoalToTab(
@@ -2531,6 +2538,9 @@ function makeMockApp(): AppBindings {
           await this.Submit(input);
         },
         async SubmitDisplayToTab(_tabID, display, input) {
+          await withMockTabScope(_tabID, () => this.SubmitDisplay(display, input));
+        },
+        async SubmitAIPTurnToTab(_tabID, display, input, _inputs) {
           await withMockTabScope(_tabID, () => this.SubmitDisplay(display, input));
         },
         async SubmitDeliveryRecoveryToTab(_tabID, display, input) {

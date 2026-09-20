@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { asArray } from "./array";
 import { addBreadcrumb } from "./breadcrumbs";
-import { app, onEvent, onReady, onRuntimeRebuilt } from "./bridge";
+import { app, onEvent, onReady, onRuntimeRebuilt, type AIPInputRequest } from "./bridge";
 import { invalidateCache } from "./composerHistory";
 import { formatGuardianAssessmentNotice } from "./guardianEvents";
 import type { WorkbenchTargetToken } from "./goalSubmit";
@@ -2600,7 +2600,7 @@ export function useController() {
     tabId: string,
     displayText: string,
     submitText = displayText,
-    originalText?: string,
+    _originalText?: string,
     structured?: import("./invocationDisplay").StructuredInvocationSubmit,
     initialGoal?: {
       goal: string;
@@ -2608,6 +2608,7 @@ export function useController() {
       collaborationMode: CollaborationMode;
       toolApprovalMode: ToolApprovalMode;
     },
+    inputs: AIPInputRequest[] = [],
   ) => {
     if (!tabId) throw new Error(t("composer.workspaceStarting"));
     const currentState = getOrCreateState(statesRef.current, tabId);
@@ -2618,11 +2619,10 @@ export function useController() {
     const seq = currentState.seq;
     const promptEpoch = currentState.promptEpoch;
     const { display, submit } = normalizeTurnSubmit(displayText, submitText);
-    const original = originalText?.trim() ?? "";
     dispatchTo(tabId, { type: "user", text: displayText, submitText: display !== submit ? submit : undefined, seq });
     invalidateCache();
     try {
-      const submitPromise = initialGoal
+      const submitPromise = initialGoal?.target.kind === "ssh"
         ? app.SubmitInitialGoalToTab(
             tabId,
             initialGoal.goal,
@@ -2635,12 +2635,13 @@ export function useController() {
             initialGoal.target.identityGen,
             initialGoal.target.requestSeq,
           )
-        : structured
-        ? app.SubmitInvocationsToTab(tabId, structured.display.trim(), structured.input.trim(), structured.invocations)
-        : original
-        ? app.SubmitEditedDisplayToTab(tabId, display, submit, original)
-        : display !== submit ? app.SubmitDisplayToTab(tabId, display, submit) : app.SubmitToTab(tabId, submit);
-      if (initialGoal) {
+        : app.SubmitAIPTurnToTab(
+            tabId,
+            structured?.display.trim() || display,
+            structured?.input.trim() || submit,
+            inputs,
+          );
+      if (initialGoal?.target.kind === "ssh") {
         const drained = await submitPromise;
         const ids = Array.isArray(drained) ? drained : [];
         if (ids.length) dispatchTo(tabId, { type: "approval_drained", ids, epoch: promptEpoch });

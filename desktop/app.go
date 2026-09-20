@@ -31,6 +31,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/product"
+	"reasonix/internal/aip/work"
 	"reasonix/internal/autoresearch"
 	"reasonix/internal/billing"
 	"reasonix/internal/boot"
@@ -1012,6 +1014,79 @@ func (a *App) SubmitToTab(tabID, input string) error {
 	return a.submitToTab(tabID, input, false)
 }
 
+// AIPInputRequest is one explicit user-supplied input. The shell preserves the
+// reference; the AIP product Session resolves it against the selected workspace.
+type AIPInputRequest struct {
+	Path        string `json:"path"`
+	DisplayName string `json:"displayName"`
+	MediaType   string `json:"mediaType,omitempty"`
+}
+
+// SubmitAIPTurnToTab is the local Desktop product entry. It submits exactly
+// one typed turn to the tab's AIP Session; it does not call the legacy
+// Controller or infer completion from worker output.
+func (a *App) SubmitAIPTurnToTab(tabID, display, input string, inputs []AIPInputRequest) error {
+	if err := validateTurnInput(input); err != nil {
+		return err
+	}
+	tab := a.tabByID(tabID)
+	if a.tabIsReadOnly(tab) {
+		return readOnlyChannelErr()
+	}
+	if tab == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	tab.turnStartMu.Lock()
+	defer tab.turnStartMu.Unlock()
+
+	a.mu.RLock()
+	if a.tabs[tab.ID] != tab || !tab.Ready || tab.AIP == nil {
+		a.mu.RUnlock()
+		return a.workspaceNotReadyErr(tab)
+	}
+	session := tab.AIP
+	approvalMode := tab.toolApprovalMode
+	workspace := tab.WorkspaceRoot
+	a.mu.RUnlock()
+	if session.Running() {
+		return control.ErrTurnRunning
+	}
+
+	explicitInputs := make([]work.InputSpec, 0, len(inputs))
+	for _, item := range inputs {
+		explicitInputs = append(explicitInputs, work.InputSpec{
+			Path: item.Path, DisplayName: item.DisplayName, MediaType: item.MediaType,
+		})
+	}
+	selection := desktopAuthoritySelection(approvalMode, workspace)
+	a.ensureTabTopicIndexedForUserTurn(tab)
+	return session.Submit(a.bootContext(), product.Turn{
+		Text: input, Inputs: explicitInputs, Authority: &selection,
+	})
+}
+
+func (a *App) ContinueAIPRunForTab(tabID, requestID, runID string) error {
+	tab := a.tabByID(tabID)
+	if tab == nil || tab.AIP == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	return tab.AIP.Continue(a.bootContext(), requestID, runID)
+}
+
+func (a *App) ApplyAIPDeliveryForTab(tabID, runID, deliveryID string) error {
+	tab := a.tabByID(tabID)
+	if tab == nil || tab.AIP == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	receipt, err := tab.AIP.ApplyDelivery(a.bootContext(), runID, deliveryID)
+	if err == nil && tab.sink != nil {
+		if message := receiptMessage(receipt); message != "" {
+			tab.sink.Emit(event.Event{Kind: event.Message, Text: message})
+		}
+	}
+	return err
+}
+
 // tabTurnAdmission owns both locks acquired while a foreground turn starts.
 // Call finish after invoking the controller; callers should also defer abort so
 // every early-return and recovered-panic path releases the admission exactly
@@ -1437,6 +1512,10 @@ func (a *App) CancelTab(tabID string) {
 		}()
 		return
 	}
+	if tab := a.tabByID(tabID); tab != nil && tab.AIP != nil && tab.AIP.Running() {
+		_ = tab.AIP.Stop(a.bootContext())
+		return
+	}
 	if ctrl := a.ctrlByTabID(tabID); ctrl != nil {
 		ctrl.Cancel()
 	}
@@ -1789,6 +1868,11 @@ func (a *App) Approve(id string, allow, session, persist bool) {
 		_, _ = a.workbenchRequest(protocol.MethodPromptApprove, protocol.PromptApproveParams{PromptID: protocol.PromptID(id), Decision: decision})
 		return
 	}
+	if tab := a.tabByID(""); tab != nil && tab.AIP != nil {
+		if err := tab.AIP.AnswerApproval(id, allow); err == nil {
+			return
+		}
+	}
 	ctrl := a.ctrlByTabID("")
 	if ctrl != nil {
 		ctrl.Approve(id, allow, session, persist)
@@ -1800,6 +1884,11 @@ func (a *App) ApproveTab(tabID, id string, allow, session, persist bool) {
 	if _, _, _, _, ok := a.activeRemoteWorkbench(); ok {
 		a.Approve(id, allow, session, persist)
 		return
+	}
+	if tab := a.tabByID(tabID); tab != nil && tab.AIP != nil {
+		if err := tab.AIP.AnswerApproval(id, allow); err == nil {
+			return
+		}
 	}
 	ctrl := a.ctrlForRuntimeTabID(tabID)
 	if ctrl != nil {

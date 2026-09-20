@@ -3,6 +3,7 @@ package product_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -98,6 +99,7 @@ func TestSessionSubmitsExactlyOneCorrelatedAIPTurn(t *testing.T) {
 	if got.Workspace != session.Workspace() || !reflect.DeepEqual(got.Authority, authority.Selection{Profile: authority.Auto}) {
 		t.Fatalf("product configuration changed: %+v", got)
 	}
+	input.Path = filepath.Clean(input.Path)
 	if !reflect.DeepEqual(got.Inputs, []work.InputSpec{input}) {
 		t.Fatalf("inputs = %+v", got.Inputs)
 	}
@@ -123,6 +125,31 @@ func TestTurnMayNarrowOrChangeTheNextAuthoritySelectionWithoutMutatingTheSession
 	}
 	if got := session.Authority().Profile; got != authority.Auto {
 		t.Fatalf("session default Authority mutated to %q", got)
+	}
+}
+
+func TestSessionResolvesRelativeInputsAgainstWorkspace(t *testing.T) {
+	root := t.TempDir()
+	endpoint := &recordingEndpoint{}
+	session, err := product.NewSession(product.SessionOptions{
+		Host: endpoint, ConversationID: "conversation-1", Workspace: root,
+		Authority: authority.Selection{Profile: authority.Auto},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Submit(context.Background(), product.Turn{
+		Text:   "inspect the attachment",
+		Inputs: []work.InputSpec{{Path: filepath.Join(".aip", "attachments", "report.docx"), DisplayName: "report.docx"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(endpoint.turns) != 1 || len(endpoint.turns[0].Inputs) != 1 {
+		t.Fatalf("requests = %+v", endpoint.turns)
+	}
+	want := filepath.Join(root, ".aip", "attachments", "report.docx")
+	if got := endpoint.turns[0].Inputs[0].Path; got != want {
+		t.Fatalf("input path = %q, want %q", got, want)
 	}
 }
 

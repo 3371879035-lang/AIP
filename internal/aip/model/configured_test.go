@@ -85,6 +85,31 @@ effort = "low"
 	}
 }
 
+func TestConfiguredAcceptsOneLoadedConfigSnapshotWithoutAConfigFile(t *testing.T) {
+	cfg := config.Default()
+	cfg.DefaultModel = "custom/first"
+	cfg.Desktop.ProviderAccess = []string{"deepseek"}
+	cfg.Providers = []config.ProviderEntry{{
+		Name: "custom", Kind: "aip-composition-capture", BaseURL: "https://example.invalid/v1",
+		Models: []string{"first", "second"}, APIKeyEnv: "AIP_MODEL_TEST_KEY", Effort: "low",
+	}}
+	t.Setenv("AIP_MODEL_TEST_KEY", "environment-test-key")
+	effort := "high"
+	left, right, err := Configured(Options{
+		Config: cfg, Execution: provider.Selection{Ref: "custom/second", Effort: &effort},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, r := left.(*captureProvider).cfg, right.(*captureProvider).cfg
+	if l.Model != "first" || r.Model != "second" || l.Extra["effort"] != "low" || r.Extra["effort"] != "high" {
+		t.Fatalf("loaded snapshot roles = (%s, %s), efforts = (%v, %v)", l.Model, r.Model, l.Extra["effort"], r.Extra["effort"])
+	}
+	if !reflect.DeepEqual(cfg.Desktop.ProviderAccess, []string{"deepseek"}) {
+		t.Fatal("Configured mutated the caller-owned config snapshot")
+	}
+}
+
 func TestConfiguredDoesNotUseLegacyCredentialFiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("REASONIX_HOME", home)

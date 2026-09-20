@@ -42,7 +42,7 @@ import { asArray } from "./lib/array";
 import { createBoundedRefreshCoordinator, sameTabMetaLists, shouldRefreshTabMetaForEvent, TAB_META_MAX_IN_FLIGHT, tabMetaFallbackDelay } from "./lib/tabMetaRefresh";
 import { clearLegacyLangPref, normalizeLangPref, readLegacyLangPref, t, useI18n, useT, type Translator } from "./lib/i18n";
 import { localizedNoticeText, useController, type Item, type LiveStream } from "./lib/useController";
-import { app, onEvent, onProjectTreeChanged, onReady, onRuntimeRebuilt, onSessionRecovered, onWorkbenchTarget, openExternal } from "./lib/bridge";
+import { app, onEvent, onProjectTreeChanged, onReady, onRuntimeRebuilt, onSessionRecovered, onWorkbenchTarget, openExternal, type AIPInputRequest } from "./lib/bridge";
 import { preferredRemoteWorkspace, workbenchTargetTransitioning, type WorkbenchActiveTarget } from "./lib/workbenchTarget";
 import { generativeMusic, isGenerativeMusicEnabled } from "./lib/generative-music";
 import { clearAttentionChimeKeys, playAttentionChime, playSuccessChime, shouldPlayAttentionChimeForEvent } from "./lib/sound";
@@ -1591,6 +1591,7 @@ export default function App() {
       collaborationMode: CollaborationMode;
       toolApprovalMode: ToolApprovalMode;
     },
+    inputs?: AIPInputRequest[],
   ) => Promise<void>>(async () => {});
   const handleInvocationMetadataChange = useCallback((metadata: InvocationMetadataMap) => {
     const sourceTabId = activeTabIdRef.current;
@@ -2248,7 +2249,13 @@ export default function App() {
   // (/skill, /hooks, /mcp) — goes straight to Submit, which the controller
   // resolves (a turn, or a listing Notice).
   const handleSend = useCallback(
-    async (displayText: string, submitText = displayText, requestedTabId = activeTabId, structured?: StructuredInvocationSubmit) => {
+    async (
+      displayText: string,
+      submitText = displayText,
+      requestedTabId = activeTabId,
+      structured?: StructuredInvocationSubmit,
+      inputs: AIPInputRequest[] = [],
+    ) => {
       const sourceTabId = requestedTabId || activeTabId;
       if (!sourceTabId) throw new Error(t("composer.workspaceStarting"));
       const trimmed = displayText.trim();
@@ -2297,7 +2304,7 @@ export default function App() {
           await applyGoal("");
         }
         if (!controllerReady) return;
-        await commitThenSendRef.current(sourceTabId, trimmed, submitText.trim());
+        await commitThenSendRef.current(sourceTabId, trimmed, submitText.trim(), undefined, undefined, inputs);
         return;
       }
       if (collaborationMode === "goal" && !goal.trim()) {
@@ -2322,6 +2329,7 @@ export default function App() {
                 collaborationMode: controllerComposerProfileCollaborationMode(composerProfile),
                 toolApprovalMode,
               } : undefined,
+              inputs,
             ),
         });
         patchActivatedGoalForTab(sourceTabId, trimmed);
@@ -2379,7 +2387,7 @@ export default function App() {
         goal,
       );
       if (!profileApplied) return;
-      await commitThenSendRef.current(sourceTabId, trimmed, submitText.trim(), structured);
+      await commitThenSendRef.current(sourceTabId, trimmed, submitText.trim(), structured, undefined, inputs);
     },
     [activeTabId, applyGoal, closeTransientOverlays, collaborationMode, composerProfile, controllerReady, goal, notice, runShellForTab,
       patchActivatedGoalForTab, setControllerComposerProfileForTab, switchModel, t, toolApprovalMode, showToast, workbenchTarget],
@@ -3411,6 +3419,7 @@ export default function App() {
       collaborationMode: CollaborationMode;
       toolApprovalMode: ToolApprovalMode;
     },
+    inputs: AIPInputRequest[] = [],
   ) => {
     const sourceTab = tabMetas.find((tab) => tab.id === sourceTabId);
     if (!sourceTab) throw new Error(t("composer.workspaceStarting"));
@@ -3445,7 +3454,7 @@ export default function App() {
         setProjectRevision((v) => v + 1);
       }
     }
-    await sendToTab(sourceTabId, displayText, submitText, undefined, structured, initialGoal);
+    await sendToTab(sourceTabId, displayText, submitText, undefined, structured, initialGoal, inputs);
   }, [rewindForTab, sendToTab, setRewindCommittingForTab, setRewindStateForTab, t, tabMetas]);
 
   const handleTranscriptPrompt = useCallback((text: string) => {

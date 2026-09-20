@@ -66,11 +66,9 @@ func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session,
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(*options.configPath) == "" {
-		*options.configPath = config.SourcePathForRoot(root)
-	}
-	if strings.TrimSpace(*options.configPath) == "" {
-		return nil, fmt.Errorf("no model configuration is available; use --config")
+	modelOptions, err := productModelOptions(root, *options.configPath)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(*options.stateRoot) == "" || strings.TrimSpace(*options.candidateRoot) == "" {
 		home, err := product.DefaultHome()
@@ -96,10 +94,10 @@ func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session,
 	if value := strings.TrimSpace(*options.effort); value != "" {
 		modelSelection.Effort = &value
 	}
+	modelOptions.Interaction = modelSelection
+	modelOptions.Execution = modelSelection
 	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
-		Models: &model.Options{
-			ConfigPath: strings.TrimSpace(*options.configPath), Interaction: modelSelection, Execution: modelSelection,
-		},
+		Models:    modelOptions,
 		StateRoot: strings.TrimSpace(*options.stateRoot), CandidateRoot: strings.TrimSpace(*options.candidateRoot),
 	})
 	if err != nil {
@@ -108,6 +106,17 @@ func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session,
 	return product.NewSession(product.SessionOptions{
 		Host: turnHost, ConversationID: strings.TrimSpace(*options.conversationID), Workspace: root, Authority: selection,
 	})
+}
+
+func productModelOptions(workspace, explicitPath string) (*model.Options, error) {
+	if path := strings.TrimSpace(explicitPath); path != "" {
+		return &model.Options{ConfigPath: path}, nil
+	}
+	cfg, err := config.LoadForRootReadOnly(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("load AIP model configuration: %w", err)
+	}
+	return &model.Options{Config: cfg}, nil
 }
 
 func runProductTurn(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {

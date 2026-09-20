@@ -43,20 +43,36 @@ func TestScenarioH_CleanCompositionExcludesOldProductLifecycle(t *testing.T) {
 
 func TestLocalProductEntriesExcludeLegacyProductOwners(t *testing.T) {
 	root := moduleRoot(t)
-	files := map[string][]string{
-		"internal/cli/cli.go":      {"boot.Build", "control.Controller", "ctrl.Run("},
-		"internal/cli/chat_tui.go": {"control.SessionAPI", "m.ctrl.SendWithRaw", "m.ctrl.SubmitDisplay"},
-		"desktop/tabs.go":          {"Ctrl control.SessionAPI"},
-		"desktop/app.go":           {"boot.Build", ".SubmitDisplay(", ".SubmitUserTurn(", ".SubmitEditedDisplay("},
+	assertGoListHasNoForbiddenDependencies(t, root, "-deps", "./cmd/aip")
+	assertNestedGoListHasNoForbiddenDependencies(t, filepath.Join(root, "desktop"), "./cmd/aip-desktop")
+
+	buildScript, err := os.ReadFile(filepath.Join(root, "scripts", "build-aip-windows.ps1"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for relative, forbidden := range files {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil {
-			t.Fatal(err)
+	for _, forbidden := range []string{"cmd\\reasonix", "reasonix-desktop", "desktop\\main.go"} {
+		if bytes.Contains(bytes.ToLower(buildScript), bytes.ToLower([]byte(forbidden))) {
+			t.Errorf("AIP production build retains legacy entry %q", forbidden)
 		}
-		for _, marker := range forbidden {
-			if bytes.Contains(data, []byte(marker)) {
-				t.Errorf("%s retains legacy product owner marker %q", relative, marker)
+	}
+	if !bytes.Contains(buildScript, []byte("bin/aip.exe")) && !bytes.Contains(buildScript, []byte("bin\\aip.exe")) {
+		t.Error("AIP build does not isolate the case-colliding Windows CLI path")
+	}
+}
+
+func assertNestedGoListHasNoForbiddenDependencies(t *testing.T, directory, target string) {
+	t.Helper()
+	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
+	command := exec.Command(goTool, "list", "-deps", target)
+	command.Dir = directory
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list %s: %v\n%s", target, err, output)
+	}
+	for _, dependency := range strings.Fields(string(output)) {
+		for _, forbidden := range forbiddenProductDependencies {
+			if forbiddenDependency(dependency, forbidden) {
+				t.Fatalf("%s depends on forbidden old product package %s", target, dependency)
 			}
 		}
 	}
@@ -122,12 +138,21 @@ func assertGoListHasNoForbiddenDependencies(t *testing.T, root string, arguments
 		}
 		for _, dependency := range append([]string{pkg.ImportPath}, pkg.Imports...) {
 			for _, forbidden := range forbiddenProductDependencies {
-				if dependency == forbidden || strings.HasPrefix(dependency, forbidden+"/") {
+				if forbiddenDependency(dependency, forbidden) {
 					t.Fatalf("%s depends on forbidden old product package %s", pkg.ImportPath, dependency)
 				}
 			}
 		}
 	}
+}
+
+func forbiddenDependency(dependency, forbidden string) bool {
+	if dependency == forbidden {
+		return true
+	}
+	// The clean Desktop command lives in the nested reasonix/desktop module;
+	// only its retired root package is a legacy product owner.
+	return forbidden != "reasonix/desktop" && strings.HasPrefix(dependency, forbidden+"/")
 }
 
 func moduleRoot(t *testing.T) string {

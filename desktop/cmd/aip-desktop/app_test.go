@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"reasonix/internal/aip/host"
+	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/product"
+	"reasonix/internal/aip/work"
+)
+
+type blockingSession struct {
+	conversationID string
+	started        chan struct{}
+	release        <-chan struct{}
+	mu             sync.Mutex
+	turns          []product.Turn
+}
+
+func (session *blockingSession) ConversationID() string { return session.conversationID }
+func (session *blockingSession) Workspace() string      { return "" }
+func (session *blockingSession) Submit(_ context.Context, turn product.Turn) (host.Receipt, error) {
+	session.mu.Lock()
+	session.turns = append(session.turns, turn)
+	session.mu.Unlock()
+	close(session.started)
+	<-session.release
+	return host.Receipt{ConversationID: session.conversationID, RequestID: turn.RequestID, Disposition: interaction.Chat, Message: "done"}, nil
+}
+func (session *blockingSession) Continue(context.Context, string, string) (host.Receipt, error) {
+	return host.Receipt{}, nil
+}
+func (session *blockingSession) Subscribe(context.Context, uint64) (<-chan host.Event, func(), error) {
+	events := make(chan host.Event)
+	close(events)
+	return events, func() {}, nil
+}
+func (session *blockingSession) History() ([]interaction.HistoryItem, error) { return nil, nil }
+func (session *blockingSession) Inspect(string) (host.Receipt, error)        { return host.Receipt{}, nil }
+func (session *blockingSession) PendingApprovals() ([]host.PendingApproval, error) {
+	return nil, nil
+}
+func (session *blockingSession) AnswerApproval(string, bool) error  { return nil }
+func (session *blockingSession) Stop(context.Context, string) error { return nil }
+func (session *blockingSession) Cancel(context.Context, string, string) (host.Receipt, error) {
+	return host.Receipt{}, nil
+}
+func (session *blockingSession) ApplyDelivery(context.Context, string, string) (host.Receipt, error) {
+	return host.Receipt{}, nil
+}
+
+func TestIndependentDesktopSessionsSubmitConcurrently(t *testing.T) {
+	release := make(chan struct{})
+	sessions := []*blockingSession{
+		{conversationID: "conversation-a", started: make(chan struct{}), release: release},
+		{conversationID: "conversation-b", started: make(chan struct{}), release: release},
+	}
+	index := 0
+	app := newAppForTest(func(context.Context, SessionRequest) (sessionAPI, error) {
+		session := sessions[index]
+		index++
+		return session, nil
+	})
+	if _, err := app.CreateSession(SessionRequest{SessionID: "a", Workspace: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.CreateSession(SessionRequest{SessionID: "b", Workspace: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+
+	errors := make(chan error, 2)
+	go func() { _, err := app.Submit("a", SubmitRequest{RequestID: "request-a", Text: "first"}); errors <- err }()
+	go func() {
+		_, err := app.Submit("b", SubmitRequest{RequestID: "request-b", Text: "second"})
+		errors <- err
+	}()
+
+	for _, session := range sessions {
+		select {
+		case <-session.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("desktop serialized independent AIP sessions")
+		}
+	}
+	close(release)
+	for range sessions {
+		if err := <-errors; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSubmitPreservesExplicitInputs(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	session := &blockingSession{conversationID: "conversation-a", started: make(chan struct{}), release: release}
+	app := newAppForTest(func(context.Context, SessionRequest) (sessionAPI, error) { return session, nil })
+	if _, err := app.CreateSession(SessionRequest{SessionID: "a", Workspace: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	input := InputRequest{Path: "brief.docx", DisplayName: "brief.docx", MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+	if _, err := app.Submit("a", SubmitRequest{Text: "use it", Inputs: []InputRequest{input}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(session.turns) != 1 || len(session.turns[0].Inputs) != 1 {
+		t.Fatalf("turns = %+v", session.turns)
+	}
+	want := work.InputSpec(input)
+	if session.turns[0].Inputs[0] != want {
+		t.Fatalf("input = %+v, want %+v", session.turns[0].Inputs[0], want)
+	}
+}
+
+func TestUpdateSessionRecomposesCapabilityWithoutChangingConversation(t *testing.T) {
+	first := &blockingSession{conversationID: "conversation-a", started: make(chan struct{}), release: closedChannel()}
+	second := &blockingSession{conversationID: "conversation-a", started: make(chan struct{}), release: closedChannel()}
+	requests := make([]SessionRequest, 0, 2)
+	app := newAppForTest(func(_ context.Context, request SessionRequest) (sessionAPI, error) {
+		requests = append(requests, request)
+		if len(requests) == 1 {
+			return first, nil
+		}
+		return second, nil
+	})
+	workspace := t.TempDir()
+	if _, err := app.CreateSession(SessionRequest{SessionID: "a", Workspace: workspace, Model: "one/model", Authority: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := app.UpdateSession("a", SessionRequest{Workspace: workspace, Model: "two/model", Authority: "protected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || requests[1].ConversationID != "conversation-a" {
+		t.Fatalf("recomposition requests = %+v", requests)
+	}
+	if view.ConversationID != "conversation-a" || view.Model != "two/model" || view.Authority != "protected" {
+		t.Fatalf("view = %+v", view)
+	}
+}
+
+func closedChannel() <-chan struct{} {
+	channel := make(chan struct{})
+	close(channel)
+	return channel
+}

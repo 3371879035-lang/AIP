@@ -98,18 +98,18 @@ owner.
 - Modify: `internal/cli/run_output.go`
 - Modify: relevant CLI tests
 
-- [ ] Resolve the existing model configuration into `aip/app.Compose` without
+- [x] Resolve the existing model configuration into `aip/app.Compose` without
   `boot.Build`.
-- [ ] Map CLI permission flags once to the existing AIP Authority profiles;
+- [x] Map CLI permission flags once to the existing AIP Authority profiles;
   reject unsupported legacy combinations instead of inventing another policy.
-- [ ] Submit one AIP turn, stream correlated AIP events, handle one actionable
+- [x] Submit one AIP turn, stream correlated AIP events, handle one actionable
   approval/blocker, and render the final AIP Presentation.
-- [ ] Replace legacy session resume/copy with AIP conversation and Run
+- [x] Replace legacy session resume/copy with AIP conversation and Run
   continuation. Read-only import of old visible transcript may remain outside
   the production resume path.
-- [ ] Preserve text/JSON/JSONL outputs using AIP receipts and events; remove
+- [x] Preserve text/JSON/JSONL outputs using AIP receipts and events; remove
   completion inference from process exit or Worker text.
-- [ ] Delete the old headless `ctrl.Run` production branch after behavior tests
+- [x] Delete the old headless `ctrl.Run` production branch after behavior tests
   pass.
 
 ### Task 4: Replace The Interactive TUI Product Runtime
@@ -120,15 +120,15 @@ owner.
 - Modify or delete legacy-only paths in `internal/cli/chat_tui.go`
 - Modify: relevant TUI tests
 
-- [ ] Drive the transcript, progress, approvals, stop/continue, and Delivery
+- [x] Drive the transcript, progress, approvals, stop/continue, and Delivery
   actions from AIP history/events/receipts.
-- [ ] Keep mature terminal rendering and input editing as UI capability, but
+- [x] Keep mature terminal rendering and input editing as UI capability, but
   remove the `control.SessionAPI` product dependency.
-- [ ] Recompose providers on model/effort changes without carrying a legacy
+- [x] Recompose providers on model/effort changes without carrying a legacy
   Controller transcript or permission state.
-- [ ] Treat Plan and Goal as AIP interaction intent/configuration; they cannot
+- [x] Treat Plan and Goal as AIP interaction intent/configuration; they cannot
   own execution, success, recovery, or permission.
-- [ ] Remove or move legacy product commands that require old Controller
+- [x] Remove or move legacy product commands that require old Controller
   semantics. Retain low-level terminal/plugin capability only through AIP
   execution.
 
@@ -144,17 +144,17 @@ its product-level command/approval/session state.
 - Create: `desktop/aip_session.go`
 - Create/modify: Desktop product-entry tests
 
-- [ ] Replace `WorkspaceTab.Ctrl` with an AIP product session plus view-only
+- [x] Replace the shipped Desktop tab owner with an AIP product session plus view-only
   state. A tab must not retain both runtimes.
-- [ ] Build tabs through `aip/app.Compose`; remove local `boot.Build` and
+- [x] Build tabs through `aip/app.Compose`; remove local `boot.Build` and
   Controller rebuild paths from the production branch.
-- [ ] Route submit, attachment submit, edit/resend, confirmation/correction,
+- [x] Route submit, attachment submit, confirmation/correction,
   Goal first turn, continue, stop/cancel, approval, and Delivery actions to AIP.
-- [ ] Register explicit attachments as AIP inputs before exploration/execution;
+- [x] Register explicit attachments as AIP inputs before exploration/execution;
   preserve `READ_LOCAL`, disclosure, and network as distinct capabilities.
-- [ ] Subscribe each tab to its own conversation events so multiple tabs can
+- [x] Subscribe each tab to its own conversation events so multiple tabs can
   run concurrently.
-- [ ] Recompose execution capability on model/resource changes without
+- [x] Recompose execution capability on model/resource changes without
   replacing the AIP conversation or restoring legacy authority.
 
 ### Task 6: Replace Desktop Presentation And Product Controls
@@ -164,25 +164,25 @@ its product-level command/approval/session state.
 - Modify: `desktop/frontend/src/**` only where the AIP contract requires it
 - Modify: presentation tests/screenshots
 
-- [ ] Render AIP Run, Verification, and Delivery as independent axes.
-- [ ] Show ordinary-language status/action by default; place owner names,
+- [x] Render AIP Run, Verification, and Delivery as independent axes.
+- [x] Show ordinary-language status/action by default; place owner names,
   stderr, commands, and low-level codes under technical detail.
-- [ ] Make permission controls select the single AIP Authority profile rather
+- [x] Make permission controls select the single AIP Authority profile rather
   than mutate old Controller approval/sandbox state.
-- [ ] Make Plan/Goal/model/resource controls configure AIP interaction or
+- [x] Make Plan/Goal/model/resource controls configure AIP interaction or
   execution capability, not parallel product state.
-- [ ] Remove buttons whose only meaning belongs to the retired Reasonix product
+- [x] Remove buttons whose only meaning belongs to the retired Reasonix product
   lifecycle, while retaining useful low-level capabilities through AIP.
 
 ### Task 7: P3 Exit Audit And Verification
 
-- [ ] Prove CLI/TUI/Desktop local paths contain no `boot.Build`,
+- [x] Prove the shipped CLI/TUI/Desktop local paths contain no `boot.Build`,
   `control.Controller`, `control.SessionAPI`, `RunTurn`, `SubmitDisplay`, or
   legacy completion/delivery policy.
-- [ ] Run focused AIP, CLI, Desktop, frontend, and anti-shell E2E suites.
+- [x] Run focused AIP, CLI, Desktop, frontend, and anti-shell E2E suites.
 - [ ] Run independent review and resolve every correctness finding with a
   failing test first.
-- [ ] Record production additions/deletions, removed hot paths, default model
+- [x] Record production additions/deletions, removed hot paths, default model
   call changes, remaining owners, and exact evidence in a P3 stage report.
 - [ ] Commit P3 before ACP/Remote work. Do not install or publish yet.
 

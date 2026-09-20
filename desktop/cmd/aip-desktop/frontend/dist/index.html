@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AIP</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="brand-row">
+        <div class="brand">AIP</div>
+        <button id="themeButton" class="icon-button" title="切换明暗模式" aria-label="切换明暗模式">◐</button>
+      </header>
+      <button id="newSessionButton" class="primary-command">＋ 新任务</button>
+      <div class="section-label">任务</div>
+      <nav id="sessionList" class="session-list"></nav>
+      <footer class="sidebar-footer">
+        <span id="connectionState" class="status-dot">本地</span>
+        <span id="versionLabel">AIP</span>
+      </footer>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="title-stack">
+          <h1 id="sessionTitle">新任务</h1>
+          <div id="workspaceLabel" class="subtle">请选择工作区</div>
+        </div>
+        <div class="topbar-actions">
+          <button id="workspaceButton" class="icon-button" title="选择工作区" aria-label="选择工作区">▣</button>
+          <button id="refreshButton" class="icon-button" title="刷新任务状态" aria-label="刷新任务状态">↻</button>
+        </div>
+      </header>
+
+      <section id="transcript" class="transcript" aria-live="polite">
+        <div class="empty-state">
+          <strong>告诉 AIP 你想完成什么</strong>
+          <span>普通问题会直接回答，需要持续执行的工作会形成可恢复的 Run。</span>
+        </div>
+      </section>
+
+      <section id="decisionPanel" class="decision-panel hidden">
+        <div>
+          <strong id="decisionTitle">需要你决定</strong>
+          <p id="decisionText"></p>
+        </div>
+        <div class="decision-actions">
+          <button id="confirmButton" class="primary-command">确认并继续</button>
+          <button id="correctButton" class="secondary-command">补充或纠正</button>
+        </div>
+      </section>
+
+      <section class="composer">
+        <div id="attachments" class="attachments"></div>
+        <textarea id="prompt" rows="3" placeholder="给 AIP 发消息…"></textarea>
+        <div class="composer-footer">
+          <div class="composer-tools">
+            <button id="attachButton" class="icon-button" title="添加文件" aria-label="添加文件">＋</button>
+            <select id="authoritySelect" title="权限模式">
+              <option value="protected">保护</option>
+              <option value="auto" selected>自动</option>
+              <option value="full-access">完全访问</option>
+            </select>
+            <label class="toggle"><input id="networkToggle" type="checkbox"> 网络</label>
+            <select id="modelSelect" title="模型"><option value="">默认模型</option></select>
+          </div>
+          <div class="composer-actions">
+            <button id="stopButton" class="secondary-command hidden">停止</button>
+            <button id="sendButton" class="send-button" title="发送" aria-label="发送">↑</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="inspector">
+      <header class="inspector-tabs">
+        <button class="tab active" data-panel="overview">概览</button>
+        <button class="tab" data-panel="details">技术详情</button>
+      </header>
+      <section id="overviewPanel" class="inspector-panel">
+        <div class="axis">
+          <span>Run</span><strong id="runState">未开始</strong>
+        </div>
+        <div class="axis">
+          <span>验证</span><strong id="verificationState">无</strong>
+        </div>
+        <div class="axis">
+          <span>交付</span><strong id="deliveryState">无</strong>
+        </div>
+        <div class="divider"></div>
+        <h2>当前状态</h2>
+        <p id="summaryText">尚未开始工作。</p>
+        <p id="nextText" class="subtle"></p>
+        <div id="runActions" class="run-actions"></div>
+      </section>
+      <section id="detailsPanel" class="inspector-panel hidden">
+        <pre id="technicalDetail">暂无技术详情。</pre>
+      </section>
+    </aside>
+  </div>
+  <script src="/wails/ipc.js"></script>
+  <script src="/wails/runtime.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

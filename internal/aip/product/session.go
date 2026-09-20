@@ -54,6 +54,7 @@ type Turn struct {
 	ReplyToTurnID          string
 	ConfirmUnderstandingID string
 	Inputs                 []work.InputSpec
+	Authority              *authority.Selection
 }
 
 func NewSession(options SessionOptions) (*Session, error) {
@@ -107,6 +108,10 @@ func (session *Session) Submit(ctx context.Context, turn Turn) (host.Receipt, er
 	if session == nil || session.endpoint == nil {
 		return host.Receipt{}, fmt.Errorf("AIP product Session is unavailable")
 	}
+	selection := cloneSelection(session.authority)
+	if turn.Authority != nil {
+		selection = cloneSelection(*turn.Authority)
+	}
 	return session.endpoint.HandleTurn(ctx, host.TurnRequest{
 		ConversationID:         session.conversationID,
 		RequestID:              strings.TrimSpace(turn.RequestID),
@@ -115,7 +120,7 @@ func (session *Session) Submit(ctx context.Context, turn Turn) (host.Receipt, er
 		ConfirmUnderstandingID: strings.TrimSpace(turn.ConfirmUnderstandingID),
 		Workspace:              session.workspace,
 		Inputs:                 append([]work.InputSpec(nil), turn.Inputs...),
-		Authority:              cloneSelection(session.authority),
+		Authority:              selection,
 	})
 }
 

@@ -106,6 +106,26 @@ func TestSessionSubmitsExactlyOneCorrelatedAIPTurn(t *testing.T) {
 	}
 }
 
+func TestTurnMayNarrowOrChangeTheNextAuthoritySelectionWithoutMutatingTheSessionDefault(t *testing.T) {
+	endpoint := &recordingEndpoint{}
+	session, err := product.NewSession(product.SessionOptions{
+		Host: endpoint, ConversationID: "conversation-1", Authority: authority.Selection{Profile: authority.Auto},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := authority.Selection{Profile: authority.Protected}
+	if _, err := session.Submit(context.Background(), product.Turn{Text: "inspect only", Authority: &protected}); err != nil {
+		t.Fatal(err)
+	}
+	if got := endpoint.turns[0].Authority.Profile; got != authority.Protected {
+		t.Fatalf("turn Authority = %q", got)
+	}
+	if got := session.Authority().Profile; got != authority.Auto {
+		t.Fatalf("session default Authority mutated to %q", got)
+	}
+}
+
 func TestSessionDoesNotOwnRunAttemptOrOutcomeState(t *testing.T) {
 	endpoint := &recordingEndpoint{}
 	session, err := product.NewSession(product.SessionOptions{Host: endpoint, ConversationID: "conversation-1"})

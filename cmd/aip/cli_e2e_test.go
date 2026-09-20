@@ -136,6 +136,54 @@ func TestCompiledHumanCLIUsesAIPProductSession(t *testing.T) {
 	}
 }
 
+func TestCompiledInteractiveCLIKeepsOneAIPConversation(t *testing.T) {
+	var mu sync.Mutex
+	requestCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		requestCount++
+		call := requestCount
+		mu.Unlock()
+		writeToolCall(writer, fmt.Sprintf("chat-%d", call), "aip_submit_turn", fmt.Sprintf(`{"disposition":"chat","message":"reply-%d"}`, call))
+	}))
+	defer server.Close()
+
+	binary := buildAIPBinary(t)
+	stateRoot := t.TempDir()
+	command := exec.Command(binary,
+		"chat",
+		"--config", writeCLIConfig(t, server.URL),
+		"--state-root", stateRoot,
+		"--candidate-root", t.TempDir(),
+		"--conversation", "conversation-interactive-cli",
+	)
+	command.Stdin = strings.NewReader("first\nsecond\n/exit\n")
+	command.Env = append(os.Environ(), "AIP_CLI_TEST_KEY=test-key")
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run AIP chat: %v\nstderr:\n%s\nstdout:\n%s", err, stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "reply-1") || !strings.Contains(stdout.String(), "reply-2") {
+		t.Fatalf("chat output = %q", stdout.String())
+	}
+	mu.Lock()
+	calls := requestCount
+	mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("provider requests = %d, want 2", calls)
+	}
+	conversationDirectory := filepath.Join(stateRoot, "conversations")
+	entries, err := os.ReadDir(conversationDirectory)
+	identities := map[string]struct{}{}
+	for _, entry := range entries {
+		identities[strings.SplitN(entry.Name(), ".", 2)[0]] = struct{}{}
+	}
+	if err != nil || len(identities) != 1 {
+		t.Fatalf("persisted conversations = %v, %v", entries, err)
+	}
+}
+
 func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 	workspace := t.TempDir()
 	word := filepath.Join(t.TempDir(), "training-requirements.docx")

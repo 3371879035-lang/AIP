@@ -32,84 +32,99 @@ func (values *repeatedStrings) Set(value string) error {
 	return nil
 }
 
+type productRuntimeFlags struct {
+	configPath       *string
+	stateRoot        *string
+	candidateRoot    *string
+	workspace        *string
+	conversationID   *string
+	modelRef         *string
+	effort           *string
+	authorityProfile *string
+	network          *bool
+	accessRoots      repeatedStrings
+}
+
+func registerProductRuntimeFlags(flags *flag.FlagSet) *productRuntimeFlags {
+	options := &productRuntimeFlags{
+		configPath:       flags.String("config", "", "AIP model configuration"),
+		stateRoot:        flags.String("state-root", "", "AIP state directory"),
+		candidateRoot:    flags.String("candidate-root", "", "AIP candidate directory"),
+		workspace:        flags.String("workspace", "", "task workspace (default: current directory)"),
+		conversationID:   flags.String("conversation", "", "existing or new AIP conversation ID"),
+		modelRef:         flags.String("model", "", "configured model reference"),
+		effort:           flags.String("effort", "", "model effort override"),
+		authorityProfile: flags.String("authority", string(authority.Auto), "authority profile: protected | auto | full-access"),
+		network:          flags.Bool("network", false, "allow network use for this task"),
+	}
+	flags.Var(&options.accessRoots, "access-root", "additional full-access write root (repeatable)")
+	return options
+}
+
+func (options *productRuntimeFlags) open(ctx context.Context) (*product.Session, error) {
+	root, err := resolveWorkspace(*options.workspace)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(*options.configPath) == "" {
+		*options.configPath = config.SourcePathForRoot(root)
+	}
+	if strings.TrimSpace(*options.configPath) == "" {
+		return nil, fmt.Errorf("no model configuration is available; use --config")
+	}
+	if strings.TrimSpace(*options.stateRoot) == "" || strings.TrimSpace(*options.candidateRoot) == "" {
+		home, err := product.DefaultHome()
+		if err != nil {
+			return nil, err
+		}
+		layout, err := product.ResolveLayout(home)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*options.stateRoot) == "" {
+			*options.stateRoot = layout.StateRoot
+		}
+		if strings.TrimSpace(*options.candidateRoot) == "" {
+			*options.candidateRoot = layout.CandidateRoot
+		}
+	}
+	selection, err := cliAuthoritySelection(*options.authorityProfile, *options.network, options.accessRoots)
+	if err != nil {
+		return nil, err
+	}
+	modelSelection := provider.Selection{Ref: strings.TrimSpace(*options.modelRef)}
+	if value := strings.TrimSpace(*options.effort); value != "" {
+		modelSelection.Effort = &value
+	}
+	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
+		Models: &model.Options{
+			ConfigPath: strings.TrimSpace(*options.configPath), Interaction: modelSelection, Execution: modelSelection,
+		},
+		StateRoot: strings.TrimSpace(*options.stateRoot), CandidateRoot: strings.TrimSpace(*options.candidateRoot),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return product.NewSession(product.SessionOptions{
+		Host: turnHost, ConversationID: strings.TrimSpace(*options.conversationID), Workspace: root, Authority: selection,
+	})
+}
+
 func runProductTurn(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("aip run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	configPath := flags.String("config", "", "AIP model configuration")
-	stateRoot := flags.String("state-root", "", "AIP state directory")
-	candidateRoot := flags.String("candidate-root", "", "AIP candidate directory")
-	workspace := flags.String("workspace", "", "task workspace (default: current directory)")
-	conversationID := flags.String("conversation", "", "existing or new AIP conversation ID")
+	runtimeOptions := registerProductRuntimeFlags(flags)
 	requestID := flags.String("request", "", "idempotent request ID")
-	modelRef := flags.String("model", "", "configured model reference")
-	effort := flags.String("effort", "", "model effort override")
-	authorityProfile := flags.String("authority", string(authority.Auto), "authority profile: protected | auto | full-access")
-	network := flags.Bool("network", false, "allow network use for this task")
 	jsonOutput := flags.Bool("json", false, "emit the typed AIP receipt as JSON")
 	confirm := flags.String("confirm", "", "confirm an AIP understanding ID")
 	replyTo := flags.String("reply-to", "", "reply to an earlier AIP turn ID")
 	continueRun := flags.String("continue-run", "", "continue a paused AIP Run")
 	var inputPaths repeatedStrings
-	var accessRoots repeatedStrings
 	flags.Var(&inputPaths, "input", "explicit task input file (repeatable)")
-	flags.Var(&accessRoots, "access-root", "additional full-access write root (repeatable)")
 	if err := flags.Parse(arguments); err != nil {
 		return 2
 	}
-
-	root, err := resolveWorkspace(*workspace)
-	if err != nil {
-		fmt.Fprintf(stderr, "AIP: %v\n", err)
-		return 1
-	}
-	if strings.TrimSpace(*configPath) == "" {
-		*configPath = config.SourcePathForRoot(root)
-	}
-	if strings.TrimSpace(*configPath) == "" {
-		fmt.Fprintln(stderr, "AIP: no model configuration is available; use --config")
-		return 1
-	}
-	if strings.TrimSpace(*stateRoot) == "" || strings.TrimSpace(*candidateRoot) == "" {
-		home, homeErr := product.DefaultHome()
-		if homeErr != nil {
-			fmt.Fprintf(stderr, "AIP: %v\n", homeErr)
-			return 1
-		}
-		layout, layoutErr := product.ResolveLayout(home)
-		if layoutErr != nil {
-			fmt.Fprintf(stderr, "AIP: %v\n", layoutErr)
-			return 1
-		}
-		if strings.TrimSpace(*stateRoot) == "" {
-			*stateRoot = layout.StateRoot
-		}
-		if strings.TrimSpace(*candidateRoot) == "" {
-			*candidateRoot = layout.CandidateRoot
-		}
-	}
-
-	selection, err := cliAuthoritySelection(*authorityProfile, *network, accessRoots)
-	if err != nil {
-		fmt.Fprintf(stderr, "AIP: %v\n", err)
-		return 2
-	}
-	modelSelection := provider.Selection{Ref: strings.TrimSpace(*modelRef)}
-	if value := strings.TrimSpace(*effort); value != "" {
-		modelSelection.Effort = &value
-	}
-	turnHost, err := aipapp.Compose(ctx, aipapp.Options{
-		Models: &model.Options{
-			ConfigPath: strings.TrimSpace(*configPath), Interaction: modelSelection, Execution: modelSelection,
-		},
-		StateRoot: strings.TrimSpace(*stateRoot), CandidateRoot: strings.TrimSpace(*candidateRoot),
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "AIP: %v\n", err)
-		return 1
-	}
-	session, err := product.NewSession(product.SessionOptions{
-		Host: turnHost, ConversationID: strings.TrimSpace(*conversationID), Workspace: root, Authority: selection,
-	})
+	session, err := runtimeOptions.open(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "AIP: %v\n", err)
 		return 1

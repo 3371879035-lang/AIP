@@ -77,6 +77,31 @@ func TestNewEngineRejectsMissingProvider(t *testing.T) {
 	}
 }
 
+func TestDefaultEngineIncludesMatureReadDiscoveryCapability(t *testing.T) {
+	request, _ := newRequest(t)
+	model := testutil.NewMock("aip-execution", testutil.Turn{Text: "inspected"})
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	last := model.LastRequest()
+	if last == nil {
+		t.Fatal("provider received no request")
+	}
+	got := make(map[string]bool, len(last.Tools))
+	for _, schema := range last.Tools {
+		got[schema.Name] = true
+	}
+	for _, name := range []string{"read_file", "ls"} {
+		if !got[name] {
+			t.Fatalf("default tools omit %q: %+v", name, got)
+		}
+	}
+}
+
 func TestEngineDeniedWriteReportsRequestWithoutWideningAuthority(t *testing.T) {
 	request, grant := newRequest(t)
 	outside := filepath.Join(t.TempDir(), "outside.txt")
@@ -205,7 +230,7 @@ func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
 	for _, schema := range requests[0].Tools {
 		names = append(names, schema.Name)
 	}
-	if want := []string{"bash", "edit_file", "read_file", "write_file"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"bash", "edit_file", "ls", "read_file", "write_file"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
 	for _, request := range requests {

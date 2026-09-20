@@ -78,7 +78,7 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 			emitProtocol(request.Sink, event.Event{Kind: event.Message, Text: turn.text, Reasoning: turn.reasoning})
 			return ProtocolResult{Messages: messages, FinalText: turn.text}, nil
 		}
-		if strings.TrimSpace(turn.text) != "" {
+		if request.FinalTool != nil && strings.TrimSpace(turn.text) != "" {
 			return ProtocolResult{}, fmt.Errorf("%w: model mixed visible text with tool calls", ErrProtocol)
 		}
 		if final := protocolFinalCall(request.FinalTool, turn.calls); final != nil {

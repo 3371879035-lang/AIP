@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	nativepdf "github.com/giraffesyo/pdf"
 
 	"reasonix/internal/proc"
 	"reasonix/internal/secrets"
@@ -21,29 +25,67 @@ func ExtractPDFText(ctx context.Context, path string, limit int) (PDFText, error
 	if limit <= 0 {
 		return PDFText{}, fmt.Errorf("PDF extraction limit must be positive")
 	}
-	var firstErr error
+	if text, truncated, err := extractNativePDFText(ctx, path, limit); err == nil {
+		return PDFText{Text: text, Extractor: "AIP native PDF reader", Truncated: truncated}, nil
+	} else {
+		return extractPDFTextFallback(ctx, path, limit, err)
+	}
+}
+
+func extractNativePDFText(parent context.Context, path string, limit int) (string, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	ctx, cancel := context.WithTimeout(parent, pdfExtractTimeout)
+	defer cancel()
+	doc, err := nativepdf.Extract(ctx, f, info.Size())
+	if err != nil {
+		return "", false, err
+	}
+	return truncatePDFText(doc.Text(), limit)
+}
+
+func extractPDFTextFallback(ctx context.Context, path string, limit int, nativeErr error) (PDFText, error) {
+	var processErr error
 	if executable, err := exec.LookPath("pdftotext"); err == nil {
 		if text, truncated, err := runPDFTextCommand(ctx, executable, []string{"-enc", "UTF-8", "-layout", path, "-"}, limit); err == nil {
 			return PDFText{Text: text, Extractor: "pdftotext", Truncated: truncated}, nil
 		} else {
-			firstErr = err
+			processErr = err
 		}
 	}
 	python, err := findPython()
 	if err != nil {
-		if firstErr != nil {
-			return PDFText{}, fmt.Errorf("pdftotext failed (%v), and installed Python PDF libraries are unavailable", firstErr)
+		if processErr != nil {
+			return PDFText{}, fmt.Errorf("native PDF extraction failed (%v), pdftotext failed (%v), and installed Python PDF libraries are unavailable", nativeErr, processErr)
 		}
-		return PDFText{}, fmt.Errorf("pdftotext and installed Python PDF libraries are unavailable")
+		return PDFText{}, fmt.Errorf("native PDF extraction failed (%v), and external PDF extraction is unavailable", nativeErr)
 	}
 	text, truncated, err := runPDFTextCommand(ctx, python, []string{"-c", pythonPDFExtractScript, path}, limit)
 	if err != nil {
-		if firstErr != nil {
-			return PDFText{}, fmt.Errorf("pdftotext failed (%v), Python PDF extraction failed (%w)", firstErr, err)
+		if processErr != nil {
+			return PDFText{}, fmt.Errorf("native PDF extraction failed (%v), pdftotext failed (%v), Python PDF extraction failed (%w)", nativeErr, processErr, err)
 		}
-		return PDFText{}, err
+		return PDFText{}, fmt.Errorf("native PDF extraction failed (%v), Python PDF extraction failed (%w)", nativeErr, err)
 	}
 	return PDFText{Text: text, Extractor: "installed Python PDF library", Truncated: truncated}, nil
+}
+
+func truncatePDFText(value string, limit int) (string, bool, error) {
+	if len(value) <= limit {
+		return value, false, nil
+	}
+	value = value[:limit]
+	for value != "" && !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value, true, nil
 }
 
 func findPython() (string, error) {

@@ -94,6 +94,30 @@ func TestProtocolToolRoundThenFinal(t *testing.T) {
 	}
 }
 
+func TestProtocolExecutableToolMayIncludeVisibleProgressText(t *testing.T) {
+	reader := &protocolTool{name: "read", value: "observed content"}
+	registry := tool.NewRegistry()
+	registry.Add(reader)
+	model := testutil.NewMock("protocol",
+		testutil.Turn{Text: "I will inspect the file.", ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},
+		testutil.Turn{Text: "Inspection complete."},
+	)
+	result, err := RunProtocol(context.Background(), ProtocolRequest{
+		Provider: model, Messages: []provider.Message{{Role: provider.RoleSystem, Content: "system"}},
+		Tools: registry, Gate: protocolGate{allow: true}, MaxSteps: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.runs != 1 || result.FinalText != "Inspection complete." {
+		t.Fatalf("runs=%d result=%+v", reader.runs, result)
+	}
+	requests := model.Requests()
+	if len(requests) != 2 || requests[1].Messages[1].Content != "I will inspect the file." || len(requests[1].Messages[1].ToolCalls) != 1 {
+		t.Fatalf("second request messages = %+v", requests[1].Messages)
+	}
+}
+
 func TestProtocolMixedFinalBatchExecutesNothing(t *testing.T) {
 	reader := &protocolTool{name: "read", value: "must not run"}
 	registry := tool.NewRegistry()

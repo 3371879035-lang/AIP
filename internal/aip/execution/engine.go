@@ -49,7 +49,7 @@ func NewEngineWithPlugins(model provider.Provider, enabled []string, entries []c
 		return nil, fmt.Errorf("AIP Execution Engine provider is required")
 	}
 	if enabled == nil {
-		enabled = []string{"read_file", "write_file", "edit_file", "bash"}
+		enabled = []string{"read_file", "ls", "write_file", "edit_file", "bash"}
 	}
 	for _, name := range enabled {
 		candidate, ok := tool.LookupBuiltin(name)

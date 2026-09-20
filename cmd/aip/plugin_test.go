@@ -129,18 +129,20 @@ func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
 	source := t.TempDir()
 	interactionModel := testutil.NewMock("interaction", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "decision", Name: "aip_submit_turn", Arguments: `{"disposition":"run","message":"Inspect project.","task_contract":{"goal":"Inspect project","observable_results":["A report"]}}`}}})
 	engineModel := testutil.NewMock("execution",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-1", Name: "write_file", Arguments: `{"path":"attempt-1.txt","content":"first attempt"}`}}},
 		testutil.ErrorTurn(errors.New("same implementation failure")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-2", Name: "write_file", Arguments: `{"path":"attempt-2.txt","content":"second attempt"}`}}},
 		testutil.ErrorTurn(errors.New("same implementation failure")),
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "diagnosis", Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"local","explanation":"The failure has one bounded cause.","next_step":"Correct the bounded cause."}`}}},
 		testutil.Turn{Text: "report prepared"},
 	)
-	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{},
+	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{InteractionProvider: interactionModel, ExecutionProvider: engineModel, ExecutionTools: []string{"write_file"},
 		ExecutionPlugins: []config.PluginEntry{{Name: "fixture", Type: "http", URL: server.URL}}, Harness: composeHarness{}, StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &toolsetIDs{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{Workspace: source, UserInput: "Inspect project", Authority: authority.Selection{Profile: authority.Custom, Custom: &authority.Scope{
-		Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.SendToNetwork, authority.ExternalEffect, authority.UseCredential}, ReadRoots: []string{source}, DisclosureRoots: []string{source},
+		Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.SendToNetwork, authority.WriteOrDelete, authority.ExternalEffect, authority.UseCredential}, ReadRoots: []string{source}, DisclosureRoots: []string{source},
 	}}})
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("first failure: %+v, %v", first, err)
@@ -152,13 +154,13 @@ func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
 	available.Store(false)
 	for i := 0; i < 2; i++ {
 		paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-		if err != nil || paused.RunID != first.RunID || paused.RunStatus != work.RunBlocked || engineModel.CallCount() != 3 {
+		if err != nil || paused.RunID != first.RunID || paused.RunStatus != work.RunBlocked || engineModel.CallCount() != 5 {
 			t.Fatalf("setup repeated diagnosis: %+v, %v, calls=%d", paused, err, engineModel.CallCount())
 		}
 	}
 	available.Store(true)
 	resumed, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-	if err != nil || resumed.RunID != first.RunID || resumed.RunStatus != work.RunCompleted || engineModel.CallCount() != 4 {
+	if err != nil || resumed.RunID != first.RunID || resumed.RunStatus != work.RunCompleted || engineModel.CallCount() != 6 {
 		t.Fatalf("diagnosed repair did not resume: %+v, %v, calls=%d", resumed, err, engineModel.CallCount())
 	}
 }

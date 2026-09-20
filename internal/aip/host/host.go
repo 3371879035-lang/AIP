@@ -49,6 +49,7 @@ type Dependencies struct {
 	WorkGovernor      *work.Governor
 	AuthorityGovernor *authority.Governor
 	OutcomeGovernor   *outcome.Governor
+	ApplyManager      *outcome.ApplyManager
 	CandidateRoot     string
 	Clock             Clock
 	IDs               IDSource
@@ -509,6 +510,11 @@ func (h *TurnHost) prepareRun(ctx context.Context, request TurnRequest, interact
 	if err != nil {
 		return preparedRunExecution{}, nil, fmt.Errorf("resolve source workspace: %w", err)
 	}
+	workspace, err = filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return preparedRunExecution{}, nil, fmt.Errorf("canonicalize source workspace: %w", err)
+	}
+	workspace = filepath.Clean(workspace)
 	info, err := os.Stat(workspace)
 	if err != nil || !info.IsDir() {
 		return preparedRunExecution{}, nil, fmt.Errorf("source workspace must be a directory: %w", err)
@@ -554,7 +560,7 @@ func (h *TurnHost) prepareRun(ctx context.Context, request TurnRequest, interact
 		ConversationID: interactionRequest.ConversationID, RequestID: interactionRequest.RequestID,
 		RequestHash: requestHash,
 		TurnID:      interactionRequest.TurnID, UnderstandingID: interactionResult.UnderstandingID,
-		CandidateWorkspaceRoot: runRoot, CreatedAt: createdAt,
+		SourceWorkspace: workspace, CandidateWorkspaceRoot: runRoot, CreatedAt: createdAt,
 	})
 	if err != nil {
 		return preparedRunExecution{}, nil, fmt.Errorf("create Run: %w", err)
@@ -824,9 +830,20 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity) (Receipt, error) {
 	identity.runID = run.ID()
 	identity.attemptID = attempt.ID()
+	sourceWorkspace := run.SourceWorkspace()
+	if sourceWorkspace == "" {
+		// Pre-SourceWorkspace records keep the authenticated origin in their
+		// Candidate metadata. Recovery narrows execution from that fact instead
+		// of treating an empty historical field as broader authority.
+		sourceWorkspace = candidate.SourcePath()
+	}
+	executionGrant, err := grant.ForCandidateExecution(sourceWorkspace, candidate.WorkspacePath())
+	if err != nil {
+		return Receipt{}, fmt.Errorf("project Authority for Execution Engine: %w", err)
+	}
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
-		Contract: contract, Authority: grant, Approver: h.approvals.bind(identity),
+		Contract: contract, Authority: executionGrant, Approver: h.approvals.bind(identity),
 		Sink: h.events.executionSink(identity),
 	}
 	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
@@ -935,9 +952,11 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	}
 	if verifyErr != nil {
 		// An interrupted verifier supplies no trusted result batch. Do not
-		// publish raw provider errors, which may contain credentials.
+		// publish raw provider errors, which may contain credentials. The
+		// implementation Attempt remains succeeded while the Run stays resumable
+		// for verification-only retry.
 		findings = []outcome.Finding{{ID: "verification-unavailable", Condition: "independent verification is available",
-			Status: outcome.FindingUnavailable, Required: true, Detail: "Independent verification could not complete; retry verification on the preserved candidate."}}
+			Status: outcome.FindingUnavailable, Required: false, Detail: "Independent verification could not complete; the sealed candidate remains available with this limit."}}
 	}
 	for _, finding := range findings {
 		record, recordErr := h.recordHarnessEvidence(ctx, contract, run, finishedAttempt, finding)

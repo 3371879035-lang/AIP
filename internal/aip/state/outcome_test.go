@@ -93,11 +93,18 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 	if err != nil || loadedDelivery.Status() != outcome.DeliveryCandidate {
 		t.Fatalf("LoadDelivery = %#v, %v", loadedDelivery, err)
 	}
-	delivered, err := outcomeGovernor.ConfirmDelivery(loadedDelivery)
+	planned, err := outcomeGovernor.PlanApplication(loadedDelivery, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveDelivery(ctx, loadedDelivery, delivered); err != nil {
+	if err := store.SaveDelivery(ctx, loadedDelivery, planned); err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := outcomeGovernor.ConfirmDelivery(planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveDelivery(ctx, planned, delivered); err != nil {
 		t.Fatal(err)
 	}
 	loadedDelivery, err = store.LoadDelivery(outcomeGovernor, workGovernor, "run-1", "delivery-1")

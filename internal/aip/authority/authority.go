@@ -339,6 +339,76 @@ func (g Grant) AllowsWritePath(path string) bool {
 	return g.allowsPath(WriteOrDelete, path)
 }
 
+// AllowsPlannedWritePath evaluates an authenticated relative change before its
+// destination topology exists. The root is resolved now; the relative path is
+// checked lexically against the Grant's already-canonical write roots. The
+// apply boundary must still reject links and changed ancestors while opening
+// the actual destination.
+func (g Grant) AllowsPlannedWritePath(root, relative string) bool {
+	clean := filepath.Clean(filepath.FromSlash(relative))
+	if !g.Allows(WriteOrDelete) || !filepath.IsLocal(clean) || clean == "." {
+		return false
+	}
+	resolvedRoot, err := resolvePathWithExistingParent(root)
+	if err != nil {
+		return false
+	}
+	target := filepath.Join(resolvedRoot, clean)
+	for _, writeRoot := range g.writeRoots {
+		if within(target, writeRoot) {
+			return true
+		}
+	}
+	return false
+}
+
+// ForCandidateExecution projects one persisted product Grant to the narrower
+// write boundary consumed by the Execution Engine. AIP retains source-workspace
+// authority for delivery application; the Worker can only mutate its isolated
+// candidate plus explicitly authorized roots that do not overlap the source.
+// The projection keeps the same authenticated subject and never creates a
+// second product permission decision.
+func (g Grant) ForCandidateExecution(sourceWorkspace, candidateWorkspace string) (Grant, error) {
+	if err := validateGrant(g); err != nil {
+		return Grant{}, err
+	}
+	if !g.Allows(WriteOrDelete) {
+		return g, nil
+	}
+	sourceRoots, err := canonicalRoots([]string{sourceWorkspace})
+	if err != nil {
+		return Grant{}, fmt.Errorf("source workspace: %w", err)
+	}
+	candidateRoots, err := canonicalRoots([]string{candidateWorkspace})
+	if err != nil {
+		return Grant{}, fmt.Errorf("candidate workspace: %w", err)
+	}
+	sourceRoot, candidateRoot := sourceRoots[0], candidateRoots[0]
+	if within(candidateRoot, sourceRoot) || within(sourceRoot, candidateRoot) {
+		return Grant{}, fmt.Errorf("candidate workspace must not overlap the source workspace")
+	}
+	if !g.AllowsWritePath(candidateRoot) {
+		return Grant{}, fmt.Errorf("Authority Grant does not permit the Run candidate workspace")
+	}
+
+	writeRoots := make([]string, 0, len(g.writeRoots)+1)
+	for _, root := range g.writeRoots {
+		if within(sourceRoot, root) || within(root, sourceRoot) || within(candidateRoot, root) {
+			continue
+		}
+		writeRoots = append(writeRoots, root)
+	}
+	writeRoots = append(writeRoots, candidateRoot)
+	governor := &Governor{identity: g.owner}
+	return governor.NewGrant(GrantSpec{
+		ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
+		ToolPolicy: g.toolPolicy, Capabilities: g.Capabilities(),
+		ReadRoots: g.readRoots, ReadFiles: g.readFiles,
+		DisclosureRoots: g.disclosureRoots, DisclosureFiles: g.disclosureFiles,
+		WriteRoots: writeRoots,
+	})
+}
+
 // ValidateForRun ensures that the persisted Grant is the one selected by this
 // exact Run lineage and, when writes are granted, covers its candidate.
 func ValidateForRun(grant Grant, run work.RunRecord) error {

@@ -163,6 +163,7 @@ type NewRunParams struct {
 	UnderstandingID        string
 	ContractRevision       TaskContractRevision
 	AuthorityGrantID       string
+	SourceWorkspace        string
 	CandidateWorkspaceRoot string
 	CreatedAt              time.Time
 }
@@ -185,6 +186,7 @@ type RunRecord struct {
 	attemptIDs             []string
 	checkpointIDs          []string
 	deliveryRecordIDs      []string
+	sourceWorkspace        string
 	candidateWorkspaceRoot string
 	acceptanceID           string
 	blockReason            string
@@ -217,14 +219,17 @@ func (g *Governor) NewRun(params NewRunParams) (RunRecord, error) {
 		filepath.Clean(params.CandidateWorkspaceRoot) != params.CandidateWorkspaceRoot {
 		return RunRecord{}, fmt.Errorf("candidate workspace root must be an absolute clean path")
 	}
+	if params.SourceWorkspace != "" && (!filepath.IsAbs(params.SourceWorkspace) || filepath.Clean(params.SourceWorkspace) != params.SourceWorkspace) {
+		return RunRecord{}, fmt.Errorf("source workspace must be an absolute clean path")
+	}
 	run := RunRecord{
 		owner: g.identity, id: params.ID, lineageID: newOpaqueID("run-lineage"),
 		contractRevisionID: params.ContractRevision.id, contractIdentity: params.ContractRevision.identity,
 		authorityGrantID: params.AuthorityGrantID, attemptIDs: []string{"attempt-0001"},
 		conversationID: params.ConversationID, requestID: params.RequestID, requestHash: params.RequestHash,
 		turnID: params.TurnID, understandingID: params.UnderstandingID,
-		candidateWorkspaceRoot: params.CandidateWorkspaceRoot,
-		createdAt:              params.CreatedAt, updatedAt: params.CreatedAt, version: 1, status: RunRunning,
+		sourceWorkspace: params.SourceWorkspace, candidateWorkspaceRoot: params.CandidateWorkspaceRoot,
+		createdAt: params.CreatedAt, updatedAt: params.CreatedAt, version: 1, status: RunRunning,
 	}
 	return run, validateRun(run)
 }
@@ -242,6 +247,7 @@ func (r RunRecord) ActionRequestID() string        { return r.actionRequestID }
 func (r RunRecord) ActionRequestHash() string      { return r.actionRequestHash }
 func (r RunRecord) ActionTurnID() string           { return r.actionTurnID }
 func (r RunRecord) UnderstandingID() string        { return r.understandingID }
+func (r RunRecord) SourceWorkspace() string        { return r.sourceWorkspace }
 func (r RunRecord) CandidateWorkspaceRoot() string { return r.candidateWorkspaceRoot }
 func (r RunRecord) AcceptanceID() string           { return r.acceptanceID }
 func (r RunRecord) BlockReason() string            { return r.blockReason }
@@ -272,6 +278,7 @@ type runWire struct {
 	AttemptIDs             []string  `json:"attempt_ids"`
 	CheckpointIDs          []string  `json:"checkpoint_ids,omitempty"`
 	DeliveryRecordIDs      []string  `json:"delivery_record_ids,omitempty"`
+	SourceWorkspace        string    `json:"source_workspace,omitempty"`
 	CandidateWorkspaceRoot string    `json:"candidate_workspace_root,omitempty"`
 	AcceptanceID           string    `json:"acceptance_id,omitempty"`
 	BlockReason            string    `json:"block_reason,omitempty"`
@@ -296,7 +303,7 @@ func (r RunRecord) MarshalJSON() ([]byte, error) {
 		TurnID: r.turnID, UnderstandingID: r.understandingID,
 		ActionRequestID: r.actionRequestID, ActionRequestHash: r.actionRequestHash, ActionTurnID: r.actionTurnID,
 		AttemptIDs: r.AttemptIDs(), CheckpointIDs: r.CheckpointIDs(),
-		DeliveryRecordIDs: r.DeliveryRecordIDs(), CandidateWorkspaceRoot: r.candidateWorkspaceRoot,
+		DeliveryRecordIDs: r.DeliveryRecordIDs(), SourceWorkspace: r.sourceWorkspace, CandidateWorkspaceRoot: r.candidateWorkspaceRoot,
 		AcceptanceID: r.acceptanceID, BlockReason: r.blockReason, TerminalReason: r.terminalReason,
 		CreatedAt: r.createdAt, UpdatedAt: r.updatedAt, Version: r.version,
 		PredecessorTag: r.predecessorTag, Status: r.status,
@@ -330,9 +337,9 @@ func (g *Governor) RestoreRun(data []byte) (RunRecord, error) {
 		conversationID: wire.ConversationID, requestID: wire.RequestID, requestHash: wire.RequestHash,
 		turnID: wire.TurnID, understandingID: wire.UnderstandingID,
 		actionRequestID: wire.ActionRequestID, actionRequestHash: wire.ActionRequestHash, actionTurnID: wire.ActionTurnID,
-		checkpointIDs:          append([]string(nil), wire.CheckpointIDs...),
-		deliveryRecordIDs:      append([]string(nil), wire.DeliveryRecordIDs...),
-		candidateWorkspaceRoot: wire.CandidateWorkspaceRoot, acceptanceID: wire.AcceptanceID,
+		checkpointIDs:     append([]string(nil), wire.CheckpointIDs...),
+		deliveryRecordIDs: append([]string(nil), wire.DeliveryRecordIDs...),
+		sourceWorkspace:   wire.SourceWorkspace, candidateWorkspaceRoot: wire.CandidateWorkspaceRoot, acceptanceID: wire.AcceptanceID,
 		blockReason: wire.BlockReason, terminalReason: wire.TerminalReason,
 		createdAt: wire.CreatedAt, updatedAt: wire.UpdatedAt, version: wire.Version,
 		predecessorTag: wire.PredecessorTag, status: wire.Status,
@@ -545,7 +552,7 @@ func (r RunRecord) authenticationTag() string {
 		TurnID: r.turnID, UnderstandingID: r.understandingID,
 		ActionRequestID: r.actionRequestID, ActionRequestHash: r.actionRequestHash, ActionTurnID: r.actionTurnID,
 		CheckpointIDs: r.CheckpointIDs(), DeliveryRecordIDs: r.DeliveryRecordIDs(),
-		CandidateWorkspaceRoot: r.candidateWorkspaceRoot, AcceptanceID: r.acceptanceID,
+		SourceWorkspace: r.sourceWorkspace, CandidateWorkspaceRoot: r.candidateWorkspaceRoot, AcceptanceID: r.acceptanceID,
 		BlockReason: r.blockReason, TerminalReason: r.terminalReason, CreatedAt: r.createdAt,
 		UpdatedAt: r.updatedAt, Version: r.version, PredecessorTag: r.predecessorTag, Status: r.status,
 	}
@@ -665,7 +672,8 @@ func validateRun(run RunRecord) error {
 	if run.owner == nil || run.owner.ID() == "" || !validRecordID(run.id) || !validRecordID(run.lineageID) ||
 		!validRecordID(run.contractRevisionID) || !validDigest(run.contractIdentity) ||
 		!validRecordID(run.authorityGrantID) ||
-		len(run.attemptIDs) == 0 || !filepath.IsAbs(run.candidateWorkspaceRoot) ||
+		len(run.attemptIDs) == 0 || (run.sourceWorkspace != "" && (!filepath.IsAbs(run.sourceWorkspace) || filepath.Clean(run.sourceWorkspace) != run.sourceWorkspace)) ||
+		!filepath.IsAbs(run.candidateWorkspaceRoot) ||
 		filepath.Clean(run.candidateWorkspaceRoot) != run.candidateWorkspaceRoot ||
 		run.createdAt.IsZero() || run.updatedAt.Before(run.createdAt) || run.version == 0 ||
 		(run.version == 1) != (run.predecessorTag == "") || (run.predecessorTag != "" && !validDigest(run.predecessorTag)) {

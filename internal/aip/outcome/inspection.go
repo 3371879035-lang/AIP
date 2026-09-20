@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"reasonix/internal/agent"
@@ -16,6 +18,7 @@ import (
 	"reasonix/internal/event"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
+	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 	"reasonix/internal/tool/builtin"
 )
@@ -23,13 +26,29 @@ import (
 // InspectionHarness checks sealed artifacts in a fresh context. It supplies
 // observations and independent judgments, not Authority or task completion.
 // It does not claim process execution evidence from static inspection.
-type InspectionHarness struct{ model provider.Provider }
+type InspectionHarness struct {
+	model      provider.Provider
+	workspaces *VerificationWorkspaceFactory
+}
 
 func NewInspectionHarness(model provider.Provider) (*InspectionHarness, error) {
 	if nilutil.IsNil(model) {
 		return nil, fmt.Errorf("inspection provider is required")
 	}
 	return &InspectionHarness{model: model}, nil
+}
+
+func NewInspectionHarnessWithWorkspace(model provider.Provider, root string) (*InspectionHarness, error) {
+	harness, err := NewInspectionHarness(model)
+	if err != nil {
+		return nil, err
+	}
+	factory, err := NewVerificationWorkspaceFactory(root)
+	if err != nil {
+		return nil, err
+	}
+	harness.workspaces = factory
+	return harness, nil
 }
 
 var submitInspection = provider.ToolSchema{
@@ -48,19 +67,51 @@ If a condition requires unavailable execution, historical actions, external syst
 Do not edit artifacts, request expanded permissions, declare task completion or decide delivery.
 Tool availability is not Authority. No choice of implementation language or verification command is frozen by this inspection.`
 
-func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) ([]Finding, error) {
+func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) (findings []Finding, err error) {
 	if h == nil || nilutil.IsNil(h.model) {
 		return nil, fmt.Errorf("inspection provider is required")
 	}
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	root := request.Candidate.WorkspacePath()
-	if !request.Authority.AllowsReadPath(root) || !request.Authority.AllowsDisclosurePath(root) {
+	candidateRoot := request.Candidate.WorkspacePath()
+	if !request.Authority.AllowsReadPath(candidateRoot) || !request.Authority.AllowsDisclosurePath(candidateRoot) {
 		return nil, fmt.Errorf("candidate inspection requires local read and model disclosure Authority")
 	}
+	root := candidateRoot
+	dynamic := false
+	var disposable *VerificationWorkspace
+	if h.workspaces != nil {
+		disposable, err = h.workspaces.Create(request)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { err = errors.Join(err, disposable.Close()) }()
+		root = disposable.Path()
+		dynamic = request.Authority.Allows(authority.ExecuteLocalProcess)
+	}
 	registry := tool.NewRegistry()
-	if err := toolset.AddBuiltins(registry, builtin.Workspace{Dir: root}, []string{"read_file", "ls"}); err != nil {
+	enabled := []string{"read_file", "ls"}
+	processBoundary := ""
+	processNetwork := ""
+	processSandbox := sandbox.Spec{Mode: "enforce", WriteRoots: []string{root}, Network: request.Authority.Allows(authority.SendToNetwork), MinimalWrites: true}
+	processAuthorized := verificationProcessAuthorized(request.Authority, root, sandbox.Available())
+	if dynamic && processAuthorized {
+		enabled = append(enabled, "bash")
+		processBoundary = "sandbox"
+		processNetwork = "blocked"
+		if processSandbox.Network {
+			processNetwork = "allowed"
+		}
+	} else if dynamic {
+		// Dynamic verification is optional evidence. Without hard confinement,
+		// the verifier remains read-only instead of inheriting host process access.
+		processSandbox.Mode = "off"
+		processBoundary = "unavailable"
+		processNetwork = "blocked"
+	}
+	workspace := builtin.Workspace{Dir: root, WriteRoots: []string{root}, Bash: processSandbox}
+	if err := toolset.AddBuiltins(registry, workspace, enabled); err != nil {
 		return nil, err
 	}
 	inputs := make([]work.InputArtifact, 0)
@@ -84,8 +135,14 @@ func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) (
 	for _, input := range inputs {
 		inputPaths = append(inputPaths, input.Path)
 	}
-	if err := gate.RestrictReads([]string{root}, inputPaths); err != nil {
-		return nil, err
+	if h.workspaces != nil {
+		if err := gate.RestrictVerification(root, inputPaths); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := gate.RestrictReads([]string{root}, inputPaths); err != nil {
+			return nil, err
+		}
 	}
 	payload, err := json.Marshal(struct {
 		Contract  work.ContractDraft   `json:"confirmed_contract"`
@@ -95,7 +152,10 @@ func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) (
 	if err != nil {
 		return nil, err
 	}
-	observations := &inspectionObservations{results: make(map[string]event.Tool), dispatched: make(map[string]event.Tool)}
+	observations := &inspectionObservations{
+		results: make(map[string]event.Tool), dispatched: make(map[string]event.Tool),
+		processBoundary: processBoundary, processNetwork: processNetwork,
+	}
 	result, err := agent.RunProtocol(ctx, agent.ProtocolRequest{
 		Provider: h.model, Messages: []provider.Message{
 			{Role: provider.RoleSystem, Content: inspectionPrompt}, {Role: provider.RoleUser, Content: string(payload)},
@@ -110,13 +170,26 @@ func (h *InspectionHarness) Verify(ctx context.Context, request VerifyRequest) (
 	if result.FinalCall == nil || observations.invalid {
 		return nil, fmt.Errorf("inspection has no valid final result or unique observations")
 	}
-	return decodeInspection(result.FinalCall.Arguments, observations.results)
+	return decodeInspection(result.FinalCall.Arguments, observations)
+}
+
+func verificationProcessAuthorized(grant authority.Grant, root string, sandboxAvailable bool) bool {
+	if !sandboxAvailable || !grant.Allows(authority.ExecuteLocalProcess) || !grant.Allows(authority.WriteOrDelete) {
+		return false
+	}
+	readSurface := string(os.PathSeparator)
+	if volume := filepath.VolumeName(filepath.Clean(root)); volume != "" {
+		readSurface = volume + string(os.PathSeparator)
+	}
+	return grant.AllowsReadPath(readSurface) && grant.AllowsDisclosurePath(readSurface)
 }
 
 type inspectionObservations struct {
-	results    map[string]event.Tool
-	dispatched map[string]event.Tool
-	invalid    bool
+	results         map[string]event.Tool
+	dispatched      map[string]event.Tool
+	invalid         bool
+	processBoundary string
+	processNetwork  string
 }
 
 func (s *inspectionObservations) Emit(e event.Event) {
@@ -133,7 +206,7 @@ func (s *inspectionObservations) Emit(e event.Event) {
 			s.invalid = true
 			return
 		}
-		if e.Tool.Err == "" && !e.Tool.Truncated {
+		if !e.Tool.Truncated {
 			result := e.Tool
 			result.Args = dispatched.Args
 			s.results[e.Tool.ID] = result
@@ -141,7 +214,7 @@ func (s *inspectionObservations) Emit(e event.Event) {
 	}
 }
 
-func decodeInspection(raw string, observations map[string]event.Tool) ([]Finding, error) {
+func decodeInspection(raw string, observations *inspectionObservations) ([]Finding, error) {
 	var answer struct {
 		Findings []struct {
 			ID             string        `json:"id"`
@@ -179,18 +252,32 @@ func decodeInspection(raw string, observations map[string]event.Tool) ([]Finding
 		var evidence []event.Tool
 		used := make(map[string]bool)
 		for _, id := range item.ObservationIDs {
-			observation, ok := observations[id]
+			observation, ok := observations.results[id]
 			if !ok || used[id] {
-				return nil, fmt.Errorf("inspection cited unknown, unsuccessful or duplicate observation")
+				return nil, fmt.Errorf("inspection cited unknown, truncated or duplicate observation")
+			}
+			if item.Status == FindingPass && observation.Err != "" ||
+				item.Status == FindingFail && observation.Err != "" && !observation.ExitObserved {
+				return nil, fmt.Errorf("inspection pass or fail cited an unsuccessful observation")
 			}
 			used[id] = true
 			evidence = append(evidence, observation)
 		}
+		boundary := ""
+		network := ""
+		for _, observation := range evidence {
+			if observation.Name == "bash" {
+				boundary = observations.processBoundary
+				network = observations.processNetwork
+			}
+		}
 		detail, err := json.Marshal(struct {
-			Basis        string       `json:"basis"`
-			Explanation  string       `json:"explanation"`
-			Observations []event.Tool `json:"observations"`
-		}{"independent_inspection", item.Explanation, evidence})
+			Basis           string       `json:"basis"`
+			Explanation     string       `json:"explanation"`
+			Observations    []event.Tool `json:"observations"`
+			ProcessBoundary string       `json:"process_boundary,omitempty"`
+			Network         string       `json:"network,omitempty"`
+		}{"independent_inspection", item.Explanation, evidence, boundary, network})
 		if err != nil {
 			return nil, err
 		}

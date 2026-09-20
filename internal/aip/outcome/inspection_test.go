@@ -12,7 +12,9 @@ import (
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/permission"
 	"reasonix/internal/provider"
+	"reasonix/internal/sandbox"
 )
 
 func inspectionRequest(t *testing.T) outcome.VerifyRequest {
@@ -143,6 +145,88 @@ func TestInspectionCannotMutateCandidate(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(r.Candidate.WorkspacePath(), "result.txt"))
 	if err != nil || string(data) != "candidate" {
 		t.Fatalf("candidate changed: %q %v", data, err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInspectionRunsDynamicCheckOnlyInDisposableCopy(t *testing.T) {
+	if !sandbox.Available() {
+		t.Skip("dynamic verification requires hard process confinement")
+	}
+	r := inspectionRequest(t)
+	policy := permission.New("allow", nil, nil, nil).WithAllowDynamicBashFallback(true)
+	scope := authority.Scope{
+		ToolPolicy: &policy,
+		Capabilities: []authority.Capability{
+			authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete,
+			authority.ExecuteLocalProcess, authority.UnconfinedHostProcess,
+		},
+	}
+	grant, err := authority.NewGovernor().NewRunGrant(r.Run.AuthorityGrantID(), r.Run, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Authority = grant
+	p := testutil.NewMock("dynamic-checker",
+		inspectCall("check", "bash", `{"command":"echo dynamically-observed > verifier-output.txt"}`),
+		inspectCall("read", "read_file", `{"path":"verifier-output.txt"}`),
+		inspectAnswer("pass", "check", "read"),
+	)
+	h, err := outcome.NewInspectionHarnessWithWorkspace(p, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := h.Verify(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Status != outcome.FindingPass || !strings.Contains(findings[0].Detail, "dynamically-observed") {
+		t.Fatalf("findings=%+v", findings)
+	}
+	if _, err := os.Stat(filepath.Join(r.Candidate.WorkspacePath(), "verifier-output.txt")); !os.IsNotExist(err) {
+		t.Fatalf("dynamic verification changed sealed candidate: %v", err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInspectionRetainsUnavailableDynamicCommandAsObservedEvidence(t *testing.T) {
+	if !sandbox.Available() {
+		t.Skip("dynamic verification requires hard process confinement")
+	}
+	r := inspectionRequest(t)
+	policy := permission.New("allow", nil, nil, nil).WithAllowDynamicBashFallback(true)
+	scope := authority.Scope{
+		ToolPolicy: &policy,
+		Capabilities: []authority.Capability{
+			authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete,
+			authority.ExecuteLocalProcess, authority.UnconfinedHostProcess,
+		},
+	}
+	grant, err := authority.NewGovernor().NewRunGrant(r.Run.AuthorityGrantID(), r.Run, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Authority = grant
+	const command = "aip_missing_verifier_command_94821"
+	p := testutil.NewMock("unavailable-dynamic-checker",
+		inspectCall("missing-check", "bash", `{"command":"`+command+`"}`),
+		inspectAnswer("unavailable", "missing-check"),
+	)
+	h, err := outcome.NewInspectionHarnessWithWorkspace(p, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := h.Verify(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Status != outcome.FindingUnavailable ||
+		!strings.Contains(findings[0].Detail, command) || !strings.Contains(findings[0].Detail, "process_boundary") {
+		t.Fatalf("unavailable command evidence = %+v", findings)
 	}
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)

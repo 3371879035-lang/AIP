@@ -16,6 +16,7 @@ type View struct {
 	Candidate                string                       `json:"candidate,omitempty"`
 	Verification             outcome.VerificationStrength `json:"verification"`
 	Limits                   []string                     `json:"limits,omitempty"`
+	Conflicts                []string                     `json:"conflicts,omitempty"`
 	TechnicalDetailAvailable bool                         `json:"technical_detail_available"`
 }
 
@@ -33,6 +34,11 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		}
 		view.Candidate = delivery.CandidatePath()
 		view.Limits = delivery.RemainingLimits()
+		for _, item := range delivery.ApplicationItems() {
+			if item.State == outcome.ApplicationConflicted {
+				view.Conflicts = append(view.Conflicts, item.Path)
+			}
+		}
 	}
 	switch run.Status() {
 	case work.RunRunning:

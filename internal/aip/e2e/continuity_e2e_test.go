@@ -25,6 +25,63 @@ type countingDecider struct {
 	calls  int
 }
 
+func TestExecutionPrerequisiteInterruptionDoesNotCountAsImplementationFailure(t *testing.T) {
+	source := copyFixture(t)
+	model := testutil.NewMock("environment-recovery",
+		testutil.ErrorTurn(errors.New("execution service unavailable")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{
+			ID: "write-recovered", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`,
+		}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	engine, err := execution.NewEngine(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := state.NewStore(t.TempDir())
+	wg, ag, og := work.NewGovernor(), authority.NewGovernor(), outcome.NewGovernor()
+	draft := work.ContractDraft{
+		Goal: "enable export", ObservableResults: []string{"export is enabled", "export directory is output"},
+		Constraints: []string{"preserve unrelated configuration values"},
+	}
+	turnHost, err := host.New(host.Dependencies{
+		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update it.", Contract: &draft}},
+		Engine:  engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
+		WorkGovernor: wg, AuthorityGovernor: ag, OutcomeGovernor: og, CandidateRoot: t.TempDir(),
+		Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: "conversation-environment", UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
+	})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("prerequisite result=%+v %v", first, err)
+	}
+	interrupted, err := store.LoadAttempt(wg, first.RunID, 1)
+	if err != nil || interrupted.Status() != work.AttemptInterrupted {
+		t.Fatalf("prerequisite Attempt=%+v %v", interrupted, err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+		ConversationID: first.ConversationID, ContinueRunID: first.RunID,
+	})
+	if err != nil || second.RunID != first.RunID || second.AttemptID != "attempt-0002" || second.RunStatus != work.RunCompleted {
+		t.Fatalf("continued result=%+v %v", second, err)
+	}
+	history := []work.AttemptRecord{interrupted}
+	latest, err := store.LoadAttempt(wg, first.RunID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history = append(history, latest)
+	for _, attempt := range history {
+		if attempt.Status() == work.AttemptFailed {
+			t.Fatalf("environment interruption consumed implementation failure: %+v", attempt)
+		}
+	}
+}
+
 func (d *countingDecider) Decide(context.Context, interaction.Request) (interaction.Result, error) {
 	d.calls++
 	return d.result, nil

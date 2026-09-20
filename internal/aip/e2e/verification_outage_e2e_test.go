@@ -39,11 +39,11 @@ func (h *outageHarness) Verify(_ context.Context, request outcome.VerifyRequest)
 	return []outcome.Finding{{ID: "candidate", Condition: "candidate exists", Status: outcome.FindingPass}}, nil
 }
 
-func TestVerificationOutagePreservesCandidateAndResumesSameAttempt(t *testing.T) {
+func TestVerificationOutagePreservesLimitedCandidateAndCanRetrySameAttempt(t *testing.T) {
 	testVerificationOutage(t, false)
 }
 
-func TestVerificationCancellationPreservesCandidateAndResumesSameAttempt(t *testing.T) {
+func TestVerificationCancellationPreservesLimitedCandidateAndCanRetrySameAttempt(t *testing.T) {
 	testVerificationOutage(t, true)
 }
 
@@ -118,11 +118,14 @@ func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool)
 			t.Fatalf("partial or secret provider result persisted: %+v", f)
 		}
 	}
-	next, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	second, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("verification-only retry: %v", err)
 	}
-	if next.RunID != first.RunID || next.AttemptID != first.AttemptID || next.RunStatus != work.RunCompleted || next.Verification != outcome.Verified || harness.calls != 2 {
-		t.Fatalf("verification-only continuation = %+v, calls=%d", next, harness.calls)
+	if harness.calls != 2 || second.AttemptID != first.AttemptID || second.RunStatus != work.RunCompleted || second.Verification != outcome.Verified {
+		t.Fatalf("verification retry receipt=%+v calls=%d", second, harness.calls)
+	}
+	if harness.calls != 2 {
+		t.Fatalf("unexpected verification retry count %d", harness.calls)
 	}
 }

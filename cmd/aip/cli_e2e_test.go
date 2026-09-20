@@ -20,6 +20,7 @@ import (
 
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
+	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/state"
 )
 
@@ -174,6 +175,33 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "result.txt")); !os.IsNotExist(err) {
 		t.Fatalf("source workspace was modified: %v", err)
+	}
+	applyCommand := fmt.Sprintf(`{"id":"apply-1","action":"apply_delivery","conversation_id":%q,"run_id":%q,"delivery_id":%q}`, receipt.ConversationID, receipt.RunID, receipt.DeliveryID) + "\n"
+	applyResponses := runAIPBinary(t, binary, config, stateRoot, candidateRoot, applyCommand)
+	if len(applyResponses) != 1 || !applyResponses[0].OK {
+		t.Fatalf("apply responses = %+v", applyResponses)
+	}
+	var applied host.Receipt
+	if err := json.Unmarshal(applyResponses[0].Data, &applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied.Delivery != outcome.Delivered {
+		t.Fatalf("applied receipt = %+v", applied)
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "result.txt")); err != nil || string(data) != "trained\n" {
+		t.Fatalf("applied source result = %q, %v", data, err)
+	}
+	statusCommand := fmt.Sprintf(`{"id":"delivery-status-1","action":"delivery_status","conversation_id":%q,"run_id":%q,"delivery_id":%q}`, receipt.ConversationID, receipt.RunID, receipt.DeliveryID) + "\n"
+	statusResponses := runAIPBinary(t, binary, config, stateRoot, candidateRoot, statusCommand)
+	if len(statusResponses) != 1 || !statusResponses[0].OK {
+		t.Fatalf("delivery status after restart = %+v", statusResponses)
+	}
+	var restored host.Receipt
+	if err := json.Unmarshal(statusResponses[0].Data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Delivery != outcome.Delivered || restored.DeliveryID != receipt.DeliveryID {
+		t.Fatalf("restored Delivery = %+v", restored)
 	}
 	mu.Lock()
 	gotStages := append([]string(nil), stages...)

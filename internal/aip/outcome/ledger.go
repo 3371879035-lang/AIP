@@ -3,9 +3,11 @@ package outcome
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/recordauth"
+	"reasonix/internal/aip/work"
 )
 
 type evidenceWire struct {
@@ -148,6 +150,29 @@ func (g *Governor) RestoreAcceptance(data []byte) (AcceptanceRecord, error) {
 }
 
 type deliveryWire struct {
+	OwnerID            string               `json:"owner_id"`
+	ID                 string               `json:"id"`
+	RunID              string               `json:"run_id"`
+	RunLineageID       string               `json:"run_lineage_id"`
+	AttemptID          string               `json:"attempt_id"`
+	AcceptanceID       string               `json:"acceptance_id"`
+	CandidateID        string               `json:"candidate_id"`
+	CandidatePath      string               `json:"candidate_path"`
+	CandidateHash      string               `json:"candidate_hash"`
+	DestinationPath    string               `json:"destination_path"`
+	ApplicationPlanned bool                 `json:"application_planned,omitempty"`
+	ApplicationItems   []ApplicationItem    `json:"application_items,omitempty"`
+	Strength           VerificationStrength `json:"strength"`
+	RemainingLimits    []string             `json:"remaining_limits,omitempty"`
+	Status             DeliveryStatus       `json:"status"`
+	Version            uint64               `json:"version"`
+	PredecessorTag     string               `json:"predecessor_tag,omitempty"`
+	AuthTag            string               `json:"auth_tag"`
+}
+
+// legacyDeliveryWire is the authenticated P1 representation. It remains
+// readable so adding application metadata cannot invalidate durable outcomes.
+type legacyDeliveryWire struct {
 	OwnerID         string               `json:"owner_id"`
 	ID              string               `json:"id"`
 	RunID           string               `json:"run_id"`
@@ -169,10 +194,21 @@ func (r DeliveryRecord) MarshalJSON() ([]byte, error) {
 	if err := validateDelivery(r); err != nil {
 		return nil, err
 	}
+	if r.legacyFormat {
+		wire := legacyDeliveryWire{
+			OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
+			AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
+			CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, Strength: r.strength,
+			RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
+			PredecessorTag: r.predecessorTag, AuthTag: r.legacyAuthTag,
+		}
+		return json.Marshal(wire)
+	}
 	wire := deliveryWire{
 		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 		AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
-		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, Strength: r.strength,
+		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, DestinationPath: r.destinationPath,
+		ApplicationPlanned: r.applicationPlanned, ApplicationItems: r.ApplicationItems(), Strength: r.strength,
 		RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
 		PredecessorTag: r.predecessorTag,
 	}
@@ -193,14 +229,41 @@ func (g *Governor) RestoreDelivery(data []byte) (DeliveryRecord, error) {
 		return DeliveryRecord{}, err
 	}
 	if wire.OwnerID != g.owner.ID() || !verify(g.owner, wire.AuthTag, wireWithoutDeliveryTag(wire)) {
+		return g.restoreLegacyDelivery(data)
+	}
+	record := DeliveryRecord{
+		owner: g.owner, id: wire.ID, runID: wire.RunID, runLineageID: wire.RunLineageID,
+		attemptID: wire.AttemptID, acceptanceID: wire.AcceptanceID, candidateID: wire.CandidateID,
+		candidatePath: wire.CandidatePath, candidateHash: wire.CandidateHash, destinationPath: wire.DestinationPath,
+		applicationPlanned: wire.ApplicationPlanned || wire.Version > 1,
+		applicationItems:   append([]ApplicationItem(nil), wire.ApplicationItems...), strength: wire.Strength,
+		remainingLimits: append([]string(nil), wire.RemainingLimits...), status: wire.Status,
+		version: wire.Version, predecessorTag: wire.PredecessorTag,
+	}
+	if err := validateDelivery(record); err != nil {
+		return DeliveryRecord{}, err
+	}
+	return record, nil
+}
+
+func (g *Governor) restoreLegacyDelivery(data []byte) (DeliveryRecord, error) {
+	var wire legacyDeliveryWire
+	if err := recordauth.DecodeStrict(data, &wire); err != nil {
+		return DeliveryRecord{}, fmt.Errorf("Delivery authentication failed")
+	}
+	unsigned := wire
+	unsigned.AuthTag = ""
+	if wire.OwnerID != g.owner.ID() || !verify(g.owner, wire.AuthTag, unsigned) {
 		return DeliveryRecord{}, fmt.Errorf("Delivery authentication failed")
 	}
 	record := DeliveryRecord{
 		owner: g.owner, id: wire.ID, runID: wire.RunID, runLineageID: wire.RunLineageID,
 		attemptID: wire.AttemptID, acceptanceID: wire.AcceptanceID, candidateID: wire.CandidateID,
-		candidatePath: wire.CandidatePath, candidateHash: wire.CandidateHash, strength: wire.Strength,
+		candidatePath: wire.CandidatePath, candidateHash: wire.CandidateHash,
+		destinationPath: wire.CandidatePath, strength: wire.Strength,
 		remainingLimits: append([]string(nil), wire.RemainingLimits...), status: wire.Status,
-		version: wire.Version, predecessorTag: wire.PredecessorTag,
+		applicationPlanned: wire.Status == Delivered, version: wire.Version, predecessorTag: wire.PredecessorTag,
+		legacyAuthTag: wire.AuthTag, legacyFormat: true,
 	}
 	if err := validateDelivery(record); err != nil {
 		return DeliveryRecord{}, err
@@ -219,7 +282,9 @@ func ValidateDeliverySuccessor(previous, next DeliveryRecord) error {
 		previous.runLineageID != next.runLineageID || previous.attemptID != next.attemptID ||
 		previous.acceptanceID != next.acceptanceID || previous.candidateID != next.candidateID ||
 		previous.candidatePath != next.candidatePath || previous.candidateHash != next.candidateHash ||
-		previous.strength != next.strength || previous.status != DeliveryCandidate || next.status != Delivered ||
+		previous.destinationPath != next.destinationPath || previous.strength != next.strength ||
+		(previous.applicationPlanned && !next.applicationPlanned) ||
+		previous.status != DeliveryCandidate || (next.status != DeliveryCandidate && next.status != Delivered) ||
 		next.version != previous.version+1 || next.predecessorTag != previous.authenticationTag() {
 		return fmt.Errorf("Delivery successor changed immutable facts or skipped transition")
 	}
@@ -230,6 +295,17 @@ func ValidateDeliverySuccessor(previous, next DeliveryRecord) error {
 		if previous.remainingLimits[index] != next.remainingLimits[index] {
 			return fmt.Errorf("Delivery successor changed remaining limits")
 		}
+	}
+	if err := validateApplicationSuccessor(previous.applicationItems, next.applicationItems, next.status); err != nil {
+		return err
+	}
+	if !previous.applicationPlanned && next.applicationPlanned {
+		legacyDirectDelivery := previous.legacyFormat && next.legacyFormat && next.status == Delivered
+		if !legacyDirectDelivery && (previous.version != 1 || next.status != DeliveryCandidate) {
+			return fmt.Errorf("application plan was introduced outside the initial planning transition")
+		}
+	} else if previous.applicationPlanned != next.applicationPlanned {
+		return fmt.Errorf("Delivery successor changed application planning state")
 	}
 	return nil
 }
@@ -284,7 +360,8 @@ func validateAcceptance(record AcceptanceRecord) error {
 func validateDelivery(record DeliveryRecord) error {
 	if record.owner == nil || !validID(record.id) || !validID(record.runID) ||
 		!validID(record.runLineageID) || !validID(record.attemptID) || !validID(record.acceptanceID) ||
-		!validID(record.candidateID) || record.candidatePath == "" || record.candidateHash == "" || record.version == 0 {
+		!validID(record.candidateID) || record.candidatePath == "" || record.candidateHash == "" ||
+		record.destinationPath == "" || record.version == 0 {
 		return fmt.Errorf("invalid Delivery identity")
 	}
 	if record.strength != Verified && record.strength != PartiallyVerified && record.strength != Unverified {
@@ -293,17 +370,25 @@ func validateDelivery(record DeliveryRecord) error {
 	if record.strength != Verified && len(record.remainingLimits) == 0 {
 		return fmt.Errorf("limited verification requires Delivery limits")
 	}
-	if (record.version == 1) != (record.predecessorTag == "") {
+	if !filepath.IsAbs(record.destinationPath) || filepath.Clean(record.destinationPath) != record.destinationPath ||
+		(record.version == 1) != (record.predecessorTag == "") {
 		return fmt.Errorf("invalid Delivery version chain")
+	}
+	for _, item := range record.applicationItems {
+		if err := validateApplicationItem(item); err != nil {
+			return err
+		}
 	}
 	switch record.status {
 	case DeliveryCandidate:
-		if record.version != 1 {
-			return fmt.Errorf("candidate Delivery must be the initial version")
-		}
 	case Delivered:
-		if record.version != 2 {
-			return fmt.Errorf("delivered record must follow one candidate")
+		if record.version < 2 || !record.applicationPlanned {
+			return fmt.Errorf("delivered record must follow a candidate")
+		}
+		for _, item := range record.applicationItems {
+			if item.State != ApplicationApplied {
+				return fmt.Errorf("delivered record contains unapplied items")
+			}
 		}
 	default:
 		return fmt.Errorf("invalid Delivery status")
@@ -312,14 +397,107 @@ func validateDelivery(record DeliveryRecord) error {
 }
 
 func (r DeliveryRecord) authenticationTag() string {
+	if r.legacyFormat && r.legacyAuthTag != "" {
+		return r.legacyAuthTag
+	}
 	wire := deliveryWire{
 		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 		AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
-		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, Strength: r.strength,
+		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, DestinationPath: r.destinationPath,
+		ApplicationPlanned: r.applicationPlanned, ApplicationItems: r.ApplicationItems(), Strength: r.strength,
 		RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
 		PredecessorTag: r.predecessorTag,
 	}
 	return sign(r.owner, wireWithoutDeliveryTag(wire))
+}
+
+func validateApplicationItem(item ApplicationItem) error {
+	if !filepath.IsLocal(filepath.FromSlash(item.Path)) || item.Path == "." {
+		return fmt.Errorf("invalid Delivery application path")
+	}
+	switch item.Kind {
+	case work.ChangeCreate:
+		if item.BaselineHash != "" || item.CandidateHash == "" {
+			return fmt.Errorf("invalid create application item")
+		}
+	case work.ChangeUpdate:
+		if item.BaselineHash == "" || item.CandidateHash == "" {
+			return fmt.Errorf("invalid update application item")
+		}
+	case work.ChangeDelete:
+		if item.BaselineHash == "" || item.CandidateHash != "" {
+			return fmt.Errorf("invalid delete application item")
+		}
+	case work.ChangeCreateDirectory:
+		if item.BaselineHash != "" || item.CandidateHash != "" || item.BaselineMode != 0 {
+			return fmt.Errorf("invalid create-directory application item")
+		}
+	case work.ChangeDeleteDirectory:
+		if item.BaselineHash != "" || item.CandidateHash != "" {
+			return fmt.Errorf("invalid delete-directory application item")
+		}
+	default:
+		return fmt.Errorf("invalid Delivery application kind")
+	}
+	switch item.State {
+	case ApplicationPending, ApplicationApplied, ApplicationConflicted:
+	default:
+		return fmt.Errorf("invalid Delivery application state")
+	}
+	if item.BackupPath != "" && (!filepath.IsAbs(item.BackupPath) || filepath.Clean(item.BackupPath) != item.BackupPath) {
+		return fmt.Errorf("invalid Delivery backup path")
+	}
+	return nil
+}
+
+func validateApplicationSuccessor(previous, next []ApplicationItem, status DeliveryStatus) error {
+	if len(previous) == 0 {
+		if status == Delivered && len(next) != 0 {
+			return fmt.Errorf("application plan cannot be introduced as delivered")
+		}
+		for _, item := range next {
+			if item.State != ApplicationPending || item.BackupPath != "" || item.Detail != "" {
+				return fmt.Errorf("new application plan must contain pending items")
+			}
+		}
+		return nil
+	}
+	if len(previous) != len(next) {
+		return fmt.Errorf("Delivery successor changed application item count")
+	}
+	changed := 0
+	for index := range previous {
+		left, right := previous[index], next[index]
+		if left.Path != right.Path || left.Kind != right.Kind || left.BaselineHash != right.BaselineHash || left.BaselineMode != right.BaselineMode ||
+			left.CandidateHash != right.CandidateHash || left.Mode != right.Mode {
+			return fmt.Errorf("Delivery successor changed immutable application facts")
+		}
+		if left != right {
+			changed++
+			prepared := left.State == ApplicationPending && right.State == ApplicationPending && left.BackupPath == "" && right.BackupPath != ""
+			advanced := left.State == ApplicationPending && (right.State == ApplicationApplied || right.State == ApplicationConflicted) && left.BackupPath == right.BackupPath
+			reconciled := left.State == ApplicationConflicted && (right.State == ApplicationPending || right.State == ApplicationApplied) && left.BackupPath == right.BackupPath
+			drifted := left.State == ApplicationApplied && right.State == ApplicationConflicted && left.BackupPath == right.BackupPath
+			if !prepared && !advanced && !reconciled && !drifted {
+				return fmt.Errorf("invalid Delivery item successor")
+			}
+		}
+	}
+	if status == Delivered {
+		if changed != 0 {
+			return fmt.Errorf("delivery confirmation cannot change application facts")
+		}
+		for _, item := range next {
+			if item.State != ApplicationApplied {
+				return fmt.Errorf("delivery confirmation requires applied items")
+			}
+		}
+		return nil
+	}
+	if changed != 1 {
+		return fmt.Errorf("candidate Delivery successor must advance one application item")
+	}
+	return nil
 }
 
 func wireWithoutEvidenceTag(wire evidenceWire) evidenceWire       { wire.AuthTag = ""; return wire }

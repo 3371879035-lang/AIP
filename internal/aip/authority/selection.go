@@ -113,6 +113,9 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 			policy.Mode = permission.Deny
 		case Auto, FullAccess:
 			scope.Capabilities = append(scope.Capabilities, WriteOrDelete, ExecuteLocalProcess, UnconfinedHostProcess)
+			if strings.TrimSpace(workspace) != "" {
+				scope.WriteRoots = append(scope.WriteRoots, workspace)
+			}
 		default:
 			return Scope{}, fmt.Errorf("unknown authority profile %q", selection.Profile)
 		}

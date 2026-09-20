@@ -100,9 +100,20 @@ func (s *eventFacts) recordDenial(request authority.Request) {
 }
 
 func (s *eventFacts) recordExecutionError(err error) {
-	if err != nil {
-		s.facts = append(s.facts, NewExecutionErrorFact(err))
+	if err == nil {
+		return
 	}
+	// A provider or capability failure before any Worker action is an
+	// execution prerequisite interruption, not evidence that an implementation
+	// was attempted and failed. This decision uses observed event structure,
+	// never executable names or error-string keywords.
+	for _, fact := range s.facts {
+		if fact.ToolAction != nil || fact.FileChange != nil || fact.WorkerOutput != nil {
+			s.facts = append(s.facts, NewExecutionErrorFact(err))
+			return
+		}
+	}
+	s.facts = append(s.facts, NewSetupErrorFact(err))
 }
 
 func (s *eventFacts) result(candidateRoot string) Result {

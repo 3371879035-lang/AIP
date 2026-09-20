@@ -22,13 +22,14 @@ type ActionApprover interface {
 }
 
 type Gate struct {
-	grant     Grant
-	tools     *tool.Registry
-	workDir   string
-	onDeny    requestSink
-	approver  ActionApprover
-	plugins   map[string]actionPolicy
-	readScope *validatedScope
+	grant             Grant
+	tools             *tool.Registry
+	workDir           string
+	onDeny            requestSink
+	approver          ActionApprover
+	plugins           map[string]actionPolicy
+	readScope         *validatedScope
+	verificationScope *validatedScope
 }
 
 func (g *Gate) SetApprover(approver ActionApprover) {
@@ -66,6 +67,42 @@ func (g *Gate) RestrictReads(roots, files []string) error {
 		return err
 	}
 	g.readScope = &scope
+	return nil
+}
+
+// RestrictVerification confines an independent verifier to one disposable
+// workspace plus already-authorized input files. It projects the immutable
+// parent Grant onto derived candidate bytes and never adds a capability.
+func (g *Gate) RestrictVerification(root string, inputFiles []string) error {
+	if g == nil || !g.grant.Allows(ReadLocal) || !g.grant.Allows(DiscloseToModel) {
+		return fmt.Errorf("verification requires local read and model disclosure Authority")
+	}
+	resolved, err := resolvePathWithExistingParent(root)
+	if err != nil {
+		return err
+	}
+	if resolved != g.workDir {
+		return fmt.Errorf("verification root must be the execution workspace")
+	}
+	for _, path := range inputFiles {
+		if !g.grant.AllowsReadPath(path) || !g.grant.AllowsDisclosurePath(path) {
+			return fmt.Errorf("verification input is outside parent Authority")
+		}
+	}
+	capabilities := []Capability{ReadLocal, DiscloseToModel}
+	writeRoots := []string(nil)
+	if g.grant.Allows(WriteOrDelete) {
+		capabilities = append(capabilities, WriteOrDelete)
+		writeRoots = []string{resolved}
+	}
+	scope, err := validateScope(Scope{
+		Capabilities: capabilities, ReadRoots: []string{resolved}, ReadFiles: inputFiles,
+		DisclosureRoots: []string{resolved}, DisclosureFiles: inputFiles, WriteRoots: writeRoots,
+	})
+	if err != nil {
+		return err
+	}
+	g.verificationScope = &scope
 	return nil
 }
 
@@ -180,9 +217,18 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	allowed := false
 	switch toolName {
 	case "read_file", "inspect_artifact", "ls":
-		allowed = g.grant.AllowsReadPath(path) && g.grant.AllowsDisclosurePath(path)
+		if g.verificationScope != nil {
+			allowed = g.verificationScope.allowsPath(ReadLocal, path) &&
+				g.verificationScope.allowsPath(DiscloseToModel, path)
+		} else {
+			allowed = g.grant.AllowsReadPath(path) && g.grant.AllowsDisclosurePath(path)
+		}
 	case "write_file", "edit_file":
-		allowed = g.grant.AllowsWritePath(path)
+		if g.verificationScope != nil {
+			allowed = g.verificationScope.allowsPath(WriteOrDelete, path)
+		} else {
+			allowed = g.grant.AllowsWritePath(path)
+		}
 	}
 	if !allowed {
 		reason := "path is outside the roots authorized for this action"

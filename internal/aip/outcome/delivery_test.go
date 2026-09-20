@@ -37,14 +37,21 @@ func TestCandidateDeliveryPreservesVerificationStrength(t *testing.T) {
 	if delivery.Status() != outcome.DeliveryCandidate || delivery.Strength() != outcome.Unverified {
 		t.Fatalf("Delivery = %s/%s", delivery.Status(), delivery.Strength())
 	}
-	delivered, err := governor.ConfirmDelivery(delivery)
+	if _, err := governor.ConfirmDelivery(delivery); err == nil {
+		t.Fatal("unplanned Delivery was confirmed")
+	}
+	planned, err := governor.PlanApplication(delivery, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := governor.ConfirmDelivery(planned)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if delivered.Status() != outcome.Delivered || delivered.Strength() != outcome.Unverified {
 		t.Fatalf("confirmed Delivery upgraded facts: %s/%s", delivered.Status(), delivered.Strength())
 	}
-	if err := outcome.ValidateDeliverySuccessor(delivery, delivered); err != nil {
+	if err := outcome.ValidateDeliverySuccessor(planned, delivered); err != nil {
 		t.Fatalf("ValidateDeliverySuccessor: %v", err)
 	}
 }

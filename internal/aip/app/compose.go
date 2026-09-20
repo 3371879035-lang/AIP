@@ -58,6 +58,14 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if options.IDs == nil {
 		options.IDs = randomIDs{}
 	}
+	stateRoot, err := absoluteRoot("state", options.StateRoot)
+	if err != nil {
+		return nil, err
+	}
+	candidateRoot, err := absoluteRoot("candidate", options.CandidateRoot)
+	if err != nil {
+		return nil, err
+	}
 	if options.Harness != nil && options.VerificationProvider != nil {
 		return nil, fmt.Errorf("choose an explicit Harness or verification provider, not both")
 	}
@@ -67,20 +75,12 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 			verificationModel = options.ExecutionProvider
 		}
 		var err error
-		options.Harness, err = outcome.NewInspectionHarness(verificationModel)
+		options.Harness, err = outcome.NewInspectionHarnessWithWorkspace(verificationModel, filepath.Join(stateRoot, "verification"))
 		if err != nil {
 			return nil, err
 		}
 	}
 	engine, err := execution.NewEngineWithPlugins(options.ExecutionProvider, options.ExecutionTools, options.ExecutionPlugins)
-	if err != nil {
-		return nil, err
-	}
-	stateRoot, err := absoluteRoot("state", options.StateRoot)
-	if err != nil {
-		return nil, err
-	}
-	candidateRoot, err := absoluteRoot("candidate", options.CandidateRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +121,15 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compose AIP event journal: %w", err)
 	}
+	applyManager, err := outcome.NewApplyManager(stateRoot, store)
+	if err != nil {
+		return nil, fmt.Errorf("compose AIP Delivery application: %w", err)
+	}
 	return host.New(host.Dependencies{
 		Decider: decider, Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
 		Store: store, WorkGovernor: workGovernor,
 		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
+		ApplyManager:  applyManager,
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,
 		EventJournal: eventJournal,
 	})

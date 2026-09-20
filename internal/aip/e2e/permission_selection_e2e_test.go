@@ -27,6 +27,7 @@ func TestPermissionSelectionControlsActualFileWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			externalPath := filepath.Join(outside, "user-output.txt")
+			sourcePath := filepath.Join(source, "worker-must-not-write.txt")
 			selection := authority.Selection{Profile: profile}
 			if profile == authority.FullAccess {
 				selection.AccessRoots = []string{outside}
@@ -37,6 +38,7 @@ func TestPermissionSelectionControlsActualFileWrites(t *testing.T) {
 				selection = customSelection(scope)
 			}
 			model := testutil.NewMock("permission-files",
+				testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "source", Name: "write_file", Arguments: `{"path":` + quoted(sourcePath) + `,"content":"bypassed candidate"}`}}},
 				testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "candidate", Name: "write_file", Arguments: `{"path":"local-output.txt","content":"candidate result"}`}}},
 				testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "external", Name: "write_file", Arguments: `{"path":` + quoted(externalPath) + `,"content":"external result"}`}}},
 				testutil.Turn{Text: "observed operations reported"},
@@ -84,11 +86,11 @@ func TestPermissionSelectionControlsActualFileWrites(t *testing.T) {
 					denials++
 				}
 			}
-			wantDenials := 0
+			wantDenials := 1 // Worker never consumes AIP's source-application authority.
 			if profile == authority.Protected {
-				wantDenials = 2
+				wantDenials = 3
 			} else if profile == authority.Auto {
-				wantDenials = 1
+				wantDenials = 2
 			}
 			if denials != wantDenials {
 				t.Fatalf("denials = %d, want %d", denials, wantDenials)

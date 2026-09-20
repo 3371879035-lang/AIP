@@ -7,6 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
+
+	"reasonix/internal/store"
+
+	"golang.org/x/sys/windows"
 )
 
 // TestRemoveAndUnlockDeletesViaDispositionNotFallback pins the Windows delete
@@ -46,5 +51,49 @@ func TestTryTakeSessionLockFileTreatsOpenHandleAsHeld(t *testing.T) {
 	defer f.Close()
 	if _, err := tryTakeSessionLockFile(lockPath); !errors.Is(err, ErrSessionFileLockHeld) {
 		t.Fatalf("tryTakeSessionLockFile with plain open handle = %v, want ErrSessionFileLockHeld", err)
+	}
+}
+
+func TestTryLockSessionLeaseFileTreatsDeletePendingSidecarAsHeld(t *testing.T) {
+	basePath := filepath.Join(t.TempDir(), "session.jsonl")
+	lockPath := store.SessionLeaseLock(basePath)
+	pathp, err := windows.UTF16PtrFromString(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(pathp,
+		windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	info := struct{ DeleteFile uint32 }{DeleteFile: 1}
+	if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tryLockSessionLeaseFile(basePath); !errors.Is(err, ErrSessionLeaseHeld) {
+		t.Fatalf("delete-pending lease sidecar = %v, want ErrSessionLeaseHeld", err)
+	}
+}
+
+func TestTryLockSessionLeaseFilePreservesPermanentAccessDenied(t *testing.T) {
+	basePath := filepath.Join(t.TempDir(), "session.jsonl")
+	lockPath := store.SessionLeaseLock(basePath)
+	if err := os.WriteFile(lockPath, []byte("lock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(lockPath, 0o600)
+	unlock, err := tryLockSessionLeaseFile(basePath)
+	if unlock != nil {
+		unlock()
+	}
+	if err == nil || errors.Is(err, ErrSessionLeaseHeld) {
+		t.Fatalf("read-only lease sidecar = %v, want permanent access error", err)
 	}
 }

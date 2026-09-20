@@ -9,31 +9,61 @@ import (
 	"reasonix/internal/aip/work"
 )
 
-type DeliveryRecord struct {
-	owner           *recordauth.Owner
-	id              string
-	runID           string
-	runLineageID    string
-	attemptID       string
-	acceptanceID    string
-	candidateID     string
-	candidatePath   string
-	candidateHash   string
-	strength        VerificationStrength
-	remainingLimits []string
-	status          DeliveryStatus
-	version         uint64
-	predecessorTag  string
+type ApplicationState string
+
+const (
+	ApplicationPending    ApplicationState = "pending"
+	ApplicationApplied    ApplicationState = "applied"
+	ApplicationConflicted ApplicationState = "conflicted"
+)
+
+type ApplicationItem struct {
+	Path          string           `json:"path"`
+	Kind          work.ChangeKind  `json:"kind"`
+	BaselineHash  string           `json:"baseline_hash,omitempty"`
+	BaselineMode  uint32           `json:"baseline_mode,omitempty"`
+	CandidateHash string           `json:"candidate_hash,omitempty"`
+	Mode          uint32           `json:"mode,omitempty"`
+	State         ApplicationState `json:"state"`
+	BackupPath    string           `json:"backup_path,omitempty"`
+	Detail        string           `json:"detail,omitempty"`
 }
 
-func (r DeliveryRecord) ID() string                     { return r.id }
-func (r DeliveryRecord) RunID() string                  { return r.runID }
-func (r DeliveryRecord) RunLineageID() string           { return r.runLineageID }
-func (r DeliveryRecord) AttemptID() string              { return r.attemptID }
-func (r DeliveryRecord) AcceptanceID() string           { return r.acceptanceID }
-func (r DeliveryRecord) CandidateID() string            { return r.candidateID }
-func (r DeliveryRecord) CandidatePath() string          { return r.candidatePath }
-func (r DeliveryRecord) CandidateHash() string          { return r.candidateHash }
+type DeliveryRecord struct {
+	owner              *recordauth.Owner
+	id                 string
+	runID              string
+	runLineageID       string
+	attemptID          string
+	acceptanceID       string
+	candidateID        string
+	candidatePath      string
+	candidateHash      string
+	destinationPath    string
+	applicationItems   []ApplicationItem
+	applicationPlanned bool
+	strength           VerificationStrength
+	remainingLimits    []string
+	status             DeliveryStatus
+	version            uint64
+	predecessorTag     string
+	legacyAuthTag      string
+	legacyFormat       bool
+}
+
+func (r DeliveryRecord) ID() string              { return r.id }
+func (r DeliveryRecord) RunID() string           { return r.runID }
+func (r DeliveryRecord) RunLineageID() string    { return r.runLineageID }
+func (r DeliveryRecord) AttemptID() string       { return r.attemptID }
+func (r DeliveryRecord) AcceptanceID() string    { return r.acceptanceID }
+func (r DeliveryRecord) CandidateID() string     { return r.candidateID }
+func (r DeliveryRecord) CandidatePath() string   { return r.candidatePath }
+func (r DeliveryRecord) CandidateHash() string   { return r.candidateHash }
+func (r DeliveryRecord) DestinationPath() string { return r.destinationPath }
+func (r DeliveryRecord) ApplicationItems() []ApplicationItem {
+	return append([]ApplicationItem(nil), r.applicationItems...)
+}
+func (r DeliveryRecord) ApplicationPlanned() bool       { return r.applicationPlanned }
 func (r DeliveryRecord) Strength() VerificationStrength { return r.strength }
 func (r DeliveryRecord) RemainingLimits() []string {
 	return append([]string(nil), r.remainingLimits...)
@@ -80,21 +110,87 @@ func (g *Governor) OfferCandidate(id string, run work.RunRecord, attempt work.At
 	return DeliveryRecord{
 		owner: g.owner, id: id, runID: run.ID(), runLineageID: run.LineageID(), attemptID: attempt.ID(),
 		acceptanceID: acceptance.ID(), candidateID: candidate.ID(), candidatePath: path,
-		candidateHash: attempt.CandidateHash(), strength: acceptance.Strength(),
+		candidateHash: attempt.CandidateHash(), destinationPath: candidate.SourcePath(), strength: acceptance.Strength(),
 		remainingLimits: cleanLimits, status: DeliveryCandidate, version: 1,
 	}, nil
 }
 
+func (g *Governor) PlanApplication(previous DeliveryRecord, changes []work.CandidateChange) (DeliveryRecord, error) {
+	if g == nil || !g.owner.Owns(previous.owner) || previous.status != DeliveryCandidate || previous.version != 1 || len(previous.applicationItems) != 0 {
+		return DeliveryRecord{}, fmt.Errorf("only the Outcome Governor can plan an initial candidate application")
+	}
+	items := make([]ApplicationItem, len(changes))
+	for index, change := range changes {
+		items[index] = ApplicationItem{
+			Path: change.Path, Kind: change.Kind, BaselineHash: change.BaselineHash,
+			BaselineMode: change.BaselineMode, CandidateHash: change.CandidateHash,
+			Mode: change.Mode, State: ApplicationPending,
+		}
+		if err := validateApplicationItem(items[index]); err != nil {
+			return DeliveryRecord{}, err
+		}
+	}
+	next := deliverySuccessor(previous)
+	next.applicationItems = items
+	next.applicationPlanned = true
+	return next, nil
+}
+
+func (g *Governor) PrepareApplicationItem(previous DeliveryRecord, index int, backupPath string) (DeliveryRecord, error) {
+	if g == nil || !g.owner.Owns(previous.owner) || previous.status != DeliveryCandidate || index < 0 || index >= len(previous.applicationItems) {
+		return DeliveryRecord{}, fmt.Errorf("valid pending Delivery item is required")
+	}
+	item := previous.applicationItems[index]
+	if item.State != ApplicationPending || item.BackupPath != "" || strings.TrimSpace(backupPath) == "" {
+		return DeliveryRecord{}, fmt.Errorf("Delivery item cannot be prepared")
+	}
+	next := deliverySuccessor(previous)
+	next.applicationItems = previous.ApplicationItems()
+	next.applicationItems[index].BackupPath = filepath.Clean(backupPath)
+	return next, nil
+}
+
+func (g *Governor) RecordApplicationItem(previous DeliveryRecord, index int, state ApplicationState, detail string) (DeliveryRecord, error) {
+	if g == nil || !g.owner.Owns(previous.owner) || previous.status != DeliveryCandidate || index < 0 || index >= len(previous.applicationItems) {
+		return DeliveryRecord{}, fmt.Errorf("valid pending Delivery item is required")
+	}
+	from := previous.applicationItems[index].State
+	valid := from == ApplicationPending && (state == ApplicationApplied || state == ApplicationConflicted) ||
+		from == ApplicationConflicted && (state == ApplicationPending || state == ApplicationApplied) ||
+		from == ApplicationApplied && state == ApplicationConflicted
+	if !valid {
+		return DeliveryRecord{}, fmt.Errorf("invalid Delivery item transition")
+	}
+	next := deliverySuccessor(previous)
+	next.applicationItems = previous.ApplicationItems()
+	next.applicationItems[index].State = state
+	next.applicationItems[index].Detail = strings.TrimSpace(detail)
+	return next, nil
+}
+
 func (g *Governor) ConfirmDelivery(previous DeliveryRecord) (DeliveryRecord, error) {
-	if g == nil || !g.owner.Owns(previous.owner) || previous.status != DeliveryCandidate || previous.version != 1 {
+	if g == nil || !g.owner.Owns(previous.owner) || previous.status != DeliveryCandidate || !previous.applicationPlanned {
 		return DeliveryRecord{}, fmt.Errorf("only the Outcome Governor can deliver a current candidate")
 	}
+	for _, item := range previous.applicationItems {
+		if item.State != ApplicationApplied {
+			return DeliveryRecord{}, fmt.Errorf("all Delivery items must be applied before confirmation")
+		}
+	}
+	next := deliverySuccessor(previous)
+	next.status = Delivered
+	return next, nil
+}
+
+func deliverySuccessor(previous DeliveryRecord) DeliveryRecord {
 	next := previous
 	next.remainingLimits = previous.RemainingLimits()
+	next.applicationItems = previous.ApplicationItems()
 	next.predecessorTag = previous.authenticationTag()
-	next.status = Delivered
 	next.version++
-	return next, nil
+	next.legacyAuthTag = ""
+	next.legacyFormat = false
+	return next
 }
 
 func ValidateDeliveryForWork(record DeliveryRecord, run work.RunRecord, attempt work.AttemptRecord, acceptance AcceptanceRecord) error {

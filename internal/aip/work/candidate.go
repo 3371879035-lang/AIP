@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ type Candidate struct {
 	requestedRoot      string
 	candidateRoot      string
 	sourcePath         string
+	baselinePath       string
 	workspacePath      string
 	sourceHash         string
 	workspaceInfo      fs.FileInfo
@@ -36,6 +38,7 @@ func (c Candidate) ID() string            { return c.id }
 func (c Candidate) RunID() string         { return c.runID }
 func (c Candidate) AttemptID() string     { return c.attemptID }
 func (c Candidate) SourcePath() string    { return c.sourcePath }
+func (c Candidate) BaselinePath() string  { return c.baselinePath }
 func (c Candidate) WorkspacePath() string { return c.workspacePath }
 func (c Candidate) SourceHash() string    { return c.sourceHash }
 
@@ -50,6 +53,86 @@ func ValidateSealedCandidate(run RunRecord, attempt AttemptRecord, candidate Can
 		return fmt.Errorf("candidate no longer matches the sealed Attempt snapshot")
 	}
 	return nil
+}
+
+// MaterializeSealedCandidate copies an authenticated sealed candidate into a
+// new destination directory. The copy is mechanical: it does not select a
+// command, grant Authority, or change Run state. Callers use it for disposable
+// inspection surfaces without making the sealed Candidate writable again.
+func MaterializeSealedCandidate(run RunRecord, attempt AttemptRecord, candidate Candidate, destination string) (string, error) {
+	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {
+		return "", err
+	}
+	destination = strings.TrimSpace(destination)
+	if destination == "" {
+		return "", fmt.Errorf("materialization destination is required")
+	}
+	abs, err := filepath.Abs(destination)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	parentPath := filepath.Dir(abs)
+	if isWithin(parentPath, candidate.candidateRoot) || isWithin(candidate.candidateRoot, parentPath) ||
+		isWithin(parentPath, candidate.sourcePath) || isWithin(candidate.sourcePath, parentPath) {
+		return "", fmt.Errorf("materialization destination must not overlap candidate or source roots")
+	}
+	_, sourceRoot, err := openDirectRoot(candidate.workspacePath, false)
+	if err != nil {
+		return "", fmt.Errorf("open sealed candidate: %w", err)
+	}
+	defer sourceRoot.Close()
+	resolvedParent, parentRoot, err := openDirectRoot(parentPath, false)
+	if err != nil {
+		return "", fmt.Errorf("open materialization parent: %w", err)
+	}
+	defer parentRoot.Close()
+	name := filepath.Base(abs)
+	if name == "." || name == string(filepath.Separator) || !filepath.IsLocal(name) {
+		return "", fmt.Errorf("materialization destination name is invalid")
+	}
+	if _, err := parentRoot.Lstat(name); err == nil {
+		return "", fmt.Errorf("materialization destination already exists")
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect materialization destination: %w", err)
+	}
+	stagingName, err := createStagingRoot(parentRoot)
+	if err != nil {
+		return "", err
+	}
+	cleanup := func(primary error) (string, error) {
+		return "", errors.Join(primary, parentRoot.RemoveAll(stagingName))
+	}
+	stagingRoot, err := parentRoot.OpenRoot(stagingName)
+	if err != nil {
+		return cleanup(fmt.Errorf("open materialization staging directory: %w", err))
+	}
+	if err := copyRoot(sourceRoot, stagingRoot); err != nil {
+		_ = stagingRoot.Close()
+		return cleanup(fmt.Errorf("copy sealed candidate: %w", err))
+	}
+	hash, hashErr := stableTreeHashFS(stagingRoot.FS())
+	closeErr := stagingRoot.Close()
+	if hashErr != nil || closeErr != nil {
+		return cleanup(errors.Join(hashErr, closeErr))
+	}
+	if hash != attempt.CandidateHash() {
+		return cleanup(fmt.Errorf("materialized bytes do not match sealed candidate"))
+	}
+	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {
+		return cleanup(fmt.Errorf("sealed candidate changed during materialization: %w", err))
+	}
+	if err := parentRoot.Rename(stagingName, name); err != nil {
+		return cleanup(fmt.Errorf("publish materialized candidate: %w", err))
+	}
+	published := filepath.Join(resolvedParent, name)
+	info, err := parentRoot.Stat(name)
+	absoluteInfo, absoluteErr := os.Stat(published)
+	if err != nil || absoluteErr != nil || !info.IsDir() || !os.SameFile(info, absoluteInfo) {
+		_ = parentRoot.RemoveAll(name)
+		return "", fmt.Errorf("materialized candidate is not visible at its authenticated path")
+	}
+	return published, nil
 }
 
 type CandidateFactory struct{}
@@ -78,7 +161,15 @@ func (f CandidateFactory) Create(run RunRecord, attempt AttemptRecord, source st
 	if isWithin(statePath, sourcePath) || isWithin(sourcePath, statePath) {
 		return Candidate{}, fmt.Errorf("candidate source and state root must not overlap")
 	}
-	return f.createSnapshot(run, attempt, sourcePath, sourceRoot, statePath, stateRoot)
+	if run.sourceWorkspace != "" && filepath.Clean(run.sourceWorkspace) != sourcePath {
+		return Candidate{}, fmt.Errorf("candidate source does not match the Run source workspace")
+	}
+	baselinePath, baselineHash, baselineRoot, err := ensureBaseline(run, sourcePath, sourceRoot, statePath, stateRoot)
+	if err != nil {
+		return Candidate{}, err
+	}
+	defer baselineRoot.Close()
+	return f.createSnapshot(run, attempt, baselineRoot, statePath, stateRoot, sourcePath, baselinePath, baselineHash)
 }
 
 // Continue snapshots the previous failed or interrupted Attempt workspace into
@@ -103,10 +194,23 @@ func (f CandidateFactory) Continue(run RunRecord, previous, next AttemptRecord) 
 	}
 	defer sourceRoot.Close()
 	sourcePath := filepath.Join(statePath, sourceName)
-	if candidate, exists, err := existingContinuation(run, next, sourcePath, sourceRoot, statePath, stateRoot); err != nil || exists {
+	baselinePath, baselineHash, recordedSource, baselineRoot, err := openBaseline(run, statePath, stateRoot)
+	if err != nil && run.sourceWorkspace == "" {
+		baselinePath, baselineHash, baselineRoot, err = ensureBaseline(run, sourcePath, sourceRoot, statePath, stateRoot)
+		recordedSource = sourcePath
+	}
+	if err != nil {
+		return Candidate{}, err
+	}
+	defer baselineRoot.Close()
+	originalSource := recordedSource
+	if originalSource == "" {
+		originalSource = sourcePath
+	}
+	if candidate, exists, err := existingContinuation(run, next, sourcePath, sourceRoot, statePath, stateRoot, originalSource, baselinePath, baselineHash); err != nil || exists {
 		return candidate, err
 	}
-	return f.createSnapshot(run, next, sourcePath, sourceRoot, statePath, stateRoot)
+	return f.createSnapshot(run, next, sourceRoot, statePath, stateRoot, originalSource, baselinePath, baselineHash)
 }
 
 // RestoreSealed reconstructs a Candidate capability from the deterministic
@@ -144,14 +248,27 @@ func (f CandidateFactory) RestoreSealed(run RunRecord, attempt AttemptRecord) (C
 		return Candidate{}, fmt.Errorf("sealed Candidate content does not match its Attempt")
 	}
 	workspacePath := filepath.Join(statePath, workspaceName)
-	candidate := candidateFromSnapshot(run, attempt, workspacePath, statePath, workspacePath, hash, info)
+	baselinePath, baselineHash, recordedSource, baselineRoot, err := openBaseline(run, statePath, stateRoot)
+	if err != nil && run.sourceWorkspace == "" {
+		baselinePath, baselineHash, baselineRoot, err = ensureBaseline(run, workspacePath, workspaceRoot, statePath, stateRoot)
+		recordedSource = workspacePath
+	}
+	if err != nil {
+		return Candidate{}, err
+	}
+	_ = baselineRoot.Close()
+	originalSource := recordedSource
+	if originalSource == "" {
+		originalSource = workspacePath
+	}
+	candidate := candidateFromSnapshot(run, attempt, originalSource, statePath, baselinePath, workspacePath, baselineHash, info)
 	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {
 		return Candidate{}, err
 	}
 	return candidate, nil
 }
 
-func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (Candidate, bool, error) {
+func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root, originalSource, baselinePath, baselineHash string) (Candidate, bool, error) {
 	parentName := filepath.Join("candidates", attempt.runID, attempt.id)
 	workspaceName := filepath.Join(parentName, "workspace")
 	info, err := stateRoot.Lstat(workspaceName)
@@ -189,7 +306,7 @@ func existingContinuation(run RunRecord, attempt AttemptRecord, sourcePath strin
 	if err != nil || absoluteErr != nil || !os.SameFile(info, opened) || !os.SameFile(info, absolute) {
 		return Candidate{}, true, fmt.Errorf("existing continuation is not visible at its authorized path")
 	}
-	return candidateFromSnapshot(run, attempt, sourcePath, statePath, filepath.Join(statePath, workspaceName), sourceHashBefore, info), true, nil
+	return candidateFromSnapshot(run, attempt, originalSource, statePath, baselinePath, filepath.Join(statePath, workspaceName), baselineHash, info), true, nil
 }
 
 func validateContinuation(run RunRecord, previous, next AttemptRecord) error {
@@ -207,7 +324,7 @@ func validateContinuation(run RunRecord, previous, next AttemptRecord) error {
 	return nil
 }
 
-func (f CandidateFactory) createSnapshot(run RunRecord, attempt AttemptRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (Candidate, error) {
+func (f CandidateFactory) createSnapshot(run RunRecord, attempt AttemptRecord, sourceRoot *os.Root, statePath string, stateRoot *os.Root, originalSource, baselinePath, baselineHash string) (Candidate, error) {
 
 	sourceHashBefore, err := stableTreeHashFS(sourceRoot.FS())
 	if err != nil {
@@ -276,16 +393,177 @@ func (f CandidateFactory) createSnapshot(run RunRecord, attempt AttemptRecord, s
 		_ = parentRoot.RemoveAll("workspace")
 		return Candidate{}, fmt.Errorf("published candidate is not visible at its authorized path")
 	}
-	return candidateFromSnapshot(run, attempt, sourcePath, statePath, filepath.Join(statePath, parentName, "workspace"), sourceHashBefore, published), nil
+	return candidateFromSnapshot(run, attempt, originalSource, statePath, baselinePath, filepath.Join(statePath, parentName, "workspace"), baselineHash, published), nil
 }
 
-func candidateFromSnapshot(run RunRecord, attempt AttemptRecord, sourcePath, candidateRoot, workspacePath, sourceHash string, info fs.FileInfo) Candidate {
+type baselineWire struct {
+	GovernorID string `json:"governor_id"`
+	RunID      string `json:"run_id"`
+	RunLineage string `json:"run_lineage_id"`
+	SourcePath string `json:"source_path"`
+	SourceHash string `json:"source_hash"`
+	AuthTag    string `json:"auth_tag"`
+}
+
+func ensureBaseline(run RunRecord, sourcePath string, sourceRoot *os.Root, statePath string, stateRoot *os.Root) (string, string, *os.Root, error) {
+	parentName := filepath.Join("candidates", run.id)
+	if err := stateRoot.MkdirAll(parentName, 0o700); err != nil {
+		return "", "", nil, fmt.Errorf("create baseline parent: %w", err)
+	}
+	if err := requireDirectDirectories(stateRoot, "candidates", parentName); err != nil {
+		return "", "", nil, err
+	}
+	parentRoot, err := stateRoot.OpenRoot(parentName)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer parentRoot.Close()
+	if _, err := parentRoot.Lstat("baseline"); err == nil {
+		path, hash, recordedSource, root, openErr := openBaseline(run, statePath, stateRoot)
+		if openErr != nil {
+			return "", "", nil, openErr
+		}
+		if recordedSource != sourcePath {
+			_ = root.Close()
+			return "", "", nil, fmt.Errorf("existing baseline belongs to another source workspace")
+		}
+		currentHash, hashErr := stableTreeHashFS(sourceRoot.FS())
+		if hashErr != nil || currentHash != hash {
+			_ = root.Close()
+			return "", "", nil, fmt.Errorf("existing baseline does not match the requested source")
+		}
+		return path, hash, root, nil
+	} else if !os.IsNotExist(err) {
+		return "", "", nil, err
+	}
+	sourceHashBefore, err := stableTreeHashFS(sourceRoot.FS())
+	if err != nil {
+		return "", "", nil, err
+	}
+	stagingName, err := createStagingRoot(parentRoot)
+	if err != nil {
+		return "", "", nil, err
+	}
+	cleanup := func(primary error) (string, string, *os.Root, error) {
+		return "", "", nil, errors.Join(primary, parentRoot.RemoveAll(stagingName))
+	}
+	stagingRoot, err := parentRoot.OpenRoot(stagingName)
+	if err != nil {
+		return cleanup(err)
+	}
+	if err := copyRoot(sourceRoot, stagingRoot); err != nil {
+		_ = stagingRoot.Close()
+		return cleanup(err)
+	}
+	copyHash, hashErr := stableTreeHashFS(stagingRoot.FS())
+	closeErr := stagingRoot.Close()
+	if hashErr != nil || closeErr != nil || copyHash != sourceHashBefore {
+		return cleanup(errors.Join(hashErr, closeErr, fmt.Errorf("baseline copy does not match source")))
+	}
+	sourceHashAfter, err := stableTreeHashFS(sourceRoot.FS())
+	if err != nil || sourceHashAfter != sourceHashBefore {
+		return cleanup(errors.Join(err, fmt.Errorf("source changed while capturing baseline")))
+	}
+	if err := parentRoot.Rename(stagingName, "baseline"); err != nil {
+		return cleanup(err)
+	}
+	manifest := baselineWire{
+		GovernorID: run.owner.ID(), RunID: run.id, RunLineage: run.lineageID,
+		SourcePath: sourcePath, SourceHash: sourceHashBefore,
+	}
+	manifest.AuthTag = signBaseline(run.owner, manifest)
+	if err := writeBaselineManifest(parentRoot, manifest); err != nil {
+		_ = parentRoot.RemoveAll("baseline")
+		return "", "", nil, err
+	}
+	path, hash, _, root, err := openBaseline(run, statePath, stateRoot)
+	return path, hash, root, err
+}
+
+func openBaseline(run RunRecord, statePath string, stateRoot *os.Root) (string, string, string, *os.Root, error) {
+	parentName := filepath.Join("candidates", run.id)
+	baselineName := filepath.Join(parentName, "baseline")
+	if err := requireDirectDirectories(stateRoot, "candidates", parentName, baselineName); err != nil {
+		return "", "", "", nil, err
+	}
+	data, err := stateRoot.ReadFile(filepath.Join(parentName, "baseline.json"))
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("read baseline identity: %w", err)
+	}
+	var manifest baselineWire
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return "", "", "", nil, fmt.Errorf("decode baseline identity: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return "", "", "", nil, fmt.Errorf("baseline identity contains trailing data")
+	}
+	if manifest.GovernorID != run.owner.ID() || manifest.RunID != run.id || manifest.RunLineage != run.lineageID ||
+		manifest.SourcePath == "" || manifest.SourceHash == "" || !run.owner.Verify(manifest.AuthTag, baselinePayload(manifest)) {
+		return "", "", "", nil, fmt.Errorf("baseline identity is not authenticated for this Run")
+	}
+	if run.sourceWorkspace != "" && manifest.SourcePath != run.sourceWorkspace {
+		return "", "", "", nil, fmt.Errorf("baseline source differs from Run source workspace")
+	}
+	root, err := stateRoot.OpenRoot(baselineName)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	hash, err := stableTreeHashFS(root.FS())
+	if err != nil || hash != manifest.SourceHash {
+		_ = root.Close()
+		return "", "", "", nil, fmt.Errorf("baseline bytes do not match authenticated identity")
+	}
+	return filepath.Join(statePath, baselineName), hash, manifest.SourcePath, root, nil
+}
+
+func signBaseline(owner *recordauth.Owner, manifest baselineWire) string {
+	return owner.Sign(baselinePayload(manifest))
+}
+
+func baselinePayload(manifest baselineWire) []byte {
+	manifest.AuthTag = ""
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func writeBaselineManifest(root *os.Root, manifest baselineWire) error {
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	name := ".baseline-" + strings.TrimPrefix(newOpaqueID("baseline"), "baseline-") + ".json"
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		_ = root.Remove(name)
+		return err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		_ = root.Remove(name)
+		return err
+	}
+	if err := root.Rename(name, "baseline.json"); err != nil {
+		_ = root.Remove(name)
+		return err
+	}
+	return nil
+}
+
+func candidateFromSnapshot(run RunRecord, attempt AttemptRecord, sourcePath, candidateRoot, baselinePath, workspacePath, sourceHash string, info fs.FileInfo) Candidate {
 	return Candidate{
 		owner: attempt.owner, id: "candidate-" + attempt.runID + "-" + attempt.id,
 		runID: attempt.runID, runLineageID: attempt.runLineageID, attemptID: attempt.id,
 		contractRevisionID: attempt.contractRevisionID, contractIdentity: attempt.contractIdentity,
 		authorityGrantID: attempt.authorityGrantID, requestedRoot: run.candidateWorkspaceRoot,
-		candidateRoot: candidateRoot, sourcePath: sourcePath,
+		candidateRoot: candidateRoot, sourcePath: sourcePath, baselinePath: baselinePath,
 		workspacePath: workspacePath, sourceHash: sourceHash,
 		workspaceInfo: info,
 	}
@@ -300,8 +578,8 @@ func (c Candidate) snapshotIdentity(run RunRecord, attempt AttemptRecord) (strin
 		c.attemptID != attempt.id || c.contractRevisionID != attempt.contractRevisionID ||
 		c.contractIdentity != run.contractIdentity || c.contractIdentity != attempt.contractIdentity ||
 		c.authorityGrantID != attempt.authorityGrantID || c.requestedRoot != run.candidateWorkspaceRoot ||
-		!validRecordID(c.id) || c.workspacePath == "" || c.sourceHash == "" ||
-		!isWithin(c.workspacePath, c.candidateRoot) {
+		!validRecordID(c.id) || c.workspacePath == "" || c.baselinePath == "" || c.sourceHash == "" ||
+		!isWithin(c.workspacePath, c.candidateRoot) || !isWithin(c.baselinePath, c.candidateRoot) {
 		return "", false
 	}
 	resolved, root, err := openDirectRoot(c.requestedRoot, false)
@@ -330,7 +608,16 @@ func (c Candidate) snapshotIdentity(run RunRecord, attempt AttemptRecord) (strin
 		return "", false
 	}
 	hash, err := stableTreeHashFS(workspaceRoot.FS())
-	return hash, err == nil
+	if err != nil {
+		return "", false
+	}
+	_, baselineRoot, err := openDirectRoot(c.baselinePath, false)
+	if err != nil {
+		return "", false
+	}
+	defer baselineRoot.Close()
+	baselineHash, err := stableTreeHashFS(baselineRoot.FS())
+	return hash, err == nil && baselineHash == c.sourceHash
 }
 
 func openDirectRoot(name string, create bool) (string, *os.Root, error) {

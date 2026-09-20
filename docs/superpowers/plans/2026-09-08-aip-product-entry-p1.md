@@ -102,4 +102,7 @@
 - [x] Compare production dependencies and diff. Record added/deleted production lines, default model call changes, replaced hot paths, and still-unmigrated paths.
 - [x] Ask an independent reviewer to inspect ownership, crash windows, cancellation, approval correlation, event privacy, and absence of whole Controller wrapping. Fix concrete P1/P2 findings through the owning module and rerun the relevant red-green tests. Final review found no remaining reproducible P1 blocker.
 - [x] Write `docs/aip/AIP_PRODUCT_ENTRY_P1_STAGE_RESULT.zh-CN.md` with exact evidence and limitations.
-- [ ] Commit the verified P1 result. Do not install, push, or call P2-P5 complete.
+- [x] Commit the verified P1 result as `496a9aa3e`. The unchanged full-suite
+  exceptions are the documented Windows symlink-privilege cases and the local
+  OpenSSH `ssh -G included-box` environment case; focused AIP tests and
+  `go vet ./...` passed.

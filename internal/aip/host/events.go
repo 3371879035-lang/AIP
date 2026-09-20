@@ -31,6 +31,10 @@ const (
 	EventApprovalResolved          EventKind = "approval_resolved"
 	EventApprovalCancelled         EventKind = "approval_cancelled"
 	EventExecutionCallbackFinished EventKind = "execution_callback_finished"
+	EventDeliveryApplying          EventKind = "delivery_applying"
+	EventDeliveryConflict          EventKind = "delivery_conflict"
+	EventDeliveryInterrupted       EventKind = "delivery_interrupted"
+	EventDeliveryDelivered         EventKind = "delivery_delivered"
 )
 
 // Event is a public product projection. It carries correlation and concise
@@ -41,6 +45,7 @@ type Event struct {
 	TurnID         string        `json:"turn_id,omitempty"`
 	RunID          string        `json:"run_id,omitempty"`
 	AttemptID      string        `json:"attempt_id,omitempty"`
+	DeliveryID     string        `json:"delivery_id,omitempty"`
 	ApprovalID     string        `json:"approval_id,omitempty"`
 	Sequence       uint64        `json:"sequence"`
 	Kind           EventKind     `json:"kind"`
@@ -303,6 +308,12 @@ func validateEvent(item Event) error {
 	}
 	if item.Kind == EventApprovalRequested && (item.Approval == nil || strings.TrimSpace(item.Approval.ToolName) == "") {
 		return fmt.Errorf("approval request event requires action facts")
+	}
+	switch item.Kind {
+	case EventDeliveryApplying, EventDeliveryConflict, EventDeliveryInterrupted, EventDeliveryDelivered:
+		if strings.TrimSpace(item.RunID) == "" || strings.TrimSpace(item.DeliveryID) == "" {
+			return fmt.Errorf("Delivery event requires Run and Delivery IDs")
+		}
 	}
 	return nil
 }

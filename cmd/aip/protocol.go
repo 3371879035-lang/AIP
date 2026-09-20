@@ -33,6 +33,7 @@ type command struct {
 	Network          bool           `json:"network,omitempty"`
 	AccessRoots      []string       `json:"access_roots,omitempty"`
 	RunID            string         `json:"run_id,omitempty"`
+	DeliveryID       string         `json:"delivery_id,omitempty"`
 	ApprovalID       string         `json:"approval_id,omitempty"`
 	Allow            bool           `json:"allow,omitempty"`
 	Reason           string         `json:"reason,omitempty"`
@@ -171,6 +172,20 @@ func dispatch(ctx context.Context, turnHost *host.TurnHost, item command) (any, 
 		return turnHost.CancelRun(ctx, item.ConversationID, item.RunID, item.Reason)
 	case "status":
 		return turnHost.InspectRun(item.ConversationID, item.RunID)
+	case "apply_delivery":
+		return turnHost.ApplyDelivery(ctx, item.ConversationID, item.RunID, item.DeliveryID)
+	case "delivery_status":
+		receipt, err := turnHost.InspectRun(item.ConversationID, item.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(item.DeliveryID) == "" {
+			return nil, fmt.Errorf("delivery_id is required")
+		}
+		if receipt.DeliveryID != item.DeliveryID {
+			return nil, fmt.Errorf("Delivery %q is not the current Delivery for Run %q", item.DeliveryID, item.RunID)
+		}
+		return receipt, nil
 	case "candidate":
 		receipt, err := turnHost.InspectRun(item.ConversationID, item.RunID)
 		if err != nil {

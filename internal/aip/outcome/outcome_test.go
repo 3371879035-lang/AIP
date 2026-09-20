@@ -193,19 +193,19 @@ func newSucceededChainWithInputs(t *testing.T, runID string, draft work.Contract
 		t.Fatal(err)
 	}
 	candidateRoot := t.TempDir()
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run, err := governor.NewRun(work.NewRunParams{
 		ID: runID, ContractRevision: contract, AuthorityGrantID: "authority-1",
-		CandidateWorkspaceRoot: candidateRoot, CreatedAt: createdAt,
+		SourceWorkspace: source, CandidateWorkspaceRoot: candidateRoot, CreatedAt: createdAt,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	attempt, err := governor.NewAttempt(run, 1, createdAt)
 	if err != nil {
-		t.Fatal(err)
-	}
-	source := t.TempDir()
-	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("source"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	candidate, err := work.NewCandidateFactory().Create(run, attempt, source)

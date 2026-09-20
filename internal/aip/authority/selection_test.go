@@ -19,12 +19,12 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		mode                                authority.Profile
-		write, process, outside, unconfined bool
+		mode                                              authority.Profile
+		write, process, source, externalWrite, unconfined bool
 	}{
-		{authority.Protected, false, false, false, false},
-		{authority.Auto, true, true, false, true},
-		{authority.FullAccess, true, true, true, true},
+		{authority.Protected, false, false, false, false, false},
+		{authority.Auto, true, true, true, false, true},
+		{authority.FullAccess, true, true, true, true, true},
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			selection := authority.Selection{Profile: tc.mode, Network: true}
@@ -49,8 +49,21 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 			if grant.AllowsWritePath(run.CandidateWorkspaceRoot()) != tc.write || grant.Allows(authority.ExecuteLocalProcess) != tc.process || grant.Allows(authority.UnconfinedHostProcess) != tc.unconfined {
 				t.Fatalf("wrong capabilities: %v", grant.Capabilities())
 			}
-			if grant.AllowsWritePath(project) != tc.outside {
+			if grant.AllowsWritePath(project) != tc.source {
 				t.Fatal("source write scope mismatch")
+			}
+			executionGrant, err := grant.ForCandidateExecution(project, run.CandidateWorkspaceRoot())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if executionGrant.ID() != grant.ID() || executionGrant.RunID() != grant.RunID() {
+				t.Fatal("execution projection changed the Authority subject")
+			}
+			if executionGrant.AllowsWritePath(project) {
+				t.Fatal("Execution Engine retained AIP's source-application authority")
+			}
+			if executionGrant.AllowsWritePath(run.CandidateWorkspaceRoot()) != tc.write || executionGrant.AllowsWritePath(external) != tc.externalWrite {
+				t.Fatalf("wrong execution write projection: %v", executionGrant.WriteRoots())
 			}
 			if !grant.AllowsReadPath(unselected) || !grant.AllowsDisclosurePath(unselected) || grant.AllowsWritePath(unselected) {
 				t.Fatal("read policy and write scope were conflated")

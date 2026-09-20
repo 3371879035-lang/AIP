@@ -63,6 +63,37 @@ func TestEventBusIsolatesConversationsAndReplaysCommittedSequence(t *testing.T) 
 	}
 }
 
+func TestDeliveryEventsRequireAuthenticatedCorrelationAndReplay(t *testing.T) {
+	journal, err := NewEventJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := newEventBus(journal)
+	if err := bus.publish(Event{ConversationID: "conversation-1", Kind: EventDeliveryApplying, Public: "Applying."}); err == nil {
+		t.Fatal("uncorrelated Delivery event was accepted")
+	}
+	if err := bus.publish(Event{
+		ConversationID: "conversation-1", RunID: "run-1", DeliveryID: "delivery-1",
+		Kind: EventDeliveryDelivered, Public: "Applied.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newEventBus(journal)
+	events, stop, err := restarted.subscribe(context.Background(), "conversation-1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	select {
+	case event := <-events:
+		if event.Kind != EventDeliveryDelivered || event.RunID != "run-1" || event.DeliveryID != "delivery-1" {
+			t.Fatalf("replayed Delivery event=%+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Delivery event was not replayed")
+	}
+}
+
 func TestApprovalRequestPublishesActionFactsBeforeWaiting(t *testing.T) {
 	bus := newEventBus(nil)
 	broker := newApprovalBroker(func(string) (string, error) { return "approval-1", nil }, bus)

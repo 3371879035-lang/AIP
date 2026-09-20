@@ -51,22 +51,22 @@ code/message as completion.
 - Modify: `internal/aip/e2e/continuity_e2e_test.go`
 - Modify: `cmd/aip/cli_e2e_test.go`
 
-- [ ] Commit the independently reviewed P1 stabilization before P2 production
+- [x] Commit the independently reviewed P1 stabilization before P2 production
   edits. Record its revision and the unchanged known Windows environment
   failures.
-- [ ] Add a failing E2E where the Worker writes runnable project output, the
+- [x] Add a failing E2E where the Worker writes runnable project output, the
   verifier executes a project-provided check in a disposable copy, and the
   sealed candidate hash remains unchanged.
-- [ ] Add language-neutral fixtures covering a shell-only file task, a project
+- [x] Add language-neutral fixtures covering a shell-only file task, a project
   command exposed by the fixture, and an unavailable command. Assert no
   runtime-specific fallback is invented by AIP.
-- [ ] Add a failing E2E proving a verifier outage produces a candidate Delivery
+- [x] Add a failing E2E proving a verifier outage produces a candidate Delivery
   with explicit limits and leaves the Run state independent from Verification.
-- [ ] Add a failing E2E for explicit apply, baseline conflict, interrupted
+- [x] Add a failing E2E for explicit apply, baseline conflict, interrupted
   multi-file apply, and same-workspace concurrent apply.
-- [ ] Add a failing E2E proving a missing dependency resumes the same Run and
+- [x] Add a failing E2E proving a missing dependency resumes the same Run and
   same candidate lineage without incrementing implementation failure count.
-- [ ] Add a black-box `cmd/aip` test for `deliver`/`apply` status and restart
+- [x] Add a black-box `cmd/aip` test for `deliver`/`apply` status and restart
   recovery; do not call Host internals directly for the acceptance path.
 
 **Red command:**
@@ -83,16 +83,16 @@ code/message as completion.
 - Modify: `internal/aip/outcome/outcome.go`
 - Modify: `internal/aip/app/compose.go`
 
-- [ ] Introduce one mechanical verification-workspace factory under Outcome.
+- [x] Introduce one mechanical verification-workspace factory under Outcome.
   It copies only the authenticated sealed candidate into a Run/Attempt-scoped
   temporary root outside the candidate and source workspaces.
-- [ ] Bind creation to the current Run, succeeded Attempt, Candidate ID/hash,
+- [x] Bind creation to the current Run, succeeded Attempt, Candidate ID/hash,
   and Authority; reject links, overlapping roots, replacement, and stale seals.
-- [ ] Make cleanup explicit and idempotent. A restart may remove an abandoned
+- [x] Make cleanup explicit and idempotent. A restart may remove an abandoned
   verification copy but must never remove candidate or source data.
-- [ ] Keep this type free of model, command, Acceptance, Delivery, or product
+- [x] Keep this type free of model, command, Acceptance, Delivery, or product
   state decisions.
-- [ ] Reuse the secure direct-root traversal/copy behavior already proven by
+- [x] Reuse the secure direct-root traversal/copy behavior already proven by
   CandidateFactory. If reuse requires extracting a package-private filesystem
   helper, move the helper once; do not copy a second traversal implementation.
 
@@ -107,22 +107,22 @@ that mutate or trust the sealed candidate.
 - Modify: `internal/aip/app/compose.go`
 - Modify: `internal/aip/e2e/dynamic_verification_e2e_test.go`
 
-- [ ] Keep the existing fresh-context InspectionHarness as the single default
+- [x] Keep the existing fresh-context InspectionHarness as the single default
   Harness. Add execution capability to that Harness instead of creating a
   parallel checker.
-- [ ] Give the verifier read access to the confirmed inputs and read/write plus
+- [x] Give the verifier read access to the confirmed inputs and read/write plus
   process capability only inside the disposable verification copy. It must not
   receive source-workspace write access or Worker conversation/history.
-- [ ] Supply observed environment/tool availability as facts. Let the verifier
+- [x] Supply observed environment/tool availability as facts. Let the verifier
   inspect the project and choose an appropriate check; do not encode language
   examples or fallback chains in prompts or Go branches.
-- [ ] Record actual process boundary, command, exit, output, and file-change
+- [x] Record actual process boundary, command, exit, output, and file-change
   observations as Harness evidence. A reported historical test result remains
   static evidence, not dynamic proof.
-- [ ] If no suitable dynamic check exists, return `unavailable` for that
+- [x] If no suitable dynamic check exists, return `unavailable` for that
   condition while retaining any independent static findings. Do not fail the
   whole Harness merely because one execution capability is absent.
-- [ ] Revalidate the candidate seal before and after verification and prove the
+- [x] Revalidate the candidate seal before and after verification and prove the
   verification copy cannot alter it.
 
 **Responsibility replaced:** caller-owned verification commands and exit-code
@@ -139,18 +139,18 @@ and gains truthful dynamic observations.
 - Modify: `internal/aip/e2e/independent_outcome_axes_e2e_test.go`
 - Modify: `internal/aip/e2e/verification_outage_e2e_test.go`
 
-- [ ] Evaluate each confirmed acceptance condition from all current Harness
+- [x] Evaluate each confirmed acceptance condition from all current Harness
   findings without collapsing `fail` and `unavailable`.
-- [ ] Offer a candidate Delivery whenever an authenticated sealed candidate
+- [x] Offer a candidate Delivery whenever an authenticated sealed candidate
   exists, including `partially_verified` and `unverified`, with exact limits.
-- [ ] Keep the Run lifecycle truthful: a failed required condition can block
+- [x] Keep the Run lifecycle truthful: a failed required condition can block
   the Run; unavailable external verification can leave usable work as a
   limited candidate. No branch may convert Worker `done` or process exit zero
   into completion.
-- [ ] Present the useful result, evidence strength, and one actionable blocker
+- [x] Present the useful result, evidence strength, and one actionable blocker
   in ordinary language. Keep command output and internal owner names in
   technical details.
-- [ ] Preserve retry-safe Outcome publication and verification-only resume on
+- [x] Preserve retry-safe Outcome publication and verification-only resume on
   the same succeeded Attempt.
 
 **Responsibility replaced:** callers that suppress candidate results until all
@@ -168,25 +168,27 @@ verification is available or merge Run/Verification/Delivery into ready/failed.
 - Modify: `internal/aip/host/actions.go`
 - Modify: `internal/aip/host/inspect.go`
 
-- [ ] Extend the existing authenticated Delivery record with destination and
+- [x] Extend the existing authenticated Delivery record with destination and
   per-item application facts; do not create a second Delivery state machine.
-- [ ] Compute a deterministic change set from the candidate source baseline and
+- [x] Compute a deterministic change set from the candidate source baseline and
   sealed candidate. Include create, update, and delete operations without
   following links outside either root.
-- [ ] Before each item, compare the current source bytes with the original
+- [x] Before each item, compare the current source bytes with the original
   baseline. Apply only non-conflicting authorized changes.
-- [ ] Acquire the existing `workspacelease` lazily at application time, not
+- [x] Acquire the existing `workspacelease` lazily at application time, not
   during candidate execution or verification. Two Runs may execute in parallel;
   only same-workspace application is serialized.
-- [ ] Save overwritten/deleted original bytes under the AIP state root before
+- [x] Save overwritten/deleted original bytes under the AIP state root before
   replacement. Write staged files and publish with same-filesystem atomic
   rename where supported.
-- [ ] Persist an authenticated per-item journal before and after each mutation.
-  Restart must distinguish pending, applied, conflicted, and restored items.
-- [ ] On conflict, preserve source and candidate, report the exact paths, and do
+- [x] Persist an authenticated per-item journal before and after each mutation.
+  Restart must distinguish pending, applied, and conflicted items. Publication
+  failures must preserve the source in place instead of requiring a synthetic
+  restored state.
+- [x] On conflict, preserve source and candidate, report the exact paths, and do
   not mark Delivery `delivered`. Never run `git reset --hard` or replace the
   whole source directory.
-- [ ] Confirm `Delivered` only after every authorized item is durably applied.
+- [x] Confirm `Delivered` only after every authorized item is durably applied.
   A partial or interrupted application remains the same Delivery with factual
   progress.
 
@@ -204,15 +206,15 @@ source result.
 - Modify: `internal/aip/host/events.go`
 - Modify: `internal/aip/host/events_test.go`
 
-- [ ] Add `apply_delivery` and `delivery_status` actions correlated to
+- [x] Add `apply_delivery` and `delivery_status` actions correlated to
   ConversationID, RunID, and DeliveryID. Reject cross-conversation, stale, and
   already superseded actions.
-- [ ] Publish waiting, applying, conflict, interrupted, and delivered events
+- [x] Publish waiting, applying, conflict, interrupted, and delivered events
   from authenticated AIP state. Do not mirror old Controller events.
-- [ ] Make repeated identical actions idempotent and modified replay explicit.
-- [ ] Ensure stop/cancel during application stops new file mutations, persists
+- [x] Make repeated identical actions idempotent and modified replay explicit.
+- [x] Ensure stop/cancel during application stops new file mutations, persists
   the uncertain/pending item, and allows explicit same-Delivery recovery.
-- [ ] Keep `candidate` inspection available regardless of full verification or
+- [x] Keep `candidate` inspection available regardless of full verification or
   application outcome.
 
 **Responsibility replaced:** external scripts/UI code that copies candidate
@@ -229,16 +231,16 @@ files and infers Delivery from command success.
 - Modify: `internal/aip/e2e/continuity_e2e_test.go`
 - Modify: `internal/aip/e2e/repair_diagnosis_e2e_test.go`
 
-- [ ] Represent a capability/setup prerequisite as an execution fact distinct
+- [x] Represent a capability/setup prerequisite as an execution fact distinct
   from implementation failure. Base classification on where the failure
   occurred and observed tool facts, not language/error-string keywords.
-- [ ] Block the Run while retaining the current candidate and Attempt lineage.
+- [x] Block the Run while retaining the current candidate and Attempt lineage.
   Continuing after the environment changes must not silently create a new Run
   or consume an implementation-failure count.
-- [ ] Keep the existing two-failed-Attempt diagnosis trigger. The third write
+- [x] Keep the existing two-failed-Attempt diagnosis trigger. The third write
   still requires isolated fact-only diagnosis; environmental blocking must not
   trigger it.
-- [ ] Preserve interruption/crash recovery and request idempotency while
+- [x] Preserve interruption/crash recovery and request idempotency while
   resuming the same Run.
 
 **Responsibility replaced:** callers that translate any missing command or
@@ -252,33 +254,33 @@ non-zero exit into terminal Run failure or a new task.
   scope.
 - Create: `docs/aip/AIP_PRODUCT_ENTRY_P2_STAGE_RESULT.zh-CN.md`
 
-- [ ] Search for candidate copy, verification command execution, exit-code
+- [x] Search for candidate copy, verification command execution, exit-code
   ready/completed mapping, `ConfirmDelivery` calls, and source-file mutation
   outside AIP owners.
-- [ ] For every P2 responsibility now reachable from `cmd/aip`, remove or make
+- [x] For every P2 responsibility now reachable from `cmd/aip`, remove or make
   unreachable the duplicate production branch in the same change. Do not
   delete low-level terminal/file/sandbox implementations still consumed by the
   AIP Execution Engine.
-- [ ] Add dependency tests proving `internal/aip` does not import the old
+- [x] Add dependency tests proving `internal/aip` does not import the old
   Controller, recovery owner, old delivery policy, Desktop, or CLI product
   state.
-- [ ] Record the new production owner, exited old path, retained implementation,
+- [x] Record the new production owner, exited old path, retained implementation,
   production add/delete counts, default model-call delta, and state-authority
   count.
 
 ## Task 9: P2 Verification Gate
 
-- [ ] Run focused tests at least three times for concurrency, crash recovery,
+- [x] Run focused tests at least three times for concurrency, crash recovery,
   verification isolation, approval correlation, and application conflicts.
-- [ ] Run `go test ./internal/permission ./internal/aip/... ./cmd/aip -count=1`.
-- [ ] Run full repository Go tests and preserve a machine-readable receipt.
-- [ ] Run `go vet ./...` and `git diff --check`.
-- [ ] Ask an independent reviewer to inspect candidate immutability, dynamic
+- [x] Run `go test ./internal/permission ./internal/aip/... ./cmd/aip -count=1`.
+- [x] Run full repository Go tests and preserve a machine-readable receipt.
+- [x] Run `go vet ./...` and `git diff --check`.
+- [x] Ask an independent reviewer to inspect candidate immutability, dynamic
   evidence truthfulness, write-lease scope, apply crash windows, backup and
   conflict behavior, state-axis separation, and absence of language rules.
-- [ ] Fix concrete findings through the owning module and rerun the relevant
+- [x] Fix concrete findings through the owning module and rerun the relevant
   red-green tests.
-- [ ] Commit the verified P2 result. Do not install, push, or call P3-P5
+- [x] Commit the verified P2 result. Do not install, push, or call P3-P5
   complete.
 
 ## P2 Completion Evidence
@@ -300,4 +302,3 @@ following from persisted state:
    diagnosis before a third write.
 8. No caller, Worker message, process exit code, or old Controller branch can
    independently declare Run completion or Delivery.
-

@@ -349,6 +349,33 @@ func TestGrantAccessorsCannotMutateAuthority(t *testing.T) {
 	}
 }
 
+func TestCandidateExecutionGrantCannotWriteAuthenticatedBaseline(t *testing.T) {
+	runRoot := t.TempDir()
+	source := t.TempDir()
+	run := newRun(t, "authority-1", runRoot)
+	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		Capabilities: []authority.Capability{authority.WriteOrDelete},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidateWorkspace := filepath.Join(runRoot, "candidates", run.ID(), "attempt-0001", "workspace")
+	baseline := filepath.Join(runRoot, "candidates", run.ID(), "baseline")
+	if err := os.MkdirAll(candidateWorkspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executionGrant, err := grant.ForCandidateExecution(source, candidateWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !executionGrant.AllowsWritePath(filepath.Join(candidateWorkspace, "result.txt")) {
+		t.Fatal("Execution Engine lost its candidate workspace")
+	}
+	if executionGrant.AllowsWritePath(filepath.Join(baseline, "sealed.txt")) {
+		t.Fatalf("Execution Engine can mutate authenticated baseline through roots %v", executionGrant.WriteRoots())
+	}
+}
+
 func newRunGrant(t *testing.T, governor *authority.Governor, run work.RunRecord, readRoot string) (authority.Grant, error) {
 	t.Helper()
 	return governor.NewRunGrant("authority-1", run, authority.Scope{

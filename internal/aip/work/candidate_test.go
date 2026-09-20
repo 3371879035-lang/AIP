@@ -171,6 +171,78 @@ func TestCandidateFactoryRestoresSealedCandidate(t *testing.T) {
 	}
 }
 
+func TestCandidateFactoryMigratesP1SealedCandidateWithoutBaseline(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "result.txt"), []byte("sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	governor, run, attempt := newRunningAttempt(t, "run-legacy-sealed")
+	factory := work.NewCandidateFactory()
+	candidate, err := factory.Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succeeded, err := governor.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeCandidateBaseline(t, run)
+	restored, err := factory.RestoreSealed(run, succeeded)
+	if err != nil {
+		t.Fatalf("restore P1 candidate: %v", err)
+	}
+	if restored.SourcePath() != restored.WorkspacePath() || restored.BaselinePath() == "" {
+		t.Fatalf("migrated P1 candidate = %+v", restored)
+	}
+}
+
+func TestCandidateFactoryMigratesP1FailedCandidateBeforeContinuation(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "progress.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	governor, run, attempt := newRunningAttempt(t, "run-legacy-failed")
+	factory := work.NewCandidateFactory()
+	candidate, err := factory.Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), "progress.txt"), []byte("legacy progress"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := governor.FailAttempt(run, attempt, "old failure", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "old failure", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, next, err := governor.ResumeRun(blocked, time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeCandidateBaseline(t, run)
+	continued, err := factory.Continue(resumed, failed, next)
+	if err != nil {
+		t.Fatalf("continue P1 candidate: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(continued.WorkspacePath(), "progress.txt"))
+	if err != nil || string(data) != "legacy progress" {
+		t.Fatalf("continued P1 bytes = %q, %v", data, err)
+	}
+}
+
+func removeCandidateBaseline(t *testing.T, run work.RunRecord) {
+	t.Helper()
+	parent := filepath.Join(run.CandidateWorkspaceRoot(), "candidates", run.ID())
+	for _, name := range []string{"baseline", "baseline.json"} {
+		if err := os.RemoveAll(filepath.Join(parent, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAttemptSuccessRequiresItsOwnedCandidate(t *testing.T) {
 	source := t.TempDir()
 	if err := os.WriteFile(filepath.Join(source, "input.txt"), []byte("input"), 0o644); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"reasonix/internal/event"
@@ -232,15 +233,18 @@ func executeProtocolCall(ctx context.Context, sink event.Sink, item protocolCall
 	}
 	modelOutput, truncationNotice := truncateToolOutput(output)
 	errText := ""
+	exitObserved := false
 	if err != nil {
 		errText = err.Error()
+		var exitErr *exec.ExitError
+		exitObserved = errors.As(err, &exitErr)
 		if strings.TrimSpace(modelOutput) == "" {
 			modelOutput = "error: " + errText
 		}
 	}
 	emitProtocol(sink, event.Event{Kind: event.ToolResult, Tool: event.Tool{
 		ID: item.call.ID, Name: item.call.Name, Output: modelOutput, Err: errText,
-		ReadOnly: item.visible.ReadOnly(), Truncated: truncationNotice != "",
+		ReadOnly: item.visible.ReadOnly(), Truncated: truncationNotice != "", ExitObserved: exitObserved,
 	}})
 	return modelOutput, append([]string(nil), images...), err
 }

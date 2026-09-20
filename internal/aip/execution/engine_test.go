@@ -36,7 +36,8 @@ func TestEngineReturnsProviderFailureAsExecutionFact(t *testing.T) {
 		t.Fatalf("ValidateResult: %v", err)
 	}
 	if len(result.Facts) != 1 || result.Facts[0].Kind != execution.FactExecutionError ||
-		result.Facts[0].ExecutionFailure == nil || result.Facts[0].ExecutionFailure.Message != "provider unavailable" {
+		result.Facts[0].ExecutionFailure == nil || result.Facts[0].ExecutionFailure.Message != "provider unavailable" ||
+		!result.Facts[0].ExecutionFailure.BeforeWork {
 		t.Fatalf("execution facts = %+v", result.Facts)
 	}
 }

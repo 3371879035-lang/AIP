@@ -93,6 +93,15 @@ func TestIndependentDesktopSessionsSubmitConcurrently(t *testing.T) {
 	}
 }
 
+func TestDesktopProjectsBuildVersion(t *testing.T) {
+	previous := version
+	version = "v1.0.0-test"
+	t.Cleanup(func() { version = previous })
+	if got := newAppForTest(nil).Version(); got != "v1.0.0-test" {
+		t.Fatalf("Version() = %q", got)
+	}
+}
+
 func TestSubmitPreservesExplicitInputs(t *testing.T) {
 	release := make(chan struct{})
 	close(release)

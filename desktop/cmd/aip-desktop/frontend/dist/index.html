@@ -18,7 +18,7 @@
       <nav id="sessionList" class="session-list"></nav>
       <footer class="sidebar-footer">
         <span id="connectionState" class="status-dot">本地</span>
-        <span id="versionLabel">AIP</span>
+        <button id="aboutButton" class="text-button" title="关于 AIP"><span id="versionLabel">AIP</span></button>
       </footer>
     </aside>
 
@@ -100,6 +100,13 @@
       </section>
     </aside>
   </div>
+  <dialog id="aboutDialog" class="about-dialog">
+    <header><strong>关于 AIP</strong><button id="closeAboutButton" class="icon-button" aria-label="关闭">×</button></header>
+    <p>人-AI协作编程工具</p>
+    <p>AIP 基于多个开源 Agent 项目的成熟能力重新组合开发，主要源码基座是 DeepSeek-Reasonix。</p>
+    <p>AIP 独立负责用户交互、任务连续性、权限、验证、证据与交付；模型、工具、终端和插件能力来自重新组合后的执行引擎。</p>
+    <p class="subtle">AIP 是独立修改发行版，不是 DeepSeek-Reasonix 官方版本。开源来源与许可证见 OPEN_SOURCE_NOTICES.md 和 LICENSE。</p>
+  </dialog>
   <script src="/wails/ipc.js"></script>
   <script src="/wails/runtime.js"></script>
   <script src="app.js"></script>

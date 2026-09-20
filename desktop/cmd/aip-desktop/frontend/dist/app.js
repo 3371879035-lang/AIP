@@ -274,6 +274,8 @@ function bindUI() {
   el("correctButton").onclick = beginCorrection;
   el("prompt").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); } });
   el("themeButton").onclick = () => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; saveShellState(); };
+  el("aboutButton").onclick = () => el("aboutDialog").showModal();
+  el("closeAboutButton").onclick = () => el("aboutDialog").close();
   const reconfigure = async () => {
     const session = activeSession();
     if (!session || state.busy) return;
@@ -297,6 +299,7 @@ function bindUI() {
 
 async function start() {
   loadShellState(); bindUI(); render();
+  try { el("versionLabel").textContent = `AIP ${await backend().Version()}`; } catch {}
   if (window.runtime?.EventsOn) {
     window.runtime.EventsOn("aip:event", event => {
       if (event.conversation_id !== activeSession()?.conversation_id) return;

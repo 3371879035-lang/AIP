@@ -135,6 +135,8 @@ func newAppForTest(factory sessionFactory) *App {
 
 func (app *App) startup(ctx context.Context) { app.ctx = ctx }
 
+func (app *App) Version() string { return version }
+
 func (app *App) CreateSession(request SessionRequest) (SessionView, error) {
 	request.SessionID = strings.TrimSpace(request.SessionID)
 	if request.SessionID == "" {

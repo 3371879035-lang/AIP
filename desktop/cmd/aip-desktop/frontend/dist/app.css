@@ -43,6 +43,11 @@ button { cursor: pointer; }
 .session-item strong, .session-item span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item span { margin-top: 3px; color: var(--muted); font-size: 12px; }
 .sidebar-footer { display: flex; justify-content: space-between; margin-top: auto; padding: 10px 6px 0; color: var(--muted); font-size: 12px; }
+.text-button { border: 0; background: transparent; color: var(--muted); padding: 4px; cursor: pointer; }
+.about-dialog { width: min(520px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); padding: 20px; }
+.about-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.about-dialog header { display: flex; align-items: center; justify-content: space-between; }
+.about-dialog p { line-height: 1.65; }
 .status-dot::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 .workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; min-width: 0; }
 .topbar { justify-content: space-between; height: 66px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }

@@ -54,18 +54,18 @@ or route AIP through `boot.Build`, `control.Controller`, or `SessionAPI`.
 - Create: `desktop/aip_product_entry_test.go`
 - Modify: `internal/aip/e2e/dependency_test.go`
 
-- [ ] Record P2 revision, review receipt, full per-package evidence, and known
+- [x] Record P2 revision, review receipt, full per-package evidence, and known
   environment-only failures.
-- [ ] Add a failing contract proving the product session owns no Run state and
+- [x] Add a failing contract proving the product session owns no Run state and
   calls one Host action for one submitted turn.
-- [ ] Add a failing CLI test proving `run` no longer constructs
+- [x] Add a failing CLI test proving `run` no longer constructs
   `control.Controller`, calls `boot.Build`, or writes legacy session state.
-- [ ] Add a failing Desktop test proving a local tab no longer stores
+- [x] Add a failing Desktop test proving a local tab no longer stores
   `control.SessionAPI` and two tabs can execute independently.
-- [ ] Add failing behavior tests for explicit attachments, understanding
+- [x] Add failing behavior tests for explicit attachments, understanding
   confirmation/correction, same-Run continuation, approval, stop, candidate
   delivery, and concise presentation.
-- [ ] Add a source dependency gate covering only product-entry files; low-level
+- [x] Add a source dependency gate covering only product-entry files; low-level
   reused implementation may retain source-compatible names.
 
 ### Task 2: Add The Thin AIP Product Session
@@ -76,14 +76,14 @@ or route AIP through `boot.Build`, `control.Controller`, or `SessionAPI`.
 - Modify: `internal/aip/app/compose.go`
 - Modify: `internal/aip/host/inspect.go`
 
-- [ ] Compose or receive one `TurnHost`; do not import `control`, `boot`, old
+- [x] Compose or receive one `TurnHost`; do not import `control`, `boot`, old
   task/goal/delivery policy, or old session persistence.
-- [ ] Keep only shell identity/configuration and an event cursor. Derive status
+- [x] Keep only shell identity/configuration and an event cursor. Derive status
   from Host inspection and receipts, not a mirrored state machine.
-- [ ] Expose typed actions for submit, confirm/correct, continue, stop, cancel,
+- [x] Expose typed actions for submit, confirm/correct, continue, stop, cancel,
   approval, inspect, history, candidate inspection, and Delivery apply.
-- [ ] Correlate request IDs and reject replay with changed input.
-- [ ] Support independent sessions over one Host and safe Host recomposition for
+- [x] Correlate request IDs and reject replay with changed input.
+- [x] Support independent sessions over one Host and safe Host recomposition for
   a model change while preserving the same persisted AIP conversation.
 
 **Responsibility replaced:** caller-specific request correlation, direct Host
@@ -180,7 +180,7 @@ its product-level command/approval/session state.
   `control.Controller`, `control.SessionAPI`, `RunTurn`, `SubmitDisplay`, or
   legacy completion/delivery policy.
 - [x] Run focused AIP, CLI, Desktop, frontend, and anti-shell E2E suites.
-- [ ] Run independent review and resolve every correctness finding with a
+- [x] Run independent review and resolve every correctness finding with a
   failing test first.
 - [x] Record production additions/deletions, removed hot paths, default model
   call changes, remaining owners, and exact evidence in a P3 stage report.
@@ -207,27 +207,27 @@ its product-level command/approval/session state.
 - [x] Migrate bot, heartbeat, recovery, and other top-level submitters to typed
   AIP actions without creating hidden Runs or restoring old authority.
 - [x] Prove every remaining top-level input enters AIP exactly once.
-- [ ] Independently review and commit P4.
+- [x] Independently review and commit P4.
 
 ## P5: Release Closure
 
 ### Task 10: Full Verification And Windows Candidate
 
-- [ ] Run AIP, all Go packages per package, `go vet`, Desktop Go, frontend,
+- [x] Run AIP, all Go packages per package, `go vet`, Desktop Go, frontend,
   Node, PowerShell, encoding, `git diff --check`, and install-layout checks.
-- [ ] Run black-box Desktop/CLI/ACP/Remote scenarios, including Word/PDF inputs,
+- [x] Run black-box Desktop/CLI/ACP/Remote scenarios, including Word/PDF inputs,
   two parallel Runs, same-workspace apply serialization, crash/restart, and
   Worker false-success/authority-escalation attempts.
-- [ ] Run the real-model evaluation matrix without treating model/environment
+- [x] Run the real-model evaluation matrix without treating model/environment
   failures as AIP fixes. Preserve receipts and redact credentials.
-- [ ] Build a reproducible candidate with revision and artifact hashes.
-- [ ] Verify Desktop shortcut and a fresh terminal `aip` resolve to that same
+- [x] Build a reproducible candidate with revision and artifact hashes.
+- [x] Verify Desktop shortcut and a fresh terminal `aip` resolve to that same
   candidate. Preserve the previous installed build and user data until all
   checks pass.
-- [ ] Update version/about/open-source notices and stage reports honestly.
-- [ ] Independently review the final branch, resolve findings with tests, and
+- [x] Update version/about/open-source notices and stage reports honestly.
+- [x] Independently review the final branch, resolve findings with tests, and
   commit the release candidate.
-- [ ] Publish only after the local candidate, source revision, and remote branch
+- [x] Publish only after the local candidate, source revision, and remote branch
   are identical. Do not claim completion from test counts alone.
 
 ## Completion Gate

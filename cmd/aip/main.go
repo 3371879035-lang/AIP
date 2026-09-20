@@ -34,6 +34,8 @@ func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stder
 		return 0
 	case "serve":
 		return runServe(ctx, arguments[1:], stdin, stdout, stderr)
+	case "run":
+		return runProductTurn(ctx, arguments[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown AIP command %q\n", arguments[0])
 		printHelp(stderr)
@@ -79,6 +81,7 @@ func printHelp(output io.Writer) {
 	fmt.Fprintln(output, "AIP development command")
 	fmt.Fprintln(output, "usage:")
 	fmt.Fprintln(output, "  aip version")
+	fmt.Fprintln(output, "  aip run [flags] PROMPT")
 	fmt.Fprintln(output, "  aip serve --config PATH --state-root PATH --candidate-root PATH")
 	fmt.Fprintln(output, "serve reads and writes newline-delimited JSON on stdin/stdout.")
 }

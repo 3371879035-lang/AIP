@@ -96,6 +96,46 @@ func TestCompiledCLIChatUsesOneAIPTurnAndPersistsHistory(t *testing.T) {
 	}
 }
 
+func TestCompiledHumanCLIUsesAIPProductSession(t *testing.T) {
+	var mu sync.Mutex
+	requestCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		requestCount++
+		mu.Unlock()
+		writeToolCall(writer, "chat-result", "aip_submit_turn", `{"disposition":"chat","message":"Hello from the AIP product."}`)
+	}))
+	defer server.Close()
+
+	binary := buildAIPBinary(t)
+	command := exec.Command(binary,
+		"run",
+		"--config", writeCLIConfig(t, server.URL),
+		"--state-root", t.TempDir(),
+		"--candidate-root", t.TempDir(),
+		"--conversation", "conversation-human-cli",
+		"Hello.",
+	)
+	command.Env = append(os.Environ(), "AIP_CLI_TEST_KEY=test-key")
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run aip product CLI: %v\nstderr:\n%s\nstdout:\n%s", err, stderr.String(), stdout.String())
+	}
+	if got := strings.TrimSpace(stdout.String()); got != "Hello from the AIP product." {
+		t.Fatalf("stdout = %q", got)
+	}
+	if strings.Contains(stderr.String(), "Controller") || strings.Contains(stderr.String(), "Reasonix") {
+		t.Fatalf("legacy product leaked into stderr: %s", stderr.String())
+	}
+	mu.Lock()
+	calls := requestCount
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("provider requests = %d, want 1", calls)
+	}
+}
+
 func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 	workspace := t.TempDir()
 	word := filepath.Join(t.TempDir(), "training-requirements.docx")

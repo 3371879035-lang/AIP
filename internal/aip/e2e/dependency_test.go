@@ -41,6 +41,27 @@ func TestScenarioH_CleanCompositionExcludesOldProductLifecycle(t *testing.T) {
 	}
 }
 
+func TestLocalProductEntriesExcludeLegacyProductOwners(t *testing.T) {
+	root := moduleRoot(t)
+	files := map[string][]string{
+		"internal/cli/cli.go":      {"boot.Build", "control.Controller", "ctrl.Run("},
+		"internal/cli/chat_tui.go": {"control.SessionAPI", "m.ctrl.SendWithRaw", "m.ctrl.SubmitDisplay"},
+		"desktop/tabs.go":          {"Ctrl control.SessionAPI"},
+		"desktop/app.go":           {"boot.Build", ".SubmitDisplay(", ".SubmitUserTurn(", ".SubmitEditedDisplay("},
+	}
+	for relative, forbidden := range files {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range forbidden {
+			if bytes.Contains(data, []byte(marker)) {
+				t.Errorf("%s retains legacy product owner marker %q", relative, marker)
+			}
+		}
+	}
+}
+
 func assertPathAbsent(t *testing.T, root, path string) {
 	t.Helper()
 	full := filepath.Join(root, filepath.FromSlash(path))

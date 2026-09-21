@@ -194,7 +194,7 @@ func deliverySuccessor(previous DeliveryRecord) DeliveryRecord {
 }
 
 func ValidateDeliveryForWork(record DeliveryRecord, run work.RunRecord, attempt work.AttemptRecord, acceptance AcceptanceRecord) error {
-	if err := validateDelivery(record); err != nil {
+	if err := ValidateDeliveryForCandidate(record, run, attempt); err != nil {
 		return err
 	}
 	if acceptance.runID != run.ID() || acceptance.runLineageID != run.LineageID() ||
@@ -202,11 +202,21 @@ func ValidateDeliveryForWork(record DeliveryRecord, run work.RunRecord, attempt 
 		acceptance.contractIdentity != run.ContractIdentity() {
 		return fmt.Errorf("Acceptance does not belong to supplied work")
 	}
-	if record.runID != run.ID() || record.runLineageID != run.LineageID() ||
-		record.attemptID != attempt.ID() || record.acceptanceID != acceptance.ID() ||
-		record.candidateID != attempt.CandidateID() || record.candidateHash != attempt.CandidateHash() ||
-		record.strength != acceptance.Strength() {
+	if record.acceptanceID != acceptance.ID() || record.strength != acceptance.Strength() {
 		return fmt.Errorf("Delivery does not belong to supplied work and Acceptance")
+	}
+	return nil
+}
+
+// ValidateDeliveryForCandidate checks identity independently of later assessments.
+func ValidateDeliveryForCandidate(record DeliveryRecord, run work.RunRecord, attempt work.AttemptRecord) error {
+	if err := validateDelivery(record); err != nil {
+		return err
+	}
+	if record.runID != run.ID() || record.runLineageID != run.LineageID() ||
+		record.attemptID != attempt.ID() || record.candidateID != attempt.CandidateID() ||
+		record.candidateHash != attempt.CandidateHash() {
+		return fmt.Errorf("Delivery does not belong to supplied candidate")
 	}
 	return nil
 }

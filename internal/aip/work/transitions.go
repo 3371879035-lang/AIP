@@ -247,6 +247,7 @@ func (g *Governor) resumeRun(run RunRecord, requestID, requestHash, turnID strin
 	run.predecessorTag = run.authenticationTag()
 	sequence := len(run.attemptIDs) + 1
 	run.attemptIDs = append(run.attemptIDs, fmt.Sprintf("attempt-%04d", sequence))
+	run.acceptanceID = ""
 	run.status = RunRunning
 	run.blockReason = ""
 	if requestID != "" {
@@ -321,25 +322,29 @@ func (g *Governor) CompleteRun(run RunRecord, acceptanceID string, updatedAt tim
 	return run, validateRun(run)
 }
 
-// AttachOutcomeDelivery links the candidate offered by the Outcome owner to
-// the same, not-yet-published terminal or blocked Run transition. It does not
-// create another Run version or own the Delivery record.
-func (g *Governor) AttachOutcomeDelivery(run RunRecord, deliveryID string) (RunRecord, error) {
+// AttachOutcome links the latest assessment and the candidate's independent
+// Delivery to the same unpublished Run transition. Reverification reuses the
+// Delivery; it does not repeat application or erase its recorded effects.
+func (g *Governor) AttachOutcome(run RunRecord, acceptanceID, deliveryID string) (RunRecord, error) {
 	if !g.owns(run.owner) {
 		return RunRecord{}, fmt.Errorf("run belongs to another Governor")
 	}
 	if run.status != RunCompleted && run.status != RunBlocked {
 		return RunRecord{}, fmt.Errorf("Run must be completed or blocked before offering a candidate")
 	}
-	if !validRecordID(deliveryID) {
-		return RunRecord{}, fmt.Errorf("valid Delivery id is required")
-	}
-	for _, existing := range run.deliveryRecordIDs {
-		if existing == deliveryID {
-			return RunRecord{}, fmt.Errorf("Delivery %q is already linked", deliveryID)
-		}
+	if !validRecordID(deliveryID) || !validRecordID(acceptanceID) {
+		return RunRecord{}, fmt.Errorf("valid Acceptance and Delivery ids are required")
 	}
 	run = cloneRun(run)
+	run.acceptanceID = acceptanceID
+	for index, existing := range run.deliveryRecordIDs {
+		if existing == deliveryID {
+			if index != len(run.deliveryRecordIDs)-1 {
+				return RunRecord{}, fmt.Errorf("cannot restore an older Delivery as current")
+			}
+			return run, validateRun(run)
+		}
+	}
 	run.deliveryRecordIDs = append(run.deliveryRecordIDs, deliveryID)
 	return run, validateRun(run)
 }

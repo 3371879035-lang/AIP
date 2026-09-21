@@ -7,9 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/outcome"
-	"reasonix/internal/aip/presentation"
 	"reasonix/internal/aip/work"
 )
 
@@ -48,19 +46,7 @@ func (h *TurnHost) CancelRun(ctx context.Context, conversationID, runID, reason 
 	if err := h.dependencies.Store.SaveRun(ctx, run, cancelled); err != nil {
 		return Receipt{}, fmt.Errorf("persist Run cancellation: %w", err)
 	}
-	view, err := presentation.Project(cancelled, outcome.Unverified, nil, nil)
-	if err != nil {
-		return Receipt{}, fmt.Errorf("project Run cancellation: %w", err)
-	}
-	return Receipt{
-		Disposition:  interaction.Run,
-		Message:      view.Summary,
-		RunID:        cancelled.ID(),
-		RunStatus:    cancelled.Status(),
-		Verification: outcome.Unverified,
-		Delivery:     outcome.DeliveryNone,
-		View:         &view,
-	}, nil
+	return h.InspectRun(conversationID, runID)
 }
 
 // ApplyDelivery publishes the latest authenticated candidate into the Run's
@@ -148,12 +134,6 @@ func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, del
 		}); err != nil {
 			return Receipt{}, fmt.Errorf("publish Delivery application result: %w", err)
 		}
-		receipt, err := h.InspectRun(conversationID, runID)
-		if err != nil {
-			return Receipt{}, err
-		}
-		receipt.DeliveryID = applied.ID()
-		receipt.Delivery = applied.Status()
-		return receipt, nil
+		return h.InspectRun(conversationID, runID)
 	})
 }

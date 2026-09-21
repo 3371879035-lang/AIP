@@ -106,6 +106,13 @@ func (state *conversationState) commit(request Request, modelInput string, resul
 		Observations:  append([]string(nil), result.Observations...),
 		ObservedTools: append([]toolObservation(nil), observed...),
 	})
+	if result.Disposition == Clarify && result.Contract != nil {
+		state.PendingUnderstandingID = result.UnderstandingID
+		state.PendingUnderstandingTurnID = request.TurnID
+	} else if request.InReplyToTurnID != "" || request.ConfirmUnderstandingID != "" || result.Disposition == Run {
+		state.PendingUnderstandingID = ""
+		state.PendingUnderstandingTurnID = ""
+	}
 	return nil
 }
 

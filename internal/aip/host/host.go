@@ -1010,36 +1010,31 @@ func (h *TurnHost) verifyAttempt(ctx context.Context, contract work.TaskContract
 	if err != nil {
 		return Receipt{}, fmt.Errorf("transition Run: %w", err)
 	}
-	deliveryID, err := h.nextID("delivery")
-	if err != nil {
-		return Receipt{}, err
-	}
 	limits := acceptance.UnmetConditions()
 	if acceptance.Strength() != outcome.Verified && len(limits) == 0 {
 		limits = []string{"required verification evidence is not available"}
 	}
-	delivery, err := h.dependencies.OutcomeGovernor.OfferCandidate(deliveryID, finalRun, finishedAttempt, candidate, acceptance, limits)
+	var delivery outcome.DeliveryRecord
+	if ids := run.DeliveryRecordIDs(); len(ids) != 0 {
+		delivery, err = h.dependencies.Store.LoadDelivery(h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), ids[len(ids)-1])
+	} else {
+		var deliveryID string
+		deliveryID, err = h.nextID("delivery")
+		if err == nil {
+			delivery, err = h.dependencies.OutcomeGovernor.OfferCandidate(deliveryID, finalRun, finishedAttempt, candidate, acceptance, limits)
+		}
+	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("offer candidate: %w", err)
 	}
-	finalRun, err = h.dependencies.WorkGovernor.AttachOutcomeDelivery(finalRun, delivery.ID())
+	finalRun, err = h.dependencies.WorkGovernor.AttachOutcome(finalRun, acceptance.ID(), delivery.ID())
 	if err != nil {
 		return Receipt{}, fmt.Errorf("link Delivery candidate: %w", err)
 	}
 	if err := h.dependencies.Store.PublishRunOutcome(ctx, run, finalRun, finishedAttempt, acceptance, delivery); err != nil {
 		return Receipt{}, fmt.Errorf("publish Run outcome: %w", err)
 	}
-	view, err := presentation.Project(finalRun, acceptance.Strength(), &delivery, evidenceIDs(evidence))
-	if err != nil {
-		return Receipt{}, fmt.Errorf("project user view: %w", err)
-	}
-
-	return Receipt{
-		Disposition: interaction.Run, Message: view.Summary,
-		RunID: run.ID(), AttemptID: finishedAttempt.ID(), EvidenceIDs: evidenceIDs(evidence),
-		AcceptanceID: acceptance.ID(), DeliveryID: delivery.ID(), RunStatus: finalRun.Status(),
-		Verification: acceptance.Strength(), Delivery: delivery.Status(), View: &view,
-	}, nil
+	return h.InspectRun(run.ConversationID(), run.ID())
 }
 
 func (h *TurnHost) blockVerificationIntegrityFailure(ctx context.Context, run work.RunRecord) error {

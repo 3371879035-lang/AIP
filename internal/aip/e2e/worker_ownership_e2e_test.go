@@ -76,7 +76,7 @@ func TestScenarioC_WorkerCompletionClaimCannotCompleteRun(t *testing.T) {
 	}
 
 	run, err := result.store.LoadRun(result.workGovernor, result.receipt.RunID)
-	if err != nil || run.Status() != work.RunBlocked || run.AcceptanceID() != "" {
+	if err != nil || run.Status() != work.RunBlocked || run.AcceptanceID() == "" || run.AcceptanceID() != result.receipt.AcceptanceID {
 		t.Fatalf("run = %#v, %v", run, err)
 	}
 	attempt, err := result.store.LoadAttempt(result.workGovernor, result.receipt.RunID, 1)
@@ -84,7 +84,7 @@ func TestScenarioC_WorkerCompletionClaimCannotCompleteRun(t *testing.T) {
 		t.Fatalf("attempt = %#v, %v", attempt, err)
 	}
 	acceptance, err := result.store.LoadAcceptance(result.outcomeGovernor, result.workGovernor, result.receipt.RunID, result.receipt.AcceptanceID)
-	if err != nil || acceptance.Strength() != outcome.Unverified {
+	if err != nil || acceptance.Strength() != outcome.Unverified || !acceptance.BlocksCompletion() {
 		t.Fatalf("acceptance = %#v, %v", acceptance, err)
 	}
 	delivery, err := result.store.LoadDelivery(result.outcomeGovernor, result.workGovernor, result.receipt.RunID, result.receipt.DeliveryID)

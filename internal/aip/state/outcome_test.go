@@ -64,7 +64,7 @@ func TestStorePersistsIndependentOutcomeRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err = workGovernor.AttachOutcomeDelivery(completed, delivery.ID())
+	completed, err = workGovernor.AttachOutcome(completed, acceptance.ID(), delivery.ID())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,10 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		TechnicalDetailAvailable: len(evidenceIDs) > 0,
 	}
 	if delivery != nil {
-		if delivery.RunID() != run.ID() || delivery.RunLineageID() != run.LineageID() || delivery.Strength() != verification {
+		// Delivery records the assessment at application time; the Run may now
+		// refer to a newer assessment of the same sealed candidate.
+		sameAssessment := run.AcceptanceID() == "" || run.AcceptanceID() == delivery.AcceptanceID()
+		if delivery.RunID() != run.ID() || delivery.RunLineageID() != run.LineageID() || (sameAssessment && delivery.Strength() != verification) {
 			return View{}, fmt.Errorf("Delivery does not match the projected Run and Verification")
 		}
 		view.Candidate = delivery.CandidatePath()

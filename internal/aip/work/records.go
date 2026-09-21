@@ -684,13 +684,16 @@ func validateRun(run RunRecord) error {
 			return fmt.Errorf("invalid linked record id %q", id)
 		}
 	}
+	if run.acceptanceID != "" && !validRecordID(run.acceptanceID) {
+		return fmt.Errorf("invalid latest Acceptance id")
+	}
 	switch run.status {
 	case RunRunning:
-		if run.blockReason != "" || run.terminalReason != "" || run.acceptanceID != "" {
+		if run.blockReason != "" || run.terminalReason != "" {
 			return fmt.Errorf("running run contains terminal state")
 		}
 	case RunBlocked:
-		if strings.TrimSpace(run.blockReason) == "" || run.terminalReason != "" || run.acceptanceID != "" {
+		if strings.TrimSpace(run.blockReason) == "" || run.terminalReason != "" {
 			return fmt.Errorf("blocked run requires a reason")
 		}
 	case RunCompleted:
@@ -698,7 +701,7 @@ func validateRun(run RunRecord) error {
 			return fmt.Errorf("completed run requires an acceptance id")
 		}
 	case RunFailed, RunCancelled:
-		if strings.TrimSpace(run.terminalReason) == "" || run.blockReason != "" || run.acceptanceID != "" {
+		if strings.TrimSpace(run.terminalReason) == "" || run.blockReason != "" {
 			return fmt.Errorf("terminal run requires a reason")
 		}
 	default:

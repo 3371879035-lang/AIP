@@ -44,18 +44,6 @@ func (h *TurnHost) InspectRun(conversationID, runID string) (Receipt, error) {
 	if run.ConversationID() != conversationID {
 		return Receipt{}, fmt.Errorf("Run %q belongs to another conversation", runID)
 	}
-	verification := outcome.Unverified
-	var evidenceIDs []string
-	if run.AcceptanceID() != "" {
-		acceptance, loadErr := h.dependencies.Store.LoadAcceptance(
-			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), run.AcceptanceID(),
-		)
-		if loadErr != nil {
-			return Receipt{}, fmt.Errorf("load Acceptance: %w", loadErr)
-		}
-		verification = acceptance.Strength()
-		evidenceIDs = acceptance.EvidenceIDs()
-	}
 	var delivery *outcome.DeliveryRecord
 	deliveryIDs := run.DeliveryRecordIDs()
 	if len(deliveryIDs) != 0 {
@@ -67,14 +55,36 @@ func (h *TurnHost) InspectRun(conversationID, runID string) (Receipt, error) {
 		}
 		delivery = &loaded
 	}
+	acceptanceID := run.AcceptanceID()
+	if acceptanceID == "" && delivery != nil {
+		// Blocked work can still have an assessed candidate available for delivery.
+		acceptanceID = delivery.AcceptanceID()
+	}
+	verification := outcome.Unverified
+	var evidenceIDs []string
+	var limits []string
+	if acceptanceID != "" {
+		acceptance, loadErr := h.dependencies.Store.LoadAcceptance(
+			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, run.ID(), acceptanceID,
+		)
+		if loadErr != nil {
+			return Receipt{}, fmt.Errorf("load Acceptance: %w", loadErr)
+		}
+		verification = acceptance.Strength()
+		evidenceIDs = acceptance.EvidenceIDs()
+		limits = acceptance.UnmetConditions()
+	}
 	view, err := presentation.Project(run, verification, delivery, evidenceIDs)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("project Run: %w", err)
 	}
+	if acceptanceID != "" {
+		view.Limits = limits
+	}
 	receipt := Receipt{
 		Disposition: interaction.Run, Message: view.Summary, RunID: run.ID(),
 		RunStatus: run.Status(), Verification: verification, Delivery: outcome.DeliveryNone,
-		EvidenceIDs: append([]string(nil), evidenceIDs...), AcceptanceID: run.AcceptanceID(), View: &view,
+		EvidenceIDs: evidenceIDs, AcceptanceID: acceptanceID, View: &view,
 	}
 	attemptIDs := run.AttemptIDs()
 	if len(attemptIDs) != 0 {

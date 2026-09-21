@@ -214,10 +214,8 @@ func (s *Store) SaveDeliveryCandidate(ctx context.Context, run work.RunRecord, a
 	return rootedAtomicCreate(root, filepath.Join(runDir, deliveryFile(record.ID(), record.Version())), data, 0o600)
 }
 
-// PublishRunOutcome durably creates the Delivery candidate before committing
-// the Run successor. The Run version is the authoritative commit record, so a
-// completed or verification-blocked Run cannot become visible without its
-// matching Delivery already present.
+// PublishRunOutcome commits the assessment and Delivery together through the
+// Run version. Reverification preserves an existing Delivery unchanged.
 func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun work.RunRecord, attempt work.AttemptRecord, acceptance outcome.AcceptanceRecord, delivery outcome.DeliveryRecord) error {
 	if err := contextError(ctx); err != nil {
 		return err
@@ -225,8 +223,15 @@ func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun wor
 	if previousRun.Status() != work.RunRunning || (finalRun.Status() != work.RunCompleted && finalRun.Status() != work.RunBlocked) {
 		return fmt.Errorf("Run outcome publication requires a running Run and completed or blocked successor")
 	}
-	if delivery.Status() != outcome.DeliveryCandidate || delivery.Version() != 1 {
-		return fmt.Errorf("Run outcome publication requires an initial Delivery candidate")
+	previousIDs := previousRun.DeliveryRecordIDs()
+	reusing := len(previousIDs) != 0 && previousIDs[len(previousIDs)-1] == delivery.ID()
+	if !reusing && (delivery.Status() != outcome.DeliveryCandidate || delivery.Version() != 1) {
+		return fmt.Errorf("new Delivery must be an initial candidate")
+	}
+	if finalRun.AcceptanceID() != acceptance.ID() || acceptance.RunID() != finalRun.ID() ||
+		acceptance.RunLineageID() != finalRun.LineageID() || acceptance.AttemptID() != attempt.ID() ||
+		acceptance.ContractRevisionID() != finalRun.ContractRevisionID() || acceptance.ContractIdentity() != finalRun.ContractIdentity() {
+		return fmt.Errorf("latest Acceptance does not match the published work")
 	}
 	deliveryIDs := finalRun.DeliveryRecordIDs()
 	if len(deliveryIDs) == 0 || deliveryIDs[len(deliveryIDs)-1] != delivery.ID() {
@@ -235,8 +240,13 @@ func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun wor
 	if err := work.ValidateRunSuccessor(previousRun, finalRun); err != nil {
 		return err
 	}
-	if err := outcome.ValidateDeliveryForWork(delivery, finalRun, attempt, acceptance); err != nil {
+	if err := outcome.ValidateDeliveryForCandidate(delivery, finalRun, attempt); err != nil {
 		return err
+	}
+	if !reusing {
+		if err := outcome.ValidateDeliveryForWork(delivery, finalRun, attempt, acceptance); err != nil {
+			return err
+		}
 	}
 	root, runDir, err := s.openCurrentWork(previousRun, attempt)
 	if err != nil {
@@ -246,7 +256,12 @@ func (s *Store) PublishRunOutcome(ctx context.Context, previousRun, finalRun wor
 	if err := requirePersisted(root, filepath.Join(runDir, acceptanceFile(acceptance.ID())), acceptance); err != nil {
 		return fmt.Errorf("compare Acceptance: %w", err)
 	}
-	if err := createOrRequireRecord(root, filepath.Join(runDir, deliveryFile(delivery.ID(), delivery.Version())), delivery); err != nil {
+	deliveryPath := filepath.Join(runDir, deliveryFile(delivery.ID(), delivery.Version()))
+	if reusing {
+		if err := requirePersisted(root, deliveryPath, delivery); err != nil {
+			return fmt.Errorf("compare retained Delivery: %w", err)
+		}
+	} else if err := createOrRequireRecord(root, deliveryPath, delivery); err != nil {
 		return fmt.Errorf("persist Delivery candidate: %w", err)
 	}
 	if err := requireLatestRun(root, runDir, previousRun); err != nil {

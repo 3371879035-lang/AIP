@@ -84,12 +84,6 @@ type conversationRuntime struct {
 	session *agent.Session
 	state   conversationState
 	loaded  bool
-	pending *pendingUnderstanding
-}
-
-type pendingUnderstanding struct {
-	id     string
-	turnID string
 }
 
 // HistoryItem is the public, validated result of one parent-conversation
@@ -204,11 +198,6 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 		session: runtime.session.CloneWithMessages(nextMessages), state: runtime.state, loaded: true,
 	}
 	nextRuntime.state.Turns = append([]committedTurn(nil), runtime.state.Turns...)
-	if runtime.pending != nil {
-		copy := *runtime.pending
-		nextRuntime.pending = &copy
-	}
-	commitUnderstanding(nextRuntime, request, result)
 	commitRequest := request
 	if d.store == nil && commitRequest.RequestID == "" {
 		commitRequest.RequestID = fmt.Sprintf("%s-%d", request.TurnID, len(runtime.state.Turns)+1)
@@ -223,13 +212,11 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 			runtime.loaded = false
 			runtime.session = nil
 			runtime.state = conversationState{}
-			runtime.pending = nil
 			return Result{}, err
 		}
 	}
 	runtime.session = nextRuntime.session
 	runtime.state = nextRuntime.state
-	runtime.pending = nextRuntime.pending
 	return result, nil
 }
 
@@ -307,9 +294,6 @@ func (d *ProviderDecider) loadConversation(runtime *conversationRuntime, convers
 	}
 	runtime.session = session
 	runtime.state = state
-	if state.PendingUnderstandingID != "" {
-		runtime.pending = &pendingUnderstanding{id: state.PendingUnderstandingID, turnID: state.PendingUnderstandingTurnID}
-	}
 	runtime.loaded = true
 	return nil
 }
@@ -390,32 +374,16 @@ func validateCorrelation(runtime *conversationRuntime, request Request) error {
 	if request.InReplyToTurnID == "" && request.ConfirmUnderstandingID == "" {
 		return nil
 	}
-	if runtime.pending == nil {
+	if runtime.state.PendingUnderstandingID == "" {
 		return fmt.Errorf("%w: no current understanding is awaiting this response", ErrInteractionSemantics)
 	}
-	if request.InReplyToTurnID != "" && request.InReplyToTurnID != runtime.pending.turnID {
+	if request.InReplyToTurnID != "" && request.InReplyToTurnID != runtime.state.PendingUnderstandingTurnID {
 		return fmt.Errorf("%w: response targets a stale interaction turn", ErrInteractionSemantics)
 	}
-	if request.ConfirmUnderstandingID != "" && request.ConfirmUnderstandingID != runtime.pending.id {
+	if request.ConfirmUnderstandingID != "" && request.ConfirmUnderstandingID != runtime.state.PendingUnderstandingID {
 		return fmt.Errorf("%w: confirmation targets a stale understanding", ErrInteractionSemantics)
 	}
 	return nil
-}
-
-func commitUnderstanding(runtime *conversationRuntime, request Request, result Result) {
-	if result.Disposition == Clarify && result.Contract != nil {
-		runtime.pending = &pendingUnderstanding{
-			id: result.UnderstandingID, turnID: request.TurnID,
-		}
-		runtime.state.PendingUnderstandingID = result.UnderstandingID
-		runtime.state.PendingUnderstandingTurnID = request.TurnID
-		return
-	}
-	if request.InReplyToTurnID != "" || request.ConfirmUnderstandingID != "" || result.Disposition == Run {
-		runtime.pending = nil
-		runtime.state.PendingUnderstandingID = ""
-		runtime.state.PendingUnderstandingTurnID = ""
-	}
 }
 
 func understandingID(draft work.ContractDraft, inputs []work.InputArtifact) (string, error) {

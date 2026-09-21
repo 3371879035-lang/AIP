@@ -214,7 +214,7 @@ func newSucceededChainWithDraft(t *testing.T, runID string, draft work.ContractD
 	return newSucceededChainWithInputs(t, runID, draft, nil)
 }
 
-func newSucceededChainWithInputs(t *testing.T, runID string, draft work.ContractDraft, inputs []work.InputArtifact) chain {
+func newSucceededChainWithInputs(t *testing.T, runID string, draft work.ContractDraft, inputs []work.InputArtifact, edits ...func(work.Candidate)) chain {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
@@ -244,6 +244,9 @@ func newSucceededChainWithInputs(t *testing.T, runID string, draft work.Contract
 	}
 	if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), "result.txt"), []byte("candidate"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	for _, edit := range edits {
+		edit(candidate)
 	}
 	finished, err := governor.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0).UTC())
 	if err != nil {

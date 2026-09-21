@@ -103,3 +103,11 @@ Work 已持有经过校验的原始快照，Delivery 已有 `CandidateChanges`�
 - 独立代码复核未发现新增缺陷。部分应用/冲突日志和发布中途崩溃已有基础回归，但本次尚未加入它们与重新验证组合的故障注入；真实模型实验数据仍属于此前版本。
 - 验证结果：AIP 全包及 CLI 回归、Desktop Go 测试、AIP/CLI `go vet`、Windows 构建失败与安装升级测试、`git diff --check` 通过。前后两轮合计生产代码净减少 4 行；行数不是验收条件，新增的状态关联用于保存实际验收与交付事实。
 - 下一项需复现的功能缺口：当前成功产出候选后的“继续”统一重跑验证。真正的代码缺陷导致必需检查失败时，是否能在同一 Run 进入修复而非重复检查，仍需单独验证；本次不宣称已解决该问题。
+
+### 本次安装结果
+
+- 已从干净源码 `c95e3db4984c0ed907ca420cc4e085e3e1c1f146` 构建并安装 `v1.0.1-preview.20260921.3`，无 `+dirty`。
+- Desktop SHA256：`f55ac36cfc942cda8e586ab2075e3eb4fd333eca53e71b906265f10aa0751e34`；CLI SHA256：`501e6abd76bb0d3ea619e0b766505aaf1c195937e0c10e09f113a0929f5c9aa3`。
+- 桌面 `AIP.lnk`、Programs/AIP、WindowsApps、Local/AIP 三个 CLI 入口与候选 hash 一致；按机器/用户 PATH 解析的 `aip version` 返回 `.3` 和上述源码提交。
+- 上一版程序备份于 `Programs/AIP/backups/20260921-130821474`；旧 Local/AIP 命令入口另保留于 `20260921-130852498`。未更改用户会话或模型配置。
+- 隔离 `AIP_HOME` 的 Desktop 启动与输入空闲检查通过；这不是完整原生 UI 聊天复验。源码已推送 `aip-clean-core-design`，未合并 main，也未发布 GitHub Release 二进制附件。

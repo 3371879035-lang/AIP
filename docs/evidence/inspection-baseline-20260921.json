@@ -1,0 +1,26 @@
+{
+  "date": "2026-09-21",
+  "branch": "aip-clean-core-design",
+  "binary_revision": "ae5df451c068bbfd59ec0e585c72dbec72ea8fa9",
+  "version": "v1.0.1-preview.20260921.2",
+  "model": "deepseek-v4-flash",
+  "currency": "USD",
+  "price_source": "local configuration, not supplier invoice",
+  "raw_receipts_root": "artifacts/experiments/minimal-execution",
+  "rounds": [
+    {"directory": "20260921-baseline-comparison", "scope": "verifier boundary", "passed": 7, "cases": 9, "calls": 28, "estimated_cost": 0.00594286, "final_source": false},
+    {"directory": "20260921-baseline-comparison-schema", "scope": "verifier boundary", "passed": 9, "cases": 9, "calls": 27, "estimated_cost": 0.008029, "final_source": false},
+    {"directory": "20260921-comparison-final", "scope": "verifier boundary", "passed": 8, "cases": 9, "calls": 28, "estimated_cost": 0.008877204, "final_source": true},
+    {"directory": "20260921-comparison-end-to-end", "scope": "implementation oracle and delivery, not full verification", "passed": 4, "cases": 4, "calls": 51, "estimated_cost": 0.0172965128, "partially_verified": 3, "unverified": 1, "final_source": false},
+    {"directory": "20260921-comparison-final-end-to-end", "scope": "implementation oracle and delivery, not full verification", "passed": 4, "cases": 4, "calls": 55, "estimated_cost": 0.023934624, "partially_verified": 4, "unverified": 0, "final_source": true}
+  ],
+  "total": {"cases": 35, "calls": 189, "estimated_cost": 0.0640802008},
+  "remaining_observations": [
+    "Final correct-2: missing-directory error cited alongside valid comparison; claim downgraded to unavailable.",
+    "Intermediate architecture-2: inspector output reached max tokens (8192), invalid JSON, delivery remained unverified.",
+    "Final four implementation cases are partially verified, not fully verified.",
+    "Full-repository scan was not all green. See report for environment and legacy artifact failures.",
+    "Windows skipped POSIX directory-mode regression. Native package startup is not full UI verification."
+  ],
+  "v1_complete": false
+}

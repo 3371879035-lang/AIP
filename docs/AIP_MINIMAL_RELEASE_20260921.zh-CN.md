@@ -2,6 +2,8 @@
 
 日期：2026-09-21。分支：`aip-clean-core-design`。
 
+后续基线证据修复与新预览版见 [验证基线修复记录](AIP_INSPECTION_BASELINE_20260921.zh-CN.md)。本文件保留前一版的实际结果，不回填为后续版本成绩。
+
 本轮交付的是极简执行预览版，不是“V1 全部完成”。沿用现有 Work、Authority、Outcome 和执行循环，没有增加 Agent、规划层、权限框架或 Sandbox。前一轮实现及局限见 [实现记录](AIP_MINIMAL_EXECUTION_20260921.zh-CN.md)。
 
 ## 本轮补齐

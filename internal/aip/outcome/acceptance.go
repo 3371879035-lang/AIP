@@ -69,10 +69,7 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 	blocksCompletion := false
 	var unmet []string
 	for _, item := range evidence {
-		if !g.owner.Owns(item.owner) || item.runID != run.ID() || item.runLineageID != run.LineageID() ||
-			item.attemptID != attempt.ID() || item.contractRevisionID != contract.ID() ||
-			item.contractIdentity != contract.Identity() || item.candidateID != attempt.CandidateID() ||
-			item.candidateHash != attempt.CandidateHash() || !validID(item.id) {
+		if !g.owner.Owns(item.owner) || ValidateEvidenceForWork(item, contract, run, attempt) != nil {
 			return AcceptanceRecord{}, fmt.Errorf("Evidence does not belong to current Acceptance inputs")
 		}
 		if _, exists := seen[item.id]; exists {
@@ -143,9 +140,15 @@ func ValidateEvidenceForWork(record EvidenceRecord, contract work.TaskContractRe
 	}
 	if record.runID != run.ID() || record.runLineageID != run.LineageID() ||
 		record.attemptID != attempt.ID() || record.contractRevisionID != contract.ID() ||
-		record.contractIdentity != contract.Identity() || record.candidateID != attempt.CandidateID() ||
-		record.candidateHash != attempt.CandidateHash() {
+		record.contractIdentity != contract.Identity() {
 		return fmt.Errorf("Evidence does not belong to the supplied work chain")
+	}
+	// Live execution observations survive sealing, but cannot testify about the
+	// final candidate. Harness findings always remain bound to the exact seal.
+	live := record.candidateID == "" && record.candidateHash == "" &&
+		(record.source == SourceExecution || record.source == SourceDiagnosis)
+	if !live && (record.candidateID != attempt.CandidateID() || record.candidateHash != attempt.CandidateHash()) {
+		return fmt.Errorf("Evidence does not match the candidate seal")
 	}
 	return nil
 }

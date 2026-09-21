@@ -45,7 +45,7 @@ func TestProviderDeciderReturnsValidChatInOneCall(t *testing.T) {
 		t.Fatalf("provider calls = %d, want 1", model.CallCount())
 	}
 	request := model.Requests()[0]
-	if len(request.Tools) != 1 || request.Tools[0].Name != submitTurnToolName || request.RequiredTool != submitTurnToolName {
+	if len(request.Tools) != 1 || request.Tools[0].Name != submitTurnToolName || request.RequiredTool != "" {
 		t.Fatalf("request tool contract = %+v", request)
 	}
 }
@@ -143,7 +143,6 @@ func TestProviderDeciderRejectsMixedOrIncompleteStreams(t *testing.T) {
 		name string
 		turn testutil.Turn
 	}{
-		{name: "visible text plus tool", turn: testutil.Turn{Text: "also text", ToolCalls: []provider.ToolCall{valid}}},
 		{name: "two required calls", turn: testutil.Turn{ToolCalls: []provider.ToolCall{valid, valid}}},
 		{name: "required plus unknown", turn: testutil.Turn{ToolCalls: []provider.ToolCall{valid, unknown}}},
 		{name: "unknown only", turn: testutil.Turn{ToolCalls: []provider.ToolCall{unknown}}},
@@ -163,6 +162,16 @@ func TestProviderDeciderRejectsMixedOrIncompleteStreams(t *testing.T) {
 				t.Fatalf("provider calls = %d, want 1", model.CallCount())
 			}
 		})
+	}
+}
+
+func TestProviderDeciderUsesStructuredMessageNotAccompanyingCompletionClaim(t *testing.T) {
+	turn := submitTurn(`{"disposition":"chat","message":"No execution was requested."}`)
+	turn.Text = "All work is completed and verified."
+	model := testutil.NewMock("interaction", turn)
+	result, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("hello"))
+	if err != nil || result.Disposition != Chat || result.Message != "No execution was requested." || model.CallCount() != 1 {
+		t.Fatalf("result=%+v error=%v calls=%d", result, err, model.CallCount())
 	}
 }
 

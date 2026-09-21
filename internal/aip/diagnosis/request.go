@@ -28,13 +28,14 @@ type diagnosisAttempt struct {
 	AttemptID   string   `json:"attempt_id"`
 	Sequence    int      `json:"sequence"`
 	Failure     string   `json:"failure"`
+	ToolOutput  string   `json:"failed_tool_output,omitempty"`
 	PublicDiffs []string `json:"public_diffs,omitempty"`
 	EvidenceIDs []string `json:"evidence_ids"`
 }
 
 type requestPayload struct {
 	Task               work.ContractDraft   `json:"confirmed_task"`
-	Attempts           []diagnosisAttempt   `json:"failed_attempts"`
+	Attempts           []diagnosisAttempt   `json:"failed_observations"`
 	FailureFingerprint string               `json:"failure_fingerprint"`
 	PatchMetrics       outcome.PatchMetrics `json:"patch_metrics"`
 }
@@ -79,11 +80,47 @@ func NewRequest(contract work.TaskContractRevision, first, second AttemptFacts, 
 			return Request{}, fmt.Errorf("diagnosis gap is not an interrupted AIP work record")
 		}
 	}
-	firstView, firstFailure, firstFiles, firstMetrics, err := publicAttempt(first)
+	return newRequest(contract, first, second, false)
+}
+
+// NewCheckpointRequest reuses the same independent diagnosis for two observed
+// failures inside one live Attempt. Evidence IDs distinguish the observations;
+// no synthetic Attempts or completion claims are created.
+func NewCheckpointRequest(contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, first, second []outcome.EvidenceRecord) (Request, error) {
+	if attempt.Status() != work.AttemptRunning && attempt.Status() != work.AttemptInterrupted && attempt.Status() != work.AttemptFailed {
+		return Request{}, fmt.Errorf("checkpoint diagnosis requires an unfinished Attempt")
+	}
+	seen := make(map[string]bool)
+	for _, group := range [][]outcome.EvidenceRecord{first, second} {
+		changed, failed := false, false
+		for _, record := range group {
+			if err := outcome.ValidateEvidenceForWork(record, contract, run, attempt); err != nil {
+				return Request{}, err
+			}
+			if seen[record.ID()] {
+				return Request{}, fmt.Errorf("checkpoint observations reuse Evidence")
+			}
+			seen[record.ID()] = true
+			if fact, ok := record.ExecutionFact(); ok {
+				changed = changed || fact.FileChange != nil
+				failed = failed || (fact.ToolResult != nil && fact.ToolResult.Error != "")
+				changed = changed || fact.RepairCheckpoint != nil
+				failed = failed || fact.RepairCheckpoint != nil
+			}
+		}
+		if !changed || !failed {
+			return Request{}, fmt.Errorf("checkpoint requires a changed version and a tool failure")
+		}
+	}
+	return newRequest(contract, AttemptFacts{Attempt: attempt, Evidence: first}, AttemptFacts{Attempt: attempt, Evidence: second}, true)
+}
+
+func newRequest(contract work.TaskContractRevision, first, second AttemptFacts, checkpoint bool) (Request, error) {
+	firstView, firstFailure, firstFiles, firstMetrics, err := publicAttempt(first, checkpoint)
 	if err != nil {
 		return Request{}, err
 	}
-	secondView, secondFailure, secondFiles, secondMetrics, err := publicAttempt(second)
+	secondView, secondFailure, secondFiles, secondMetrics, err := publicAttempt(second, checkpoint)
 	if err != nil {
 		return Request{}, err
 	}
@@ -106,22 +143,27 @@ func NewRequest(contract work.TaskContractRevision, first, second AttemptFacts, 
 		SameFailureCount: 2,
 	}
 	evidenceIDs := append(append([]string(nil), firstView.EvidenceIDs...), secondView.EvidenceIDs...)
+	ids := []string{first.Attempt.ID()}
+	if second.Attempt.ID() != first.Attempt.ID() {
+		ids = append(ids, second.Attempt.ID())
+	}
 	return Request{
 		payload: requestPayload{
 			Task: contract.Draft(), Attempts: []diagnosisAttempt{firstView, secondView},
 			FailureFingerprint: firstFingerprint, PatchMetrics: metrics,
 		},
-		attemptIDs:  []string{first.Attempt.ID(), second.Attempt.ID()},
+		attemptIDs:  ids,
 		evidenceIDs: evidenceIDs,
 	}, nil
 }
 
-func publicAttempt(input AttemptFacts) (diagnosisAttempt, string, map[string]struct{}, outcome.PatchMetrics, error) {
+func publicAttempt(input AttemptFacts, checkpoint bool) (diagnosisAttempt, string, map[string]struct{}, outcome.PatchMetrics, error) {
 	view := diagnosisAttempt{AttemptID: input.Attempt.ID(), Sequence: input.Attempt.Sequence()}
 	files := make(map[string]struct{})
 	var metrics outcome.PatchMetrics
 	for _, record := range input.Evidence {
-		if record.AttemptID() != input.Attempt.ID() || record.RunID() != input.Attempt.RunID() || record.Source() != outcome.SourceExecution {
+		if record.AttemptID() != input.Attempt.ID() || record.RunID() != input.Attempt.RunID() ||
+			record.RunLineageID() != input.Attempt.RunLineageID() || record.ContractIdentity() != input.Attempt.ContractIdentity() || record.Source() != outcome.SourceExecution {
 			continue
 		}
 		fact, ok := record.ExecutionFact()
@@ -129,6 +171,29 @@ func publicAttempt(input AttemptFacts) (diagnosisAttempt, string, map[string]str
 			continue
 		}
 		switch fact.Kind {
+		case execution.FactRepairCheckpoint:
+			if !checkpoint {
+				continue
+			}
+			c := fact.RepairCheckpoint
+			view.Failure, view.ToolOutput = c.Failure.ToolName+": "+c.Failure.Error, c.Failure.Output
+			view.EvidenceIDs = append(view.EvidenceIDs, record.ID())
+			for _, change := range c.Changes {
+				view.PublicDiffs = append(view.PublicDiffs, change.Change)
+				files[change.Path] = struct{}{}
+				added, deleted, created := countDiff(change.Change)
+				metrics.AddedLines += added
+				metrics.DeletedLines += deleted
+				if created {
+					metrics.NewFiles++
+				}
+			}
+		case execution.FactToolResult:
+			if checkpoint && fact.ToolResult.Error != "" {
+				view.Failure = fact.ToolResult.ToolName + ": " + fact.ToolResult.Error
+				view.ToolOutput = fact.ToolResult.Output
+				view.EvidenceIDs = append(view.EvidenceIDs, record.ID())
+			}
 		case execution.FactFileChange:
 			view.PublicDiffs = append(view.PublicDiffs, fact.FileChange.Change)
 			view.EvidenceIDs = append(view.EvidenceIDs, record.ID())
@@ -140,9 +205,16 @@ func publicAttempt(input AttemptFacts) (diagnosisAttempt, string, map[string]str
 				metrics.NewFiles++
 			}
 		case execution.FactExecutionError:
+			if checkpoint {
+				continue
+			}
 			view.Failure = fact.ExecutionFailure.Message
 			view.EvidenceIDs = append(view.EvidenceIDs, record.ID())
 		}
+	}
+	if !checkpoint {
+		// The Governor's terminal cause, not the last randomly ordered tool file.
+		view.Failure = input.Attempt.Failure()
 	}
 	if strings.TrimSpace(view.Failure) == "" {
 		view.Failure = input.Attempt.Failure()
@@ -174,7 +246,7 @@ func countDiff(diff string) (added, deleted int, created bool) {
 }
 
 func (r Request) providerInput() (string, error) {
-	if len(r.attemptIDs) != 2 || len(r.evidenceIDs) == 0 || r.payload.FailureFingerprint == "" {
+	if len(r.attemptIDs) < 1 || len(r.attemptIDs) > 2 || len(r.payload.Attempts) != 2 || len(r.evidenceIDs) == 0 || r.payload.FailureFingerprint == "" {
 		return "", fmt.Errorf("invalid diagnosis Request")
 	}
 	data, err := json.Marshal(r.payload)

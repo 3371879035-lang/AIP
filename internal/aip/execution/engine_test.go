@@ -16,6 +16,7 @@ import (
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/event"
+	"reasonix/internal/permission"
 	"reasonix/internal/provider"
 	"reasonix/internal/sandbox"
 )
@@ -145,6 +146,10 @@ func newRequest(t *testing.T) (execution.Request, authority.Grant) {
 }
 
 func newRequestWithCapabilities(t *testing.T, extra ...authority.Capability) (execution.Request, authority.Grant) {
+	return newRequestWithPolicy(t, nil, extra...)
+}
+
+func newRequestWithPolicy(t *testing.T, policy *permission.Policy, extra ...authority.Capability) (execution.Request, authority.Grant) {
 	t.Helper()
 	workGovernor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
@@ -169,6 +174,7 @@ func newRequestWithCapabilities(t *testing.T, extra ...authority.Capability) (ex
 	capabilities := []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete}
 	capabilities = append(capabilities, extra...)
 	grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, authority.Scope{
+		ToolPolicy:      policy,
 		Capabilities:    capabilities,
 		ReadRoots:       []string{candidate},
 		DisclosureRoots: []string{candidate},

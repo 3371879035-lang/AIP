@@ -268,7 +268,7 @@ func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (Receipt
 			return Receipt{}, prepareErr
 		}
 		receipt, runErr := h.executeWithAcquiredActivity(ctx, preparedRun.run.ConversationID(), preparedRun.run.ID(), runLease, func(runCtx context.Context) (Receipt, error) {
-			return h.executeAttempt(runCtx, preparedRun.contract, preparedRun.run, preparedRun.attempt, preparedRun.grant, preparedRun.candidate, preparedRun.identity)
+			return h.executeAttempt(runCtx, preparedRun.contract, preparedRun.run, preparedRun.attempt, preparedRun.grant, preparedRun.candidate, preparedRun.identity, result.Observations...)
 		})
 		receipt.RequestID = prepared.request.RequestID
 		receipt.TurnID = prepared.request.TurnID
@@ -693,11 +693,30 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 			Delivery: outcome.DeliveryNone, View: &view,
 		}, nil
 	}
-	repairDiagnosis, diagnosisEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt, history)
+	repairDiagnosis, diagnosisEvidence, err := h.restoreRepairReview(ctx, contract, blockedRun, previousAttempt, history)
 	if err != nil {
 		return Receipt{}, err
 	}
-	if repairDiagnosis != nil && repairDiagnosis.Scope != outcome.RepairLocal {
+	liveReview := repairDiagnosis != nil
+	terminalDiagnosis, terminalEvidence, err := h.repairDiagnosisBeforeThirdAttempt(ctx, contract, blockedRun, previousAttempt, history)
+	if err != nil {
+		return Receipt{}, err
+	}
+	coveredThrough := func(result *outcome.RepairDiagnosis) int {
+		if result != nil {
+			for _, item := range history {
+				if item.ID() == result.AttemptIDs[len(result.AttemptIDs)-1] {
+					return item.Sequence()
+				}
+			}
+		}
+		return 0
+	}
+	if terminalDiagnosis != nil && coveredThrough(terminalDiagnosis) >= coveredThrough(repairDiagnosis) {
+		repairDiagnosis, diagnosisEvidence, liveReview = terminalDiagnosis, terminalEvidence, false
+	}
+	if repairDiagnosis != nil && repairDiagnosis.Scope != outcome.RepairLocal && repairDiagnosis.Scope != outcome.RepairStructural &&
+		(!liveReview || repairDiagnosis.Scope == outcome.RepairSemantic || repairDiagnosis.Scope == outcome.RepairNoChange) {
 		view, projectErr := presentation.ProjectRepairDiagnosis(blockedRun, *repairDiagnosis, diagnosisEvidence)
 		if projectErr != nil {
 			return Receipt{}, fmt.Errorf("project repair diagnosis: %w", projectErr)
@@ -731,7 +750,14 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 	if err := h.dependencies.Store.SaveResumption(ctx, blockedRun, resumedRun, nextAttempt); err != nil {
 		return Receipt{}, fmt.Errorf("persist Run resumption: %w", err)
 	}
-	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate, identity)
+	var guidance []string
+	if repairDiagnosis != nil {
+		guidance = append(guidance, "Independent repair diagnosis (not new authority): "+string(repairDiagnosis.Scope)+"\n"+repairDiagnosis.Explanation+"\n"+repairDiagnosis.NextStep)
+		if liveReview {
+			guidance = append(guidance, "The user explicitly requested continuation after a repair pause. First inspect the unresolved cause and prerequisites using current facts. This is not evidence that they are resolved, permission to change the goal, or a request to repeat the failed patch.")
+		}
+	}
+	return h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate, identity, guidance...)
 }
 
 func (h *TurnHost) attemptHistory(run work.RunRecord) ([]work.AttemptRecord, error) {
@@ -798,6 +824,9 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 		}
 		for _, record := range records {
 			if existing, ok := record.RepairDiagnosis(); ok {
+				if len(existing.AttemptIDs) != 2 {
+					continue // Live-loop observations are not this cross-Attempt pair.
+				}
 				if err := request.ValidateResult(existing); err != nil {
 					return nil, nil, fmt.Errorf("validate persisted Repair diagnosis: %w", err)
 				}
@@ -805,29 +834,16 @@ func (h *TurnHost) repairDiagnosisBeforeThirdAttempt(ctx context.Context, contra
 			}
 		}
 	}
-	result, err := h.dependencies.Diagnoser.Diagnose(ctx, request)
-	if err != nil {
-		return nil, nil, fmt.Errorf("diagnose repeated failure: %w", err)
-	}
-	if err := request.ValidateResult(result); err != nil {
-		return nil, nil, fmt.Errorf("validate Repair diagnosis: %w", err)
-	}
-	id, err := h.nextID("evidence")
+	record, err := h.diagnoseRepair(ctx, contract, run, latest, request)
 	if err != nil {
 		return nil, nil, err
 	}
-	record, err := h.dependencies.OutcomeGovernor.RecordRepairDiagnosis(id, contract, run, latest, result)
-	if err != nil {
-		return nil, nil, fmt.Errorf("record Repair diagnosis: %w", err)
-	}
-	if err := h.dependencies.Store.SaveEvidence(ctx, contract, run, latest, record); err != nil {
-		return nil, nil, fmt.Errorf("persist Repair diagnosis: %w", err)
-	}
+	result, _ := record.RepairDiagnosis()
 	latestEvidence = append(latestEvidence, record)
 	return &result, evidenceIDs(latestEvidence), nil
 }
 
-func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity) (Receipt, error) {
+func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity, observations ...string) (Receipt, error) {
 	identity.runID = run.ID()
 	identity.attemptID = attempt.ID()
 	sourceWorkspace := run.SourceWorkspace()
@@ -844,8 +860,11 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	executionRequest := execution.Request{
 		RunID: run.ID(), AttemptID: attempt.ID(), Workspace: candidate.WorkspacePath(),
 		Contract: contract, Authority: executionGrant, Approver: h.approvals.bind(identity),
-		Sink: h.events.executionSink(identity),
+		Sink:         h.events.executionSink(identity),
+		Observations: observations,
 	}
+	review := &repairReview{host: h, contract: contract, run: run, attempt: attempt}
+	executionRequest.Review = review.observe
 	executionResult, err := h.dependencies.Engine.Execute(ctx, executionRequest)
 	if err != nil {
 		executionResult = execution.Result{
@@ -860,6 +879,9 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	}
 	if ctx.Err() != nil {
 		return h.finishInterruptedAttempt(context.WithoutCancel(ctx), contract, run, attempt, executionResult.Facts, "execution was stopped")
+	}
+	if review.stopped != nil {
+		return h.finishRepairReview(ctx, contract, run, attempt, executionResult.Facts, review)
 	}
 	if executionResult.CandidateRoot != candidate.WorkspacePath() {
 		executionResult = execution.Result{
@@ -878,7 +900,7 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 		return Receipt{}, fmt.Errorf("persist Attempt result: %w", err)
 	}
 
-	evidence := make([]outcome.EvidenceRecord, 0, len(executionResult.Facts)+4)
+	evidence := append([]outcome.EvidenceRecord(nil), review.evidence...)
 	for _, fact := range executionResult.Facts {
 		record, recordErr := h.recordExecutionEvidence(ctx, contract, run, finishedAttempt, fact)
 		if recordErr != nil {
@@ -895,7 +917,7 @@ func (h *TurnHost) finishInterruptedAttempt(ctx context.Context, contract work.T
 	if err != nil {
 		return Receipt{}, fmt.Errorf("interrupt Attempt: %w", err)
 	}
-	blocked, err := h.dependencies.WorkGovernor.BlockRun(run, "execution stopped by user", finishedAt)
+	blocked, err := h.dependencies.WorkGovernor.BlockRun(run, reason, finishedAt)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("block interrupted Run: %w", err)
 	}

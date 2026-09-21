@@ -148,7 +148,7 @@ func TestOpaqueContinuationRequestIDIsAccepted(t *testing.T) {
 
 func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 	for _, scope := range []outcome.RepairScope{
-		outcome.RepairNoChange, outcome.RepairStructural, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
+		outcome.RepairNoChange, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
 	} {
 		t.Run(string(scope), func(t *testing.T) {
 			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope, false)
@@ -186,6 +186,29 @@ func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStructuralDiagnosisContinuesSameRunWithItsRecommendation(t *testing.T) {
+	turnHost, source, _, _, _, worker, critic := newRepeatedFailureHost(t, outcome.RepairStructural, false)
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: runScope(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuation := host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}
+	if _, err := turnHost.HandleTurn(context.Background(), continuation); err != nil {
+		t.Fatal(err)
+	}
+	third, err := turnHost.HandleTurn(context.Background(), continuation)
+	if err != nil || third.RunID != first.RunID || third.AttemptID != "attempt-0003" || worker.CallCount() != 6 || critic.CallCount() != 1 {
+		t.Fatalf("structural continuation = %+v, %v; worker=%d critic=%d", third, err, worker.CallCount(), critic.CallCount())
+	}
+	var prompt strings.Builder
+	for _, message := range worker.Requests()[4].Messages {
+		prompt.WriteString(message.Content)
+	}
+	if !strings.Contains(prompt.String(), "structural") {
+		t.Fatal("worker did not receive the diagnosis")
 	}
 }
 
@@ -288,6 +311,11 @@ func newRepeatedFailureHostWithDiagnosisTurns(t *testing.T, diagnosisTurns []tes
 	} else {
 		turns = append(turns, testutil.Turn{Text: "candidate prepared"})
 	}
+	return newRepairHost(t, turns, diagnosisTurns)
+}
+
+func newRepairHost(t *testing.T, turns, diagnosisTurns []testutil.Turn, configure ...func(*host.Dependencies)) (*host.TurnHost, string, *state.Store, *work.Governor, *outcome.Governor, *testutil.MockProvider, *testutil.MockProvider) {
+	t.Helper()
 	executionModel := testutil.NewMock("aip-execution", turns...)
 	engine, err := execution.NewEngine(executionModel)
 	if err != nil {
@@ -306,12 +334,16 @@ func newRepeatedFailureHostWithDiagnosisTurns(t *testing.T, diagnosisTurns []tes
 		Goal: "enable export in the application configuration", ObservableResults: []string{"export is enabled", "export directory is output"},
 		Constraints: []string{"preserve unrelated configuration values"},
 	}
-	turnHost, err := host.New(host.Dependencies{
+	dependencies := host.Dependencies{
 		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft}},
 		Engine:  engine, Diagnoser: diagnoser, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
-	})
+	}
+	for _, apply := range configure {
+		apply(&dependencies)
+	}
+	turnHost, err := host.New(dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}

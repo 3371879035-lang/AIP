@@ -51,10 +51,12 @@ type App struct {
 }
 
 type sessionRecord struct {
-	session sessionAPI
-	request SessionRequest
-	action  sync.Mutex
-	cursor  uint64
+	session   sessionAPI
+	request   SessionRequest
+	action    sync.Mutex
+	cursor    uint64
+	operation sync.Mutex
+	cancel    context.CancelFunc
 }
 
 type SessionRequest struct {
@@ -260,6 +262,14 @@ func (app *App) Stop(sessionID, runID string) error {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(runID) == "" {
+		record.operation.Lock()
+		defer record.operation.Unlock()
+		if record.cancel != nil {
+			record.cancel()
+		}
+		return nil
+	}
 	return record.session.Stop(app.context(), runID)
 }
 
@@ -324,7 +334,15 @@ func (app *App) withEvents(record *sessionRecord, action func(context.Context) (
 	record.action.Lock()
 	defer record.action.Unlock()
 	ctx, cancel := context.WithCancel(app.context())
-	defer cancel()
+	record.operation.Lock()
+	record.cancel = cancel
+	record.operation.Unlock()
+	defer func() {
+		record.operation.Lock()
+		record.cancel = nil
+		cancel()
+		record.operation.Unlock()
+	}()
 	events, unsubscribe, err := record.session.Subscribe(ctx, record.cursor)
 	if err != nil {
 		return host.Receipt{}, err

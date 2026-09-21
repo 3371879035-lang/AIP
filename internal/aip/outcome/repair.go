@@ -43,7 +43,7 @@ func (d RepairDiagnosis) Validate() error {
 		return fmt.Errorf("invalid Repair scope %q", d.Scope)
 	}
 	if strings.TrimSpace(d.Explanation) == "" || strings.TrimSpace(d.NextStep) == "" ||
-		strings.TrimSpace(d.FailureFingerprint) == "" || len(d.AttemptIDs) != 2 ||
+		strings.TrimSpace(d.FailureFingerprint) == "" || len(d.AttemptIDs) < 1 || len(d.AttemptIDs) > 2 ||
 		len(d.EvidenceIDs) == 0 || d.Metrics.SameFailureCount < 2 ||
 		d.Metrics.AddedLines < 0 || d.Metrics.DeletedLines < 0 || d.Metrics.ChangedFiles < 0 || d.Metrics.NewFiles < 0 {
 		return fmt.Errorf("incomplete Repair diagnosis")
@@ -53,7 +53,7 @@ func (d RepairDiagnosis) Validate() error {
 			return fmt.Errorf("invalid Repair diagnosis link")
 		}
 	}
-	if d.AttemptIDs[0] == d.AttemptIDs[1] {
+	if len(d.AttemptIDs) == 2 && d.AttemptIDs[0] == d.AttemptIDs[1] {
 		return fmt.Errorf("Repair diagnosis requires two distinct Attempts")
 	}
 	return nil

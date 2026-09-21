@@ -246,22 +246,30 @@ func decodeInspection(raw string, observations *inspectionObservations) ([]Findi
 			return nil, fmt.Errorf("inspection requires unique findings and explanations")
 		}
 		seen[item.ID] = true
+		evidenceProblem := ""
 		if item.Status != FindingUnavailable && len(item.ObservationIDs) == 0 {
-			return nil, fmt.Errorf("inspection judgment has no observed evidence")
+			evidenceProblem = "inspection judgment has no observed evidence"
 		}
 		var evidence []event.Tool
 		used := make(map[string]bool)
 		for _, id := range item.ObservationIDs {
 			observation, ok := observations.results[id]
 			if !ok || used[id] {
-				return nil, fmt.Errorf("inspection cited unknown, truncated or duplicate observation")
+				evidenceProblem = "inspection cited unknown, truncated or duplicate observation"
+				break
 			}
 			if item.Status == FindingPass && observation.Err != "" ||
 				item.Status == FindingFail && observation.Err != "" && !observation.ExitObserved {
-				return nil, fmt.Errorf("inspection pass or fail cited an unsuccessful observation")
+				evidenceProblem = "inspection pass or fail cited an unsuccessful observation"
+				break
 			}
 			used[id] = true
 			evidence = append(evidence, observation)
+		}
+		// A bad citation invalidates this claim, not independent findings.
+		if evidenceProblem != "" {
+			finding.Status = FindingUnavailable
+			evidence = nil
 		}
 		boundary := ""
 		network := ""
@@ -277,7 +285,8 @@ func decodeInspection(raw string, observations *inspectionObservations) ([]Findi
 			Observations    []event.Tool `json:"observations"`
 			ProcessBoundary string       `json:"process_boundary,omitempty"`
 			Network         string       `json:"network,omitempty"`
-		}{"independent_inspection", item.Explanation, evidence, boundary, network})
+			EvidenceProblem string       `json:"evidence_problem,omitempty"`
+		}{"independent_inspection", item.Explanation, evidence, boundary, network, evidenceProblem})
 		if err != nil {
 			return nil, err
 		}

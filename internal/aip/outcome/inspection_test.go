@@ -58,10 +58,10 @@ func TestInspectionRequiresSuccessfulCurrentObservations(t *testing.T) {
 		wantError bool
 	}{
 		{"actual read", []testutil.Turn{inspectCall("read", "read_file", `{"path":"result.txt"}`), inspectAnswer("pass", "read")}, false},
-		{"no observation", []testutil.Turn{inspectAnswer("pass")}, true},
-		{"fabricated observation", []testutil.Turn{inspectAnswer("fail", "invented")}, true},
-		{"failed read", []testutil.Turn{inspectCall("read", "read_file", `{"path":"absent.txt"}`), inspectAnswer("pass", "read")}, true},
-		{"duplicate reference", []testutil.Turn{inspectCall("read", "read_file", `{"path":"result.txt"}`), inspectAnswer("pass", "read", "read")}, true},
+		{"no observation", []testutil.Turn{inspectAnswer("pass")}, false},
+		{"fabricated observation", []testutil.Turn{inspectAnswer("fail", "invented")}, false},
+		{"failed read", []testutil.Turn{inspectCall("read", "read_file", `{"path":"absent.txt"}`), inspectAnswer("pass", "read")}, false},
+		{"duplicate reference", []testutil.Turn{inspectCall("read", "read_file", `{"path":"result.txt"}`), inspectAnswer("pass", "read", "read")}, false},
 		{"reused call identity", []testutil.Turn{inspectCall("read", "read_file", `{"path":"result.txt"}`), inspectCall("read", "read_file", `{"path":"input.txt"}`), inspectAnswer("pass", "read")}, true},
 		{"honest unavailable", []testutil.Turn{inspectAnswer("unavailable")}, false},
 		{"worker style done", []testutil.Turn{{Text: "done, fully verified"}}, true},
@@ -82,6 +82,9 @@ func TestInspectionRequiresSuccessfulCurrentObservations(t *testing.T) {
 			}
 			if !tc.wantError && findings[0].Status == outcome.FindingPass && !strings.Contains(findings[0].Detail, "candidate") {
 				t.Fatal("actual tool output was not retained")
+			}
+			if !tc.wantError && tc.name != "actual read" && findings[0].Status != outcome.FindingUnavailable {
+				t.Fatal("unsupported finding was not downgraded to unavailable")
 			}
 		})
 	}
@@ -126,7 +129,7 @@ func TestInspectionDoesNotRetainObservationsAcrossVerifications(t *testing.T) {
 	if _, err := h.Verify(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Verify(context.Background(), r); err == nil {
+	if findings, err := h.Verify(context.Background(), r); err != nil || len(findings) != 1 || findings[0].Status != outcome.FindingUnavailable {
 		t.Fatal("old observation satisfied a fresh inspection")
 	}
 	requests := p.Requests()
@@ -361,7 +364,7 @@ func TestInspectionUnavailableMaterializationCannotSupportPass(t *testing.T) {
 	args, _ := json.Marshal(map[string]string{"path": path})
 	p := testutil.NewMock("checker", inspectCall("pdf", "inspect_artifact", string(args)), inspectAnswer("pass", "pdf"))
 	h, _ := outcome.NewInspectionHarness(p)
-	if _, err := h.Verify(context.Background(), r); err == nil {
+	if findings, err := h.Verify(context.Background(), r); err != nil || len(findings) != 1 || findings[0].Status != outcome.FindingUnavailable {
 		t.Fatal("unavailable extractor supported verification")
 	}
 }

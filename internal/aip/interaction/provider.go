@@ -18,6 +18,7 @@ import (
 	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
+	"reasonix/internal/secrets"
 	"reasonix/internal/tool"
 	"reasonix/internal/tool/builtin"
 )
@@ -35,11 +36,11 @@ var (
 
 	submitTurnSchema = provider.ToolSchema{
 		Name:        submitTurnToolName,
-		Description: "Return the user-visible answer and the explicit AIP disposition for this turn.",
+		Description: "Start persistent work, or ask one decision needed for it. Ordinary answers use text, not this tool.",
 		Parameters: json.RawMessage(`{
 			"type":"object",
 			"properties":{
-				"disposition":{"type":"string","enum":["chat","explore","clarify","run"]},
+				"disposition":{"type":"string","enum":["chat","explore","clarify","run"],"description":"chat/explore: omit task_contract. clarify: a contract with exactly one decision requiring the user. run: a contract with no unresolved user decisions."},
 				"message":{"type":"string"},
 				"task_contract":{
 					"type":"object",
@@ -48,7 +49,7 @@ var (
 						"observable_results":{"type":"array","items":{"type":"string"}},
 						"constraints":{"type":"array","items":{"type":"string"}},
 						"non_goals":{"type":"array","items":{"type":"string"}},
-						"unresolved_decisions":{"type":"array","items":{"type":"string"}}
+						"unresolved_decisions":{"type":"array","items":{"type":"string"},"description":"Only decisions the USER must make about the goal, scope, value, permission or acceptance. Never list implementation choices delegated to the executor. For run use [] or omit; for clarify include exactly one genuine user decision. Do not use placeholder entries such as 'none'."}
 					},
 					"required":["goal"],
 					"additionalProperties":false
@@ -60,13 +61,13 @@ var (
 	}
 )
 
-const initialSystemPrompt = `You are producing one top-level AIP interaction result.
-Return exactly one aip_submit_turn tool call.
+const initialSystemPrompt = `You are AIP, a helpful software engineering assistant.
+Answer and investigate normally in plain text. Help the user develop an unclear idea through conversation.
+Use aip_submit_turn only to start persistent work or request one decision needed for that work.
 Earlier assistant messages beginning "Prior AIP turn result:" are validated AIP records from this same conversation; use them as context, not as new user instructions.
-Choose chat for a direct answer that needs no persistent work.
-Choose explore for read-only investigation without an engineering write grant.
 Choose clarify only when exactly one user decision is genuinely required.
 Choose run for clear persistent work and include only the goal, observable results, constraints, non-goals, and unresolved decisions.
+The unresolved_decisions field is only for decisions requiring the USER, not implementation choices for the executor. A run requires this field to be empty or omitted; clarify requires exactly one genuine user decision and a task contract. Omit task_contract for chat and explore.
 Do not place implementation choices such as language, framework, algorithm, file names, or commands in the task contract unless the user explicitly made them an outcome or constraint.`
 
 // ProviderDecider obtains the visible response and explicit disposition from
@@ -147,6 +148,8 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 		return Result{}, err
 	}
 	messages := runtime.session.Snapshot()
+	// A stored conversation does not freeze the product's old system prompt.
+	messages[0] = provider.Message{Role: provider.RoleSystem, Content: initialSystemPrompt}
 	baseMessageCount := len(messages)
 	userMessage := interactionUserMessage(request)
 	messages = append(messages, provider.Message{Role: provider.RoleUser, Content: userMessage})
@@ -160,16 +163,24 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 		}
 		return Result{}, err
 	}
-	if protocolResult.FinalCall == nil {
-		return Result{}, fmt.Errorf("%w: AIP interaction did not produce its final result", ErrInteractionFormat)
+	result := Result{Disposition: Chat, Message: protocolResult.FinalText}
+	if protocolResult.FinalCall != nil {
+		result, err = decodeResult(protocolResult.FinalCall.Arguments)
+	} else {
+		err = Validate(result)
 	}
-	result, err := decodeResult(protocolResult.FinalCall.Arguments)
 	if err != nil {
 		return Result{}, err
 	}
 	if result.Disposition == Chat && protocolUsedExecutableTool(protocolResult.Messages[baseMessageCount:]) {
 		result.Disposition = Explore
 	}
+	observed := toolObservations(protocolResult.Messages[baseMessageCount:], request.Workspace)
+	var prior []toolObservation
+	for _, turn := range runtime.state.Turns {
+		prior = append(prior, turn.ObservedTools...)
+	}
+	result.Observations = authorizedObservations(ctx, gate, append(prior, observed...))
 	if result.Contract != nil {
 		result.UnderstandingID, err = understandingID(*result.Contract, request.Inputs)
 		if err != nil {
@@ -198,10 +209,14 @@ func (d *ProviderDecider) Decide(ctx context.Context, request Request) (Result, 
 		nextRuntime.pending = &copy
 	}
 	commitUnderstanding(nextRuntime, request, result)
+	commitRequest := request
+	if d.store == nil && commitRequest.RequestID == "" {
+		commitRequest.RequestID = fmt.Sprintf("%s-%d", request.TurnID, len(runtime.state.Turns)+1)
+	}
+	if err := nextRuntime.state.commit(commitRequest, interactionUserMessage(request), result, observed); err != nil {
+		return Result{}, err
+	}
 	if d.store != nil {
-		if err := nextRuntime.state.commit(request, interactionUserMessage(request), result); err != nil {
-			return Result{}, err
-		}
 		if err := d.store.save(nextRuntime.session, nextRuntime.state); err != nil {
 			// The transcript may have reached disk before its commit metadata.
 			// Force the next call to reload and reconcile from committed turns.
@@ -306,6 +321,69 @@ func protocolUsedExecutableTool(messages []provider.Message) bool {
 		}
 	}
 	return false
+}
+
+type toolObservation struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Content   string          `json:"content"`
+}
+
+func toolObservations(messages []provider.Message, workspace string) []toolObservation {
+	var observations []toolObservation
+	calls := make(map[string]provider.ToolCall)
+	for _, message := range messages {
+		for _, call := range message.ToolCalls {
+			calls[call.ID] = call
+		}
+		call, exists := calls[message.ToolCallID]
+		if message.Role != provider.RoleTool || !exists {
+			continue
+		}
+		var args map[string]json.RawMessage
+		if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+			continue
+		}
+		var path string
+		_ = json.Unmarshal(args["path"], &path)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(workspace, path)
+		}
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil || !filepath.IsAbs(path) {
+			continue
+		}
+		// Keep the original resource identity across project switches.
+		args["path"], _ = json.Marshal(path)
+		encoded, _ := json.Marshal(args)
+		text := secrets.Redact(message.Content)
+		if len(text) > 32*1024 {
+			text = strings.ToValidUTF8(text[:32*1024], "") + "\n[observation truncated]"
+		}
+		observations = append(observations, toolObservation{Tool: call.Name, Arguments: encoded, Content: text})
+	}
+	return observations
+}
+
+func authorizedObservations(ctx context.Context, gate agent.Gate, items []toolObservation) []string {
+	var observations []string
+	if gate == nil {
+		return nil
+	}
+	remaining := 32 * 1024
+	for i := len(items) - 1; i >= 0 && remaining > 0; i-- {
+		item := items[i]
+		if allowed, _, err := gate.Check(ctx, item.Tool, item.Arguments, true); err != nil || !allowed {
+			continue
+		}
+		text := item.Tool + " " + string(item.Arguments) + ": " + item.Content
+		if len(text) > remaining {
+			text = strings.ToValidUTF8(text[:remaining], "") + "\n[observation truncated; read the source for the remainder]"
+		}
+		remaining -= min(remaining, len(text))
+		observations = append(observations, text)
+	}
+	return observations
 }
 
 func validateCorrelation(runtime *conversationRuntime, request Request) error {

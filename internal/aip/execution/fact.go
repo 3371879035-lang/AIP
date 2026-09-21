@@ -18,6 +18,7 @@ const (
 	FactProcessBoundary   FactKind = "process_boundary"
 	FactWorkerMessage     FactKind = "worker_message"
 	FactExecutionError    FactKind = "execution_error"
+	FactRepairCheckpoint  FactKind = "repair_checkpoint"
 )
 
 type ToolAction struct {
@@ -34,6 +35,14 @@ type ToolResult struct {
 type FileChange struct {
 	Path   string `json:"path"`
 	Change string `json:"change"`
+}
+
+// One atomic observation: changed files followed by a tool failure. It is not
+// an Attempt or a finding that the changes caused the failure.
+type RepairCheckpoint struct {
+	Sequence int          `json:"sequence"`
+	Changes  []FileChange `json:"changes"`
+	Failure  ToolResult   `json:"failure"`
 }
 
 type WorkerOutput struct {
@@ -65,6 +74,7 @@ type Fact struct {
 	ProcessBoundary   *ProcessBoundary   `json:"process_boundary,omitempty"`
 	WorkerOutput      *WorkerOutput      `json:"worker_output,omitempty"`
 	ExecutionFailure  *ExecutionFailure  `json:"execution_failure,omitempty"`
+	RepairCheckpoint  *RepairCheckpoint  `json:"repair_checkpoint,omitempty"`
 }
 
 func NewToolActionFact(toolName, path string) Fact {
@@ -120,6 +130,7 @@ func (f Fact) Validate() error {
 	for _, present := range []bool{
 		f.ToolAction != nil, f.ToolResult != nil, f.FileChange != nil,
 		f.CapabilityRequest != nil, f.ProcessBoundary != nil, f.WorkerOutput != nil, f.ExecutionFailure != nil,
+		f.RepairCheckpoint != nil,
 	} {
 		if present {
 			payloads++
@@ -129,6 +140,16 @@ func (f Fact) Validate() error {
 		return fmt.Errorf("Fact must contain exactly one payload")
 	}
 	switch f.Kind {
+	case FactRepairCheckpoint:
+		c := f.RepairCheckpoint
+		if c == nil || c.Sequence < 1 || len(c.Changes) == 0 || c.Failure.ToolName == "" || c.Failure.Error == "" {
+			return fmt.Errorf("repair checkpoint is incomplete")
+		}
+		for _, change := range c.Changes {
+			if change.Path == "" || change.Change == "" {
+				return fmt.Errorf("repair checkpoint change is incomplete")
+			}
+		}
 	case FactToolAction:
 		if f.ToolAction == nil || strings.TrimSpace(f.ToolAction.ToolName) == "" {
 			return fmt.Errorf("tool action payload is missing")

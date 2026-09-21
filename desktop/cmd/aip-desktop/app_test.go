@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -22,13 +23,66 @@ type blockingSession struct {
 
 func (session *blockingSession) ConversationID() string { return session.conversationID }
 func (session *blockingSession) Workspace() string      { return "" }
-func (session *blockingSession) Submit(_ context.Context, turn product.Turn) (host.Receipt, error) {
+func (session *blockingSession) Submit(ctx context.Context, turn product.Turn) (host.Receipt, error) {
 	session.mu.Lock()
 	session.turns = append(session.turns, turn)
 	session.mu.Unlock()
 	close(session.started)
-	<-session.release
+	select {
+	case <-session.release:
+	case <-ctx.Done():
+		return host.Receipt{}, ctx.Err()
+	}
 	return host.Receipt{ConversationID: session.conversationID, RequestID: turn.RequestID, Disposition: interaction.Chat, Message: "done"}, nil
+}
+
+func TestStopBeforeRunReceiptCancelsOnlyItsSession(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	sessions := map[string]*blockingSession{}
+	app := newAppForTest(func(_ context.Context, request SessionRequest) (sessionAPI, error) {
+		s := &blockingSession{conversationID: request.SessionID, started: make(chan struct{}), release: release}
+		sessions[request.SessionID] = s
+		return s, nil
+	})
+	results := map[string]chan error{}
+	for _, id := range []string{"a", "b"} {
+		if _, err := app.CreateSession(SessionRequest{SessionID: id, Workspace: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		results[id] = result
+		go func() { _, err := app.Submit(id, SubmitRequest{Text: "inspect"}); result <- err }()
+		select {
+		case <-sessions[id].started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("submit did not start")
+		}
+	}
+	if err := app.Stop("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-results["a"]:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stop error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel pending interaction")
+	}
+	select {
+	case err := <-results["b"]:
+		t.Fatalf("other session stopped: %v", err)
+	default:
+	}
+	if err := app.Stop("b", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-results["b"]:
+	case <-time.After(time.Second):
+		t.Fatal("second stop failed")
+	}
 }
 func (session *blockingSession) Continue(context.Context, string, string) (host.Receipt, error) {
 	return host.Receipt{}, nil

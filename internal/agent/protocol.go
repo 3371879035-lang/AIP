@@ -26,6 +26,8 @@ type ProtocolRequest struct {
 	Sink      event.Sink
 	FinalTool *provider.ToolSchema
 	MaxSteps  int
+	// AfterTool observes facts before the next call, without owning tool policy.
+	AfterTool func(context.Context) (string, error)
 }
 
 type ProtocolResult struct {
@@ -72,15 +74,11 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 		}
 		messages = append(messages, assistant)
 		if len(turn.calls) == 0 {
-			if request.FinalTool != nil {
-				return ProtocolResult{}, fmt.Errorf("%w: model returned text instead of %s", ErrProtocol, request.FinalTool.Name)
-			}
 			emitProtocol(request.Sink, event.Event{Kind: event.Message, Text: turn.text, Reasoning: turn.reasoning})
 			return ProtocolResult{Messages: messages, FinalText: turn.text}, nil
 		}
-		if request.FinalTool != nil && strings.TrimSpace(turn.text) != "" {
-			return ProtocolResult{}, fmt.Errorf("%w: model mixed visible text with tool calls", ErrProtocol)
-		}
+		// Commentary may accompany any tool call. Only the structured final
+		// call is returned as a decision; commentary cannot declare completion.
 		if final := protocolFinalCall(request.FinalTool, turn.calls); final != nil {
 			if len(turn.calls) != 1 {
 				return ProtocolResult{}, fmt.Errorf("%w: final tool call was mixed with executable tools", ErrProtocol)
@@ -92,14 +90,31 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 		if err != nil {
 			return ProtocolResult{}, err
 		}
-		for _, item := range prepared {
+		for index, item := range prepared {
 			output, images, callErr := executeProtocolCall(ctx, request.Sink, item)
+			// Transport correlation IDs are not necessarily visible to the model.
+			// Expose the exact reference for later evidence citations; event facts
+			// keep the unmodified output and remain the validation authority.
 			messages = append(messages, provider.Message{
-				Role: provider.RoleTool, Content: output, Images: images,
+				Role: provider.RoleTool, Content: "Tool call ID: " + item.call.ID + "\n" + output, Images: images,
 				ToolCallID: item.call.ID, Name: item.call.Name,
 			})
 			if callErr != nil && ctx.Err() != nil {
 				return ProtocolResult{}, ctx.Err()
+			}
+			if request.AfterTool != nil {
+				note, err := request.AfterTool(ctx)
+				if err != nil {
+					return ProtocolResult{}, err
+				}
+				if note != "" {
+					for _, pending := range prepared[index+1:] {
+						messages = append(messages, provider.Message{Role: provider.RoleTool, ToolCallID: pending.call.ID, Name: pending.call.Name,
+							Content: "Not executed: review guidance requires reconsidering queued actions."})
+					}
+					messages = append(messages, provider.Message{Role: provider.RoleUser, Content: note})
+					break
+				}
 			}
 		}
 	}
@@ -114,11 +129,7 @@ func collectProtocolTurn(ctx context.Context, request ProtocolRequest, messages 
 	if request.FinalTool != nil {
 		schemas = append(schemas, *request.FinalTool)
 	}
-	required := ""
-	if request.FinalTool != nil && (request.Tools == nil || request.Tools.Len() == 0) {
-		required = request.FinalTool.Name
-	}
-	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: schemas, RequiredTool: required}
+	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: schemas}
 	if err := provider.ValidateRequiredTool(transport); err != nil {
 		return protocolTurn{}, fmt.Errorf("%w: %v", ErrProtocol, err)
 	}

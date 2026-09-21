@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,13 +12,17 @@ import (
 )
 
 type Request struct {
-	RunID     string
-	AttemptID string
-	Workspace string
-	Contract  work.TaskContractRevision
-	Authority authority.Grant
-	Approver  authority.ActionApprover
-	Sink      event.Sink
+	RunID        string
+	AttemptID    string
+	Workspace    string
+	Contract     work.TaskContractRevision
+	Authority    authority.Grant
+	Approver     authority.ActionApprover
+	Sink         event.Sink
+	Observations []string
+	// Review observes changed work followed by a tool error, before the next call.
+	// The host supplies governance; the execution engine only supplies facts.
+	Review func(context.Context, []Fact) (string, error)
 }
 
 type Result struct {

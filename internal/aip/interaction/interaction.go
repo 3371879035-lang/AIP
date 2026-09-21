@@ -49,6 +49,8 @@ type Result struct {
 	// It is outside the model protocol and lets idempotent retries return the
 	// original correlation identity.
 	TurnID string `json:"-"`
+	// Observations are host-captured tool results, never model-submitted task meaning.
+	Observations []string `json:"-"`
 }
 
 // Validate checks result structure. It does not route by keyword or user type.

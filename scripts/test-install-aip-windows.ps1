@@ -36,5 +36,13 @@ try {
     if ($Link.TargetPath -ne (Join-Path $InstallRoot "AIP.exe")) { throw "shortcut does not target the AIP alias" }
     Write-Output "AIP install upgrade test passed"
 } finally {
-    if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
+    if (Test-Path -LiteralPath $Root) {
+        $Resolved = (Resolve-Path -LiteralPath $Root).Path
+        $TempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+        if (!$Resolved.StartsWith($TempRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+            (Split-Path -Leaf $Resolved) -notmatch '^aip-install-test-[a-f0-9]{32}$') {
+            throw "Refusing to remove an unexpected test directory: $Resolved"
+        }
+        Remove-Item -LiteralPath $Resolved -Recurse -Force
+    }
 }

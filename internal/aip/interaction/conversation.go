@@ -32,6 +32,8 @@ type committedTurn struct {
 	Message         string              `json:"message"`
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
 	UnderstandingID string              `json:"understanding_id,omitempty"`
+	Observations    []string            `json:"observations,omitempty"`
+	ObservedTools   []toolObservation   `json:"observed_tools,omitempty"`
 }
 
 func newConversationState(conversationID string) conversationState {
@@ -82,7 +84,7 @@ func (state conversationState) committed(request Request) (Result, bool, error) 
 	return Result{}, false, nil
 }
 
-func (state *conversationState) commit(request Request, modelInput string, result Result) error {
+func (state *conversationState) commit(request Request, modelInput string, result Result, observed []toolObservation) error {
 	if strings.TrimSpace(request.RequestID) == "" {
 		return fmt.Errorf("persistent AIP interaction requires a request ID")
 	}
@@ -101,6 +103,8 @@ func (state *conversationState) commit(request Request, modelInput string, resul
 		TurnID: request.TurnID, UserInput: request.UserInput, ModelInput: modelInput,
 		Disposition: result.Disposition, Message: result.Message,
 		Contract: cloneContract(result.Contract), UnderstandingID: result.UnderstandingID,
+		Observations:  append([]string(nil), result.Observations...),
+		ObservedTools: append([]toolObservation(nil), observed...),
 	})
 	return nil
 }
@@ -109,6 +113,7 @@ func (turn committedTurn) result() Result {
 	return Result{
 		Disposition: turn.Disposition, Message: turn.Message,
 		Contract: cloneContract(turn.Contract), UnderstandingID: turn.UnderstandingID, TurnID: turn.TurnID,
+		Observations: append([]string(nil), turn.Observations...),
 	}
 }
 

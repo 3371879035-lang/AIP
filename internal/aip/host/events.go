@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"reasonix/internal/aip/authority"
+	"reasonix/internal/aip/execution"
 	lowevent "reasonix/internal/event"
 	"reasonix/internal/fileutil"
 )
@@ -22,6 +23,7 @@ type EventKind string
 
 const (
 	EventExecutionStarted          EventKind = "execution_started"
+	EventExecutionNotice           EventKind = "execution_notice"
 	EventToolStarted               EventKind = "tool_started"
 	EventToolProgress              EventKind = "tool_progress"
 	EventToolFinished              EventKind = "tool_finished"
@@ -268,6 +270,11 @@ func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event
 		RunID: identity.runID, AttemptID: identity.attemptID,
 	}
 	switch source.Kind {
+	case lowevent.Notice:
+		if source.Code != execution.NoticeRepairCoverage {
+			return Event{}, false
+		}
+		item.Kind, item.Public = EventExecutionNotice, "Repeated-repair checks have incomplete coverage for this work. Normal tools remain available."
 	case lowevent.TurnStarted:
 		item.Kind, item.Public = EventExecutionStarted, "Work started."
 	case lowevent.ToolDispatch:

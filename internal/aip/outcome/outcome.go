@@ -217,6 +217,11 @@ func (g *Governor) newEvidence(id string, contract work.TaskContractRevision, ru
 
 func cloneFact(fact execution.Fact) execution.Fact {
 	copy := fact
+	if fact.RepairCheckpoint != nil {
+		value := *fact.RepairCheckpoint
+		value.Changes = append([]execution.FileChange(nil), value.Changes...)
+		copy.RepairCheckpoint = &value
+	}
 	if fact.ToolAction != nil {
 		value := *fact.ToolAction
 		copy.ToolAction = &value

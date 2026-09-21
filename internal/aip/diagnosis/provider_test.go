@@ -2,6 +2,7 @@ package diagnosis_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,14 @@ func repeatedFailureRequest(t *testing.T) diagnosis.Request {
 		t.Fatal(err)
 	}
 	return request
+}
+
+func TestTerminalFailureDoesNotDependOnEvidenceFileOrder(t *testing.T) {
+	contract, first, second, _ := repeatedFailureInputs(t, false)
+	slices.Reverse(first.Evidence)
+	if _, err := diagnosis.NewRequest(contract, first, second); err != nil {
+		t.Fatalf("record order changed the failure fingerprint: %v", err)
+	}
 }
 
 func TestDiagnosisRequiresEvidenceForInterruptedGaps(t *testing.T) {
@@ -196,6 +205,7 @@ func failureEvidence(t *testing.T, governor *outcome.Governor, contract work.Tas
 	}{
 		{"evidence-worker-" + suffix, execution.NewWorkerMessageFact("I already chose the right architecture")},
 		{"evidence-tool-" + suffix, execution.NewToolResultFact("write_file", "private tool output", nil)},
+		{"evidence-intermediate-" + suffix, execution.NewToolResultFact("read_file", "", assertionError("an earlier negative query"))},
 		{"evidence-diff-" + suffix, execution.NewFileChangeFact("config/app.json", "@@ -1 +1 @@\n-false\n+true")},
 		{"evidence-failure-" + suffix, execution.NewExecutionErrorFact(assertionError("same edit failed"))},
 	}

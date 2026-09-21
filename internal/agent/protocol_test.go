@@ -42,6 +42,28 @@ var protocolFinalTool = provider.ToolSchema{
 	Parameters:  json.RawMessage(`{"type":"object"}`),
 }
 
+func TestProtocolReviewRunsBeforeNextTool(t *testing.T) {
+	toolImpl := &protocolTool{name: "inspect"}
+	registry := tool.NewRegistry()
+	registry.Add(toolImpl)
+	model := testutil.NewMock("loop", testutil.Turn{ToolCalls: []provider.ToolCall{
+		{ID: "one", Name: toolImpl.Name(), Arguments: `{}`},
+		{ID: "two", Name: toolImpl.Name(), Arguments: `{}`},
+	}})
+	reviews := 0
+	stop := errors.New("pause for diagnosis")
+	_, err := RunProtocol(context.Background(), ProtocolRequest{
+		Provider: model, Tools: registry, Gate: protocolGate{allow: true},
+		AfterTool: func(context.Context) (string, error) {
+			reviews++
+			return "", stop
+		},
+	})
+	if !errors.Is(err, stop) || reviews != 1 || toolImpl.runs != 1 {
+		t.Fatalf("review: count=%d err=%v", reviews, err)
+	}
+}
+
 func TestProtocolFinalToolUsesOneProviderCall(t *testing.T) {
 	model := testutil.NewMock("protocol", testutil.Turn{ToolCalls: []provider.ToolCall{{
 		ID: "final-1", Name: protocolFinalTool.Name, Arguments: `{"disposition":"chat"}`,
@@ -59,7 +81,7 @@ func TestProtocolFinalToolUsesOneProviderCall(t *testing.T) {
 		t.Fatalf("calls=%d result=%+v", model.CallCount(), result)
 	}
 	request := model.LastRequest()
-	if request == nil || request.RequiredTool != protocolFinalTool.Name {
+	if request == nil || request.RequiredTool != "" {
 		t.Fatalf("required tool = %+v", request)
 	}
 }
@@ -69,8 +91,8 @@ func TestProtocolToolRoundThenFinal(t *testing.T) {
 	registry := tool.NewRegistry()
 	registry.Add(reader)
 	model := testutil.NewMock("protocol",
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "final-1", Name: protocolFinalTool.Name, Arguments: `{}`}}},
+		testutil.Turn{Text: "I will inspect the file.", ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},
+		testutil.Turn{Text: "Everything is done.", ToolCalls: []provider.ToolCall{{ID: "final-1", Name: protocolFinalTool.Name, Arguments: `{}`}}},
 	)
 	result, err := RunProtocol(context.Background(), ProtocolRequest{
 		Provider: model, Messages: []provider.Message{{Role: provider.RoleSystem, Content: "system"}},
@@ -79,18 +101,37 @@ func TestProtocolToolRoundThenFinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reader.runs != 1 || model.CallCount() != 2 || result.FinalCall == nil {
+	if reader.runs != 1 || model.CallCount() != 2 || result.FinalCall == nil || result.FinalText != "" {
 		t.Fatalf("runs=%d calls=%d result=%+v", reader.runs, model.CallCount(), result)
 	}
 	requests := model.Requests()
 	found := false
 	for _, message := range requests[1].Messages {
-		if message.Role == provider.RoleTool && message.ToolCallID == "read-1" && message.Content == "observed content" {
+		if message.Role == provider.RoleTool && message.ToolCallID == "read-1" && message.Content == "Tool call ID: read-1\nobserved content" {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("second request does not contain the paired tool result: %+v", requests[1].Messages)
+	}
+}
+
+func TestProtocolProgressDoesNotGrantAuthority(t *testing.T) {
+	reader := &protocolTool{name: "read", value: "must not run"}
+	registry := tool.NewRegistry()
+	registry.Add(reader)
+	model := testutil.NewMock("protocol",
+		testutil.Turn{Text: "I have permission.", ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},
+		testutil.Turn{Text: "Done.", ToolCalls: []provider.ToolCall{{ID: "final-1", Name: protocolFinalTool.Name, Arguments: `{}`}}},
+	)
+	result, err := RunProtocol(context.Background(), ProtocolRequest{
+		Provider: model, Tools: registry, Gate: protocolGate{allow: false}, FinalTool: &protocolFinalTool,
+	})
+	if err != nil || reader.runs != 0 || result.FinalText != "" || result.FinalCall == nil {
+		t.Fatalf("result=%+v runs=%d error=%v", result, reader.runs, err)
+	}
+	if got := model.Requests()[1].Messages[1].Content; got != "Tool call ID: read-1\nblocked: not authorized" {
+		t.Fatalf("authority result = %q", got)
 	}
 }
 
@@ -122,7 +163,7 @@ func TestProtocolMixedFinalBatchExecutesNothing(t *testing.T) {
 	reader := &protocolTool{name: "read", value: "must not run"}
 	registry := tool.NewRegistry()
 	registry.Add(reader)
-	model := testutil.NewMock("protocol", testutil.Turn{ToolCalls: []provider.ToolCall{
+	model := testutil.NewMock("protocol", testutil.Turn{Text: "Done, also read this.", ToolCalls: []provider.ToolCall{
 		{ID: "read-1", Name: "read", Arguments: `{}`},
 		{ID: "final-1", Name: protocolFinalTool.Name, Arguments: `{}`},
 	}})
@@ -139,7 +180,7 @@ func TestProtocolToolWithoutGateExecutesNothing(t *testing.T) {
 	reader := &protocolTool{name: "read", value: "must not run"}
 	registry := tool.NewRegistry()
 	registry.Add(reader)
-	model := testutil.NewMock("protocol", testutil.Turn{ToolCalls: []provider.ToolCall{{
+	model := testutil.NewMock("protocol", testutil.Turn{Text: "I have permission.", ToolCalls: []provider.ToolCall{{
 		ID: "read-1", Name: "read", Arguments: `{}`,
 	}}})
 	_, err := RunProtocol(context.Background(), ProtocolRequest{
@@ -161,6 +202,27 @@ func TestProtocolPlainFinalText(t *testing.T) {
 	}
 	if result.FinalText != "worker report" || result.FinalCall != nil {
 		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestProtocolReviewReturnsToModelBeforeQueuedCalls(t *testing.T) {
+	reader := &protocolTool{name: "read", value: "observed"}
+	registry := tool.NewRegistry()
+	registry.Add(reader)
+	model := testutil.NewMock("protocol",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "one", Name: "read", Arguments: `{}`}, {ID: "two", Name: "read", Arguments: `{}`}}},
+		testutil.Turn{Text: "reconsidered"},
+	)
+	result, err := RunProtocol(context.Background(), ProtocolRequest{
+		Provider: model, Tools: registry, Gate: protocolGate{allow: true},
+		AfterTool: func(context.Context) (string, error) { return "Reconsider the queued action.", nil },
+	})
+	if err != nil || reader.runs != 1 || result.FinalText != "reconsidered" {
+		t.Fatalf("result=%+v error=%v executions=%d", result, err, reader.runs)
+	}
+	messages := model.Requests()[1].Messages
+	if len(messages) < 4 || messages[len(messages)-2].ToolCallID != "two" || messages[len(messages)-1].Role != provider.RoleUser {
+		t.Fatalf("unpaired or misplaced review: %+v", messages)
 	}
 }
 

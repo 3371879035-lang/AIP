@@ -16,6 +16,7 @@ type chain struct {
 	contract  work.TaskContractRevision
 	run       work.RunRecord
 	attempt   work.AttemptRecord
+	active    work.AttemptRecord
 	candidate work.Candidate
 }
 
@@ -42,6 +43,35 @@ func TestWorkerClaimCannotUpgradeFailedHarnessEvidence(t *testing.T) {
 	}
 	if acceptance.Strength() != outcome.Unverified {
 		t.Fatalf("Strength = %s, want unverified", acceptance.Strength())
+	}
+}
+
+func TestLiveEvidenceSurvivesSealButCannotVerifyCandidate(t *testing.T) {
+	current := newSucceededChain(t, "run-live")
+	governor := outcome.NewGovernor()
+	live, err := governor.RecordExecutionFact("observed-before-seal", current.contract, current.run, current.active,
+		execution.NewFileChangeFact("result.txt", "@@ -1 +1 @@\n-old\n+new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outcome.ValidateEvidenceForWork(live, current.contract, current.run, current.attempt); err != nil {
+		t.Fatal(err)
+	}
+	acceptance, err := governor.Evaluate("acceptance-live", current.contract, current.run, current.attempt, []outcome.EvidenceRecord{live})
+	if err != nil || acceptance.Strength() != outcome.Unverified {
+		t.Fatalf("live observations became verification: %+v %v", acceptance, err)
+	}
+	unsealedFinding, err := governor.RecordHarnessFinding("premature-verification", current.contract, current.run, current.active,
+		outcome.Finding{ID: "check", Condition: "the report exists", Required: true, Status: outcome.FindingPass})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outcome.ValidateEvidenceForWork(unsealedFinding, current.contract, current.run, current.attempt); err == nil {
+		t.Fatal("unsealed Harness finding became evidence about the final candidate")
+	}
+	other := newSucceededChain(t, "run-live")
+	if err := outcome.ValidateEvidenceForWork(live, other.contract, other.run, other.attempt); err == nil {
+		t.Fatal("live observations crossed Run lineages")
 	}
 }
 
@@ -219,5 +249,5 @@ func newSucceededChainWithInputs(t *testing.T, runID string, draft work.Contract
 	if err != nil {
 		t.Fatal(err)
 	}
-	return chain{contract: contract, run: run, attempt: finished, candidate: candidate}
+	return chain{contract: contract, run: run, attempt: finished, active: attempt, candidate: candidate}
 }

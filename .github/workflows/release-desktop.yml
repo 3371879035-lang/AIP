@@ -205,7 +205,7 @@ jobs:
           # execute, including during recovery of an older candidate.
           ref: ${{ github.sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -253,7 +253,7 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -291,7 +291,7 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: desktop/go.mod
           cache: true
@@ -401,7 +401,7 @@ jobs:
       - name: Submit Windows payload for Authenticode signing
         if: runner.os == 'Windows' && env.HAS_SIGNPATH == 'true'
         id: submit-windows-payload
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -463,7 +463,7 @@ jobs:
       - name: Submit installer for Authenticode signing
         if: runner.os == 'Windows' && env.HAS_SIGNPATH == 'true'
         id: submit-windows-installer
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -575,7 +575,7 @@ jobs:
           VERIFY_RELEASE_CHECKOUT: true
         run: bash release-control/scripts/resolve-desktop-candidate.sh
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: desktop/go.mod
           cache: true
@@ -718,7 +718,7 @@ jobs:
           path: release-control
           ref: ${{ github.workflow_sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: release-control/desktop/go.mod
           cache: true

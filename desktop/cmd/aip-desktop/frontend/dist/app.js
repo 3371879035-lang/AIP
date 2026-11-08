@@ -1,4 +1,10 @@
-const backend = () => window.go?.main?.App;
+const backend = () => window.aip;
+
+const statusLabels = {
+  running: "运行中", blocked: "已暂停", failed: "未完成", cancelled: "已取消", completed: "工作已结束",
+  verified: "验证通过", partially_verified: "部分验证", unverified: "尚未验证",
+  none: "暂无交付", candidate: "待应用的结果", delivered: "已交付",
+};
 
 const state = {
   sessions: [], activeId: "", views: new Map(),
@@ -9,8 +15,9 @@ function sessionState(session = activeSession()) {
   const id = session?.session_id || "";
   if (!state.views.has(id)) state.views.set(id, {
     attachments: [], busy: false, pending: null, receipt: null, details: [],
-    replyTo: "", draft: "", history: [], progress: [], historyVersion: 0,
+    replyTo: null, draft: "", history: [], progress: [], historyVersion: 0,
     stopping: false, dispatched: false, cancellable: false,
+    approvals: new Map(), approvalVersion: 0, answeringApproval: "",
   });
   return state.views.get(id);
 }
@@ -48,8 +55,6 @@ function activeSession() { return state.sessions.find(item => item.session_id ==
 
 async function createSession(workspace = "") {
   const draft = activeSession() ? "" : el("prompt").value;
-  if (!workspace) workspace = await backend().ChooseWorkspace();
-  if (!workspace) return;
   const session = {
     session_id: makeId("session"), conversation_id: "", workspace,
     model: el("modelSelect").value, authority: el("authoritySelect").value,
@@ -62,11 +67,35 @@ async function createSession(workspace = "") {
   await activateSession(session);
 }
 
+async function chooseWorkspace() {
+  const session = activeSession();
+  if (sessionState(session).busy || sessionState(session).approvals.size) return;
+  try {
+    const workspace = await backend().ChooseWorkspace();
+    if (!workspace || session !== activeSession() || sessionState(session).busy || sessionState(session).approvals.size) return;
+    if (!session || session.workspace) {
+      await createSession(workspace);
+      return;
+    }
+    await runAction(session, async () => {
+      const view = await backend().UpdateSession(session.session_id, {
+        workspace, model: session.model || "", authority: session.authority || "auto", network: Boolean(session.network),
+      });
+      Object.assign(session, view); saveShellState(); render();
+      await loadModels(session);
+    });
+  } catch (error) { showError(error, session); }
+}
+
 async function ensureSession(session = activeSession()) {
   if (!session) return false;
   try {
     const view = await backend().CreateSession(session);
     Object.assign(session, view);
+    if (sessionState(session).needsReconfigure) {
+      Object.assign(session, await backend().UpdateSession(session.session_id, session));
+      sessionState(session).needsReconfigure = false;
+    }
     return true;
   } catch (error) {
     showError(error, session);
@@ -93,17 +122,23 @@ async function loadHistory(session = activeSession()) {
   if (!session) return;
   const view = sessionState(session), version = ++view.historyVersion;
   if (!await ensureSession(session)) return;
+  await loadApprovals(session);
   const items = await backend().History(session.session_id);
   if (version !== view.historyVersion) return;
   view.history = items || [];
   if (session === activeSession()) renderHistory(view.history);
-  const latest = view.history.at(-1);
-  if (!view.busy && latest?.disposition === "clarify" && latest.understanding_id) {
-    acceptReceipt({ ...latest, understanding: latest.task_contract }, session);
+  if (!view.busy) {
+    const pending = view.history.findLast(item => item.pending_understanding && item.understanding_id);
+    view.pending = null;
+    if (pending) acceptReceipt({ ...pending, understanding: pending.task_contract }, session);
+    else render();
   }
-  if (!view.busy && !view.pending && session.run_id) {
+  const latest = view.history.findLast(item => item.disposition && !item.pending_input);
+  const runId = latest ? latest.run_id : session.run_id;
+  if (!view.busy && !view.pending && latest && !runId) acceptReceipt({...latest, understanding_id: ""}, session);
+  if (!view.busy && !view.pending && runId) {
     try {
-      const receipt = await backend().Inspect(session.session_id, session.run_id);
+      const receipt = await backend().Inspect(session.session_id, runId);
       if (version === view.historyVersion && !view.busy) acceptReceipt(receipt, session);
     } catch (error) {
       if (version === view.historyVersion && !view.busy) showError(error, session);
@@ -111,26 +146,79 @@ async function loadHistory(session = activeSession()) {
   }
 }
 
+async function loadApprovals(session) {
+  const view = sessionState(session), version = ++view.approvalVersion;
+  try {
+    const pending = await backend().PendingApprovals(session.session_id);
+    if (version !== view.approvalVersion) return;
+    view.approvals = new Map((pending || []).map(item => [item.approval_id, item]));
+    render();
+  } catch (error) { showError(error, session); }
+}
+
+async function answerApproval(session, approval, allow) {
+  const view = sessionState(session), id = approval.approval_id;
+  if (view.answeringApproval || view.approvals.get(id) !== approval) return;
+  if (allow && !approval.action?.action_preview && !approval.action?.path) return;
+  view.answeringApproval = id; view.approvalVersion++; render();
+  try {
+    await backend().AnswerApproval(session.session_id, id, allow);
+    view.approvalVersion++;
+    view.approvals.delete(id);
+  } catch (error) {
+    showError(error, session);
+    await loadApprovals(session);
+  } finally { view.answeringApproval = ""; render(); }
+}
+
+function messageWithInputs(text, inputs = []) {
+  return [text, ...inputs.map(input => `附件：${input.display_name || input.path}`)].filter(Boolean).join("\n");
+}
+
 function renderHistory(items) {
   const transcript = el("transcript");
   transcript.innerHTML = "";
   const progress = sessionState().progress;
-  if (!items.length && !progress.length) {
+  if (!items.length && !progress.length && !sessionState().receipt?.view?.report) {
     transcript.innerHTML = '<div class="empty-state"><strong>告诉 AIP 你想完成什么</strong><span>普通问题会直接回答，需要持续执行的工作会形成可恢复的 Run。</span></div>';
     return;
   }
   for (const item of items) {
-    if (item.user_input) {
-      const node = appendMessage(item.user_input, "user", item.disposition || "用户");
+    if (item.user_input || item.inputs?.length) {
+      const node = appendMessage(messageWithInputs(item.user_input, item.inputs), "user", item.pending_input ? "已保存，待继续" : "你");
       const edit = document.createElement("button");
       edit.className = "message-action"; edit.textContent = "编辑重发";
-      edit.onclick = () => { el("prompt").value = item.user_input; sessionState().replyTo = item.turn_id || ""; el("prompt").focus(); };
+      edit.onclick = () => {
+        el("prompt").value = item.user_input || ""; sessionState().replyTo = "";
+        sessionState().attachments = (item.inputs || []).map(input => ({...input}));
+        renderAttachments(); el("prompt").focus();
+      };
       node.appendChild(edit);
     }
     if (item.message) appendMessage(item.message, "assistant", "AIP");
   }
   for (const item of progress) appendMessage(item.text, item.kind, item.label);
+  renderWorkReport();
   transcript.scrollTop = transcript.scrollHeight;
+}
+
+function renderWorkReport() {
+  const previous = el("transcript").querySelector(".work-report");
+  const view = sessionState(), receipt = view.receipt;
+  const label = `AIP · ${[receipt?.run_status, receipt?.verification, receipt?.delivery].map(value => statusLabels[value]).filter(Boolean).join(" · ")}`;
+  previous?.remove();
+  if (view.busy || !receipt?.view || !(receipt.view.summary || receipt.view.report)) return;
+  const node = appendMessage("", "assistant", label);
+  node.classList.add("work-report");
+  if (receipt.view.report) {
+    const heading = document.createElement("span"), report = document.createElement("div");
+    heading.className = "meta"; heading.textContent = "工作说明";
+    report.className = "model-report"; report.textContent = receipt.view.report;
+    node.append(heading, report);
+  }
+  const conclusion = document.createElement("p"); conclusion.className = "work-conclusion";
+  conclusion.textContent = [receipt.view.summary, receipt.view.required_next].filter(Boolean).join("\n");
+  node.appendChild(conclusion);
 }
 
 function appendMessage(text, kind, label) {
@@ -153,47 +241,94 @@ async function submit(overrides = {}) {
     if (!activeSession()) return;
   }
   const session = activeSession(), view = sessionState(session);
-  if (view.busy) return;
+  if (view.sendingInput) return;
+  if (view.busy) { await queueInput(session); return; }
+  if (view.approvals.size) return;
   const prompt = el("prompt");
   const text = overrides.text ?? prompt.value.trim();
-  if (!text) return;
+  if (!text && !view.attachments.length) return;
   appendMessage(text, "user", "你");
   view.progress.push({ text, kind: "user", label: "你" });
   prompt.value = "";
   view.draft = "";
-  const inputs = view.attachments, replyTo = overrides.reply_to_turn_id || view.replyTo || "";
+  const replyTo = overrides.reply_to_turn_id ?? view.replyTo ?? view.pending?.turn_id ?? "";
+  const priorInputs = replyTo && replyTo === view.pending?.turn_id ? view.pending.inputs || [] : [];
+  const inputs = [...new Map([...priorInputs, ...view.attachments].map(input => [input.path, {
+    path: input.path, display_name: input.display_name, media_type: input.media_type,
+  }])).values()];
+  const body = {text, reply_to_turn_id: replyTo, confirm_understanding_id: overrides.confirm_understanding_id || "", inputs};
+  let acknowledged = false;
   view.attachments = [];
-  await runAction(session, async () => {
-    if (!await ensureSession(session) || view.stopping) return;
-    view.dispatched = true;
-    const receipt = await backend().Submit(session.session_id, {
-      request_id: makeId("request"), text,
-      reply_to_turn_id: replyTo,
-      confirm_understanding_id: overrides.confirm_understanding_id || "",
-      inputs,
-    });
-    acceptReceipt(receipt, session);
-    view.replyTo = "";
-    view.progress = [];
-    await loadHistory(session);
-  }, true);
+  try {
+    await runAction(session, async () => {
+      if (!await ensureSession(session) || view.stopping) return;
+      // Retry only the same input and backend-acknowledged session configuration.
+      const identity = JSON.stringify([body, session.workspace, session.authority, session.network,
+        session.access_roots, session.model, session.effort]);
+      if (view.submission?.identity !== identity) view.submission = {identity, request: {request_id: makeId("request"), ...body}};
+      const request = view.submission.request;
+      view.dispatched = true;
+      view.pending = null; view.replyTo = null; render();
+      const receipt = await backend().Submit(session.session_id, request);
+      acknowledged = true; view.submission = null;
+      acceptReceipt(receipt, session);
+      view.replyTo = null;
+      view.progress = [];
+      await loadHistory(session);
+    }, true);
+  } finally {
+    if (!acknowledged) {
+      if (session === activeSession()) {
+        if (!prompt.value.trim()) prompt.value = text;
+        view.draft = prompt.value;
+      } else if (!view.draft.trim()) view.draft = text;
+      view.attachments = [...new Map([...inputs, ...view.attachments].map(input => [input.path, input])).values()];
+      view.replyTo ??= replyTo;
+      render();
+    }
+  }
+}
+
+async function queueInput(session) {
+  const view = sessionState(session), text = el("prompt").value.trim();
+  if ((!text && !view.attachments.length) || view.sendingInput || !view.inputRunId || view.stopping || view.approvals.size) return;
+  const attachments = [...view.attachments];
+  const inputs = [...new Map(attachments.map(input => [input.path, {path:input.path, display_name:input.display_name, media_type:input.media_type}])).values()];
+  const identity = JSON.stringify(inputs);
+  if (!view.inputRequest || view.inputRequest.text !== text || view.inputRequest.runId !== view.inputRunId || view.inputRequest.identity !== identity) {
+    view.inputRequest = { id: makeId("input"), text, runId: view.inputRunId, identity };
+  }
+  const request = view.inputRequest;
+  view.sendingInput = true; render();
+  try {
+    await backend().QueueInput(session.session_id, request.runId, request.id, text, inputs);
+    view.inputRequest = null;
+    view.attachments = view.attachments.filter(input => !attachments.includes(input));
+    if (session === activeSession() && el("prompt").value.trim() === text) el("prompt").value = "";
+    if (view.draft.trim() === text) view.draft = "";
+    if (view.busy) {
+      view.progress.push({text: messageWithInputs(text, inputs), kind: "user", label: "已保存的补充"});
+      if (session === activeSession()) renderHistory(view.history);
+    } else { await loadHistory(session); }
+  } catch (error) { showError(error, session); }
+  finally { view.sendingInput = false; render(); }
 }
 
 async function runAction(session, action, cancellable = false) {
   const view = sessionState(session);
   if (view.busy) return;
   view.historyVersion++;
-  view.busy = true; view.cancellable = cancellable; view.stopping = false; view.dispatched = false; render();
+  view.busy = true; view.inputRunId = ""; view.cancellable = cancellable; view.stopping = false; view.dispatched = false; render();
   try { await action(); }
   catch (error) { showError(error, session); }
-  finally { view.busy = false; view.dispatched = false; render(); }
+  finally { view.busy = false; view.inputRunId = ""; view.dispatched = false; render(); }
 }
 
 function acceptReceipt(receipt, session = activeSession()) {
   const view = sessionState(session);
   view.historyVersion++;
   view.receipt = receipt;
-  view.pending = receipt?.understanding_id && !receipt?.run_id ? receipt : null;
+  view.pending = receipt?.understanding_id && (receipt.disposition === "clarify" || !receipt.run_id) ? receipt : null;
   if (session && receipt?.run_id && session.run_id !== receipt.run_id) {
     session.run_id = receipt.run_id;
     saveShellState();
@@ -209,7 +344,7 @@ function acceptReceipt(receipt, session = activeSession()) {
 
 async function confirmUnderstanding() {
   const pending = sessionState().pending;
-  if (!pending) return;
+  if (!pending || pending.understanding?.unresolved_decisions?.length) return;
   await submit({text: "理解一致，继续。", reply_to_turn_id: pending.turn_id, confirm_understanding_id: pending.understanding_id});
 }
 
@@ -220,13 +355,18 @@ function beginCorrection() {
 }
 
 async function continueRun() {
-  const session = activeSession(), view = sessionState(session), runId = view.receipt?.run_id;
-  if (!runId) return;
-  await runAction(session, async () => {
-    view.dispatched = true;
-    acceptReceipt(await backend().Continue(session.session_id, {request_id: makeId("continue"), run_id: runId}), session);
-    await loadHistory(session);
-  }, true);
+  if (!sessionState().receipt?.run_id) return;
+  await submit({ text: el("prompt").value.trim() || "继续当前任务。" });
+}
+
+async function verifyResult() {
+	const session = activeSession(), receipt = sessionState(session).receipt;
+	if (!receipt?.run_id) return;
+	await runAction(session, async () => {
+		acceptReceipt(await backend().Continue(session.session_id, {
+			request_id: makeId("request"), run_id: receipt.run_id, verification_only: true,
+		}), session);
+	});
 }
 
 async function stopRun() {
@@ -234,7 +374,7 @@ async function stopRun() {
   if (view.busy && !view.cancellable) return;
   view.stopping = true;
   if (view.busy && !view.dispatched) return;
-  const runId = view.busy ? "" : view.receipt?.run_id;
+  const runId = view.busy ? "" : view.approvals.values().next().value?.run_id ?? (view.approvals.size ? "" : view.receipt?.run_id);
   if (runId == null) return;
   try { await backend().Stop(session.session_id, runId); }
   catch (error) { showError(error, session); }
@@ -246,6 +386,21 @@ async function applyDelivery() {
   await runAction(session, async () => {
     acceptReceipt(await backend().ApplyDelivery(session.session_id, {run_id: receipt.run_id, delivery_id: receipt.delivery_id}), session);
   });
+}
+
+async function cancelRun() {
+  const session = activeSession(), runId = sessionState(session).receipt?.run_id;
+  if (!runId) return;
+  await runAction(session, async () => {
+    acceptReceipt(await backend().Cancel(session.session_id, runId, "用户取消任务。"), session);
+  });
+}
+
+async function revealResult() {
+  const session = activeSession(), receipt = sessionState(session).receipt;
+  if (!receipt?.run_id) return;
+  try { await backend().RevealResult(session.session_id, receipt.run_id); }
+  catch (error) { showError(error, session); }
 }
 
 async function addAttachments() {
@@ -273,15 +428,32 @@ function render() {
   const session = activeSession();
   const view = sessionState(session);
   el("sessionTitle").textContent = session?.title || "新任务";
-  el("workspaceLabel").textContent = session?.workspace || "请选择工作区";
+  el("workspaceLabel").textContent = session?.workspace || "未选择工作区";
   if (session) {
+    el("modelSelect").value = session.model || "";
     el("authoritySelect").value = session.authority || "auto";
     el("networkToggle").checked = Boolean(session.network);
   }
-  for (const id of ["sendButton", "modelSelect", "authoritySelect", "networkToggle", "confirmButton", "correctButton"]) el(id).disabled = view.busy;
-  el("stopButton").classList.toggle("hidden", !(view.busy && view.cancellable) && view.receipt?.run_status !== "running");
-  el("decisionPanel").classList.toggle("hidden", !view.pending);
-  if (view.pending) el("decisionText").textContent = view.pending.message || view.pending.understanding?.goal || "请确认 AIP 对目标与边界的理解。";
+  for (const id of ["sendButton", "modelSelect", "authoritySelect", "networkToggle", "confirmButton", "correctButton", "workspaceButton"]) el(id).disabled = view.busy || Boolean(view.approvals.size);
+  el("sendButton").disabled = Boolean(view.sendingInput || view.approvals.size || (view.busy && (view.stopping || !view.inputRunId)));
+  el("stopButton").classList.toggle("hidden", !view.approvals.size && !(view.busy && view.cancellable) && view.receipt?.run_status !== "running");
+  const approval = view.approvals.values().next().value;
+  el("decisionPanel").classList.toggle("hidden", !view.pending && !approval);
+  el("decisionTitle").textContent = approval ? "需要授权" : "需要你决定";
+  el("confirmButton").textContent = approval ? "允许此次操作" : "确认并继续";
+  el("correctButton").textContent = approval ? "拒绝此次操作" : "补充或纠正";
+  el("confirmButton").onclick = approval ? () => answerApproval(session, approval, true) : confirmUnderstanding;
+  el("correctButton").onclick = approval ? () => answerApproval(session, approval, false) : beginCorrection;
+  el("confirmButton").classList.toggle("hidden", Boolean(view.pending?.understanding?.unresolved_decisions?.length));
+  if (approval) {
+    const action = approval.action || {};
+    el("confirmButton").classList.remove("hidden");
+    el("confirmButton").disabled = Boolean(view.answeringApproval) || !(action.action_preview || action.path);
+    el("correctButton").disabled = Boolean(view.answeringApproval);
+    el("decisionText").textContent = [action.tool_name, action.path, action.action_preview].filter(Boolean).join("\n");
+  } else if (view.pending) {
+    el("decisionText").textContent = view.pending.message || "请补充你希望得到的结果。";
+  }
 }
 
 function renderSessions() {
@@ -289,7 +461,7 @@ function renderSessions() {
   for (const session of state.sessions) {
     const button = document.createElement("button"); button.className = `session-item${session.session_id === state.activeId ? " active" : ""}`;
     button.innerHTML = `<strong></strong><span></span>`;
-    button.querySelector("strong").textContent = session.title || "新任务";
+    button.querySelector("strong").textContent = (sessionState(session).approvals.size ? "待授权 · " : "") + (session.title || "新任务");
     button.querySelector("span").textContent = session.workspace || "";
     button.onclick = () => activateSession(session);
     list.appendChild(button);
@@ -310,15 +482,31 @@ function renderAttachments() {
 
 function renderReceipt() {
   const view = sessionState(), receipt = view.receipt || {};
-  el("runState").textContent = view.busy ? "运行中" : receipt.run_status || "未开始";
-  el("verificationState").textContent = receipt.verification || "无";
-  el("deliveryState").textContent = receipt.delivery || "无";
-  el("summaryText").textContent = receipt.view?.summary || receipt.message || (view.busy ? "AIP 正在处理当前工作。" : "尚未开始工作。");
-  el("nextText").textContent = receipt.view?.required_next || "";
+  el("runState").textContent = view.approvals.size ? "等待授权" : view.inputRunId ? "运行中" :
+    view.busy && view.cancellable && activeSession()?.run_id ? "状态更新中" : statusLabels[receipt.run_status] || "未开始";
+  el("verificationState").textContent = statusLabels[receipt.verification] || "尚未验证";
+  el("deliveryState").textContent = statusLabels[receipt.delivery] || "暂无交付";
+  el("summaryText").textContent = view.approvals.size ? "正在等待你决定是否允许此次操作。" : view.busy ? "AIP 正在处理当前工作。" :
+    receipt.view?.summary || statusLabels[receipt.run_status] || (view.pending ? "正在等待你补充或确认理解。" : receipt.disposition ? "本轮回复已在对话中显示。" : "尚未开始工作。");
+  el("nextText").textContent = view.busy ? "" : receipt.view?.required_next || "";
+  for (const [id, items] of [["verificationLimits", receipt.view?.limits], ["deliveryConflicts", receipt.view?.conflicts]]) {
+    const list = el(id);
+    list.replaceChildren();
+    for (const text of view.busy ? [] : items || []) {
+      const item = document.createElement("li"); item.textContent = text; list.appendChild(item);
+    }
+    list.parentElement.classList.toggle("hidden", !list.children.length);
+  }
   el("technicalDetail").textContent = view.details.join("\n\n") || "暂无技术详情。";
   const actions = el("runActions"); actions.innerHTML = "";
-  if (!view.busy && receipt.run_status === "blocked") addAction(actions, "继续当前 Run", continueRun, true);
-  if (!view.busy && receipt.delivery === "candidate" && receipt.delivery_id) addAction(actions, "应用交付", applyDelivery, true);
+  if (!view.busy && !view.approvals.size && receipt.run_status === "blocked") {
+    addAction(actions, "继续当前任务", continueRun, true);
+    addAction(actions, "取消任务", cancelRun, false);
+  }
+  if (!view.busy && !view.approvals.size && receipt.delivery === "candidate" && receipt.delivery_id) addAction(actions, "应用交付", applyDelivery, true);
+  if (!view.busy && !view.approvals.size && receipt.view?.candidate) addAction(actions, "查看成果文件", revealResult, false);
+  if (!view.busy && !view.approvals.size && receipt.view?.candidate && ["completed", "blocked"].includes(receipt.run_status)) addAction(actions, "独立复核成果", verifyResult, false);
+  renderWorkReport();
 }
 
 function addAction(container, label, handler, primary) {
@@ -327,36 +515,86 @@ function addAction(container, label, handler, primary) {
   button.onclick = handler; container.appendChild(button);
 }
 
+let configuredProviders = [];
+
+function selectProviderSettings() {
+  const entry = configuredProviders.find(item => item.name === el("providerSelect").value);
+  el("providerName").value = entry?.name || "";
+  el("providerName").readOnly = Boolean(entry);
+  el("providerKind").value = entry?.kind || "openai";
+  el("providerURL").value = entry?.base_url || "";
+  el("providerModels").value = entry?.models.join("\n") || "";
+  el("providerKey").value = "";
+  el("providerKey").placeholder = entry?.has_key ? "已保存，留空不更改" : "";
+  el("providerDefault").checked = entry?.default || false;
+}
+
+async function openModelSettings() {
+  el("settingsError").textContent = "";
+  try {
+    const settings = await backend().ModelSettings();
+    configuredProviders = settings.providers || [];
+    el("providerKind").replaceChildren(...settings.kinds.map(kind => new Option(kind, kind)));
+    el("providerSelect").replaceChildren(...configuredProviders.map(entry => new Option(entry.name, entry.name)), new Option("添加服务商", ""));
+    el("providerSelect").value = configuredProviders.find(entry => entry.default)?.name || "";
+    selectProviderSettings();
+    el("settingsDialog").showModal();
+  } catch (error) { showError(error); }
+}
+
+async function saveModelSettings(event) {
+  event.preventDefault();
+  el("saveSettingsButton").disabled = true;
+  el("settingsError").textContent = "";
+  try {
+    await backend().SaveModelSettings({
+      name: el("providerName").value.trim(), kind: el("providerKind").value,
+      base_url: el("providerURL").value.trim(),
+      models: el("providerModels").value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
+      api_key: el("providerKey").value, default: el("providerDefault").checked,
+    });
+    el("providerKey").value = "";
+    for (const session of state.sessions) sessionState(session).needsReconfigure = true;
+    const session = activeSession();
+    if (session && !sessionState(session).busy) await ensureSession(session);
+    await loadModels(session);
+    el("settingsDialog").close();
+  } catch (error) { el("settingsError").textContent = error.message || String(error); }
+  finally { el("saveSettingsButton").disabled = false; }
+}
+
 function bindUI() {
+  el("settingsButton").onclick = openModelSettings;
+  el("providerSelect").onchange = selectProviderSettings;
+  el("settingsForm").onsubmit = saveModelSettings;
+  el("closeSettingsButton").onclick = () => { el("providerKey").value = ""; el("settingsDialog").close(); };
+  el("settingsDialog").addEventListener("close", () => { el("providerKey").value = ""; });
   el("newSessionButton").onclick = () => createSession();
-  el("workspaceButton").onclick = () => createSession();
+  el("workspaceButton").onclick = chooseWorkspace;
   el("refreshButton").onclick = async () => {
     const session = activeSession(), view = sessionState(session);
-    if (!session || view.busy) return;
-    await runAction(session, async () => {
-      if (view.receipt?.run_id) acceptReceipt(await backend().Inspect(session.session_id, view.receipt.run_id), session);
-      await loadHistory(session);
-    });
+    if (!session) return;
+    if (view.busy) { await loadApprovals(session); return; }
+    await loadHistory(session);
   };
   el("attachButton").onclick = addAttachments;
   el("sendButton").onclick = () => submit();
   el("stopButton").onclick = stopRun;
-  el("confirmButton").onclick = confirmUnderstanding;
-  el("correctButton").onclick = beginCorrection;
   el("prompt").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); } });
   el("themeButton").onclick = () => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; saveShellState(); };
   el("aboutButton").onclick = () => el("aboutDialog").showModal();
   el("closeAboutButton").onclick = () => el("aboutDialog").close();
   const reconfigure = async () => {
     const session = activeSession();
-    if (!session || sessionState(session).busy) return;
-    try {
-      const view = await backend().UpdateSession(state.activeId, {
-        workspace: session.workspace, model: el("modelSelect").value,
-        authority: el("authoritySelect").value, network: el("networkToggle").checked,
-      });
+    if (!session || sessionState(session).busy || sessionState(session).approvals.size) return;
+    const configuration = {
+      workspace: session.workspace, model: el("modelSelect").value,
+      authority: el("authoritySelect").value, network: el("networkToggle").checked,
+    };
+    await runAction(session, async () => {
+      const view = await backend().UpdateSession(session.session_id, configuration);
       Object.assign(session, view); saveShellState(); render();
-    } catch (error) { showError(error, session); }
+    });
   };
   el("modelSelect").onchange = reconfigure;
   el("authoritySelect").onchange = reconfigure;
@@ -371,21 +609,30 @@ function bindUI() {
 async function start() {
   loadShellState(); bindUI(); render();
   try { el("versionLabel").textContent = `AIP ${await backend().Version()}`; } catch {}
-  if (window.runtime?.EventsOn) {
-    window.runtime.EventsOn("aip:event", event => {
+  if (backend()?.onEvent) {
+    backend().onEvent("aip:event", event => {
       const session = state.sessions.find(item => item.conversation_id === event.conversation_id);
       if (!session) return;
       if (event.run_id && session.run_id !== event.run_id) {
+        sessionState(session).historyVersion++;
         session.run_id = event.run_id;
         saveShellState();
       }
       const view = sessionState(session);
+      if (view.busy && view.cancellable && event.run_id && event.kind === "execution_started") view.inputRunId = event.run_id;
+      if (event.kind === "execution_callback_finished") view.inputRunId = "";
+      if (event.kind === "approval_requested") {
+        view.approvalVersion++;
+        // Journal replay omits action details and does not prove it is still pending.
+        if (event.approval?.action_preview || event.approval?.path) {
+          view.approvals.set(event.approval_id, { approval_id: event.approval_id, run_id: event.run_id, action: event.approval });
+        } else { void loadApprovals(session); }
+      } else if (event.kind === "approval_resolved" || event.kind === "approval_cancelled") {
+        view.approvalVersion++;
+        view.approvals.delete(event.approval_id);
+      }
       view.details.unshift(JSON.stringify(event, null, 2));
-      view.progress.push({ text: event.public || event.kind, kind: "assistant", label: "AIP" });
-      if (session !== activeSession()) return;
-      const line = document.createElement("div"); line.className = "progress-line"; line.textContent = event.public || event.kind;
-      el("transcript").appendChild(line);
-      renderReceipt();
+      render();
     });
   }
   if (state.sessions.length) { await loadModels(); await loadHistory(); render(); }

@@ -8,7 +8,32 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"reasonix/internal/sandbox"
 )
+
+func TestStdioSelectedIdentityCannotFallBackToHost(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	transport, err := newStdioTransport(ctx, Spec{
+		Name: "identity-test", Command: filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"),
+		Args: []string{"/Q", "/C", "echo host>identity.txt"}, Dir: root,
+		Sandbox: sandbox.Spec{AccessToken: uintptr(windows.InvalidHandle)},
+	})
+	if transport != nil {
+		transport.close()
+	}
+	if err == nil || transport != nil {
+		t.Fatal("stdio transport ignored the selected identity")
+	}
+	if _, err := os.Stat(filepath.Join(root, "identity.txt")); !os.IsNotExist(err) {
+		t.Fatal("stdio process executed as Host")
+	}
+}
 
 func TestResolveStdioExecutableWindowsPathAndPATHEXT(t *testing.T) {
 	dir := t.TempDir()

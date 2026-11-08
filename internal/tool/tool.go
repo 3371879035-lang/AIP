@@ -15,6 +15,9 @@ import (
 	"reasonix/internal/provider"
 )
 
+// MaxOutputBytes is the execution loop's model-facing tool result budget.
+const MaxOutputBytes = 32 * 1024
+
 // Tool is a capability the model can invoke.
 type Tool interface {
 	Name() string

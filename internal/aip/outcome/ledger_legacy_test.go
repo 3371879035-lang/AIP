@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestAuthenticatedAcceptanceWithoutEvidenceCannotClaimVerification(t *testing.T) {
+	governor := NewGovernor()
+	for _, strength := range []VerificationStrength{Unverified, PartiallyVerified, Verified} {
+		wire := acceptanceWire{OwnerID: governor.owner.ID(), ID: "acceptance", RunID: "run", RunLineageID: "lineage", AttemptID: "attempt", ContractRevisionID: "contract", ContractIdentity: "sha256:contract", Strength: strength}
+		if strength != Verified {
+			wire.UnmetConditions = []string{"result: unavailable"}
+		}
+		wire.AuthTag = sign(governor.owner, wireWithoutAcceptanceTag(wire))
+		data, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = governor.RestoreAcceptance(data)
+		if (err == nil) != (strength == Unverified) {
+			t.Fatalf("zero-evidence strength %q: %v", strength, err)
+		}
+	}
+}
+
 func TestRestoreDeliveryAcceptsAuthenticatedP1Record(t *testing.T) {
 	governor := NewGovernor()
 	wire := legacyDeliveryWire{

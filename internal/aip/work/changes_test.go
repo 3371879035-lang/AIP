@@ -73,6 +73,62 @@ func TestCandidateChangesRejectMutationDuringSealValidation(t *testing.T) {
 	}
 }
 
+func TestCandidateChangesRejectInvalidSealedInputs(t *testing.T) {
+	for _, scenario := range []string{"unfinished", "foreign-run", "baseline-content", "candidate-content", "baseline-addition", "candidate-deletion", "workspace-replacement", "workspace-link"} {
+		t.Run(scenario, func(t *testing.T) {
+			source := t.TempDir()
+			if err := os.WriteFile(filepath.Join(source, "data"), []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			g, run, attempt := newRunningAttempt(t, "run-changes-reject")
+			candidate, err := work.NewCandidateFactory().Create(run, attempt, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealed, err := g.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "unfinished":
+				sealed = attempt
+			case "foreign-run":
+				_, run, _ = newRunningAttempt(t, "run-changes-reject")
+			case "baseline-content":
+				err = os.WriteFile(filepath.Join(candidate.BaselinePath(), "data"), []byte("modified"), 0600)
+			case "candidate-content":
+				err = os.WriteFile(filepath.Join(candidate.WorkspacePath(), "data"), []byte("modified"), 0600)
+			case "baseline-addition":
+				err = os.WriteFile(filepath.Join(candidate.BaselinePath(), "extra"), []byte("extra"), 0600)
+			case "candidate-deletion":
+				err = os.Remove(filepath.Join(candidate.WorkspacePath(), "data"))
+			case "workspace-replacement", "workspace-link":
+				path := candidate.WorkspacePath()
+				if err = os.Rename(path, path+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "workspace-link" {
+					if err = os.Symlink(filepath.Base(path)+"-old", path); err != nil {
+						t.Skipf("symbolic links unavailable: %v", err)
+					}
+					break
+				}
+				if err = os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				err = os.WriteFile(filepath.Join(path, "data"), []byte("original"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			changes, err := work.CandidateChanges(run, sealed, candidate)
+			if err == nil || changes != nil {
+				t.Fatalf("invalid sealed input produced changes: %+v, %v", changes, err)
+			}
+		})
+	}
+}
+
 func TestCandidateChangesUseOriginalBaselineAcrossAttempts(t *testing.T) {
 	governor := work.NewGovernor()
 	source := t.TempDir()
@@ -133,7 +189,7 @@ func TestCandidateChangesUseOriginalBaselineAcrossAttempts(t *testing.T) {
 func TestCandidateChangesRepresentDirectoryTopology(t *testing.T) {
 	governor := work.NewGovernor()
 	source := t.TempDir()
-	if err := os.Mkdir(filepath.Join(source, "removed"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(source, "removed", "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	contract, err := governor.NewTaskContractRevision("run-directories", 1, work.ContractDraft{Goal: "change directories", ObservableResults: []string{"directories changed"}}, time.Unix(1, 0).UTC())
@@ -152,10 +208,13 @@ func TestCandidateChangesRepresentDirectoryTopology(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(candidate.WorkspacePath(), "removed", "nested")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(candidate.WorkspacePath(), "removed")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(candidate.WorkspacePath(), "created"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(candidate.WorkspacePath(), "created", "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	finished, err := governor.SucceedAttempt(run, attempt, candidate, time.Unix(2, 0).UTC())
@@ -170,8 +229,14 @@ func TestCandidateChangesRepresentDirectoryTopology(t *testing.T) {
 	for index, change := range changes {
 		got[index] = string(change.Kind) + ":" + change.Path
 	}
-	want := []string{"delete_directory:removed", "create_directory:created"}
+	want := []string{"delete_directory:removed/nested", "delete_directory:removed", "create_directory:created", "create_directory:created/nested"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changes=%v want=%v", got, want)
+	}
+	for i := 0; i < 16; i++ {
+		again, err := work.CandidateChanges(run, finished, candidate)
+		if err != nil || !reflect.DeepEqual(again, changes) {
+			t.Fatalf("change order or contents varied: %v, %v", again, err)
+		}
 	}
 }

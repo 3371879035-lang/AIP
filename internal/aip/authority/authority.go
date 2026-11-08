@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"reasonix/internal/aip/recordauth"
@@ -26,6 +27,7 @@ const (
 	ExternalEffect        Capability = "EXTERNAL_EFFECT"
 	ExecuteLocalProcess   Capability = "EXECUTE_LOCAL_PROCESS"
 	UnconfinedHostProcess Capability = "UNCONFINED_HOST_PROCESS"
+	AutomaticDelivery     Capability = "AUTOMATIC_DELIVERY"
 )
 
 // Governor is the sole issuer and restorer of Authority Grants. Execution
@@ -105,7 +107,7 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	if err := requireRootCapability(scope.capabilities, WriteOrDelete, scope.writeRoots); err != nil {
 		return Grant{}, err
 	}
-	if spec.TurnID != "" && (len(scope.writeRoots) != 0 || containsCapability(spec.Capabilities, WriteOrDelete)) {
+	if spec.TurnID != "" && (len(scope.writeRoots) != 0 || slices.Contains(spec.Capabilities, WriteOrDelete)) {
 		return Grant{}, fmt.Errorf("Interaction Authority cannot grant writes")
 	}
 	return Grant{
@@ -115,17 +117,16 @@ func (g *Governor) NewGrant(spec GrantSpec) (Grant, error) {
 	}, nil
 }
 
-// NewInteractionGrant narrows a product Scope to the local read and model
-// disclosure capabilities required by one non-persistent Interaction Turn. It
+// NewInteractionGrant narrows a product Scope to read, model disclosure and
+// authorized network retrieval for one non-persistent Interaction Turn. It
 // uses the same Governor and path semantics as Run Authority and cannot grant
-// writes, processes, networking, credentials, or external effects.
+// writes, processes, credentials, or external-effect tools.
 func (g *Governor) NewInteractionGrant(id, conversationID, turnID string, scope Scope) (Grant, error) {
-	capabilities := make([]Capability, 0, 2)
-	if containsCapability(scope.Capabilities, ReadLocal) {
-		capabilities = append(capabilities, ReadLocal)
-	}
-	if containsCapability(scope.Capabilities, DiscloseToModel) {
-		capabilities = append(capabilities, DiscloseToModel)
+	capabilities := make([]Capability, 0, 3)
+	for _, capability := range []Capability{ReadLocal, DiscloseToModel, SendToNetwork} {
+		if slices.Contains(scope.Capabilities, capability) {
+			capabilities = append(capabilities, capability)
+		}
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, ConversationID: conversationID, TurnID: turnID,
@@ -142,24 +143,22 @@ func (g *Governor) NewRunGrant(id string, run work.RunRecord, scope Scope) (Gran
 	}
 	candidateRoot := run.CandidateWorkspaceRoot()
 	readRoots := append([]string(nil), scope.ReadRoots...)
-	readFiles := append([]string(nil), scope.ReadFiles...)
 	disclosureRoots := append([]string(nil), scope.DisclosureRoots...)
-	disclosureFiles := append([]string(nil), scope.DisclosureFiles...)
 	writeRoots := append([]string(nil), scope.WriteRoots...)
-	if containsCapability(scope.Capabilities, ReadLocal) && (scope.ToolPolicy == nil || len(readRoots)+len(readFiles) != 0) {
+	if slices.Contains(scope.Capabilities, ReadLocal) && (scope.ToolPolicy == nil || len(readRoots)+len(scope.ReadFiles) != 0) {
 		readRoots = append(readRoots, candidateRoot)
 	}
-	if containsCapability(scope.Capabilities, DiscloseToModel) && (scope.ToolPolicy == nil || len(disclosureRoots)+len(disclosureFiles) != 0) {
+	if slices.Contains(scope.Capabilities, DiscloseToModel) && (scope.ToolPolicy == nil || len(disclosureRoots)+len(scope.DisclosureFiles) != 0) {
 		disclosureRoots = append(disclosureRoots, candidateRoot)
 	}
-	if containsCapability(scope.Capabilities, WriteOrDelete) {
+	if slices.Contains(scope.Capabilities, WriteOrDelete) {
 		writeRoots = append(writeRoots, candidateRoot)
 	}
 	return g.NewGrant(GrantSpec{
 		ID: id, RunID: run.ID(), RunLineageID: run.LineageID(),
 		ToolPolicy:   scope.ToolPolicy,
-		Capabilities: scope.Capabilities, ReadRoots: readRoots, ReadFiles: readFiles,
-		DisclosureRoots: disclosureRoots, DisclosureFiles: disclosureFiles, WriteRoots: writeRoots,
+		Capabilities: scope.Capabilities, ReadRoots: readRoots, ReadFiles: scope.ReadFiles,
+		DisclosureRoots: disclosureRoots, DisclosureFiles: scope.DisclosureFiles, WriteRoots: writeRoots,
 	})
 }
 
@@ -272,7 +271,7 @@ func validateScope(scope Scope) (validatedScope, error) {
 		return validatedScope{}, fmt.Errorf("write roots: %w", err)
 	}
 	// An empty write scope binds only to the Run's isolated candidate later.
-	if len(writeRoots) != 0 && !containsCapability(scope.Capabilities, WriteOrDelete) {
+	if len(writeRoots) != 0 && !slices.Contains(scope.Capabilities, WriteOrDelete) {
 		return validatedScope{}, fmt.Errorf("write roots supplied without WRITE_OR_DELETE")
 	}
 	if err := requirePathCapability(capabilities, ReadLocal, readRoots, readFiles, scope.ToolPolicy); err != nil {
@@ -284,20 +283,14 @@ func validateScope(scope Scope) (validatedScope, error) {
 	if err := requireCapabilityDependency(capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
 		return validatedScope{}, err
 	}
+	if err := requireCapabilityDependency(capabilities, AutomaticDelivery, WriteOrDelete); err != nil {
+		return validatedScope{}, err
+	}
 	return validatedScope{
-		toolPolicy:   cloneToolPolicy(scope.ToolPolicy),
+		toolPolicy:   scope.ToolPolicy.Clone(),
 		capabilities: capabilities, readRoots: readRoots, readFiles: readFiles,
 		disclosureRoots: disclosureRoots, disclosureFiles: disclosureFiles, writeRoots: writeRoots,
 	}, nil
-}
-
-func containsCapability(capabilities []Capability, expected Capability) bool {
-	for _, capability := range capabilities {
-		if capability == expected {
-			return true
-		}
-	}
-	return false
 }
 
 func (g Grant) ID() string             { return g.id }
@@ -307,9 +300,13 @@ func (g Grant) ConversationID() string { return g.conversationID }
 func (g Grant) TurnID() string         { return g.turnID }
 
 func (g Grant) Capabilities() []Capability {
-	result := make([]Capability, 0, len(g.capabilities))
+	return g.appendCapabilities(make([]Capability, 0, len(g.capabilities)))
+}
+
+// Preserve the caller's empty-slice encoding while using one canonical order.
+func (scope validatedScope) appendCapabilities(result []Capability) []Capability {
 	for _, capability := range allCapabilities {
-		if g.Allows(capability) {
+		if _, ok := scope.capabilities[capability]; ok {
 			result = append(result, capability)
 		}
 	}
@@ -459,7 +456,7 @@ func (g Grant) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("Interaction Authority is ephemeral and cannot be persisted")
 	}
 	wire := grantWire{
-		ToolPolicy: cloneToolPolicy(g.toolPolicy),
+		ToolPolicy: g.toolPolicy.Clone(),
 		GovernorID: g.owner.ID(), ID: g.id, RunID: g.runID, RunLineageID: g.runLineageID,
 		Capabilities: g.Capabilities(), ReadRoots: g.ReadRoots(), ReadFiles: g.ReadFiles(),
 		DisclosureRoots: g.DisclosureRoots(), DisclosureFiles: g.DisclosureFiles(), WriteRoots: g.WriteRoots(),
@@ -512,6 +509,7 @@ type Request struct {
 var allCapabilities = []Capability{
 	ReadLocal, DiscloseToModel, SendToNetwork, WriteOrDelete, UseCredential, ExternalEffect,
 	ExecuteLocalProcess, UnconfinedHostProcess,
+	AutomaticDelivery,
 }
 
 func validCapability(capability Capability) bool {
@@ -543,6 +541,9 @@ func validateGrant(grant Grant) error {
 		return err
 	}
 	if err := requireCapabilityDependency(grant.capabilities, UnconfinedHostProcess, ExecuteLocalProcess); err != nil {
+		return err
+	}
+	if err := requireCapabilityDependency(grant.capabilities, AutomaticDelivery, WriteOrDelete); err != nil {
 		return err
 	}
 	return requireRootCapability(grant.capabilities, WriteOrDelete, grant.writeRoots)

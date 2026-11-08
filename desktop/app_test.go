@@ -2867,11 +2867,12 @@ language = "zh"
 	}
 	flash := p.Prices["deepseek-v4-flash"]
 	pro := p.Prices["deepseek-v4-pro"]
-	if flash == nil || flash.Output != 2 || flash.Currency != "¥" {
-		t.Fatalf("flash price = %+v, want CNY preset", flash)
+	want := config.DeepSeekV4PricesForCurrency("CNY")
+	if !reflect.DeepEqual(flash, want["deepseek-v4-flash"]) {
+		t.Fatalf("flash price = %+v, want %+v", flash, want["deepseek-v4-flash"])
 	}
-	if pro == nil || pro.Output != 6 || pro.Currency != "¥" {
-		t.Fatalf("pro price = %+v, want CNY preset", pro)
+	if !reflect.DeepEqual(pro, want["deepseek-v4-pro"]) {
+		t.Fatalf("pro price = %+v, want %+v", pro, want["deepseek-v4-pro"])
 	}
 }
 

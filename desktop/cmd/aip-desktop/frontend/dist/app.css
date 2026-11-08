@@ -48,6 +48,12 @@ button { cursor: pointer; }
 .about-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 .about-dialog header { display: flex; align-items: center; justify-content: space-between; }
 .about-dialog p { line-height: 1.65; }
+.settings-dialog { max-height: calc(100vh - 32px); overflow: auto; }
+.settings-dialog label:not(.toggle) { display: grid; gap: 5px; margin-top: 12px; font-size: 13px; }
+.settings-dialog input:not([type=checkbox]), .settings-dialog textarea, .settings-dialog select { width: 100%; max-width: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); padding: 8px; font: inherit; }
+.settings-dialog .toggle { margin-top: 12px; }
+.settings-dialog footer { display: flex; justify-content: flex-end; }
+#settingsError { color: var(--danger, #c83232); overflow-wrap: anywhere; }
 .status-dot::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 .workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; min-width: 0; min-height: 0; }
 .topbar { justify-content: space-between; height: 66px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
@@ -66,10 +72,11 @@ h1 { margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-ove
 .message { max-width: 780px; margin: 0 auto 22px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.user { width: fit-content; max-width: min(780px, 85%); margin-right: 0; padding: 13px 16px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 7px; background: var(--accent-soft); }
 .message .meta { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.work-conclusion { border-top: 1px solid var(--line); padding-top: 10px; }
 .message-action { display: block; margin: 8px 0 0 auto; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
-.progress-line { max-width: 780px; margin: 0 auto 10px; color: var(--muted); font-size: 13px; }
+.result-limits { padding-left: 20px; overflow-wrap: anywhere; }
 .decision-panel { display: flex; justify-content: space-between; gap: 18px; padding: 14px 22px; border-top: 1px solid var(--line); background: var(--accent-soft); }
-.decision-panel p { margin: 4px 0 0; color: var(--muted); }
+.decision-panel p { margin: 4px 0 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow-y: auto; }
 .decision-actions { gap: 8px; flex-shrink: 0; }
 .composer { margin: 0 22px 18px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 6px 20px rgba(0,0,0,.06); }
 .composer textarea { display: block; width: 100%; min-height: 70px; max-height: 190px; resize: vertical; padding: 14px; border: 0; outline: none; background: transparent; line-height: 1.5; }
@@ -93,7 +100,7 @@ select { max-width: 190px; height: 34px; border: 1px solid var(--line); border-r
 .axis strong { color: var(--accent); }
 .divider { height: 18px; }
 h2 { margin: 0 0 8px; font-size: 14px; }
-.inspector-panel p { line-height: 1.55; }
+.inspector-panel p { line-height: 1.55; overflow-wrap: anywhere; }
 .run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 Consolas, monospace; color: var(--muted); }
 
@@ -165,5 +172,7 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55
   #overviewPanel.hidden { display: none; }
   .axis { min-width: 0; padding: 4px 0; border-bottom: 0; font-size: 12px; }
   .axis strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #overviewPanel .divider, #overviewPanel h2, #overviewPanel p, #overviewPanel .run-actions { display: none; }
+  #overviewPanel .divider, #overviewPanel h2 { display: none; }
+  #overviewPanel > section, #overviewPanel > p, #overviewPanel .run-actions { grid-column: 1 / -1; min-width: 0; }
+  #overviewPanel > section h2 { display: block; }
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"reasonix/internal/aip/artifact"
 	"reasonix/internal/aip/work"
@@ -31,6 +32,92 @@ func TestInspectorExtractsRegisteredDOCXWithoutShell(t *testing.T) {
 	}
 	if len(images) != 0 || !strings.Contains(text, "First requirement\nSecond requirement") {
 		t.Fatalf("text=%q images=%d", text, len(images))
+	}
+}
+
+func TestInspectorReadsTextBeyondTheFirstChunk(t *testing.T) {
+	content := strings.Repeat("完整要求。", 10000) + "FINAL-REQUIREMENT"
+	for _, kind := range []string{"txt", "docx", "pdf"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "requirements."+kind)
+			var options []artifact.Option
+			switch kind {
+			case "docx":
+				writeDOCX(t, path, `<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>`+content+`</w:t></w:r></w:p></w:body></w:document>`)
+			case "pdf":
+				if err := os.WriteFile(path, []byte("%PDF-1.7 fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				options = append(options, artifact.WithPDFExtractor(func(_ context.Context, _ string, limit int) (artifact.PDFText, error) {
+					end := min(limit, len(content))
+					for end < len(content) && !utf8.RuneStart(content[end]) {
+						end--
+					}
+					return artifact.PDFText{Text: content[:end], Extractor: "fixture", Truncated: end < len(content)}, nil
+				}))
+			default:
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inspector, err := artifact.NewInspector([]work.InputArtifact{registerOne(t, path, "")}, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var collected strings.Builder
+			offset := 0
+			for offset < len(content) {
+				args, _ := json.Marshal(map[string]any{"path": path, "offset": offset})
+				result, err := inspector.Execute(t.Context(), args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, text, ok := strings.Cut(result, "]\n")
+				if !ok || !utf8.ValidString(text) || strings.ContainsRune(text, '\uFFFD') || len(text) > artifact.MaxExtractedTextBytes {
+					t.Fatal("chunk was missing, malformed or exceeded its output limit")
+				}
+				collected.WriteString(text)
+				offset += len(text)
+				if strings.Contains(text, "FINAL-REQUIREMENT") {
+					break
+				}
+				if !strings.Contains(result, fmt.Sprintf("next_offset=%d", offset)) {
+					t.Fatalf("long document has no usable continuation at offset %d", offset)
+				}
+			}
+			if collected.String() != content {
+				t.Fatalf("document was lost or duplicated: read %d of %d bytes", collected.Len(), len(content))
+			}
+		})
+	}
+}
+
+func TestInspectorRefreshesSupplementIdentityWithoutAcceptingUnregisteredChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := registerOne(t, path, "text/plain")
+	var additions []work.InputArtifact
+	var sourceErr error
+	inspector, err := artifact.NewInspector([]work.InputArtifact{first}, artifact.WithAdditionalInputs(func() ([]work.InputArtifact, error) { return additions, sourceErr }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspector.Execute(context.Background(), pathArgs(t, path)); err == nil {
+		t.Fatal("unregistered change was read")
+	}
+	additions = append(additions, registerOne(t, path, "text/plain"))
+	text, err := inspector.Execute(context.Background(), pathArgs(t, path))
+	if err != nil || !strings.Contains(text, "second") {
+		t.Fatalf("text=%q err=%v", text, err)
+	}
+	sourceErr = fmt.Errorf("conversation unavailable")
+	if _, err := inspector.Execute(context.Background(), pathArgs(t, path)); err == nil {
+		t.Fatal("failed source fell back to stale identity")
 	}
 }
 
@@ -122,7 +209,7 @@ func TestInspectorWithoutProcessesDoesNotInvokeExtractor(t *testing.T) {
 	}
 }
 
-func TestInspectorRejectsSiblingAndChangedInput(t *testing.T) {
+func TestInspectorReadsCurrentArtifactAndRejectsChangedInput(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registered.txt")
 	sibling := filepath.Join(dir, "sibling.txt")
@@ -137,8 +224,16 @@ func TestInspectorRejectsSiblingAndChangedInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := inspector.ExecuteWithImages(context.Background(), pathArgs(t, sibling)); err == nil || !strings.Contains(err.Error(), "not a registered task input") {
-		t.Fatalf("sibling error=%v", err)
+	text, _, err := inspector.ExecuteWithImages(context.Background(), pathArgs(t, sibling))
+	if err != nil || !strings.Contains(text, "sibling") {
+		t.Fatalf("current artifact text=%q error=%v", text, err)
+	}
+	if err := os.WriteFile(sibling, []byte("updated artifact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	text, _, err = inspector.ExecuteWithImages(context.Background(), pathArgs(t, sibling))
+	if err != nil || !strings.Contains(text, "updated artifact") {
+		t.Fatalf("current artifact was incorrectly frozen: text=%q error=%v", text, err)
 	}
 	if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)

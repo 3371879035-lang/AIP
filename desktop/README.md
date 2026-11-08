@@ -1,4 +1,23 @@
-# Reasonix Desktop (Wails shell)
+# AIP Desktop
+
+The production Windows entry is `cmd/aip-desktop`, with an Electron shell in
+`electron/`. Its window lifecycle is adapted from DeepSeek Harness. Native file
+and directory selection uses Electron dialogs. The same Go App and AIP Host own
+sessions, authority, work, evidence, verification and delivery. The pipe bridge
+only carries method calls and events; it does not maintain a second task state.
+
+Build from the repository root with `scripts/build-aip-windows.ps1` after
+`npm ci --prefix desktop/electron`. The runtime is pinned to Electron 44.0.0.
+An existing matching runtime can instead be supplied through `AIP_ELECTRON_ROOT`.
+The package includes the runtime and frontend and needs no development checkout.
+Test the Go boundary from this directory with `go test ./cmd/aip-desktop` and
+the shell with `node --test electron/host.test.cjs electron/main.test.cjs cmd/aip-desktop/frontend/app.test.cjs`.
+
+The Wails root module and upstream frontend described below are retained legacy
+sources, not the AIP package entry. This replacement does not change execution
+sandbox implementations or claim that the entire Harness UI has been migrated.
+
+## Legacy Desktop Reference
 
 A native desktop window around the Reasonix Go kernel. The same
 transport-agnostic `control.Controller` that backs the chat TUI and the HTTP/SSE
@@ -114,6 +133,12 @@ Fedora deps: `sudo dnf install webkit2gtk4.1-devel gtk3-devel`.
 checkout). A bare `go build` without a prior `pnpm build` produces a blank window.
 
 ## Releases & auto-update
+
+This section documents the retained upstream product, not AIP's update behavior.
+The publishing workflows have moved to `testdata/upstream-release/workflows`
+as inert compatibility fixtures. AIP Windows packages use
+`scripts/build-aip-windows.ps1`; this checkout does not publish them through the
+upstream signing, npm, R2 or website services described below.
 
 Desktop releases ride their own tag namespace, `desktop-v<semver>` (plain `v*`
 tags are the CLI release). Pushing one triggers `.github/workflows/release-desktop.yml`,

@@ -3,7 +3,6 @@ package work
 import (
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,64 +33,31 @@ type CandidateChange struct {
 // authenticated Run baseline and sealed Candidate. It follows no links and
 // assigns no Delivery or conflict meaning.
 func CandidateChanges(run RunRecord, attempt AttemptRecord, candidate Candidate) ([]CandidateChange, error) {
-	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {
+	baseline, current := make(map[string]fileIdentity), make(map[string]fileIdentity)
+	if err := validateSealedCandidate(run, attempt, candidate, baseline, current); err != nil {
 		return nil, err
-	}
-	_, baselineRoot, err := openDirectRoot(candidate.baselinePath, false)
-	if err != nil {
-		return nil, err
-	}
-	defer baselineRoot.Close()
-	_, candidateRoot, err := openDirectRoot(candidate.workspacePath, false)
-	if err != nil {
-		return nil, err
-	}
-	defer candidateRoot.Close()
-	baseline, err := treeIdentities(baselineRoot)
-	if err != nil {
-		return nil, err
-	}
-	current, err := treeIdentities(candidateRoot)
-	if err != nil {
-		return nil, err
-	}
-	paths := make(map[string]struct{}, len(baseline)+len(current))
-	for path := range baseline {
-		paths[path] = struct{}{}
-	}
-	for path := range current {
-		paths[path] = struct{}{}
-	}
-	ordered := make([]string, 0, len(paths))
-	for path := range paths {
-		ordered = append(ordered, path)
 	}
 	changes := make([]CandidateChange, 0)
-	for _, path := range ordered {
+	// Type replacements use the same removal and creation rules as other changes.
+	for path, before := range baseline {
+		after, exists := current[path]
+		if exists && before.directory == after.directory {
+			continue
+		}
+		if before.directory {
+			changes = append(changes, CandidateChange{Path: path, Kind: ChangeDeleteDirectory, BaselineMode: uint32(before.mode.Perm())})
+		} else {
+			changes = append(changes, CandidateChange{Path: path, Kind: ChangeDelete, BaselineHash: before.hash, BaselineMode: uint32(before.mode.Perm()), Mode: uint32(before.mode.Perm())})
+		}
+	}
+	for path, after := range current {
 		before, hadBefore := baseline[path]
-		after, hasAfter := current[path]
 		switch {
-		case !hadBefore && hasAfter:
+		case !hadBefore || before.directory != after.directory:
 			if after.directory {
 				changes = append(changes, CandidateChange{Path: path, Kind: ChangeCreateDirectory, Mode: uint32(after.mode.Perm())})
 			} else {
 				changes = append(changes, CandidateChange{Path: path, Kind: ChangeCreate, CandidateHash: after.hash, Mode: uint32(after.mode.Perm())})
-			}
-		case hadBefore && !hasAfter:
-			if before.directory {
-				changes = append(changes, CandidateChange{Path: path, Kind: ChangeDeleteDirectory, BaselineMode: uint32(before.mode.Perm())})
-			} else {
-				changes = append(changes, CandidateChange{Path: path, Kind: ChangeDelete, BaselineHash: before.hash, BaselineMode: uint32(before.mode.Perm()), Mode: uint32(before.mode.Perm())})
-			}
-		case before.directory != after.directory:
-			if before.directory {
-				changes = append(changes,
-					CandidateChange{Path: path, Kind: ChangeDeleteDirectory, BaselineMode: uint32(before.mode.Perm())},
-					CandidateChange{Path: path, Kind: ChangeCreate, CandidateHash: after.hash, Mode: uint32(after.mode.Perm())})
-			} else {
-				changes = append(changes,
-					CandidateChange{Path: path, Kind: ChangeDelete, BaselineHash: before.hash, BaselineMode: uint32(before.mode.Perm()), Mode: uint32(before.mode.Perm())},
-					CandidateChange{Path: path, Kind: ChangeCreateDirectory, Mode: uint32(after.mode.Perm())})
 			}
 		case before.directory:
 			if before.mode.Perm() != after.mode.Perm() {
@@ -135,45 +101,6 @@ type fileIdentity struct {
 	hash      string
 	mode      fs.FileMode
 	directory bool
-}
-
-func treeIdentities(root *os.Root) (map[string]fileIdentity, error) {
-	result := make(map[string]fileIdentity)
-	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symbolic links are not allowed in candidate trees: %s", path)
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			result[path] = fileIdentity{mode: info.Mode(), directory: true}
-			return nil
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("irregular file is not allowed in candidate trees: %s", path)
-		}
-		file, err := root.Open(filepath.FromSlash(path))
-		if err != nil {
-			return err
-		}
-		hash := sha256.New()
-		_, copyErr := io.Copy(hash, file)
-		closeErr := file.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		result[path] = fileIdentity{hash: fmt.Sprintf("sha256:%x", hash.Sum(nil)), mode: info.Mode()}
-		return nil
-	})
-	return result, err
 }
 
 func changeLess(left, right CandidateChange) bool {

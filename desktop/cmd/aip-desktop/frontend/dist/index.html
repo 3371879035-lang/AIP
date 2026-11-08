@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
   <title>AIP</title>
   <link rel="stylesheet" href="app.css">
 </head>
@@ -29,6 +30,7 @@
           <div id="workspaceLabel" class="subtle">请选择工作区</div>
         </div>
         <div class="topbar-actions">
+          <button id="settingsButton" class="icon-button" title="模型设置" aria-label="模型设置">⚙</button>
           <button id="workspaceButton" class="icon-button" title="选择工作区" aria-label="选择工作区">▣</button>
           <button id="refreshButton" class="icon-button" title="刷新任务状态" aria-label="刷新任务状态">↻</button>
         </div>
@@ -93,13 +95,35 @@
         <h2>当前状态</h2>
         <p id="summaryText">尚未开始工作。</p>
         <p id="nextText" class="subtle"></p>
+        <section class="hidden">
+          <h2>应用时发现的冲突</h2>
+          <ul id="deliveryConflicts" class="result-limits"></ul>
+        </section>
         <div id="runActions" class="run-actions"></div>
       </section>
       <section id="detailsPanel" class="inspector-panel hidden">
+        <section class="hidden">
+          <h2>尚未通过验证的部分</h2>
+          <ul id="verificationLimits" class="result-limits"></ul>
+        </section>
         <pre id="technicalDetail">暂无技术详情。</pre>
       </section>
     </aside>
   </div>
+  <dialog id="settingsDialog" class="about-dialog settings-dialog">
+    <form id="settingsForm">
+      <header><strong>模型设置</strong><button id="closeSettingsButton" type="button" class="icon-button" aria-label="关闭">×</button></header>
+      <label>服务商<select id="providerSelect"></select></label>
+      <label>名称<input id="providerName" required></label>
+      <label>API 协议<select id="providerKind"></select></label>
+      <label>API 地址<input id="providerURL" type="url" required placeholder="https://…"></label>
+      <label>模型 ID<textarea id="providerModels" rows="3" required></textarea></label>
+      <label>API Key<input id="providerKey" type="password" autocomplete="new-password"></label>
+      <label class="toggle"><input id="providerDefault" type="checkbox"> 默认服务商</label>
+      <p id="settingsError" role="alert"></p>
+      <footer><button id="saveSettingsButton" type="submit" class="primary-command">保存</button></footer>
+    </form>
+  </dialog>
   <dialog id="aboutDialog" class="about-dialog">
     <header><strong>关于 AIP</strong><button id="closeAboutButton" class="icon-button" aria-label="关闭">×</button></header>
     <p>人-AI协作编程工具</p>
@@ -107,8 +131,6 @@
     <p>AIP 独立负责用户交互、任务连续性、权限、验证、证据与交付；模型、工具、终端和插件能力来自重新组合后的执行引擎。</p>
     <p class="subtle">AIP 是独立修改发行版，不是 DeepSeek-Reasonix 官方版本。开源来源与许可证见 OPEN_SOURCE_NOTICES.md 和 LICENSE。</p>
   </dialog>
-  <script src="/wails/ipc.js"></script>
-  <script src="/wails/runtime.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

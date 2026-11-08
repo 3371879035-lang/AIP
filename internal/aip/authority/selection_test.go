@@ -1,15 +1,115 @@
 package authority_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/permission"
 )
+
+func TestCapabilityProjectionsPreserveOrderAndIsolation(t *testing.T) {
+	all := []authority.Capability{
+		authority.ReadLocal, authority.DiscloseToModel, authority.SendToNetwork, authority.WriteOrDelete,
+		authority.UseCredential, authority.ExternalEffect, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess,
+	}
+	for _, want := range [][]authority.Capability{nil, {authority.ReadLocal}, {authority.DiscloseToModel}, all} {
+		t.Run(fmt.Sprint(want), func(t *testing.T) {
+			input := make([]authority.Capability, 0, 2*len(want))
+			for i := len(want) - 1; i >= 0; i-- {
+				input = append(input, want[i], want[i])
+			}
+			policy := permission.New("allow", nil, nil, nil)
+			custom := authority.Scope{ToolPolicy: &policy, Capabilities: input}
+			if len(want) == len(all) {
+				custom.WriteRoots = []string{t.TempDir()}
+			}
+			scope, err := authority.CompileSelection(authority.Selection{Profile: authority.Custom, Custom: &custom}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(scope.Capabilities, want) {
+				t.Fatalf("compiled capabilities = %#v, want %#v", scope.Capabilities, want)
+			}
+			fingerprint, err := authority.ScopeFingerprint(custom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			normalized, err := authority.ScopeFingerprint(scope)
+			if err != nil || fingerprint != normalized {
+				t.Fatalf("compiled scope changed fingerprint: %s, %s, %v", fingerprint, normalized, err)
+			}
+			owner := authority.NewGovernor()
+			grant, err := owner.NewGrant(authority.GrantSpec{
+				ID: "grant", RunID: "run", RunLineageID: "lineage", ToolPolicy: &policy,
+				Capabilities: input, WriteRoots: custom.WriteRoots,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantGrant := append([]authority.Capability{}, want...)
+			if got := grant.Capabilities(); !reflect.DeepEqual(got, wantGrant) {
+				t.Fatalf("grant capabilities = %#v, want %#v", got, wantGrant)
+			} else if len(got) != 0 {
+				got[0], scope.Capabilities[0], input[0] = "changed", "changed", "changed"
+			}
+			data, err := json.Marshal(grant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := owner.RestoreGrant(data)
+			if err != nil || !reflect.DeepEqual(restored.Capabilities(), wantGrant) {
+				t.Fatalf("mutable projection changed authenticated grant: %v, %v", restored.Capabilities(), err)
+			}
+		})
+	}
+}
+
+func TestEmptyScopeFingerprintPreservesEncoding(t *testing.T) {
+	const payload = `{"ToolPolicy":null,"Capabilities":[],"ReadRoots":null,"ReadFiles":null,"DisclosureRoots":null,"DisclosureFiles":null,"WriteRoots":null}`
+	want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(payload)))
+	for _, capabilities := range [][]authority.Capability{nil, {}} {
+		got, err := authority.ScopeFingerprint(authority.Scope{Capabilities: capabilities})
+		if err != nil || got != want {
+			t.Fatalf("empty fingerprint changed: %q, want %q, %v", got, want, err)
+		}
+	}
+}
+
+func TestAutomaticDeliveryDoesNotExpandHistoricalOrInteractionGrants(t *testing.T) {
+	root := t.TempDir()
+	scope, err := authority.CompileSelection(authority.Selection{Profile: authority.Auto}, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := authority.NewGovernor()
+	interactionGrant, err := owner.NewInteractionGrant("interaction", "conversation", "turn", scope)
+	if err != nil || interactionGrant.Allows(authority.AutomaticDelivery) {
+		t.Fatalf("conversation received delivery authority: %v", err)
+	}
+	// The old allow-mode encoding has no automatic-delivery capability.
+	scope.Capabilities = slices.DeleteFunc(scope.Capabilities, func(c authority.Capability) bool { return c == authority.AutomaticDelivery })
+	run := newRun(t, "authority-1", t.TempDir())
+	grant, err := owner.NewRunGrant("authority-1", run, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := owner.RestoreGrant(data)
+	if err != nil || restored.Allows(authority.AutomaticDelivery) || !restored.AllowsWritePath(root) {
+		t.Fatalf("restore silently changed historical delivery authority: %v", err)
+	}
+}
 
 func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 	project, external := t.TempDir(), t.TempDir()
@@ -51,6 +151,9 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 			}
 			if grant.AllowsWritePath(project) != tc.source {
 				t.Fatal("source write scope mismatch")
+			}
+			if grant.Allows(authority.AutomaticDelivery) != tc.write {
+				t.Fatal("automatic delivery differs from the selected product profile")
 			}
 			executionGrant, err := grant.ForCandidateExecution(project, run.CandidateWorkspaceRoot())
 			if err != nil {

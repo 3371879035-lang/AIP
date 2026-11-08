@@ -13,10 +13,11 @@ import (
 type Disposition string
 
 const (
-	Chat    Disposition = "chat"
-	Explore Disposition = "explore"
-	Clarify Disposition = "clarify"
-	Run     Disposition = "run"
+	Chat     Disposition = "chat"
+	Explore  Disposition = "explore"
+	Clarify  Disposition = "clarify"
+	Run      Disposition = "run"
+	Continue Disposition = "continue"
 )
 
 // Request is the AIP-owned context for one parent-conversation turn. Authority
@@ -36,6 +37,10 @@ type Request struct {
 	// normalized product selection. The interaction Grant is intentionally
 	// narrower and cannot represent later Run write/process capabilities.
 	AuthorityFingerprint string
+	// WorkContext is a fresh Host projection, not another persisted conversation state.
+	WorkContext string
+	// ValidateResult lets the Host reject a proposal before it becomes a committed turn.
+	ValidateResult func(Result) error `json:"-"`
 }
 
 // Result carries the user-visible response and, only for persistent work or a
@@ -44,13 +49,13 @@ type Result struct {
 	Disposition     Disposition         `json:"disposition"`
 	Message         string              `json:"message"`
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
+	RunID           string              `json:"run_id,omitempty"`
+	BaseContractID  string              `json:"base_contract_id,omitempty"`
 	UnderstandingID string              `json:"-"`
 	// TurnID identifies the committed interaction that produced this result.
 	// It is outside the model protocol and lets idempotent retries return the
 	// original correlation identity.
 	TurnID string `json:"-"`
-	// Observations are host-captured tool results, never model-submitted task meaning.
-	Observations []string `json:"-"`
 }
 
 // Validate checks result structure. It does not route by keyword or user type.
@@ -58,7 +63,28 @@ func Validate(result Result) error {
 	if strings.TrimSpace(result.Message) == "" {
 		return fmt.Errorf("interaction message is required")
 	}
+	if result.Disposition != Continue && result.Disposition != Clarify && result.RunID != "" {
+		return fmt.Errorf("only continuation or clarification may target an existing Run")
+	}
+	if result.BaseContractID != "" && (result.RunID == "" || result.Contract == nil) {
+		return fmt.Errorf("task revision requires an existing Run and a complete proposal")
+	}
+	if result.RunID != "" && result.Contract != nil && result.BaseContractID == "" {
+		return fmt.Errorf("task revision requires the current contract identity")
+	}
 	switch result.Disposition {
+	case Continue:
+		if strings.TrimSpace(result.RunID) == "" {
+			return fmt.Errorf("continuation requires an existing Run")
+		}
+		if result.Contract != nil {
+			if err := work.ValidateDraft(*result.Contract); err != nil {
+				return err
+			}
+			if len(result.Contract.UnresolvedDecisions) != 0 {
+				return fmt.Errorf("task revision cannot contain unresolved decisions")
+			}
+		}
 	case Chat:
 		if result.Contract != nil {
 			return fmt.Errorf("chat must not create a task contract")
@@ -69,13 +95,16 @@ func Validate(result Result) error {
 		}
 	case Clarify:
 		if result.Contract == nil {
-			return fmt.Errorf("clarify requires a task contract with exactly one unresolved decision")
+			return fmt.Errorf("clarify requires a task contract")
 		}
 		if err := work.ValidateProvisionalDraft(*result.Contract); err != nil {
 			return err
 		}
-		if len(result.Contract.UnresolvedDecisions) != 1 {
-			return fmt.Errorf("clarify requires exactly one unresolved decision")
+		if len(result.Contract.UnresolvedDecisions) > 1 {
+			return fmt.Errorf("clarify permits at most one unresolved decision")
+		}
+		if len(result.Contract.UnresolvedDecisions) == 0 {
+			return work.ValidateDraft(*result.Contract)
 		}
 	case Run:
 		if result.Contract == nil {

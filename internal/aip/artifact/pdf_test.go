@@ -3,11 +3,14 @@ package artifact
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"reasonix/internal/aip/work"
 )
 
 func TestExtractPDFTextDoesNotRequireExternalRuntime(t *testing.T) {
@@ -26,6 +29,34 @@ func TestExtractPDFTextDoesNotRequireExternalRuntime(t *testing.T) {
 	}
 	if result.Extractor != "AIP native PDF reader" {
 		t.Fatalf("extractor = %q", result.Extractor)
+	}
+}
+
+func TestInspectorWithoutProcessesRetainsNativePDFReading(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(t.TempDir(), "authorized-input.pdf")
+	if err := os.WriteFile(path, minimalTextPDF("Read without starting a process"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := work.RegisterInputs([]work.InputSpec{{Path: path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	inspector, err := NewInspector(inputs, WithPDFExtractor(func(context.Context, string, int) (PDFText, error) {
+		called = true
+		return PDFText{}, fmt.Errorf("external extractor must not run")
+	}), WithoutProcessExtractors())
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"path": path})
+	text, images, err := inspector.ExecuteWithImages(context.Background(), args)
+	if err != nil || called || len(images) != 0 || !strings.Contains(text, "Read without starting a process") || !strings.Contains(text, "AIP native PDF reader") {
+		t.Fatalf("native read disabled with process extraction: text=%q images=%d called=%t err=%v", text, len(images), called, err)
+	}
+	if err := work.ValidateInputsCurrent(inputs); err != nil {
+		t.Fatal(err)
 	}
 }
 

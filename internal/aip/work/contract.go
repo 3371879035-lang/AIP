@@ -16,6 +16,20 @@ type ContractDraft struct {
 	Constraints         []string `json:"constraints,omitempty"`
 	NonGoals            []string `json:"non_goals,omitempty"`
 	UnresolvedDecisions []string `json:"unresolved_decisions,omitempty"`
+	CandidateOnly       bool     `json:"candidate_only,omitempty"`
+}
+
+// Clone preserves optional drafts and isolates their mutable lists.
+func (draft *ContractDraft) Clone() *ContractDraft {
+	if draft == nil {
+		return nil
+	}
+	copy := *draft
+	copy.ObservableResults = append([]string(nil), draft.ObservableResults...)
+	copy.Constraints = append([]string(nil), draft.Constraints...)
+	copy.NonGoals = append([]string(nil), draft.NonGoals...)
+	copy.UnresolvedDecisions = append([]string(nil), draft.UnresolvedDecisions...)
+	return &copy
 }
 
 // ValidateDraft checks mechanical completeness without classifying user text.

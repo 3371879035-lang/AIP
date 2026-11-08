@@ -26,18 +26,17 @@ func NewRecallTool(store Store) tool.Tool { return recallTool{store: store} }
 func (recallTool) Name() string { return "memory" }
 
 func (recallTool) Description() string {
-	return "Search, list, and read saved background memories for this project, including explicitly global facts. " +
-		"Use this before saving a new memory to avoid duplicates, and when a saved memory from the index looks relevant but needs its full body. " +
-		"This tool is read-only; use remember to save or update a memory, and forget to archive one."
+	return "Search, list or read saved project and global background facts. Check before saving duplicates. " +
+		"Read-only; remember saves and updates, forget archives."
 }
 
 func (recallTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
-			"operation": {"type": "string", "enum": ["search", "read", "list"], "description": "search ranks saved memories; read returns one full memory by stable id or legacy name; list returns the saved-memory index."},
+			"operation": {"type": "string", "enum": ["search", "read", "list"]},
 			"query": {"type": "string", "description": "Search query for operation=search."},
-			"name": {"type": "string", "description": "Stable memory id, project/<name>.md or global/<name>.md reference, or legacy slug for operation=read."},
+			"name": {"type": "string", "description": "For read: stable id, project/name.md, global/name.md or slug."},
 			"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "Optional memory type filter for search or list."},
 			"scope": {"type": "string", "enum": ["project", "global"], "description": "Optional scope filter for search or list."},
 			"limit": {"type": "integer", "description": "Maximum search/list results to return, default 8, max 20."}
@@ -58,7 +57,7 @@ func (t recallTool) Execute(ctx context.Context, args json.RawMessage) (string, 
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	if t.store.Dir == "" {
+	if t.store.Dir == "" && t.store.GlobalDir == "" {
 		return "Memory store is unavailable.", nil
 	}
 	memType, err := recallTypeFilter(in.Type)

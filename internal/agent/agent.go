@@ -34,7 +34,7 @@ import (
 // context. ~32KB is roughly 8K tokens — enough for a full file read or a busy
 // grep, while preventing one accidental "read this 5 MB log" from blowing the
 // window before the next compaction runs.
-const maxToolOutputBytes = 32 * 1024
+const maxToolOutputBytes = tool.MaxOutputBytes
 
 const maxFinalReadinessBlocks = 3
 
@@ -4111,6 +4111,8 @@ func finishReasonMessage(u *provider.Usage) (string, bool) {
 		return "response blocked by content filter", true
 	case "repetition_truncation":
 		return "response truncated: model repetition detected", true
+	case "incomplete":
+		return "response incomplete", true
 	default:
 		return "", false
 	}

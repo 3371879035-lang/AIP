@@ -15,7 +15,6 @@ import (
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/work"
-	"reasonix/internal/permission"
 )
 
 // Endpoint is the typed product boundary used by a Session.
@@ -128,6 +127,23 @@ func (session *Session) Submit(ctx context.Context, turn Turn) (host.Receipt, er
 	})
 }
 
+func (session *Session) QueueInput(ctx context.Context, runID, requestID, text string, inputs ...work.InputSpec) error {
+	if session == nil {
+		return fmt.Errorf("AIP product Session is unavailable")
+	}
+	endpoint, ok := session.endpoint.(interface {
+		QueueInput(context.Context, string, string, string, string, ...work.InputSpec) error
+	})
+	if !ok {
+		return fmt.Errorf("AIP work input is unavailable")
+	}
+	resolved, err := session.resolveInputs(inputs)
+	if err != nil {
+		return err
+	}
+	return endpoint.QueueInput(ctx, session.conversationID, runID, requestID, text, resolved...)
+}
+
 func (session *Session) resolveInputs(inputs []work.InputSpec) ([]work.InputSpec, error) {
 	resolved := append([]work.InputSpec(nil), inputs...)
 	for index := range resolved {
@@ -161,6 +177,14 @@ func (session *Session) Continue(ctx context.Context, requestID, runID string) (
 		ConversationID: session.conversationID,
 		RequestID:      strings.TrimSpace(requestID),
 		ContinueRunID:  strings.TrimSpace(runID),
+	})
+}
+
+// Verify reuses the current Run and sealed Attempt; it cannot execute the worker.
+func (session *Session) Verify(ctx context.Context, requestID, runID string) (host.Receipt, error) {
+	return session.endpoint.HandleTurn(ctx, host.TurnRequest{
+		ConversationID: session.conversationID, RequestID: strings.TrimSpace(requestID),
+		ContinueRunID: strings.TrimSpace(runID), VerificationOnly: true,
 	})
 }
 
@@ -239,20 +263,8 @@ func cloneSelection(selection authority.Selection) authority.Selection {
 		scope.DisclosureRoots = append([]string(nil), selection.Custom.DisclosureRoots...)
 		scope.DisclosureFiles = append([]string(nil), selection.Custom.DisclosureFiles...)
 		scope.WriteRoots = append([]string(nil), selection.Custom.WriteRoots...)
-		scope.ToolPolicy = clonePolicy(selection.Custom.ToolPolicy)
+		scope.ToolPolicy = selection.Custom.ToolPolicy.Clone()
 		copy.Custom = &scope
 	}
 	return copy
-}
-
-func clonePolicy(policy *permission.Policy) *permission.Policy {
-	if policy == nil {
-		return nil
-	}
-	copy := *policy
-	copy.Allow = append([]permission.Rule(nil), policy.Allow...)
-	copy.Ask = append([]permission.Rule(nil), policy.Ask...)
-	copy.Deny = append([]permission.Rule(nil), policy.Deny...)
-	copy.SessionAllow = append([]permission.Rule(nil), policy.SessionAllow...)
-	return &copy
 }

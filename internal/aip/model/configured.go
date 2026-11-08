@@ -22,78 +22,69 @@ type Options struct {
 	Execution   provider.Selection
 }
 
-// Configured reads one explicit configuration without migrations or implicit
-// legacy credential files. api_key_env names resolve only from the caller's
-// process environment; migrating credential storage is a separate boundary.
+// Configured composes one explicit configuration without implicit migrations.
+// Files use only process-environment credentials; loaded snapshots retain their
+// existing credential resolution. Neither source may retarget explicit roles.
 func Configured(options Options) (provider.Provider, provider.Provider, error) {
+	interaction, execution, _, err := ConfiguredWithSource(options)
+	return interaction, execution, err
+}
+
+// ConfiguredWithSource returns the same parsed configuration to AIP's
+// composition root so execution capabilities do not require a second load.
+func ConfiguredWithSource(options Options) (provider.Provider, provider.Provider, *config.Config, error) {
+	var cfg config.Config
 	if options.Config != nil {
 		if strings.TrimSpace(options.ConfigPath) != "" {
-			return nil, nil, fmt.Errorf("choose a loaded model configuration or a configuration path, not both")
+			return nil, nil, nil, fmt.Errorf("choose a loaded model configuration or a configuration path, not both")
 		}
-		cfg := *options.Config
-		// AIP selections are already explicit. Desktop exposure aliases must not
-		// retarget them, and the caller-owned snapshot must remain unchanged.
-		cfg.Desktop.ProviderAccess = nil
-		interaction, err := configuredSnapshotRole(&cfg, options.Interaction)
+		cfg = *options.Config
+	} else {
+		if strings.TrimSpace(options.ConfigPath) == "" {
+			return nil, nil, nil, fmt.Errorf("model configuration path is required")
+		}
+		path, err := filepath.Abs(options.ConfigPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("interaction model: %w", err)
+			return nil, nil, nil, err
 		}
-		execution, err := configuredSnapshotRole(&cfg, options.Execution)
+		info, err := os.Stat(path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("execution model: %w", err)
+			return nil, nil, nil, fmt.Errorf("model configuration: %w", err)
 		}
-		return interaction, execution, nil
+		if !info.Mode().IsRegular() {
+			return nil, nil, nil, fmt.Errorf("model configuration must be a regular file")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read model configuration: %w", err)
+		}
+		// Decode the explicit snapshot, not the legacy product defaults/migrations.
+		_, err = toml.Decode(string(fileencoding.DecodeToUTF8(data)), &cfg)
+		if err != nil {
+			// TOML parser errors can include source values, including inline secrets.
+			return nil, nil, nil, fmt.Errorf("model configuration could not be parsed; inspect the selected file locally")
+		}
 	}
-	if strings.TrimSpace(options.ConfigPath) == "" {
-		return nil, nil, fmt.Errorf("model configuration path is required")
-	}
-	path, err := filepath.Abs(options.ConfigPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("model configuration: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("model configuration must be a regular file")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read model configuration: %w", err)
-	}
-	// Decode the explicit snapshot, not the legacy product defaults/migrations.
-	var cfg config.Config
-	_, err = toml.Decode(string(fileencoding.DecodeToUTF8(data)), &cfg)
-	if err != nil {
-		// TOML parser errors can include source values, including inline secrets.
-		return nil, nil, fmt.Errorf("model configuration could not be parsed; inspect the selected file locally")
-	}
-	// Legacy desktop exposure rules must not retarget an explicit AIP selection.
+	// Ignore legacy exposure aliases without mutating the caller-owned snapshot.
 	cfg.Desktop.ProviderAccess = nil
-	interaction, err := configuredRole(&cfg, options.Interaction)
+	interaction, err := configuredRole(&cfg, options.Interaction, options.Config != nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("interaction model: %w", err)
+		return nil, nil, nil, fmt.Errorf("interaction model: %w", err)
 	}
-	execution, err := configuredRole(&cfg, options.Execution)
+	execution, err := configuredRole(&cfg, options.Execution, options.Config != nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("execution model: %w", err)
+		return nil, nil, nil, fmt.Errorf("execution model: %w", err)
 	}
-	return interaction, execution, nil
+	return interaction, execution, &cfg, nil
 }
 
-func configuredSnapshotRole(cfg *config.Config, selection provider.Selection) (provider.Provider, error) {
+func configuredRole(cfg *config.Config, selection provider.Selection, fromSnapshot bool) (provider.Provider, error) {
 	entry, err := configuredEntry(cfg, selection)
 	if err != nil {
 		return nil, err
 	}
-	return newProviderWithCredentials(entry, cfg.NetworkProxySpec(), entry.APIKey(), entry.APIKeySourceLabel())
-}
-
-func configuredRole(cfg *config.Config, selection provider.Selection) (provider.Provider, error) {
-	entry, err := configuredEntry(cfg, selection)
-	if err != nil {
-		return nil, err
+	if fromSnapshot {
+		return NewProviderWithProxy(entry, cfg.NetworkProxySpec())
 	}
 	key := strings.TrimSpace(os.Getenv(entry.APIKeyEnv))
 	if entry.RequiresAPIKey() && key == "" {

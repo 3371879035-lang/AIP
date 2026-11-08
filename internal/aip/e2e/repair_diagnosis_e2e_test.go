@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -146,49 +147,6 @@ func TestOpaqueContinuationRequestIDIsAccepted(t *testing.T) {
 	}
 }
 
-func TestNonLocalDiagnosisKeepsSameRunBlockedWithoutAttemptThree(t *testing.T) {
-	for _, scope := range []outcome.RepairScope{
-		outcome.RepairNoChange, outcome.RepairNonCode, outcome.RepairSemantic, outcome.RepairUnknown,
-	} {
-		t.Run(string(scope), func(t *testing.T) {
-			turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, scope, false)
-			first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-				UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-			if err != nil {
-				t.Fatal(err)
-			}
-			paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-			if err != nil {
-				t.Fatalf("diagnostic continuation: %v", err)
-			}
-			if paused.RunID != first.RunID || paused.AttemptID != second.AttemptID || paused.RunStatus != work.RunBlocked ||
-				paused.Delivery != outcome.DeliveryNone || diagnosisModel.CallCount() != 1 {
-				t.Fatalf("paused receipt = %+v, diagnosis calls=%d", paused, diagnosisModel.CallCount())
-			}
-			if executionModel.CallCount() != 4 {
-				t.Fatalf("execution continued after %s diagnosis: %d calls", scope, executionModel.CallCount())
-			}
-			if _, err := store.LoadAttempt(workGovernor, first.RunID, 3); err == nil {
-				t.Fatalf("%s diagnosis created Attempt 3", scope)
-			}
-			pausedAgain, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-			if err != nil || pausedAgain.AttemptID != second.AttemptID || diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 4 {
-				t.Fatalf("persisted diagnosis was not reused: %+v, %v; diagnosis=%d execution=%d", pausedAgain, err, diagnosisModel.CallCount(), executionModel.CallCount())
-			}
-			for _, internal := range []string{"Host", "Harness", "Candidate", "Checker", "repair_scope"} {
-				if strings.Contains(paused.Message, internal) {
-					t.Fatalf("diagnosis projection leaked %q: %q", internal, paused.Message)
-				}
-			}
-		})
-	}
-}
-
 func TestStructuralDiagnosisContinuesSameRunWithItsRecommendation(t *testing.T) {
 	turnHost, source, _, _, _, worker, critic := newRepeatedFailureHost(t, outcome.RepairStructural, false)
 	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: runScope(source)})
@@ -212,25 +170,131 @@ func TestStructuralDiagnosisContinuesSameRunWithItsRecommendation(t *testing.T) 
 	}
 }
 
-func TestLocalDiagnosisPermitsOnlyOneThirdAttempt(t *testing.T) {
-	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepeatedFailureHost(t, outcome.RepairLocal, true)
-	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+func TestSemanticDiagnosisIsAdviceNotAContinuationVeto(t *testing.T) {
+	h, source, store, wg, _, worker, critic := newRepeatedFailureHost(t, outcome.RepairSemantic, false)
+	first, err := h.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: runScope(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}
+	if _, err := h.HandleTurn(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	last, err := h.HandleTurn(context.Background(), request)
+	if err != nil || last.RunID != first.RunID || last.RunStatus != work.RunCompleted || worker.CallCount() != 6 || critic.CallCount() != 1 {
+		t.Fatalf("diagnosis vetoed authorized continuation: %+v %v worker=%d critic=%d", last, err, worker.CallCount(), critic.CallCount())
+	}
+	if !requestContains(worker.Requests()[4], "semantic") {
+		t.Fatal("diagnosis was discarded instead of reconsidered")
+	}
+	contract, err := store.LoadCurrentTaskContract(wg, first.RunID)
+	if err != nil || contract.Draft().Goal != "enable export in the application configuration" {
+		t.Fatalf("diagnosis changed user goal: %+v %v", contract, err)
+	}
+}
+
+func TestFurtherAttemptsUseFreshDiagnosisInsteadOfAThreeAttemptLimit(t *testing.T) {
+	var turns []testutil.Turn
+	for _, content := range []string{"first", "second", "third"} {
+		turns = append(turns,
+			testutil.Turn{ToolCalls: []provider.ToolCall{{ID: content, Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(content) + `}`}}},
+			testutil.Turn{Text: "candidate prepared for verification"},
+		)
+	}
+	turns = append(turns,
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "fourth", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	diagnoses := []testutil.Turn{}
+	for _, scope := range []string{"local", "structural"} {
+		diagnoses = append(diagnoses, testutil.Turn{ToolCalls: []provider.ToolCall{{ID: scope, Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"` + scope + `","explanation":"Review hypothesis: the configuration edit is incomplete.","next_step":"Use current evidence to reconsider the approach."}`}}})
+	}
+	var dependencies host.Dependencies
+	turnHost, source, store, workGovernor, _, executionModel, diagnosisModel := newRepairHost(t, turns, diagnoses, func(d *host.Dependencies) { dependencies = *d })
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
-	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: second.RunID})
 	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunBlocked {
 		t.Fatalf("diagnosed Attempt 3 = %+v, %v", third, err)
 	}
-	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: third.RunID})
-	if err != nil || fourth.AttemptID != third.AttemptID || fourth.RunStatus != work.RunBlocked {
-		t.Fatalf("Attempt 4 refusal = %+v, %v", fourth, err)
+	restarted, err := host.New(dependencies)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if diagnosisModel.CallCount() != 1 || executionModel.CallCount() != 6 {
-		t.Fatalf("work continued after the one diagnosed repair: diagnosis=%d execution=%d", diagnosisModel.CallCount(), executionModel.CallCount())
+	fourth, err := restarted.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: third.RunID})
+	if err != nil || fourth.RunID != first.RunID || fourth.AttemptID != "attempt-0004" || fourth.RunStatus != work.RunCompleted || fourth.Verification != outcome.Verified {
+		t.Fatalf("Attempt 4 = %+v, %v", fourth, err)
 	}
-	if _, err := store.LoadAttempt(workGovernor, first.RunID, 4); err == nil {
-		t.Fatal("a fourth Attempt was persisted")
+	if diagnosisModel.CallCount() != 2 || executionModel.CallCount() != 8 || !requestContains(executionModel.Requests()[6], "structural") {
+		t.Fatalf("fresh diagnosis missing: diagnosis=%d execution=%d", diagnosisModel.CallCount(), executionModel.CallCount())
+	}
+	type observation struct {
+		AttemptID string   `json:"attempt_id"`
+		Diffs     []string `json:"public_diffs"`
+	}
+	var latest struct {
+		Current []observation `json:"failed_observations"`
+		History *struct {
+			Observations []observation `json:"observations"`
+			Reviews      []struct {
+				Hypothesis  string   `json:"hypothesis"`
+				EvidenceIDs []string `json:"evidence_ids"`
+			} `json:"reviews"`
+		} `json:"history"`
+	}
+	input := diagnosisModel.Requests()[1].Messages[1].Content
+	if err := json.Unmarshal([]byte(input), &latest); err != nil {
+		t.Fatal(err)
+	}
+	if len(latest.Current) != 2 || latest.Current[0].AttemptID != "attempt-0002" || latest.Current[1].AttemptID != "attempt-0003" {
+		t.Fatalf("diagnosis used an obsolete current failure pair: %s", input)
+	}
+	if latest.History == nil || len(latest.History.Reviews) != 1 || len(latest.History.Observations) != 1 ||
+		latest.History.Observations[0].AttemptID != "attempt-0001" || len(latest.History.Observations[0].Diffs) == 0 ||
+		latest.History.Reviews[0].Hypothesis != "Review hypothesis: the configuration edit is incomplete." || len(latest.History.Reviews[0].EvidenceIDs) == 0 {
+		t.Fatalf("restart lost the prior hypothesis or its observed results: %s", input)
+	}
+	if strings.Contains(input, "candidate prepared") || strings.Contains(diagnosisModel.Requests()[0].Messages[1].Content, `"history"`) {
+		t.Fatal("history leaked worker narrative or expanded the first diagnosis")
+	}
+	firstAttempt, err := store.LoadAttempt(workGovernor, first.RunID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fourthAttempt, err := store.LoadAttempt(workGovernor, first.RunID, 4)
+	if err != nil || fourthAttempt.AuthorityGrantID() != firstAttempt.AuthorityGrantID() || firstAttempt.Status() != work.AttemptSucceeded {
+		t.Fatalf("continuation changed authority or old failure: %v", err)
+	}
+}
+
+func TestRepairAdviceDoesNotPermanentlyPreventRecheckingTheTask(t *testing.T) {
+	for _, scope := range []outcome.RepairScope{outcome.RepairNoChange, outcome.RepairNonCode, outcome.RepairUnknown} {
+		t.Run(string(scope), func(t *testing.T) {
+			h, source, _, _, _, worker, critic := newRepeatedFailureHost(t, scope, false)
+			first, err := h.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: runScope(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}
+			if _, err := h.HandleTurn(context.Background(), request); err != nil {
+				t.Fatal(err)
+			}
+			continued, err := h.HandleTurn(context.Background(), request)
+			if err != nil || continued.RunID != first.RunID || continued.RunStatus != work.RunCompleted || continued.Verification != outcome.Verified || critic.CallCount() != 1 || worker.CallCount() != 6 {
+				t.Fatalf("diagnosis became a permanent veto: %+v %v critic=%d worker=%d", continued, err, critic.CallCount(), worker.CallCount())
+			}
+			if !requestContains(worker.Requests()[4], string(scope)) || !requestContains(worker.Requests()[4], "The two attempts share one failure.") {
+				t.Fatal("continuation lost independent diagnosis")
+			}
+		})
 	}
 }
 
@@ -260,7 +324,9 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	executionModel := testutil.NewMock("aip-execution",
 		testutil.ErrorTurn(errors.New("first failure")),
 		testutil.ErrorTurn(errors.New("different failure")),
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-3", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.ErrorTurn(errors.New("third distinct failure")),
+		testutil.ErrorTurn(errors.New("fourth distinct failure")),
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-5", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
 		testutil.Turn{Text: "candidate prepared"},
 	)
 	engine, err := execution.NewEngine(executionModel)
@@ -277,13 +343,21 @@ func TestDifferentFailuresDoNotTriggerRepeatedFailureDiagnosis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{
+	first, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
 		UserInput: "Enable export.", Workspace: source, Authority: runScope(source),
 	})
-	second, _ := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: second.RunID})
-	if err != nil || third.AttemptID != "attempt-0003" || third.RunStatus != work.RunCompleted {
-		t.Fatalf("different failures did not continue normally: %+v, %v", third, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := first
+	for i := 0; i < 4; i++ {
+		last, err = turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last.AttemptID != first.AttemptID || last.RunStatus != work.RunCompleted {
+		t.Fatalf("different failures did not continue normally: %+v", last)
 	}
 }
 
@@ -301,13 +375,14 @@ func newRepeatedFailureHostWithDiagnosisTurns(t *testing.T, diagnosisTurns []tes
 	secondPartial := "{\n  \"name\": \"sample\",\n  \"attempt\": 2\n}\n"
 	turns := []testutil.Turn{
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-1", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(firstPartial) + `}`}}},
-		testutil.ErrorTurn(errors.New("same edit failed")),
+		testutil.Turn{Text: "candidate prepared for verification"},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-2", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(secondPartial) + `}`}}},
-		testutil.ErrorTurn(errors.New("same edit failed")),
+		testutil.Turn{Text: "candidate prepared for verification"},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "write-3", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
 	}
 	if thirdFails {
-		turns = append(turns, testutil.ErrorTurn(errors.New("same edit failed")))
+		turns[len(turns)-1].ToolCalls[0].Arguments = `{"path":"config/app.json","content":` + quoted(secondPartial) + `}`
+		turns = append(turns, testutil.Turn{Text: "candidate prepared for verification"})
 	} else {
 		turns = append(turns, testutil.Turn{Text: "candidate prepared"})
 	}

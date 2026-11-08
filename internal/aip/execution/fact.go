@@ -30,6 +30,9 @@ type ToolResult struct {
 	ToolName string `json:"tool_name"`
 	Output   string `json:"output,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// False also covers historical records that did not retain truncation facts.
+	Complete     bool `json:"complete,omitempty"`
+	ExitObserved bool `json:"exit_observed,omitempty"`
 }
 
 type FileChange struct {
@@ -61,9 +64,14 @@ type ProcessBoundary struct {
 
 type ExecutionFailure struct {
 	Message string `json:"message"`
-	// BeforeWork is set only by capability setup before the Agent Loop starts.
+	// Origin records a runtime failure, not a verdict on the implementation.
+	// Empty preserves the meaning of existing execution failure records.
+	Origin string `json:"origin,omitempty"`
+	// BeforeWork means no work was observed before the interruption.
 	BeforeWork bool `json:"before_work,omitempty"`
 }
+
+const FailureOriginRuntime = "runtime"
 
 type Fact struct {
 	Kind              FactKind           `json:"kind"`
@@ -125,6 +133,12 @@ func NewSetupErrorFact(err error) Fact {
 	return fact
 }
 
+func NewRuntimeErrorFact(err error) Fact {
+	fact := NewExecutionErrorFact(err)
+	fact.ExecutionFailure.Origin = FailureOriginRuntime
+	return fact
+}
+
 func (f Fact) Validate() error {
 	payloads := 0
 	for _, present := range []bool{
@@ -170,11 +184,11 @@ func (f Fact) Validate() error {
 	case FactProcessBoundary:
 		if f.ProcessBoundary == nil || strings.TrimSpace(f.ProcessBoundary.Command) == "" ||
 			strings.TrimSpace(f.ProcessBoundary.WorkingDirectory) == "" ||
-			(f.ProcessBoundary.Enforcement != "sandbox" && f.ProcessBoundary.Enforcement != "host") ||
+			(f.ProcessBoundary.Enforcement != "sandbox" && f.ProcessBoundary.Enforcement != "host" && f.ProcessBoundary.Enforcement != "native-identity") ||
 			(f.ProcessBoundary.Network != "allowed" && f.ProcessBoundary.Network != "blocked" && f.ProcessBoundary.Network != "uncontrolled") {
 			return fmt.Errorf("process boundary payload is missing or invalid")
 		}
-		if f.ProcessBoundary.Enforcement == "host" && (len(f.ProcessBoundary.WriteRoots) != 0 || f.ProcessBoundary.Network != "uncontrolled") {
+		if f.ProcessBoundary.Enforcement != "sandbox" && (len(f.ProcessBoundary.WriteRoots) != 0 || f.ProcessBoundary.Network != "uncontrolled") {
 			return fmt.Errorf("unconfined process cannot claim sandbox controls")
 		}
 	case FactWorkerMessage:
@@ -184,6 +198,9 @@ func (f Fact) Validate() error {
 	case FactExecutionError:
 		if f.ExecutionFailure == nil || strings.TrimSpace(f.ExecutionFailure.Message) == "" {
 			return fmt.Errorf("execution error payload is missing")
+		}
+		if f.ExecutionFailure.Origin != "" && f.ExecutionFailure.Origin != FailureOriginRuntime {
+			return fmt.Errorf("execution error origin is invalid")
 		}
 	default:
 		return fmt.Errorf("unknown Fact kind %q", f.Kind)

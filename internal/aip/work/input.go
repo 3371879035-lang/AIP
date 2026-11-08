@@ -29,11 +29,11 @@ type InputArtifact struct {
 	SHA256      string `json:"sha256"`
 }
 
-func RegisterInputs(specs []InputSpec) ([]InputArtifact, error) {
+func RegisterInputs(specs []InputSpec, authorize ...func(string) error) ([]InputArtifact, error) {
 	inputs := make([]InputArtifact, 0, len(specs))
 	seen := make(map[string]struct{}, len(specs))
 	for index, spec := range specs {
-		path, size, digest, err := inspectInput(strings.TrimSpace(spec.Path))
+		path, size, digest, err := inspectInput(strings.TrimSpace(spec.Path), authorize...)
 		if err != nil {
 			return nil, fmt.Errorf("input %d: %w", index+1, err)
 		}
@@ -51,14 +51,14 @@ func RegisterInputs(specs []InputSpec) ([]InputArtifact, error) {
 			Size: size, SHA256: digest,
 		})
 	}
-	if err := validateInputArtifacts(inputs); err != nil {
+	if err := ValidateInputArtifacts(inputs); err != nil {
 		return nil, err
 	}
 	return inputs, nil
 }
 
 func ValidateInputsCurrent(inputs []InputArtifact) error {
-	if err := validateInputArtifacts(inputs); err != nil {
+	if err := ValidateInputArtifacts(inputs); err != nil {
 		return err
 	}
 	for _, input := range inputs {
@@ -73,7 +73,7 @@ func ValidateInputsCurrent(inputs []InputArtifact) error {
 	return nil
 }
 
-func inspectInput(path string) (resolved string, size int64, digest string, err error) {
+func inspectInput(path string, authorize ...func(string) error) (resolved string, size int64, digest string, err error) {
 	if path == "" {
 		return "", 0, "", fmt.Errorf("path is required")
 	}
@@ -104,6 +104,23 @@ func inspectInput(path string) (resolved string, size int64, digest string, err 
 	if !before.Mode().IsRegular() {
 		return "", 0, "", fmt.Errorf("task input must be a regular file")
 	}
+	// Keep the handle across authorization. On Windows, path-based FileInfo
+	// loads its identity lazily, so it cannot alone snapshot an authorized file.
+	if !os.SameFile(leaf, before) {
+		return "", 0, "", fmt.Errorf("task input changed before reading")
+	}
+	for _, check := range authorize {
+		if err := check(resolved); err != nil {
+			return "", 0, "", err
+		}
+	}
+	current, err := os.Stat(resolved)
+	if err != nil {
+		return "", 0, "", err
+	}
+	if !os.SameFile(before, current) {
+		return "", 0, "", fmt.Errorf("task input changed before reading")
+	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
 		return "", 0, "", err
@@ -118,7 +135,8 @@ func inspectInput(path string) (resolved string, size int64, digest string, err 
 	return filepath.Clean(resolved), after.Size(), "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func validateInputArtifacts(inputs []InputArtifact) error {
+// ValidateInputArtifacts checks persisted identities without reopening files.
+func ValidateInputArtifacts(inputs []InputArtifact) error {
 	seen := make(map[string]struct{}, len(inputs))
 	for index, input := range inputs {
 		if input.ID != fmt.Sprintf("input-%04d", index+1) || !filepath.IsAbs(input.Path) ||

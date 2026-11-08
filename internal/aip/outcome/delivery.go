@@ -145,7 +145,6 @@ func (g *Governor) PrepareApplicationItem(previous DeliveryRecord, index int, ba
 		return DeliveryRecord{}, fmt.Errorf("Delivery item cannot be prepared")
 	}
 	next := deliverySuccessor(previous)
-	next.applicationItems = previous.ApplicationItems()
 	next.applicationItems[index].BackupPath = filepath.Clean(backupPath)
 	return next, nil
 }
@@ -162,7 +161,6 @@ func (g *Governor) RecordApplicationItem(previous DeliveryRecord, index int, sta
 		return DeliveryRecord{}, fmt.Errorf("invalid Delivery item transition")
 	}
 	next := deliverySuccessor(previous)
-	next.applicationItems = previous.ApplicationItems()
 	next.applicationItems[index].State = state
 	next.applicationItems[index].Detail = strings.TrimSpace(detail)
 	return next, nil

@@ -109,6 +109,7 @@ func New(cfg provider.Config) (provider.Provider, error) {
 		root = defaultBaseURL
 	}
 	return &client{
+		contextWindow:    cfg.ContextWindow,
 		name:             name,
 		apiKey:           cfg.APIKey,
 		keyEnv:           keyEnv,
@@ -135,6 +136,7 @@ func newHTTPClient(cfg provider.Config) (*http.Client, error) {
 }
 
 type client struct {
+	contextWindow    int
 	name             string
 	apiKey           string
 	keyEnv           string // api_key_env name, surfaced in auth errors
@@ -156,6 +158,8 @@ type client struct {
 }
 
 func (c *client) Name() string { return c.name }
+
+func (c *client) ContextWindow() int { return c.contextWindow }
 
 func (c *client) deepSeekThinkingEnabled() bool {
 	return c != nil && c.deepseek && c.thinking != "disabled" && c.effort != "disabled"

@@ -22,6 +22,7 @@ type Session interface {
 	ConversationID() string
 	Submit(context.Context, product.Turn) (host.Receipt, error)
 	Continue(context.Context, string, string) (host.Receipt, error)
+	Verify(context.Context, string, string) (host.Receipt, error)
 	Subscribe(context.Context, uint64) (<-chan host.Event, func(), error)
 	AnswerApproval(string, bool) error
 	Stop(context.Context, string) error
@@ -211,9 +212,10 @@ func (server *service) prompt(ctx context.Context, raw json.RawMessage) (any, er
 
 func (server *service) continueRun(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
-		SessionID string `json:"sessionId"`
-		RequestID string `json:"requestId"`
-		RunID     string `json:"runId"`
+		SessionID        string `json:"sessionId"`
+		RequestID        string `json:"requestId"`
+		RunID            string `json:"runId"`
+		VerificationOnly bool   `json:"verificationOnly,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.RunID) == "" {
 		return nil, fmt.Errorf("invalid AIP continue parameters")
@@ -222,7 +224,11 @@ func (server *service) continueRun(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := state.session.Continue(ctx, params.RequestID, params.RunID)
+	action := state.session.Continue
+	if params.VerificationOnly {
+		action = state.session.Verify
+	}
+	receipt, err := action(ctx, params.RequestID, params.RunID)
 	if err != nil {
 		return nil, err
 	}

@@ -74,6 +74,7 @@ type grepTool struct {
 	rg          string
 	forbidRoots []string
 	sb          sandbox.Spec
+	readAllowed func(string, string) bool
 }
 
 func (grepTool) Name() string { return "grep" }
@@ -137,7 +138,7 @@ func (g grepTool) Execute(ctx context.Context, args json.RawMessage) (string, er
 		return "", err
 	}
 
-	if g.rg != "" {
+	if g.rg != "" && g.readAllowed == nil {
 		out, wrapped, err := g.runRipgrep(ctx, p.Pattern, p.Path, to, rp)
 		if len(g.forbidRoots) == 0 || wrapped {
 			return out, err
@@ -164,7 +165,7 @@ func (g grepTool) runNative(ctx context.Context, pattern, path string, info os.F
 
 	// searchFile returns io.EOF as a sentinel once the cap is reached.
 	searchFile := func(file string) error {
-		if confineRead(g.forbidRoots, file) {
+		if confineRead(g.forbidRoots, file) || (g.readAllowed != nil && !g.readAllowed(g.Name(), file)) {
 			return nil
 		}
 		f, err := os.Open(file)
@@ -244,7 +245,7 @@ func (g grepTool) runNative(ctx context.Context, pattern, path string, info os.F
 				return nil
 			}
 			if d.IsDir() {
-				if ig.skip(path, d.Name(), true) {
+				if ig.skip(path, d.Name(), true) || (g.readAllowed != nil && !g.readAllowed(g.Name(), path)) {
 					return filepath.SkipDir
 				}
 				ig.enter(path)
@@ -299,6 +300,9 @@ func (g grepTool) runRipgrep(ctx context.Context, pattern, path string, to time.
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = secrets.ProcessEnv()
+	if err := proc.ApplyAccessToken(cmd, proc.AccessToken(ctx)); err != nil {
+		return "", wrapped, err
+	}
 	proc.HideWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

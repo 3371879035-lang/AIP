@@ -2,10 +2,12 @@ VERSION := $(shell git describe --tags --always 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 GOEXE := $(shell go env GOEXE)
 
-.PHONY: build vet fmt test desktop-test desktop-test-short desktop-test-times hooks cross clean
+.PHONY: build plugin-example vet fmt test desktop-test desktop-test-short desktop-test-times hooks cross clean
 
 build:
-	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/reasonix$(GOEXE) ./cmd/reasonix
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/aip$(GOEXE) ./cmd/aip
+
+plugin-example:
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/reasonix-plugin-example$(GOEXE) ./cmd/reasonix-plugin-example
 
 vet:
@@ -18,13 +20,13 @@ test:
 	go test ./...
 
 desktop-test:
-	cd desktop && go test .
+	cd desktop && go test . ./cmd/aip-desktop
 
 desktop-test-short:
-	cd desktop && go test -short .
+	cd desktop && go test -short . ./cmd/aip-desktop
 
 desktop-test-times:
-	cd desktop && go test -count=1 -json . | python3 ../scripts/desktop-test-times.py
+	cd desktop && go test -count=1 -json . ./cmd/aip-desktop | python3 ../scripts/desktop-test-times.py
 
 hooks:
 	@git config core.hooksPath .githooks
@@ -32,10 +34,10 @@ hooks:
 
 cross:
 	@mkdir -p dist
-	@for p in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do \
+	@set -e; for p in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do \
 		os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
 		echo "build $$os/$$arch"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o dist/reasonix-$$os-$$arch$$ext ./cmd/reasonix; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o dist/aip-$$os-$$arch$$ext ./cmd/aip; \
 	done
 
 clean:

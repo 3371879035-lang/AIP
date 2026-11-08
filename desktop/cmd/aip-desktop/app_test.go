@@ -21,6 +21,57 @@ type blockingSession struct {
 	turns          []product.Turn
 }
 
+type inputSession struct {
+	*blockingSession
+	inputs chan []string
+}
+
+func (s *inputSession) QueueInput(_ context.Context, runID, requestID, text string, inputs ...work.InputSpec) error {
+	values := []string{runID, requestID, text}
+	for _, input := range inputs {
+		values = append(values, input.Path, input.DisplayName)
+	}
+	s.inputs <- values
+	return nil
+}
+
+func TestDesktopInputDoesNotWaitForActiveSubmit(t *testing.T) {
+	release := make(chan struct{})
+	s := &inputSession{blockingSession: &blockingSession{conversationID: "c", started: make(chan struct{}), release: release}, inputs: make(chan []string, 1)}
+	app := newAppForTest(func(context.Context, SessionRequest) (sessionAPI, error) { return s, nil })
+	if _, err := app.CreateSession(SessionRequest{SessionID: "s", Workspace: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := app.Submit("s", SubmitRequest{Text: "work"}); done <- err }()
+	<-s.started
+	queued := make(chan error, 1)
+	go func() {
+		queued <- app.QueueInput("s", "run", "input", "new guidance", []InputRequest{{Path: "notes.docx", DisplayName: "Notes"}})
+	}()
+	select {
+	case err := <-queued:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		<-done
+		t.Fatal("input waited for work to finish")
+	}
+	got := <-s.inputs
+	if len(got) != 5 || got[0] != "run" || got[1] != "input" || got[2] != "new guidance" || got[3] != "notes.docx" || got[4] != "Notes" {
+		t.Fatalf("wrong input: %v", got)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := app.QueueInput("s", "run", "late", "do not lose", nil); err == nil {
+		t.Fatal("idle work accepted input")
+	}
+}
+
 func (session *blockingSession) ConversationID() string { return session.conversationID }
 func (session *blockingSession) Workspace() string      { return "" }
 func (session *blockingSession) Submit(ctx context.Context, turn product.Turn) (host.Receipt, error) {
@@ -85,6 +136,9 @@ func TestStopBeforeRunReceiptCancelsOnlyItsSession(t *testing.T) {
 	}
 }
 func (session *blockingSession) Continue(context.Context, string, string) (host.Receipt, error) {
+	return host.Receipt{}, nil
+}
+func (session *blockingSession) Verify(context.Context, string, string) (host.Receipt, error) {
 	return host.Receipt{}, nil
 }
 func (session *blockingSession) Subscribe(context.Context, uint64) (<-chan host.Event, func(), error) {
@@ -208,4 +262,26 @@ func closedChannel() <-chan struct{} {
 	channel := make(chan struct{})
 	close(channel)
 	return channel
+}
+
+func TestDesktopProjectlessSessionDoesNotAdoptProcessWorkspace(t *testing.T) {
+	var requests []SessionRequest
+	app := newAppForTest(func(_ context.Context, request SessionRequest) (sessionAPI, error) {
+		requests = append(requests, request)
+		return &blockingSession{conversationID: "idea-conversation"}, nil
+	})
+	if _, err := app.CreateSession(SessionRequest{SessionID: "idea"}); err != nil {
+		t.Fatal(err)
+	}
+	if requests[0].Workspace != "" {
+		t.Fatalf("chat silently adopted a workspace: %q", requests[0].Workspace)
+	}
+	workspace := t.TempDir()
+	view, err := app.UpdateSession("idea", SessionRequest{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.ConversationID != "idea-conversation" || requests[1].Workspace != workspace || requests[1].ConversationID != "idea-conversation" {
+		t.Fatalf("choosing the first workspace lost conversation identity: %+v, %+v", view, requests)
+	}
 }

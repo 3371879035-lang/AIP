@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,46 @@ func TestBuildRequestCompilesNamedRequiredTool(t *testing.T) {
 	}
 	if strings.Contains(string(body), `"tool_choice":"auto"`) {
 		t.Fatalf("extra_body overrode the required tool choice: %s", body)
+	}
+}
+
+func TestStreamPreservesFinishReasonWithoutTerminalUsage(t *testing.T) {
+	for _, earlyUsage := range []bool{false, true} {
+		for _, finish := range []string{"length", "content_filter", "stop"} {
+			t.Run(fmt.Sprintf("%s/early-usage-%v", finish, earlyUsage), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if earlyUsage {
+						fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n")
+					}
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial text\"},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", finish)
+				}))
+				defer srv.Close()
+				p, err := New(provider.Config{Name: "fixture", Model: "fixture", BaseURL: srv.URL, APIKey: "fixture"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream, err := p.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "Summarize"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var usage *provider.Usage
+				for chunk := range stream {
+					if chunk.Type == provider.ChunkError {
+						t.Fatal(chunk.Err)
+					}
+					if chunk.Usage != nil {
+						usage = chunk.Usage
+					}
+				}
+				if usage == nil || usage.FinishReason != finish {
+					t.Fatalf("usage=%+v want finish=%s", usage, finish)
+				}
+				if earlyUsage && usage.TotalTokens != 12 {
+					t.Fatalf("usage counts lost: %+v", usage)
+				}
+			})
+		}
 	}
 }
 

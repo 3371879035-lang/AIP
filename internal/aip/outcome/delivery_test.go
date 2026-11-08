@@ -6,7 +6,44 @@ import (
 	"testing"
 
 	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/work"
 )
+
+func TestDeliveryUpdatesPreservePreviousApplicationSnapshots(t *testing.T) {
+	current, governor, initial, _ := deliveryForApply(t)
+	changes, err := work.CandidateChanges(current.run, current.attempt, current.candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := governor.PlanApplication(initial, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(planned.ApplicationItems()) == 0 {
+		t.Fatal("fixture needs an application item")
+	}
+	prepared, err := governor.PrepareApplicationItem(planned, 0, filepath.Join(t.TempDir(), "backup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := governor.RecordApplicationItem(prepared, 0, outcome.ApplicationConflicted, "destination changed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planned.ApplicationItems()[0].BackupPath != "" || prepared.ApplicationItems()[0].State != outcome.ApplicationPending || prepared.ApplicationItems()[0].Detail != "" {
+		t.Fatal("updating progress mutated a previous snapshot")
+	}
+	exposed := recorded.ApplicationItems()
+	exposed[0].Detail = "changed by caller"
+	if recorded.ApplicationItems()[0].Detail != "destination changed" {
+		t.Fatal("returned items expose mutable record storage")
+	}
+	for i, pair := range [][2]outcome.DeliveryRecord{{initial, planned}, {planned, prepared}, {prepared, recorded}} {
+		if err := outcome.ValidateDeliverySuccessor(pair[0], pair[1]); err != nil {
+			t.Fatalf("transition %d lost its authenticated predecessor: %v", i, err)
+		}
+	}
+}
 
 func TestCandidateDeliveryPreservesVerificationStrength(t *testing.T) {
 	governor := outcome.NewGovernor()

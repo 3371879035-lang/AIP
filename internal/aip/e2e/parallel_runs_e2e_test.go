@@ -2,17 +2,21 @@ package e2e_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/host"
@@ -297,6 +301,67 @@ func newParallelRunHostWithState(t *testing.T, model provider.Provider, resource
 	return turnHost, candidateRoot, store, workGovernor, outcomeGovernor
 }
 
+type turnResult struct {
+	receipt host.Receipt
+	err     error
+}
+
+func startTestTurn(t *testing.T, turnHost *host.TurnHost, ctx context.Context, request host.TurnRequest) <-chan turnResult {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan turnResult, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		receipt, err := turnHost.HandleTurn(ctx, request)
+		result <- turnResult{receipt: receipt, err: err}
+	}()
+	return result
+}
+
+func TestAsyncTurnFixtureCancelsAndJoinsOnEarlyReturn(t *testing.T) {
+	source := copyFixture(t)
+	model := newCancellableProvider()
+	turnHost, candidateRoot := newParallelRunHost(t, model, newDetectingResources(), source)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var result <-chan turnResult
+	t.Run("return-during-work", func(t *testing.T) {
+		result = startTestTurn(t, turnHost, ctx, host.TurnRequest{
+			ConversationID: "fixture-cleanup", UserInput: "prepare export",
+			Workspace: source, Authority: runScope(source),
+		})
+		select {
+		case <-model.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not start")
+		}
+	})
+	var stopped turnResult
+	select {
+	case stopped = <-result:
+	default:
+		cancel()
+		<-result
+		t.Fatal("test returned with its asynchronous turn still active")
+	}
+	if stopped.err != nil || stopped.receipt.RunStatus != work.RunBlocked {
+		t.Fatalf("fixture cleanup = %+v, %v", stopped.receipt, stopped.err)
+	}
+	digest := sha256.Sum256([]byte("fixture-cleanup"))
+	for _, path := range []string{
+		filepath.Join(candidateRoot, ".run-leases", stopped.receipt.RunID+".jsonl"),
+		filepath.Join(candidateRoot, ".conversation-leases", hex.EncodeToString(digest[:])+".jsonl"),
+	} {
+		lease, err := agent.TryAcquireSessionLease(path)
+		if err != nil {
+			t.Fatalf("test left an execution lease held: %v", err)
+		}
+		lease.Release()
+	}
+}
+
 func TestParallelRunsExecuteConcurrentlyAndIsolateSameSource(t *testing.T) {
 	source := copyFixture(t)
 	sourceHash, err := treeHash(source)
@@ -307,31 +372,29 @@ func TestParallelRunsExecuteConcurrentlyAndIsolateSameSource(t *testing.T) {
 	model := newParallelProvider()
 	turnHost, candidateRoot := newParallelRunHost(t, model, resources, source)
 
-	type result struct {
-		receipt host.Receipt
-		err     error
-	}
-	results := make(chan result, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	var results []<-chan turnResult
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, goal := range []string{"prepare alpha export", "prepare beta export"} {
-		goal := goal
-		go func() {
-			receipt, runErr := turnHost.HandleTurn(ctx, host.TurnRequest{
-				UserInput: goal, Workspace: source, Authority: runScope(source),
-			})
-			results <- result{receipt: receipt, err: runErr}
-		}()
+		results = append(results, startTestTurn(t, turnHost, ctx, host.TurnRequest{
+			ConversationID: strings.ReplaceAll(goal, " ", "-"), UserInput: goal, Workspace: source, Authority: runScope(source),
+		}))
+	}
+	// Measure concurrent entry separately from checkpoint and verification I/O.
+	select {
+	case <-model.release:
+	case <-time.After(3 * time.Second):
+		t.Fatal("independent Workers did not enter execution concurrently")
 	}
 
 	receipts := make([]host.Receipt, 0, 2)
-	for range 2 {
-		result := <-results
+	for _, finished := range results {
+		result := <-finished
 		if result.err != nil {
 			t.Fatalf("parallel HandleTurn: %v", result.err)
 		}
 		if result.receipt.RunStatus != work.RunCompleted || result.receipt.Verification != outcome.Verified {
-			t.Fatalf("parallel receipt = %+v", result.receipt)
+			t.Fatalf("parallel receipt = %+v, view = %+v, deadline = %v", result.receipt, result.receipt.View, ctx.Err())
 		}
 		receipts = append(receipts, result.receipt)
 	}
@@ -358,28 +421,45 @@ func TestParallelRunsExecuteConcurrentlyAndIsolateSameSource(t *testing.T) {
 }
 
 func TestConcurrentRetryOfSameRequestCreatesAndExecutesOneRun(t *testing.T) {
+	for _, peer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("separate-host=%t", peer), func(t *testing.T) {
+			testConcurrentRequest(t, peer)
+		})
+	}
+}
+
+func testConcurrentRequest(t *testing.T, peer bool) {
+	t.Helper()
 	source := copyFixture(t)
 	resources := newDetectingResources()
 	model := &countingWriteProvider{}
-	turnHost, _ := newParallelRunHost(t, model, resources, source)
-	type result struct {
-		receipt host.Receipt
-		err     error
+	turnHost, root, store, workGovernor, outcomeGovernor := newParallelRunHostWithState(t, model, resources, source)
+	other := turnHost
+	if peer {
+		var err error
+		other, err = host.New(host.Dependencies{
+			Decider: runDecider{}, Engine: mustEngine(t, model), Diagnoser: rejectingDiagnoser{},
+			Harness: newAppConfigHarness(t, source), Store: store,
+			WorkGovernor: workGovernor, AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcomeGovernor,
+			CandidateRoot: root, Clock: resources, IDs: resources,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	results := make(chan result, 2)
+	var results []<-chan turnResult
 	request := host.TurnRequest{
 		ConversationID: "conversation-one", RequestID: "request-one",
 		UserInput: "prepare export", Workspace: source, Authority: runScope(source),
 	}
-	for range 2 {
-		go func() {
-			receipt, err := turnHost.HandleTurn(context.Background(), request)
-			results <- result{receipt: receipt, err: err}
-		}()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for _, owner := range []*host.TurnHost{turnHost, other} {
+		results = append(results, startTestTurn(t, owner, ctx, request))
 	}
 	var runID string
-	for range 2 {
-		got := <-results
+	for _, finished := range results {
+		got := <-finished
 		if got.err != nil {
 			t.Fatalf("concurrent retry: %v", got.err)
 		}
@@ -391,6 +471,92 @@ func TestConcurrentRetryOfSameRequestCreatesAndExecutesOneRun(t *testing.T) {
 	}
 	if calls := model.initial.Load(); calls != 1 {
 		t.Fatalf("same request executed %d times, want one", calls)
+	}
+}
+
+func TestWaitingTurnCancellationPreservesActiveWorkAndAllowsReplay(t *testing.T) {
+	source := copyFixture(t)
+	model := newCancellableProvider()
+	turnHost, _ := newParallelRunHost(t, model, newDetectingResources(), source)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	request := host.TurnRequest{ConversationID: "waiting-conversation", RequestID: "first-request",
+		UserInput: "prepare export", Workspace: source, Authority: runScope(source)}
+	finished := startTestTurn(t, turnHost, ctx, request)
+	select {
+	case <-model.entered:
+	case <-ctx.Done():
+		t.Fatal("active work did not reach the worker")
+	}
+	for _, continuation := range []bool{false, true} {
+		waiting := request
+		waiting.RequestID = "waiting-request"
+		if continuation {
+			waiting = host.TurnRequest{ConversationID: request.ConversationID, RequestID: "waiting-continuation", ContinueRunID: "run-1"}
+		}
+		waitCtx, stopWaiting := context.WithTimeout(ctx, 100*time.Millisecond)
+		_, err := turnHost.HandleTurn(waitCtx, waiting)
+		stopWaiting()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiting turn continuation=%t: %v", continuation, err)
+		}
+		select {
+		case result := <-finished:
+			t.Fatalf("cancelling a waiting turn stopped active work: %v", result.err)
+		default:
+		}
+	}
+	if err := turnHost.StopExecution(ctx, request.ConversationID, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-finished; result.err != nil {
+		t.Fatal(result.err)
+	}
+	replayed, err := turnHost.HandleTurn(ctx, request)
+	if err != nil || replayed.RunID != "run-1" || replayed.RunStatus != work.RunBlocked {
+		t.Fatalf("lock release lost replay or restarted work: %+v %v", replayed, err)
+	}
+}
+
+func TestTurnWaitsForLegacyRequestOwner(t *testing.T) {
+	for _, continuation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("continuation=%t", continuation), func(t *testing.T) {
+			source := copyFixture(t)
+			model := newContinuationProvider()
+			turnHost, root := newParallelRunHost(t, model, newDetectingResources(), source)
+			request := host.TurnRequest{ConversationID: "legacy-conversation", RequestID: "original",
+				UserInput: "prepare export", Workspace: source, Authority: runScope(source)}
+			first, err := turnHost.HandleTurn(context.Background(), request)
+			if err != nil || first.RunStatus != work.RunBlocked {
+				t.Fatalf("initial blocked work: %+v %v", first, err)
+			}
+			request.RequestID = "shared-request"
+			if continuation {
+				request = host.TurnRequest{ConversationID: request.ConversationID, RequestID: request.RequestID, ContinueRunID: first.RunID}
+			}
+			// Older hosts synchronize explicit continuations through this on-disk
+			// request lease without taking the newer conversation lease.
+			digest := sha256.Sum256([]byte(request.ConversationID + "\x00" + request.RequestID))
+			lease, err := agent.TryAcquireSessionLease(filepath.Join(root, ".request-leases", hex.EncodeToString(digest[:])+".jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Release()
+			close(model.release)
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_, err = turnHost.HandleTurn(ctx, request)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || model.callCount() != 1 {
+				t.Fatalf("ignored legacy request owner: calls=%d err=%v", model.callCount(), err)
+			}
+			lease.Release()
+			ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			receipt, err := turnHost.HandleTurn(ctx, request)
+			if err != nil || receipt.RunStatus != work.RunCompleted || (continuation && receipt.RunID != first.RunID) {
+				t.Fatalf("work did not proceed after legacy release: %+v %v", receipt, err)
+			}
+		})
 	}
 }
 
@@ -413,6 +579,38 @@ func TestCommittedRequestIDRejectsDifferentInputWithoutCallingModel(t *testing.T
 	}
 	if calls := model.initial.Load(); calls != 1 {
 		t.Fatalf("modified replay called model; calls=%d", calls)
+	}
+}
+
+func TestCommittedRequestReplayUsesCurrentRunOutcome(t *testing.T) {
+	source := copyFixture(t)
+	model := &countingWriteProvider{}
+	turnHost, _ := newParallelRunHost(t, model, newDetectingResources(), source)
+	request := host.TurnRequest{
+		ConversationID: "conversation-replay", RequestID: "request-replay",
+		UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	}
+	first, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil || first.RunStatus != work.RunCompleted {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	want, err := turnHost.InspectRun(request.ConversationID, first.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := turnHost.HandleTurn(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConversationID != first.ConversationID || got.RequestID != first.RequestID || got.TurnID != first.TurnID || got.UnderstandingID != first.UnderstandingID {
+		t.Fatalf("replay lost request correlation: %+v", got)
+	}
+	got.ConversationID, got.RequestID, got.TurnID, got.UnderstandingID = "", "", "", ""
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("replay diverged from authoritative inspection:\ngot: %+v\nwant: %+v", got, want)
+	}
+	if calls := model.initial.Load(); calls != 1 {
+		t.Fatalf("replay executed work again: %d calls", calls)
 	}
 }
 
@@ -450,24 +648,14 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 		t.Fatalf("first Attempt = %+v, %v", first, err)
 	}
 
-	type result struct {
-		receipt host.Receipt
-		err     error
-	}
-	results := make(chan result, 2)
-	go func() {
-		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-		results <- result{receipt: receipt, err: continueErr}
-	}()
+	request := host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID}
+	results := []<-chan turnResult{startTestTurn(t, turnHost, context.Background(), request)}
 	select {
 	case <-model.entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("first continuation did not reach Engine")
 	}
-	go func() {
-		receipt, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-		results <- result{receipt: receipt, err: continueErr}
-	}()
+	results = append(results, startTestTurn(t, turnHost, context.Background(), request))
 	time.Sleep(100 * time.Millisecond)
 	if calls := model.callCount(); calls != 2 {
 		t.Fatalf("same Run entered Engine %d times before release, want one continuation", calls-1)
@@ -475,8 +663,8 @@ func TestOneRunSerializesConcurrentContinuations(t *testing.T) {
 	close(model.release)
 
 	var completed, rejected int
-	for range 2 {
-		result := <-results
+	for _, finished := range results {
+		result := <-finished
 		if result.err == nil && result.receipt.RunStatus == work.RunCompleted {
 			completed++
 			continue
@@ -503,11 +691,7 @@ func TestRecoverySkipsRunHeldByLiveExecutionLease(t *testing.T) {
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("first Attempt = %+v, %v", first, err)
 	}
-	result := make(chan error, 1)
-	go func() {
-		_, continueErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-		result <- continueErr
-	}()
+	result := startTestTurn(t, turnHost, context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	select {
 	case <-model.entered:
 	case <-time.After(2 * time.Second):
@@ -518,8 +702,8 @@ func TestRecoverySkipsRunHeldByLiveExecutionLease(t *testing.T) {
 		t.Fatalf("live Run recovery = %+v, %v", recovered, err)
 	}
 	close(model.release)
-	if err := <-result; err != nil {
-		t.Fatalf("live continuation: %v", err)
+	if finished := <-result; finished.err != nil {
+		t.Fatalf("live continuation: %v", finished.err)
 	}
 }
 
@@ -527,18 +711,10 @@ func TestStopExecutionInterruptsAttemptAndLeavesRunContinuable(t *testing.T) {
 	source := copyFixture(t)
 	resources := newDetectingResources()
 	model := newCancellableProvider()
-	turnHost, _ := newParallelRunHost(t, model, resources, source)
-	type result struct {
-		receipt host.Receipt
-		err     error
-	}
-	finished := make(chan result, 1)
-	go func() {
-		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-			ConversationID: "conversation-1", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
-		})
-		finished <- result{receipt: receipt, err: runErr}
-	}()
+	turnHost, _, store, wg, og := newParallelRunHostWithState(t, model, resources, source)
+	finished := startTestTurn(t, turnHost, context.Background(), host.TurnRequest{
+		ConversationID: "conversation-1", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	})
 	select {
 	case <-model.entered:
 	case <-time.After(2 * time.Second):
@@ -551,11 +727,23 @@ func TestStopExecutionInterruptsAttemptAndLeavesRunContinuable(t *testing.T) {
 	if resultValue.err != nil || resultValue.receipt.RunStatus != work.RunBlocked {
 		t.Fatalf("stopped Run = %+v, %v", resultValue.receipt, resultValue.err)
 	}
+	attempt, err := store.LoadAttempt(wg, resultValue.receipt.RunID, 1)
+	if err != nil || attempt.Status() != work.AttemptInterrupted || attempt.Failure() != "" || attempt.Interruption() != "execution was stopped" {
+		t.Fatalf("user stop was not preserved as interruption: %+v %v", attempt, err)
+	}
+	blocked, err := store.LoadRun(wg, resultValue.receipt.RunID)
+	if err != nil || blocked.BlockReason() != "execution was stopped" {
+		t.Fatalf("user stop block reason=%q %v", blocked.BlockReason(), err)
+	}
+	evidence, err := store.LoadAttemptEvidence(og, wg, blocked.ID(), 1)
+	if err != nil || len(evidence) == 0 {
+		t.Fatalf("cancelled context lost execution evidence: %v", err)
+	}
 	cancelled, err := turnHost.CancelRun(context.Background(), "conversation-1", resultValue.receipt.RunID, "cancelled by user")
 	if err != nil {
 		t.Fatalf("CancelRun: %v", err)
 	}
-	if cancelled.RunStatus != work.RunCancelled || cancelled.View == nil || cancelled.View.Summary != "Work was cancelled." {
+	if cancelled.RunStatus != work.RunCancelled || cancelled.View == nil || cancelled.View.Summary != "任务已取消。" {
 		t.Fatalf("cancelled Run = %+v", cancelled)
 	}
 	if _, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: "conversation-1", ContinueRunID: cancelled.RunID}); err == nil {
@@ -568,13 +756,9 @@ func TestCancelRunStopsActiveExecutionAndCommitsCancellation(t *testing.T) {
 	resources := newDetectingResources()
 	model := newCancellableProvider()
 	turnHost, _ := newParallelRunHost(t, model, resources, source)
-	finished := make(chan error, 1)
-	go func() {
-		_, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-			ConversationID: "conversation-cancel", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
-		})
-		finished <- err
-	}()
+	finished := startTestTurn(t, turnHost, context.Background(), host.TurnRequest{
+		ConversationID: "conversation-cancel", UserInput: "prepare export", Workspace: source, Authority: runScope(source),
+	})
 	select {
 	case <-model.entered:
 	case <-time.After(2 * time.Second):
@@ -587,8 +771,8 @@ func TestCancelRunStopsActiveExecutionAndCommitsCancellation(t *testing.T) {
 	if cancelled.RunStatus != work.RunCancelled {
 		t.Fatalf("cancelled Run = %+v", cancelled)
 	}
-	if err := <-finished; err != nil {
-		t.Fatalf("execution stop during cancellation: %v", err)
+	if result := <-finished; result.err != nil {
+		t.Fatalf("execution stop during cancellation: %v", result.err)
 	}
 }
 
@@ -602,19 +786,11 @@ func TestStopExecutionCancelsManagedCommand(t *testing.T) {
 	turnHost, candidateRoot, store, workGovernor, outcomeGovernor := newParallelRunHostWithState(t, model, resources, source)
 	scope := rawRunScope(source)
 	scope.Capabilities = append(scope.Capabilities, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess)
-	type result struct {
-		receipt host.Receipt
-		err     error
-	}
-	finished := make(chan result, 1)
 	startedAt := time.Now()
-	go func() {
-		receipt, runErr := turnHost.HandleTurn(context.Background(), host.TurnRequest{
-			ConversationID: "conversation-1", UserInput: "run a managed command", Workspace: source,
-			Authority: customSelection(scope),
-		})
-		finished <- result{receipt: receipt, err: runErr}
-	}()
+	finished := startTestTurn(t, turnHost, context.Background(), host.TurnRequest{
+		ConversationID: "conversation-1", UserInput: "run a managed command", Workspace: source,
+		Authority: customSelection(scope),
+	})
 	marker := filepath.Join(candidateRoot, "run-1", "candidates", "run-1", "attempt-0001", "workspace", "command-started.txt")
 	deadline := time.Now().Add(10 * time.Second)
 	for {

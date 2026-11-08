@@ -20,6 +20,7 @@ type runActivity struct {
 	conversationID string
 	cancel         context.CancelFunc
 	done           chan struct{}
+	acceptingInput bool
 }
 
 func (h *TurnHost) executeWithActivity(ctx context.Context, conversationID, runID string, execute func(context.Context) (Receipt, error)) (Receipt, error) {
@@ -63,22 +64,11 @@ func (h *TurnHost) acquireConversationLease(ctx context.Context, conversationID 
 	}
 	digest := sha256.Sum256([]byte(conversationID))
 	path := filepath.Join(h.dependencies.CandidateRoot, ".conversation-leases", hex.EncodeToString(digest[:])+".jsonl")
-	for {
-		lease, err := agent.TryAcquireSessionLease(path)
-		if err == nil {
-			return lease, nil
-		}
-		if !errors.Is(err, agent.ErrSessionLeaseHeld) {
-			return nil, fmt.Errorf("acquire AIP conversation lease: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	return waitForTurnLease(ctx, path, "conversation")
 }
 
+// Keep the request lease protocol for older hosts that resume without a
+// conversation lease. Both scopes reuse the same cancellable acquisition.
 func (h *TurnHost) acquireRequestLease(ctx context.Context, conversationID, requestID string) (*agent.SessionLease, error) {
 	conversationID = strings.TrimSpace(conversationID)
 	requestID = strings.TrimSpace(requestID)
@@ -87,13 +77,17 @@ func (h *TurnHost) acquireRequestLease(ctx context.Context, conversationID, requ
 	}
 	digest := sha256.Sum256([]byte(conversationID + "\x00" + requestID))
 	path := filepath.Join(h.dependencies.CandidateRoot, ".request-leases", hex.EncodeToString(digest[:])+".jsonl")
+	return waitForTurnLease(ctx, path, "request")
+}
+
+func waitForTurnLease(ctx context.Context, path, scope string) (*agent.SessionLease, error) {
 	for {
 		lease, err := agent.TryAcquireSessionLease(path)
 		if err == nil {
 			return lease, nil
 		}
 		if !errors.Is(err, agent.ErrSessionLeaseHeld) {
-			return nil, fmt.Errorf("acquire AIP request lease: %w", err)
+			return nil, fmt.Errorf("acquire AIP %s lease: %w", scope, err)
 		}
 		select {
 		case <-ctx.Done():

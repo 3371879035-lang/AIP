@@ -30,9 +30,9 @@ func TestInspectionInvalidCitationDoesNotDiscardIndependentFindings(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := []map[string]any{
-				{"id": "good", "condition": "result exists", "status": "pass", "explanation": "observed content", "observation_ids": []string{"read"}},
-				{"id": "bad", "condition": "other result", "status": tc.status, "explanation": "untrusted judgment", "observation_ids": tc.ids},
-				{"id": "negative", "condition": "tests succeed", "status": "fail", "explanation": "observed exit", "observation_ids": []string{"exit"}},
+				{"id": "good", "condition": "result exists", "status": "pass", "scope": "artifact", "explanation": "observed content", "unverified_parts": []string{}, "observation_ids": []string{"read"}},
+				{"id": "bad", "condition": "other result", "status": tc.status, "scope": "artifact", "explanation": "untrusted judgment", "observation_ids": tc.ids},
+				{"id": "negative", "condition": "tests succeed", "status": "fail", "scope": "execution", "explanation": "observed exit", "observation_ids": []string{"exit"}},
 			}
 			raw, _ := json.Marshal(map[string]any{"findings": items})
 			findings, err := decodeInspection(string(raw), observations)
@@ -105,7 +105,7 @@ func TestInspectionAcceptsObservedNonzeroExitAsFailureEvidence(t *testing.T) {
 		processBoundary: "sandbox",
 		processNetwork:  "blocked",
 	}
-	findings, err := decodeInspection(`{"findings":[{"id":"finding-1","condition":"tests pass","status":"fail","explanation":"the isolated test process exited nonzero","observation_ids":["test-1"]}]}`, observations)
+	findings, err := decodeInspection(`{"findings":[{"id":"finding-1","condition":"tests pass","status":"fail","scope":"execution","explanation":"the isolated test process exited nonzero","observation_ids":["test-1"]}]}`, observations)
 	if err != nil {
 		t.Fatalf("observed nonzero exit was rejected as infrastructure failure: %v", err)
 	}

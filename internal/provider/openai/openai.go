@@ -234,6 +234,7 @@ func New(cfg provider.Config) (provider.Provider, error) {
 		return nil, fmt.Errorf("openai: network: %w", err)
 	}
 	return &client{
+		contextWindow:   cfg.ContextWindow,
 		name:            name,
 		apiKey:          cfg.APIKey,
 		keyEnv:          keyEnv,
@@ -291,6 +292,7 @@ func newHTTPClient(cfg provider.Config) (*http.Client, error) {
 }
 
 type client struct {
+	contextWindow   int
 	name            string
 	apiKey          string
 	keyEnv          string // api_key_env name, surfaced in auth errors
@@ -319,12 +321,14 @@ type client struct {
 
 func (c *client) Name() string { return c.name }
 
+func (c *client) ContextWindow() int { return c.contextWindow }
+
 func (c *client) RequiresToolCallReasoning() bool {
 	return c != nil && c.deepseek && c.thinkingType != "disabled"
 }
 
 func (c *client) RequiresReasoningRoundTrip() bool {
-	return c != nil && (c.kimiK3 || c.glmThinkingEnabled())
+	return c != nil && (c.RequiresToolCallReasoning() || c.kimiK3 || c.glmThinkingEnabled())
 }
 
 func (c *client) WarnOnMissingToolCallReasoning() bool {
@@ -730,24 +734,16 @@ func (c *client) buildRequest(req provider.Request) chatRequest {
 			ToolCallID: m.ToolCallID,
 			Name:       m.Name,
 		}
-		// DeepSeek thinking mode 400s an assistant tool_calls turn whose
-		// reasoning_content KEY is absent from the request JSON ("reasoning_content
-		// … must be passed back"). The API accepts an empty string, and only
-		// validates turns after the last user message, but emitting the field on
-		// every tool_calls turn is uniform and verified accepted — so always send
-		// it (empty included) rather than fail the request when reasoning was lost
-		// upstream (e.g. a gateway renamed the field). With thinking disabled the
-		// API tolerates every shape, so keep the exact pre-fix bytes there: send
-		// the key only when a thinking-mode round left reasoning in the history
-		// (dropping it would invalidate the prompt-cache prefix of mixed
-		// thinking-on→off sessions for no gain).
+		// DeepSeek thinking tool conversations require every assistant's replay
+		// field, including plain answers. Text-only requests do not require it.
+		// Keep actual reasoning unchanged; an absent value stays explicitly empty.
 		if m.Role == provider.RoleAssistant {
 			switch {
 			case c.kimiK3 && (m.ReasoningContent != "" || len(m.ToolCalls) > 0):
 				// Kimi K3 requires the complete assistant message on multi-turn
 				// and tool-call requests, including provider-issued reasoning.
 				cm.ReasoningContent = &m.ReasoningContent
-			case c.deepseek && len(m.ToolCalls) > 0:
+			case c.deepseek && (len(m.ToolCalls) > 0 || len(req.Tools) > 0 && c.RequiresToolCallReasoning()):
 				if c.RequiresToolCallReasoning() || m.ReasoningContent != "" {
 					cm.ReasoningContent = &m.ReasoningContent
 				}
@@ -957,6 +953,7 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 	argBucket := map[int]int{}
 	var order []int
 	var lastFinishReason string
+	var lastUsage *provider.Usage
 	var sawDone bool
 	var think thinkSplitter
 
@@ -991,6 +988,7 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 		if sr.Usage != nil {
 			u := normaliseUsage(sr.Usage)
 			u.FinishReason = lastFinishReason
+			lastUsage = u
 			provider.ApplyRequestAttemptCount(ctx, u)
 			emitted = true
 			if !sendChunk(ctx, out, provider.Chunk{Type: provider.ChunkUsage, Usage: u}) {
@@ -1093,6 +1091,20 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 	// tool-call arguments, which then 400 on every replay (#3953).
 	if !sawDone && lastFinishReason == "" {
 		return emitted, fmt.Errorf("%s: stream ended before completion: %w", c.name, io.ErrUnexpectedEOF)
+	}
+	// Completion metadata must survive gateways that omit usage or send it
+	// before the final choice. Preserve measured counts when updating it.
+	if lastFinishReason != "" && (lastUsage == nil || lastUsage.FinishReason != lastFinishReason) {
+		u := provider.Usage{Estimated: true}
+		if lastUsage != nil {
+			u = *lastUsage
+		}
+		u.FinishReason = lastFinishReason
+		provider.ApplyRequestAttemptCount(ctx, &u)
+		if !sendChunk(ctx, out, provider.Chunk{Type: provider.ChunkUsage, Usage: &u}) {
+			return emitted, ctx.Err()
+		}
+		emitted = true
 	}
 
 	if r, txt := think.flush(); r != "" || txt != "" {

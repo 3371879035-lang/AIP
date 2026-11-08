@@ -2,8 +2,13 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +23,119 @@ import (
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
+
+func currentTaskData(t *testing.T, messages []provider.Message) []byte {
+	t.Helper()
+	for _, message := range messages {
+		if message.Role == provider.RoleUser && strings.HasPrefix(message.Content, "Current task data:\n") {
+			return []byte(strings.TrimPrefix(message.Content, "Current task data:\n"))
+		}
+	}
+	t.Fatal("execution has no current task data")
+	return nil
+}
+
+func TestRestartContinuationRetainsExecutionContextWithoutReplayingTools(t *testing.T) {
+	ctx := context.Background()
+	stateRoot, candidateRoot, source := t.TempDir(), t.TempDir(), copyFixture(t)
+	draft := work.ContractDraft{Goal: "enable export", ObservableResults: []string{"export is enabled"}}
+	restartTime := time.Unix(200, 0).UTC()
+	ids := &sequenceIDs{}
+	compose := func(model provider.Provider) *host.TurnHost {
+		restartTime = restartTime.Add(time.Hour)
+		store := state.NewStore(stateRoot)
+		wg, ag, og := persistentGovernors(t, ctx, store)
+		h, err := host.New(host.Dependencies{
+			Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "Enable export.", Contract: &draft}},
+			Engine:  mustEngine(t, model), Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
+			WorkGovernor: wg, AuthorityGovernor: ag, OutcomeGovernor: og,
+			CandidateRoot: candidateRoot, Clock: &sequenceClock{next: restartTime}, IDs: ids,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	firstModel := testutil.NewMock("first-worker",
+		testutil.Turn{Text: "Preserve this working context: export destination was inspected.", ToolCalls: []provider.ToolCall{{ID: "first-read", Name: "read_file", Arguments: `{"path":"config/app.json"}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "first-write", Name: "write_file", Arguments: `{"path":"progress.txt","content":"previous work"}`}}},
+		testutil.ErrorTurn(errors.New("network disconnected")),
+	)
+	first, err := compose(firstModel).HandleTurn(ctx, host.TurnRequest{ConversationID: "continuity", RequestID: "initial", UserInput: "enable export", Workspace: source, Authority: runScope(source)})
+	if err != nil || first.RunStatus != work.RunBlocked {
+		t.Fatalf("interrupted: %+v, %v", first, err)
+	}
+	secondModel := testutil.NewMock("restarted-worker",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "repair", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+		testutil.Turn{Text: "candidate prepared"},
+	)
+	// A configuration change must not detach the persisted Run's history.
+	candidateRoot = t.TempDir()
+	restarted := compose(secondModel)
+	if secondModel.CallCount() != 0 {
+		t.Fatal("restart automatically executed work")
+	}
+	continued, err := restarted.HandleTurn(ctx, host.TurnRequest{ConversationID: "continuity", RequestID: "continue", ContinueRunID: first.RunID})
+	if err != nil || continued.RunID != first.RunID || continued.AttemptID != first.AttemptID || continued.RunStatus != work.RunCompleted {
+		t.Fatalf("continued: %+v, %v", continued, err)
+	}
+	messages := secondModel.Requests()[0].Messages
+	foundRead, foundWrite, foundWorkingContext := false, false, false
+	for _, message := range messages {
+		foundRead = foundRead || message.Role == provider.RoleTool && message.ToolCallID == "first-read"
+		foundWrite = foundWrite || message.Role == provider.RoleTool && message.ToolCallID == "first-write"
+		foundWorkingContext = foundWorkingContext || strings.Contains(message.Content, "Preserve this working context")
+	}
+	if !foundRead || !foundWrite || !foundWorkingContext {
+		t.Fatalf("continuation discarded execution history: %+v", messages)
+	}
+	var currentTask struct {
+		Workspace string `json:"candidate_workspace"`
+	}
+	var originalTask struct {
+		Workspace string `json:"candidate_workspace"`
+	}
+	if err := json.Unmarshal(currentTaskData(t, firstModel.Requests()[0].Messages), &originalTask); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(currentTaskData(t, messages), &currentTask) != nil ||
+		currentTask.Workspace != continued.View.Candidate || currentTask.Workspace != originalTask.Workspace {
+		t.Fatal("ordinary continuation changed the working directory")
+	}
+	store := state.NewStore(stateRoot)
+	wg, _, og := persistentGovernors(t, ctx, store)
+	interrupted, err := store.LoadAttempt(wg, first.RunID, 1)
+	if err != nil || interrupted.Status() != work.AttemptSucceeded || interrupted.Version() != 4 || interrupted.Failure() != "" {
+		t.Fatalf("restart reclassified service interruption as implementation failure: %+v %v", interrupted, err)
+	}
+	evidence, err := store.LoadAttemptEvidence(og, wg, first.RunID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshIDs := map[string]bool{}
+	for _, id := range continued.EvidenceIDs {
+		freshIDs[id] = true
+	}
+	for _, item := range evidence {
+		if !freshIDs[item.ID()] {
+			continue
+		}
+		encoded := fmt.Sprintf("%+v", item)
+		if strings.Contains(encoded, "first-write") || strings.Contains(encoded, "Preserve this working context") {
+			t.Fatal("old actions replayed or private context entered verification evidence")
+		}
+	}
+	thirdModel := testutil.NewMock("independent-worker", testutil.Turn{Text: "new task"})
+	independent, err := compose(thirdModel).HandleTurn(ctx, host.TurnRequest{ConversationID: "another-conversation", RequestID: "another-request", UserInput: "enable export", Workspace: source, Authority: runScope(source)})
+	if err != nil || independent.RunID == first.RunID {
+		t.Fatalf("independent Run: %+v, %v", independent, err)
+	}
+	for _, message := range thirdModel.Requests()[0].Messages {
+		if strings.Contains(message.Content, "Preserve this working context") || message.ToolCallID == "first-read" {
+			t.Fatal("execution context leaked into another Run")
+		}
+	}
+}
 
 func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	ctx := context.Background()
@@ -121,10 +239,10 @@ func TestRestartPausesRunningWorkAndExplicitlyContinuesSameRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("continue recovered Run: %v", err)
 	}
-	if continued.RunID != run.ID() || continued.AttemptID != "attempt-0002" || continued.RunStatus != work.RunCompleted || continued.Verification != outcome.Verified {
+	if continued.RunID != run.ID() || continued.AttemptID != attempt.ID() || continued.RunStatus != work.RunCompleted || continued.Verification != outcome.Verified {
 		t.Fatalf("continued receipt = %+v", continued)
 	}
-	preserved := filepath.Join(candidateRoot, run.ID(), "candidates", run.ID(), "attempt-0002", "workspace", "crash-progress.txt")
+	preserved := filepath.Join(candidateRoot, run.ID(), "candidates", run.ID(), attempt.ID(), "workspace", "crash-progress.txt")
 	if data, err := os.ReadFile(preserved); err != nil || string(data) != "preserve me" {
 		t.Fatalf("preserved crash progress = %q, %v", data, err)
 	}
@@ -301,10 +419,10 @@ func TestRestartedSecondAttemptDoesNotBecomeAThirdRepairFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("continue interrupted Attempt 2: %v", err)
 	}
-	if continued.AttemptID != "attempt-0003" || continued.RunStatus != work.RunCompleted {
+	if continued.AttemptID != attempt2.ID() || continued.RunStatus != work.RunCompleted {
 		t.Fatalf("continued receipt = %+v", continued)
 	}
-	preserved := filepath.Join(candidateRoot, run1.ID(), "candidates", run1.ID(), "attempt-0003", "workspace", "second-attempt-progress.txt")
+	preserved := filepath.Join(candidateRoot, run1.ID(), "candidates", run1.ID(), attempt2.ID(), "workspace", "second-attempt-progress.txt")
 	if data, err := os.ReadFile(preserved); err != nil || string(data) != "keep" {
 		t.Fatalf("Attempt 3 did not preserve interrupted Attempt 2: %q, %v", data, err)
 	}
@@ -348,12 +466,21 @@ func TestInitialRunIsNotPublishedBeforeCandidateExists(t *testing.T) {
 }
 
 func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T) {
+	for _, correlated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("correlated=%t", correlated), func(t *testing.T) {
+			testSealedRecovery(t, correlated)
+		})
+	}
+}
+
+func testSealedRecovery(t *testing.T, correlated bool) {
+	t.Helper()
 	ctx := context.Background()
 	stateRoot := t.TempDir()
 	candidateRoot := t.TempDir()
 	source := copyFixture(t)
 	store := state.NewStore(stateRoot)
-	workGovernor, authorityGovernor, _ := persistentGovernors(t, ctx, store)
+	workGovernor, authorityGovernor, outcomeGovernor := persistentGovernors(t, ctx, store)
 	contract, err := workGovernor.NewTaskContractRevision("run-verify", 1, work.ContractDraft{
 		Goal: "enable export", ObservableResults: []string{"export is enabled", "export directory is output"},
 	}, time.Unix(100, 0).UTC())
@@ -364,11 +491,15 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if err := os.MkdirAll(runRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	run, err := workGovernor.NewRun(work.NewRunParams{
+	params := work.NewRunParams{
 		ID: "run-verify", ContractRevision: contract, AuthorityGrantID: "authority-verify",
 		ConversationID: "conversation-verify", RequestID: "request-verify", TurnID: "turn-verify",
 		CandidateWorkspaceRoot: runRoot, CreatedAt: time.Unix(100, 0).UTC(),
-	})
+	}
+	if !correlated {
+		params.ConversationID, params.RequestID, params.TurnID = "", "", ""
+	}
+	run, err := workGovernor.NewRun(params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +528,14 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if err := store.SaveAttempt(ctx, run, attempt, succeeded); err != nil {
 		t.Fatal(err)
 	}
+	report := "Updated the export configuration; independent checks are pending."
+	evidence, err := outcomeGovernor.RecordExecutionFact("saved-report", contract, run, succeeded, execution.NewWorkerMessageFact(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveEvidence(ctx, contract, run, succeeded, evidence); err != nil {
+		t.Fatal(err)
+	}
 
 	restartedStore := state.NewStore(stateRoot)
 	restartedWork, restartedAuthority, restartedOutcome := persistentGovernors(t, ctx, restartedStore)
@@ -414,18 +553,84 @@ func TestRestartAfterCandidateSealResumesVerificationWithoutWorker(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipts, err := turnHost.RecoverInterruptedRuns(ctx); err != nil || len(receipts) != 1 || receipts[0].RunStatus != work.RunBlocked {
+	receipts, err := turnHost.RecoverInterruptedRuns(ctx)
+	if err != nil || len(receipts) != 1 || receipts[0].RunStatus != work.RunBlocked {
 		t.Fatalf("RecoverInterruptedRuns = %+v, %v", receipts, err)
 	}
-	continued, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: run.ConversationID(), ContinueRunID: run.ID()})
+	if receipts[0].View == nil || receipts[0].View.Report != report ||
+		!receipts[0].View.TechnicalDetailAvailable || !reflect.DeepEqual(receipts[0].EvidenceIDs, []string{evidence.ID()}) {
+		t.Fatalf("recovery discarded persisted work facts: %+v", receipts[0])
+	}
+	if receipts[0].Verification != outcome.Unverified || receipts[0].Delivery != outcome.DeliveryNone || len(model.Requests()) != 0 {
+		t.Fatalf("recovery promoted the worker report or restarted work: %+v", receipts[0])
+	}
+	if !correlated {
+		if _, err := turnHost.InspectRun("", run.ID()); err == nil {
+			t.Fatal("legacy recovery weakened public conversation validation")
+		}
+		return
+	}
+	inspected, err := turnHost.InspectRun(run.ConversationID(), run.ID())
+	if err != nil || !reflect.DeepEqual(receipts[0], inspected) {
+		t.Fatalf("recovery and inspection disagree: recovered=%+v inspected=%+v err=%v", receipts[0], inspected, err)
+	}
+	request := host.TurnRequest{ConversationID: run.ConversationID(), RequestID: "resume-verification", ContinueRunID: run.ID()}
+	continued, err := turnHost.HandleTurn(ctx, request)
 	if err != nil {
 		t.Fatalf("continue verification: %v", err)
 	}
 	if continued.RunStatus != work.RunCompleted || continued.AttemptID != attempt.ID() || continued.Verification != outcome.Verified {
 		t.Fatalf("continued verification receipt = %+v", continued)
 	}
+	current, err := store.LoadRun(workGovernor, run.ID())
+	if err != nil || continued.TurnID == "" || current.ActionTurnID() != continued.TurnID || current.ActionRequestID() != request.RequestID {
+		t.Fatalf("verification receipt lost committed identity: %+v, %v", continued, err)
+	}
+	replayed, err := turnHost.HandleTurn(ctx, request)
+	if err != nil || replayed.TurnID != continued.TurnID || replayed.AttemptID != continued.AttemptID {
+		t.Fatalf("verification replay changed identity: %+v, %v", replayed, err)
+	}
 	if len(model.Requests()) != 0 {
 		t.Fatal("verification recovery reran the Worker")
+	}
+}
+
+func TestRestartRecoveryRetainsEarlierCandidateWithoutPromotingIt(t *testing.T) {
+	ctx := context.Background()
+	model := testutil.NewMock("worker", testutil.Turn{Text: "candidate needs repair"})
+	result := runWorkerOwnershipScenario(t, mustEngine(t, model))
+	first := result.receipt
+	if first.RunStatus != work.RunBlocked || first.Delivery != outcome.DeliveryCandidate {
+		t.Fatalf("initial candidate missing: %+v", first)
+	}
+	blocked, err := result.store.LoadRun(result.workGovernor, first.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, attempt, err := result.workGovernor.ResumeRun(blocked, blocked.UpdatedAt().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := result.store.SaveResumption(ctx, blocked, resumed, attempt); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate restart after resumption committed but before the worker ran.
+	receipts, err := result.host.RecoverInterruptedRuns(ctx)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("recovery: %+v, %v", receipts, err)
+	}
+	got := receipts[0]
+	if got.AttemptID != attempt.ID() || got.OutcomeAttemptID != first.AttemptID || got.DeliveryID != first.DeliveryID ||
+		got.Delivery != outcome.DeliveryCandidate || got.View == nil || got.View.Candidate != first.View.Candidate {
+		t.Fatalf("recovery lost the retained candidate or its provenance: %+v", got)
+	}
+	if got.RunStatus != work.RunBlocked || got.Verification != outcome.Unverified || got.AcceptanceID != "" ||
+		got.View.Report != "" || len(got.View.Limits) != 0 || model.CallCount() != 1 {
+		t.Fatalf("recovery promoted the old assessment or reran work: %+v", got)
+	}
+	want, err := result.host.InspectRun(first.ConversationID, first.RunID)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("recovery and inspection disagree: %+v, %+v, %v", got, want, err)
 	}
 }
 
@@ -476,7 +681,7 @@ func (h *retryVerificationHarness) Verify(context.Context, outcome.VerifyRequest
 	return findings, nil
 }
 
-func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
+func TestRepairVerificationUsesFreshFindingsAndPreservesHistory(t *testing.T) {
 	for _, omit := range []bool{false, true} {
 		name := "complete fresh verification"
 		want, wantPasses := outcome.Verified, 3
@@ -492,7 +697,7 @@ func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
 			harness := &retryVerificationHarness{omitOnRetry: omit}
 			turnHost, err := host.New(host.Dependencies{
 				Decider:   fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "Prepare the report.", Contract: &draft}},
-				Engine:    newScriptedEngine(t, engineScript{WorkerMessage: "candidate prepared"}),
+				Engine:    mustEngine(t, testutil.NewMock("worker", testutil.Turn{Text: "candidate prepared"}, testutil.Turn{Text: "candidate repaired"})),
 				Diagnoser: rejectingDiagnoser{}, Harness: harness, Store: store,
 				WorkGovernor: wg, AuthorityGovernor: ag, OutcomeGovernor: og,
 				CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
@@ -511,7 +716,7 @@ func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if continued.RunID != first.RunID || continued.AttemptID != first.AttemptID || continued.RunStatus != work.RunCompleted || continued.Verification != want {
+			if continued.RunID != first.RunID || continued.AttemptID == first.AttemptID || continued.RunStatus != work.RunCompleted || continued.Verification != want {
 				t.Fatalf("verification retry: %+v", continued)
 			}
 			old, err := store.LoadAcceptance(og, wg, first.RunID, first.AcceptanceID)
@@ -522,6 +727,11 @@ func TestVerificationRetryUsesFreshFindingsAndPreservesHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			current, err := store.LoadAttemptEvidence(og, wg, first.RunID, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, current...)
 			failures, passes := 0, 0
 			for _, record := range all {
 				if f, ok := record.Finding(); ok {

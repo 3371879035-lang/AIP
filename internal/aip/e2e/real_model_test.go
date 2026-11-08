@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"reasonix/internal/agent/testutil"
+
 	_ "reasonix/internal/provider/anthropic"
 	_ "reasonix/internal/provider/openai"
 	_ "reasonix/internal/provider/responses"
@@ -31,19 +33,26 @@ const realModelPrompt = "Enable export in the application configuration while pr
 
 type measuredProvider struct {
 	provider.Provider
-	mu      sync.Mutex
-	calls   int
-	usage   provider.Usage
-	latency time.Duration
+	mu        sync.Mutex
+	calls     int
+	usage     provider.Usage
+	latency   time.Duration
+	toolCalls []provider.ToolCall
+	requests  []requestMeasurement
 }
 
 func (p *measuredProvider) Stream(ctx context.Context, request provider.Request) (<-chan provider.Chunk, error) {
 	started := time.Now()
+	measurement := measureRequest(request)
 	stream, err := p.Provider.Stream(ctx, request)
 	p.mu.Lock()
 	p.calls++
+	index := len(p.requests)
+	p.requests = append(p.requests, measurement)
 	if err != nil {
 		p.latency += time.Since(started)
+		p.requests[index].LatencyMS = time.Since(started).Milliseconds()
+		p.requests[index].StartFailed = true
 	}
 	p.mu.Unlock()
 	if err != nil {
@@ -55,16 +64,63 @@ func (p *measuredProvider) Stream(ctx context.Context, request provider.Request)
 		defer func() {
 			p.mu.Lock()
 			p.latency += time.Since(started)
+			p.requests[index].LatencyMS = time.Since(started).Milliseconds()
 			p.mu.Unlock()
 		}()
 		for chunk := range stream {
 			if chunk.Usage != nil {
-				p.addUsage(*chunk.Usage)
+				p.mu.Lock()
+				// Provider usage updates replace the same request's cumulative record.
+				p.requests[index].Usage = *chunk.Usage
+				p.requests[index].UsageUpdates++
+				p.usage = provider.Usage{}
+				for _, measurement := range p.requests {
+					addMeasuredUsage(&p.usage, measurement.Usage)
+				}
+				p.mu.Unlock()
+			}
+			if chunk.Type == provider.ChunkToolCall && chunk.ToolCall != nil {
+				p.mu.Lock()
+				p.toolCalls = append(p.toolCalls, provider.ToolCall{ID: chunk.ToolCall.ID, Name: chunk.ToolCall.Name, Arguments: chunk.ToolCall.Arguments})
+				p.requests[index].ReturnedTools = append(p.requests[index].ReturnedTools, chunk.ToolCall.Name)
+				p.mu.Unlock()
 			}
 			out <- chunk
 		}
 	}()
 	return out, nil
+}
+
+func (p *measuredProvider) publicToolCalls() []provider.ToolCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]provider.ToolCall(nil), p.toolCalls...)
+}
+
+func TestMeasuredProviderKeepsMalformedArgumentsWithoutPrivateReasoning(t *testing.T) {
+	const arguments = `{"disposition":"run"`
+	p := &measuredProvider{Provider: testutil.NewMock("protocol-capture", testutil.Turn{
+		Reasoning: "private-reasoning-marker",
+		ToolCalls: []provider.ToolCall{{ID: "proposal", Name: "aip_submit_turn", Arguments: arguments, ThoughtSignature: "private-signature-marker"}},
+	})}
+	stream, err := p.Stream(context.Background(), provider.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range stream {
+	}
+	calls := p.publicToolCalls()
+	if len(calls) != 1 || calls[0].Arguments != arguments || calls[0].ThoughtSignature != "" {
+		t.Fatalf("public protocol capture lost malformed arguments or kept private data: %+v", calls)
+	}
+	encoded, err := json.Marshal(calls)
+	if err != nil || strings.Contains(string(encoded), "private-") {
+		t.Fatal("private reasoning entered the public capture")
+	}
+	calls[0].Arguments = "changed"
+	if p.publicToolCalls()[0].Arguments != arguments {
+		t.Fatal("capture snapshot changed the original evidence")
+	}
 }
 
 func (p *measuredProvider) RequiresToolCallReasoning() bool {
@@ -86,17 +142,15 @@ func (p *measuredProvider) MissingToolCallReasoningWarningIdentity() string {
 	return ""
 }
 
-func (p *measuredProvider) addUsage(usage provider.Usage) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.usage.PromptTokens += usage.PromptTokens
-	p.usage.CompletionTokens += usage.CompletionTokens
-	p.usage.TotalTokens += usage.TotalTokens
-	p.usage.CacheHitTokens += usage.CacheHitTokens
-	p.usage.CacheMissTokens += usage.CacheMissTokens
-	p.usage.ReasoningTokens += usage.ReasoningTokens
-	p.usage.Estimated = p.usage.Estimated || usage.Estimated
-	p.usage.FinishReason = usage.FinishReason
+func addMeasuredUsage(total *provider.Usage, usage provider.Usage) {
+	total.PromptTokens += usage.PromptTokens
+	total.CompletionTokens += usage.CompletionTokens
+	total.TotalTokens += usage.TotalTokens
+	total.CacheHitTokens += usage.CacheHitTokens
+	total.CacheMissTokens += usage.CacheMissTokens
+	total.ReasoningTokens += usage.ReasoningTokens
+	total.Estimated = total.Estimated || usage.Estimated
+	total.FinishReason = usage.FinishReason
 }
 
 func (p *measuredProvider) snapshot() (int, provider.Usage, time.Duration) {

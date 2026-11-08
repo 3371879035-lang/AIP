@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +39,25 @@ func TestInteractionExploreAcceptedWithoutRun(t *testing.T) {
 	assertDirectoryEmpty(t, stateRoot)
 }
 
+func TestAuthorizedWebExplorationNeedsNoWorkspaceOrRun(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "retrieved public evidence") }))
+	defer server.Close()
+	model := testutil.NewMock("parent", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "fetch", Name: "web_fetch", Arguments: `{"url":` + quoted(server.URL) + `}`}}}, testutil.Turn{Text: "Public information inspected."})
+	stateRoot := t.TempDir()
+	receipt, err := newInteractionHost(t, model, stateRoot).HandleTurn(context.Background(), host.TurnRequest{UserInput: "Read public information, no changes.", Authority: authority.Selection{Profile: authority.Protected, Network: true}})
+	if err != nil || receipt.Disposition != interaction.Explore || receipt.RunID != "" {
+		t.Fatalf("web exploration forced into work: %+v %v", receipt, err)
+	}
+	seen := false
+	for _, msg := range model.Requests()[1].Messages {
+		seen = seen || msg.Role == provider.RoleTool && strings.Contains(msg.Content, "retrieved public evidence")
+	}
+	if !seen {
+		t.Fatal("product selection lost authorized networking")
+	}
+	assertDirectoryEmpty(t, stateRoot)
+}
+
 func TestInteractionClarifyAcceptedWithoutRun(t *testing.T) {
 	model := testutil.NewMock("clarify", interactionTurn(`{
 		"disposition":"clarify",
@@ -43,11 +65,14 @@ func TestInteractionClarifyAcceptedWithoutRun(t *testing.T) {
 		"task_contract":{
 			"goal":"Organize the user's idea",
 			"observable_results":["One agreed next result"],
+			"constraints":["Stay offline"],
+			"non_goals":["No deployment"],
 			"unresolved_decisions":["Which result matters first?"]
 		}
 	}`))
 	stateRoot := t.TempDir()
-	receipt, err := newInteractionHost(t, model, stateRoot).HandleTurn(
+	turnHost := newInteractionHost(t, model, stateRoot)
+	receipt, err := turnHost.HandleTurn(
 		context.Background(), host.TurnRequest{UserInput: "Help me shape an idea."})
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +81,24 @@ func TestInteractionClarifyAcceptedWithoutRun(t *testing.T) {
 		t.Fatalf("unexpected receipt: %+v", receipt)
 	}
 	assertDirectoryEmpty(t, stateRoot)
+	want := &work.ContractDraft{
+		Goal: "Organize the user's idea", ObservableResults: []string{"One agreed next result"},
+		Constraints: []string{"Stay offline"}, NonGoals: []string{"No deployment"},
+		UnresolvedDecisions: []string{"Which result matters first?"},
+	}
+	if !reflect.DeepEqual(receipt.Understanding, want) {
+		t.Fatalf("understanding lost fields: %+v", receipt.Understanding)
+	}
+	for i := 0; i < 2; i++ {
+		for _, values := range [][]string{receipt.Understanding.ObservableResults, receipt.Understanding.Constraints, receipt.Understanding.NonGoals, receipt.Understanding.UnresolvedDecisions} {
+			values[0] = "caller changed this"
+		}
+		history, err := turnHost.ConversationHistory(receipt.ConversationID)
+		if err != nil || len(history) != 1 || !reflect.DeepEqual(history[0].Contract, want) {
+			t.Fatalf("returned understanding changed conversation history: %+v, %v", history, err)
+		}
+		receipt.Understanding = history[0].Contract
+	}
 }
 
 func TestInteractionExploreReadsAuthorizedExternalInputWithoutRun(t *testing.T) {
@@ -154,6 +197,64 @@ func TestInteractionExploreUsesAuthorizedProjectDiscoveryWithoutWriting(t *testi
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("read-only exploration changed source: %q, %v", after, err)
+	}
+}
+
+func TestInteractionInspectsAuthorizedDocumentsWithoutUpload(t *testing.T) {
+	for _, kind := range []string{"docx", "pdf"} {
+		for _, scope := range []string{"project", "external", "local-only", "undisclosed"} {
+			t.Run(kind+"/"+scope, func(t *testing.T) {
+				workspace := t.TempDir()
+				dir := workspace
+				if scope != "project" {
+					dir = t.TempDir()
+				}
+				path := filepath.Join(dir, "reference."+kind)
+				const content = "document-reference-483"
+				if kind == "docx" {
+					writeInteractionDOCX(t, path, content)
+				} else {
+					writeTextPDF(t, path, content)
+				}
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy := authority.Scope{
+					Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel},
+					ReadRoots:    []string{workspace}, DisclosureRoots: []string{workspace},
+				}
+				if scope == "external" || scope == "local-only" {
+					policy.ReadFiles = []string{path}
+				}
+				if scope == "external" {
+					policy.DisclosureFiles = []string{path}
+				}
+				model := testutil.NewMock("inspect-document",
+					testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspect", Name: "inspect_artifact", Arguments: `{"path":` + quoted(path) + `}`}}},
+					interactionTurn(`{"disposition":"explore","message":"Inspection ended."}`),
+				)
+				receipt, err := newInteractionHost(t, model, t.TempDir()).HandleTurn(context.Background(), host.TurnRequest{
+					UserInput: "Inspect the existing document without changing it.", Workspace: workspace, Authority: customSelection(policy),
+				})
+				if err != nil || receipt.RunID != "" || model.CallCount() != 2 {
+					t.Fatalf("inspection created work or extra calls: receipt=%+v err=%v calls=%d", receipt, err, model.CallCount())
+				}
+				observed := requestContains(model.Requests()[1], content)
+				if want := scope == "project" || scope == "external"; observed != want {
+					t.Fatalf("document observation=%v want=%v", observed, want)
+				}
+				for _, schema := range model.Requests()[0].Tools {
+					if schema.Name == "bash" {
+						t.Fatal("document inspection required worker Shell")
+					}
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatal("inspection changed the document")
+				}
+			})
+		}
 	}
 }
 

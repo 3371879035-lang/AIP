@@ -55,6 +55,8 @@ func TestInspectionReceivesCitableAuthenticatedComparison(t *testing.T) {
 				t.Fatal(err)
 			}
 			var comparison struct {
+				Scope         string                 `json:"scope"`
+				Complete      bool                   `json:"complete"`
 				BaselineHash  string                 `json:"baseline_hash"`
 				CandidateHash string                 `json:"candidate_hash"`
 				Changes       []work.CandidateChange `json:"changes"`
@@ -65,6 +67,9 @@ func TestInspectionReceivesCitableAuthenticatedComparison(t *testing.T) {
 			if comparison.BaselineHash != r.Candidate.SourceHash() || comparison.CandidateHash != r.Attempt.CandidateHash() ||
 				len(comparison.Changes) != 1 || comparison.Changes[0].Path != "result.txt" || comparison.Changes[0].Kind != work.ChangeCreate {
 				t.Fatalf("comparison does not describe the sealed baseline: %+v", comparison)
+			}
+			if comparison.Scope != "artifact" || !comparison.Complete {
+				t.Fatalf("comparison omits its mechanically established scope or completeness: %+v", comparison)
 			}
 			if !strings.Contains(findings[0].Detail, `"host_observations"`) || !strings.Contains(findings[0].Detail, comparison.CandidateHash) {
 				t.Fatal("cited host evidence was not retained in the finding")
@@ -109,7 +114,7 @@ func TestInspectionRejectsTamperedBaselineBeforeCallingModel(t *testing.T) {
 	}
 }
 
-func TestInspectionSubmissionSchemaListsOnlyObservedReferences(t *testing.T) {
+func TestInspectionSubmissionSchemaRemainsStableAcrossObservations(t *testing.T) {
 	r := inspectionRequest(t)
 	authorizeComparison(t, &r)
 	p := testutil.NewMock("checker", inspectCall("read", "read_file", `{"path":"result.txt"}`),
@@ -119,39 +124,21 @@ func TestInspectionSubmissionSchemaListsOnlyObservedReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	requests := p.Requests()
-	for index, request := range requests {
+	var first string
+	for _, request := range requests {
 		for _, schema := range request.Tools {
 			if schema.Name != "aip_submit_inspection" {
 				continue
 			}
-			// The enum belongs to each array item, not to the whole array.
-			var raw map[string]any
-			if err := json.Unmarshal(schema.Parameters, &raw); err != nil {
-				t.Fatal(err)
-			}
-			item := raw["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)
-			ids := item["properties"].(map[string]any)["observation_ids"].(map[string]any)
-			branches, ok := item["oneOf"].([]any)
-			if !ok || len(branches) != 3 || ids["uniqueItems"] != true {
-				t.Fatalf("schema lacks status-dependent citations: %s", schema.Parameters)
-			}
-			for _, branch := range branches {
-				props := branch.(map[string]any)["properties"].(map[string]any)
-				status := props["status"].(map[string]any)["enum"].([]any)[0].(string)
-				refs := props["observation_ids"].(map[string]any)
-				encoded, _ := json.Marshal(refs["items"].(map[string]any)["enum"])
-				want := `["host-baseline-comparison"]`
-				if index > 0 {
-					want = `["host-baseline-comparison","read"]`
-				}
-				if index > 1 && status == "unavailable" {
-					want = `["blocked","host-baseline-comparison","read"]`
-				}
-				if string(encoded) != want {
-					t.Fatalf("schema %d status %s: %s != %s", index, status, encoded, want)
-				}
+			if first == "" {
+				first = string(schema.Parameters)
+			} else if first != string(schema.Parameters) {
+				t.Fatal("inspection regenerated its tool schema from observed IDs")
 			}
 		}
+	}
+	if first == "" {
+		t.Fatal("inspection submission tool is missing")
 	}
 }
 

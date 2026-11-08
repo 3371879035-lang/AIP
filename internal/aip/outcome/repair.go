@@ -44,7 +44,7 @@ func (d RepairDiagnosis) Validate() error {
 	}
 	if strings.TrimSpace(d.Explanation) == "" || strings.TrimSpace(d.NextStep) == "" ||
 		strings.TrimSpace(d.FailureFingerprint) == "" || len(d.AttemptIDs) < 1 || len(d.AttemptIDs) > 2 ||
-		len(d.EvidenceIDs) == 0 || d.Metrics.SameFailureCount < 2 ||
+		len(d.EvidenceIDs) == 0 || d.Metrics.SameFailureCount < 1 ||
 		d.Metrics.AddedLines < 0 || d.Metrics.DeletedLines < 0 || d.Metrics.ChangedFiles < 0 || d.Metrics.NewFiles < 0 {
 		return fmt.Errorf("incomplete Repair diagnosis")
 	}

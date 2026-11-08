@@ -33,29 +33,31 @@ func (values *repeatedStrings) Set(value string) error {
 }
 
 type productRuntimeFlags struct {
-	configPath       *string
-	stateRoot        *string
-	candidateRoot    *string
-	workspace        *string
-	conversationID   *string
-	modelRef         *string
-	effort           *string
-	authorityProfile *string
-	network          *bool
-	accessRoots      repeatedStrings
+	configPath           *string
+	stateRoot            *string
+	candidateRoot        *string
+	workspace            *string
+	conversationID       *string
+	modelRef             *string
+	effort               *string
+	authorityProfile     *string
+	network              *bool
+	verifyBeforeDelivery *bool
+	accessRoots          repeatedStrings
 }
 
 func registerProductRuntimeFlags(flags *flag.FlagSet) *productRuntimeFlags {
 	options := &productRuntimeFlags{
-		configPath:       flags.String("config", "", "AIP model configuration"),
-		stateRoot:        flags.String("state-root", "", "AIP state directory"),
-		candidateRoot:    flags.String("candidate-root", "", "AIP candidate directory"),
-		workspace:        flags.String("workspace", "", "task workspace (default: current directory)"),
-		conversationID:   flags.String("conversation", "", "existing or new AIP conversation ID"),
-		modelRef:         flags.String("model", "", "configured model reference"),
-		effort:           flags.String("effort", "", "model effort override"),
-		authorityProfile: flags.String("authority", string(authority.Auto), "authority profile: protected | auto | full-access"),
-		network:          flags.Bool("network", false, "allow network use for this task"),
+		configPath:           flags.String("config", "", "AIP model configuration"),
+		stateRoot:            flags.String("state-root", "", "AIP state directory"),
+		candidateRoot:        flags.String("candidate-root", "", "AIP candidate directory"),
+		workspace:            flags.String("workspace", "", "task workspace (default: current directory)"),
+		conversationID:       flags.String("conversation", "", "existing or new AIP conversation ID"),
+		modelRef:             flags.String("model", "", "configured model reference"),
+		effort:               flags.String("effort", "", "model effort override"),
+		authorityProfile:     flags.String("authority", string(authority.Auto), "authority profile: protected | auto | full-access"),
+		network:              flags.Bool("network", false, "allow network use for this task"),
+		verifyBeforeDelivery: flags.Bool("verify", false, "request independent model inspection before delivery"),
 	}
 	flags.Var(&options.accessRoots, "access-root", "additional full-access write root (repeatable)")
 	return options
@@ -107,8 +109,9 @@ func (options *productRuntimeFlags) compose(ctx context.Context, root string) (*
 	modelOptions.Interaction = modelSelection
 	modelOptions.Execution = modelSelection
 	return aipapp.Compose(ctx, aipapp.Options{
-		Models:    modelOptions,
-		StateRoot: strings.TrimSpace(*options.stateRoot), CandidateRoot: strings.TrimSpace(*options.candidateRoot),
+		Models:               modelOptions,
+		VerifyBeforeDelivery: *options.verifyBeforeDelivery,
+		StateRoot:            strings.TrimSpace(*options.stateRoot), CandidateRoot: strings.TrimSpace(*options.candidateRoot),
 	})
 }
 
@@ -241,6 +244,9 @@ func cliAuthoritySelection(profile string, network bool, accessRoots []string) (
 }
 
 func printReceipt(writer io.Writer, receipt host.Receipt) {
+	if receipt.View != nil && strings.TrimSpace(receipt.View.Report) != "" {
+		fmt.Fprintf(writer, "Model report (not verification):\n%s\n\n", receipt.View.Report)
+	}
 	message := strings.TrimSpace(receipt.Message)
 	if receipt.View != nil && strings.TrimSpace(receipt.View.Summary) != "" {
 		message = strings.TrimSpace(receipt.View.Summary)
@@ -250,6 +256,20 @@ func printReceipt(writer io.Writer, receipt host.Receipt) {
 	}
 	if receipt.View != nil && strings.TrimSpace(receipt.View.RequiredNext) != "" {
 		fmt.Fprintln(writer, receipt.View.RequiredNext)
+	}
+	if receipt.RunStatus != "" {
+		fmt.Fprintf(writer, "Run: %s\n", receipt.RunStatus)
+	}
+	if receipt.Verification != "" {
+		fmt.Fprintf(writer, "Verification: %s\n", receipt.Verification)
+	}
+	if receipt.Delivery != "" {
+		fmt.Fprintf(writer, "Delivery: %s\n", receipt.Delivery)
+	}
+	if receipt.View != nil {
+		for _, limit := range receipt.View.Limits {
+			fmt.Fprintf(writer, "Verification limit: %s\n", limit)
+		}
 	}
 	if receipt.UnderstandingID != "" && receipt.RunID == "" {
 		fmt.Fprintf(writer, "Understanding: %s\n", receipt.UnderstandingID)

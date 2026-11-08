@@ -1,9 +1,29 @@
 package work
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestContractDraftClonePreservesOptionalShape(t *testing.T) {
+	var absent *ContractDraft
+	if absent.Clone() != nil {
+		t.Fatal("absent task meaning became a draft")
+	}
+	for _, draft := range []ContractDraft{
+		{},
+		{ObservableResults: []string{}, Constraints: []string{}, NonGoals: []string{}, UnresolvedDecisions: []string{}},
+	} {
+		if got := draft.Clone(); got == nil || !reflect.DeepEqual(*got, ContractDraft{}) {
+			t.Fatalf("empty lists changed historical draft shape: %+v", got)
+		}
+	}
+	draft := ContractDraft{Goal: "prepare a review candidate", CandidateOnly: true}
+	if copy := draft.Clone(); copy == nil || !copy.CandidateOnly {
+		t.Fatal("cloning lost the user's delivery preference")
+	}
+}
 
 func TestValidateDraftAcceptsObservableUserMeaning(t *testing.T) {
 	draft := ContractDraft{

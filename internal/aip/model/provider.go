@@ -22,7 +22,8 @@ func NewProviderWithProxy(e *config.ProviderEntry, proxy netclient.ProxySpec) (p
 
 func newProviderWithCredentials(e *config.ProviderEntry, proxy netclient.ProxySpec, key, source string) (provider.Provider, error) {
 	return provider.New(e.Kind, provider.Config{
-		Name: e.Name, BaseURL: e.BaseURL, Model: e.Model, APIKey: key,
+		ContextWindow: e.ContextWindow,
+		Name:          e.Name, BaseURL: e.BaseURL, Model: e.Model, APIKey: key,
 		Extra: map[string]any{
 			"api_key_env":           e.APIKeyEnv,
 			"api_key_source":        source,

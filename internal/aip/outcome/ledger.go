@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"reasonix/internal/aip/execution"
 	"reasonix/internal/aip/recordauth"
@@ -36,21 +37,20 @@ func (r EvidenceRecord) MarshalJSON() ([]byte, error) {
 		AttemptID: r.attemptID, ContractRevisionID: r.contractRevisionID,
 		ContractIdentity: r.contractIdentity, CandidateID: r.candidateID,
 		CandidateHash: r.candidateHash, Source: r.source,
+		ExecutionFact: r.executionFact, Finding: r.finding, RepairDiagnosis: r.repairDiagnosis,
 	}
-	if r.executionFact != nil {
-		value := cloneFact(*r.executionFact)
-		wire.ExecutionFact = &value
+	// JSON replaces invalid UTF-8 in process output. Sign the representation
+	// that readers restore, not the pre-serialization bytes. Do not mutate r.
+	data, err := json.Marshal(wire)
+	if err != nil {
+		return nil, err
 	}
-	if r.finding != nil {
-		value := *r.finding
-		wire.Finding = &value
+	var persisted evidenceWire
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		return nil, err
 	}
-	if r.repairDiagnosis != nil {
-		value := cloneRepairDiagnosis(*r.repairDiagnosis)
-		wire.RepairDiagnosis = &value
-	}
-	wire.AuthTag = sign(r.owner, wireWithoutEvidenceTag(wire))
-	return json.Marshal(wire)
+	persisted.AuthTag = sign(r.owner, wireWithoutEvidenceTag(persisted))
+	return json.Marshal(persisted)
 }
 
 func (*EvidenceRecord) UnmarshalJSON([]byte) error {
@@ -73,18 +73,7 @@ func (g *Governor) RestoreEvidence(data []byte) (EvidenceRecord, error) {
 		attemptID: wire.AttemptID, contractRevisionID: wire.ContractRevisionID,
 		contractIdentity: wire.ContractIdentity, candidateID: wire.CandidateID,
 		candidateHash: wire.CandidateHash, source: wire.Source,
-	}
-	if wire.ExecutionFact != nil {
-		value := cloneFact(*wire.ExecutionFact)
-		record.executionFact = &value
-	}
-	if wire.Finding != nil {
-		value := *wire.Finding
-		record.finding = &value
-	}
-	if wire.RepairDiagnosis != nil {
-		value := cloneRepairDiagnosis(*wire.RepairDiagnosis)
-		record.repairDiagnosis = &value
+		executionFact: wire.ExecutionFact, finding: wire.Finding, repairDiagnosis: wire.RepairDiagnosis,
 	}
 	if err := validateEvidence(record); err != nil {
 		return EvidenceRecord{}, err
@@ -114,8 +103,8 @@ func (r AcceptanceRecord) MarshalJSON() ([]byte, error) {
 	wire := acceptanceWire{
 		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 		AttemptID: r.attemptID, ContractRevisionID: r.contractRevisionID,
-		ContractIdentity: r.contractIdentity, EvidenceIDs: r.EvidenceIDs(),
-		Strength: r.strength, UnmetConditions: r.UnmetConditions(), BlocksCompletion: r.blocksCompletion,
+		ContractIdentity: r.contractIdentity, EvidenceIDs: r.evidenceIDs,
+		Strength: r.strength, UnmetConditions: r.unmetConditions, BlocksCompletion: r.blocksCompletion,
 	}
 	wire.AuthTag = sign(r.owner, wireWithoutAcceptanceTag(wire))
 	return json.Marshal(wire)
@@ -139,8 +128,8 @@ func (g *Governor) RestoreAcceptance(data []byte) (AcceptanceRecord, error) {
 	record := AcceptanceRecord{
 		owner: g.owner, id: wire.ID, runID: wire.RunID, runLineageID: wire.RunLineageID,
 		attemptID: wire.AttemptID, contractRevisionID: wire.ContractRevisionID,
-		contractIdentity: wire.ContractIdentity, evidenceIDs: append([]string(nil), wire.EvidenceIDs...),
-		strength: wire.Strength, unmetConditions: append([]string(nil), wire.UnmetConditions...),
+		contractIdentity: wire.ContractIdentity, evidenceIDs: wire.EvidenceIDs,
+		strength: wire.Strength, unmetConditions: wire.UnmetConditions,
 		blocksCompletion: wire.BlocksCompletion,
 	}
 	if err := validateAcceptance(record); err != nil {
@@ -199,19 +188,12 @@ func (r DeliveryRecord) MarshalJSON() ([]byte, error) {
 			OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 			AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
 			CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, Strength: r.strength,
-			RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
+			RemainingLimits: r.remainingLimits, Status: r.status, Version: r.version,
 			PredecessorTag: r.predecessorTag, AuthTag: r.legacyAuthTag,
 		}
 		return json.Marshal(wire)
 	}
-	wire := deliveryWire{
-		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
-		AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
-		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, DestinationPath: r.destinationPath,
-		ApplicationPlanned: r.applicationPlanned, ApplicationItems: r.ApplicationItems(), Strength: r.strength,
-		RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
-		PredecessorTag: r.predecessorTag,
-	}
+	wire := r.unsignedWire()
 	wire.AuthTag = sign(r.owner, wireWithoutDeliveryTag(wire))
 	return json.Marshal(wire)
 }
@@ -236,8 +218,8 @@ func (g *Governor) RestoreDelivery(data []byte) (DeliveryRecord, error) {
 		attemptID: wire.AttemptID, acceptanceID: wire.AcceptanceID, candidateID: wire.CandidateID,
 		candidatePath: wire.CandidatePath, candidateHash: wire.CandidateHash, destinationPath: wire.DestinationPath,
 		applicationPlanned: wire.ApplicationPlanned || wire.Version > 1,
-		applicationItems:   append([]ApplicationItem(nil), wire.ApplicationItems...), strength: wire.Strength,
-		remainingLimits: append([]string(nil), wire.RemainingLimits...), status: wire.Status,
+		applicationItems:   wire.ApplicationItems, strength: wire.Strength,
+		remainingLimits: wire.RemainingLimits, status: wire.Status,
 		version: wire.Version, predecessorTag: wire.PredecessorTag,
 	}
 	if err := validateDelivery(record); err != nil {
@@ -261,7 +243,7 @@ func (g *Governor) restoreLegacyDelivery(data []byte) (DeliveryRecord, error) {
 		attemptID: wire.AttemptID, acceptanceID: wire.AcceptanceID, candidateID: wire.CandidateID,
 		candidatePath: wire.CandidatePath, candidateHash: wire.CandidateHash,
 		destinationPath: wire.CandidatePath, strength: wire.Strength,
-		remainingLimits: append([]string(nil), wire.RemainingLimits...), status: wire.Status,
+		remainingLimits: wire.RemainingLimits, status: wire.Status,
 		applicationPlanned: wire.Status == Delivered, version: wire.Version, predecessorTag: wire.PredecessorTag,
 		legacyAuthTag: wire.AuthTag, legacyFormat: true,
 	}
@@ -288,13 +270,8 @@ func ValidateDeliverySuccessor(previous, next DeliveryRecord) error {
 		next.version != previous.version+1 || next.predecessorTag != previous.authenticationTag() {
 		return fmt.Errorf("Delivery successor changed immutable facts or skipped transition")
 	}
-	if len(previous.remainingLimits) != len(next.remainingLimits) {
+	if !slices.Equal(previous.remainingLimits, next.remainingLimits) {
 		return fmt.Errorf("Delivery successor changed remaining limits")
-	}
-	for index := range previous.remainingLimits {
-		if previous.remainingLimits[index] != next.remainingLimits[index] {
-			return fmt.Errorf("Delivery successor changed remaining limits")
-		}
 	}
 	if err := validateApplicationSuccessor(previous.applicationItems, next.applicationItems, next.status); err != nil {
 		return err
@@ -334,8 +311,11 @@ func validateEvidence(record EvidenceRecord) error {
 func validateAcceptance(record AcceptanceRecord) error {
 	if record.owner == nil || !validID(record.id) || !validID(record.runID) ||
 		!validID(record.runLineageID) || !validID(record.attemptID) ||
-		!validID(record.contractRevisionID) || record.contractIdentity == "" || len(record.evidenceIDs) == 0 {
+		!validID(record.contractRevisionID) || record.contractIdentity == "" {
 		return fmt.Errorf("invalid Acceptance identity")
+	}
+	if record.strength != Unverified && len(record.evidenceIDs) == 0 {
+		return fmt.Errorf("verified Acceptance requires Evidence")
 	}
 	for _, id := range record.evidenceIDs {
 		if !validID(id) {
@@ -400,15 +380,18 @@ func (r DeliveryRecord) authenticationTag() string {
 	if r.legacyFormat && r.legacyAuthTag != "" {
 		return r.legacyAuthTag
 	}
-	wire := deliveryWire{
+	return sign(r.owner, wireWithoutDeliveryTag(r.unsignedWire()))
+}
+
+func (r DeliveryRecord) unsignedWire() deliveryWire {
+	return deliveryWire{
 		OwnerID: r.owner.ID(), ID: r.id, RunID: r.runID, RunLineageID: r.runLineageID,
 		AttemptID: r.attemptID, AcceptanceID: r.acceptanceID, CandidateID: r.candidateID,
 		CandidatePath: r.candidatePath, CandidateHash: r.candidateHash, DestinationPath: r.destinationPath,
-		ApplicationPlanned: r.applicationPlanned, ApplicationItems: r.ApplicationItems(), Strength: r.strength,
-		RemainingLimits: r.RemainingLimits(), Status: r.status, Version: r.version,
+		ApplicationPlanned: r.applicationPlanned, ApplicationItems: r.applicationItems, Strength: r.strength,
+		RemainingLimits: r.remainingLimits, Status: r.status, Version: r.version,
 		PredecessorTag: r.predecessorTag,
 	}
-	return sign(r.owner, wireWithoutDeliveryTag(wire))
 }
 
 func validateApplicationItem(item ApplicationItem) error {

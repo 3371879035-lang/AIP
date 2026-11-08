@@ -56,7 +56,7 @@ func TestImmutableRecordsCannotBeOverwritten(t *testing.T) {
 	}
 }
 
-func TestFindRunByRequestUsesAuthenticatedWorkCorrelation(t *testing.T) {
+func TestFindRunRequestUsesAuthenticatedWorkCorrelation(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	governor := work.NewGovernor()
@@ -89,11 +89,11 @@ func TestFindRunByRequestUsesAuthenticatedWorkCorrelation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, found, err := store.FindRunByRequest(ctx, governor, "conversation-1", "request-1")
-	if err != nil || !found || got.ID() != run.ID() {
-		t.Fatalf("FindRunByRequest = %q, %v, %v", got.ID(), found, err)
+	got, found, err := store.FindRunRequest(ctx, governor, "conversation-1", "request-1")
+	if err != nil || !found || got.Run.ID() != run.ID() || got.Continuation || got.TurnID != "turn-1" || got.Hash != "" {
+		t.Fatalf("FindRunRequest = %+v, %v, %v", got, found, err)
 	}
-	if _, found, err := store.FindRunByRequest(ctx, governor, "conversation-2", "request-1"); err != nil || found {
+	if _, found, err := store.FindRunRequest(ctx, governor, "conversation-2", "request-1"); err != nil || found {
 		t.Fatalf("cross-conversation lookup = found %v, err %v", found, err)
 	}
 }
@@ -281,7 +281,62 @@ func TestUncommittedFailedAttemptDoesNotOverrideRunningRun(t *testing.T) {
 	}
 }
 
-func TestPendingResumptionTimeRecreatesInterruptedSuccessor(t *testing.T) {
+func TestExecutionResumptionCommitRestoresSameAttemptAfterCrash(t *testing.T) {
+	ctx := context.Background()
+	governor, _, contract, run, attempt, grant := newRecords(t, "run-resume")
+	root := t.TempDir()
+	store := state.NewStore(root)
+	if err := store.SaveInitialWork(ctx, contract, run, attempt, grant); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := governor.InterruptAttempt(run, attempt, "connection interrupted", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := governor.BlockRun(run, "connection interrupted", time.Unix(101, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInterruptionAndBlock(ctx, run, attempt, interrupted, blocked); err != nil {
+		t.Fatal(err)
+	}
+	hash := "sha256:" + strings.Repeat("a", 64)
+	_, staged, err := governor.ResumeExecutionForRequest(blocked, interrupted, "resume", hash, "turn-resume", time.Unix(102, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(staged, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runs", run.ID(), "attempt-0001-v00000000000000000003.json"), append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := store.LoadAttempt(governor, run.ID(), 1)
+	if err != nil || visible.Status() != work.AttemptInterrupted || visible.Version() != 2 {
+		t.Fatalf("uncommitted execution resumed itself: %+v %v", visible, err)
+	}
+	pending, found, err := store.PendingResumptionAttempt(governor, blocked)
+	if err != nil || !found || pending.ID() != attempt.ID() || pending.RequestHash() != hash {
+		t.Fatalf("pending same-Attempt resumption = %+v %v %v", pending, found, err)
+	}
+	resumed, recreated, err := governor.ResumeExecutionForRequest(blocked, interrupted, "resume", hash, "turn-resume", time.Unix(103, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveExecutionResumption(ctx, blocked, resumed, interrupted, recreated); err != nil {
+		t.Fatal(err)
+	}
+	visible, err = store.LoadAttempt(governor, run.ID(), 1)
+	if err != nil || visible.Status() != work.AttemptRunning || !visible.StartedAt().Equal(attempt.StartedAt()) {
+		t.Fatalf("same-Attempt resumption lost identity: %+v %v", visible, err)
+	}
+	if err := store.SaveExecutionResumption(ctx, blocked, resumed, interrupted, recreated); err == nil {
+		t.Fatal("stale blocked Run resumed twice")
+	}
+}
+
+func TestPendingResumptionAttemptRecreatesInterruptedSuccessor(t *testing.T) {
 	ctx := context.Background()
 	governor, _, contract, run, attempt, grant := newRecords(t, "run-1")
 	root := t.TempDir()
@@ -308,11 +363,11 @@ func TestPendingResumptionTimeRecreatesInterruptedSuccessor(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, found, err := store.PendingResumptionTime(governor, blocked)
-	if err != nil || !found || !got.Equal(startedAt) {
-		t.Fatalf("pending resumption time = %v, found=%v, err=%v", got, found, err)
+	got, found, err := store.PendingResumptionAttempt(governor, blocked)
+	if err != nil || !found || !got.StartedAt().Equal(startedAt) || got.ID() != next.ID() || got.RunID() != run.ID() {
+		t.Fatalf("pending resumption attempt = %+v, found=%v, err=%v", got, found, err)
 	}
-	resumed, recreated, err := governor.ResumeRun(blocked, got)
+	resumed, recreated, err := governor.ResumeRun(blocked, got.StartedAt())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +682,7 @@ func TestStoreHasNoGenericPersistenceBackdoor(t *testing.T) {
 	}
 }
 
-func newRecords(t *testing.T, runID string) (*work.Governor, *authority.Governor, work.TaskContractRevision, work.RunRecord, work.AttemptRecord, authority.Grant) {
+func newRecords(t testing.TB, runID string) (*work.Governor, *authority.Governor, work.TaskContractRevision, work.RunRecord, work.AttemptRecord, authority.Grant) {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()
@@ -656,7 +711,7 @@ func newRecords(t *testing.T, runID string) (*work.Governor, *authority.Governor
 	return governor, authorityGovernor, contract, run, attempt, grant
 }
 
-func newRunGrant(t *testing.T, governor *authority.Governor, run work.RunRecord, readRoot string) (authority.Grant, error) {
+func newRunGrant(t testing.TB, governor *authority.Governor, run work.RunRecord, readRoot string) (authority.Grant, error) {
 	t.Helper()
 	return governor.NewRunGrant("authority-0001", run, authority.Scope{
 		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},

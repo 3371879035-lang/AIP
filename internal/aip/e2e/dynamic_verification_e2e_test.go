@@ -30,7 +30,7 @@ func TestDynamicVerificationRunsInDisposableCopy(t *testing.T) {
 	checker := testutil.NewMock("dynamic-verifier",
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "run-check", Name: "bash", Arguments: `{"command":"echo verifier-only-observation > verifier-only.txt"}`}}},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read-check", Name: "read_file", Arguments: `{"path":"verifier-only.txt"}`}}},
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "submit", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"candidate","condition":"candidate exists","status":"pass","explanation":"The disposable verification command ran and its output was observed.","observation_ids":["run-check","read-check"]}]}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "submit", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"candidate","condition":"candidate exists","status":"pass","unverified_parts":[],"scope":"execution","explanation":"The disposable verification command ran and its output was observed.","observation_ids":["run-check","read-check"]}]}`}}},
 	)
 	harness, err := outcome.NewInspectionHarnessWithWorkspace(checker, t.TempDir())
 	if err != nil {

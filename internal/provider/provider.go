@@ -864,11 +864,12 @@ func MissingToolCallReasoningWarningFingerprint(p Provider) string {
 
 // Config is a resolved provider instance configuration.
 type Config struct {
-	Name    string         // instance name, e.g. "deepseek"
-	BaseURL string         // OpenAI-compatible endpoint
-	Model   string         // model id
-	APIKey  string         // resolved from api_key_env
-	Extra   map[string]any // kind-specific options
+	ContextWindow int            // configured capacity; zero means unknown
+	Name          string         // instance name, e.g. "deepseek"
+	BaseURL       string         // OpenAI-compatible endpoint
+	Model         string         // model id
+	APIKey        string         // resolved from api_key_env
+	Extra         map[string]any // kind-specific options
 }
 
 // AuthError reports that a provider rejected the API key (HTTP 401/403). Its

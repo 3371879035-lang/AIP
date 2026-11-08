@@ -144,14 +144,20 @@ func TestGrantAuthorizesExactFileWithoutSibling(t *testing.T) {
 	}
 	run := newRun(t, "authority-1", t.TempDir())
 	governor := authority.NewGovernor()
-	grant, err := governor.NewRunGrant("authority-1", run, authority.Scope{
+	scope := authority.Scope{
 		Capabilities:    []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
 		ReadFiles:       []string{input},
 		DisclosureFiles: []string{input},
-	})
+	}
+	grant, err := governor.NewRunGrant("authority-1", run, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if scope.ReadFiles[0] != input || scope.DisclosureFiles[0] != input {
+		t.Fatal("Run Grant changed caller input files")
+	}
+	scope.ReadFiles[0] = sibling
+	scope.DisclosureFiles[0] = sibling
 	if !grant.AllowsReadPath(input) || !grant.AllowsDisclosurePath(input) {
 		t.Fatal("exact task input was not authorized")
 	}
@@ -215,11 +221,11 @@ func TestInteractionGrantUsesTheExistingGovernorWithoutRunAuthority(t *testing.T
 	if grant.RunID() != "" || grant.RunLineageID() != "" {
 		t.Fatalf("interaction Grant has Run identity: %+v", grant)
 	}
-	if !grant.Allows(authority.ReadLocal) || !grant.Allows(authority.DiscloseToModel) {
+	if !grant.Allows(authority.ReadLocal) || !grant.Allows(authority.DiscloseToModel) || !grant.Allows(authority.SendToNetwork) {
 		t.Fatalf("interaction Grant lost read capabilities: %v", grant.Capabilities())
 	}
 	for _, denied := range []authority.Capability{
-		authority.WriteOrDelete, authority.ExecuteLocalProcess, authority.SendToNetwork,
+		authority.WriteOrDelete, authority.ExecuteLocalProcess, authority.UseCredential, authority.ExternalEffect,
 	} {
 		if grant.Allows(denied) {
 			t.Fatalf("interaction Grant retained %s", denied)

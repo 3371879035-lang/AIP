@@ -59,17 +59,20 @@ func TestValidateRunRejectsUnresolvedDecision(t *testing.T) {
 	}
 }
 
-func TestValidateClarifyRequiresExactlyOneDecision(t *testing.T) {
-	for _, decisions := range [][]string{nil, {"first", "second"}} {
+func TestValidateClarifyAllowsConfirmationOrOneDecision(t *testing.T) {
+	for _, decisions := range [][]string{{"first", "second"}} {
 		draft := validDraft()
 		draft.UnresolvedDecisions = decisions
 		err := Validate(Result{Disposition: Clarify, Message: "I need one decision.", Contract: draft})
-		if err == nil || !strings.Contains(err.Error(), "exactly one") {
+		if err == nil || !strings.Contains(err.Error(), "at most one") {
 			t.Fatalf("decisions %v error = %v", decisions, err)
 		}
 	}
 
 	draft := validDraft()
+	if err := Validate(Result{Disposition: Clarify, Message: "Please confirm this outcome.", Contract: draft}); err != nil {
+		t.Fatalf("confirmation of complete draft: %v", err)
+	}
 	draft.UnresolvedDecisions = []string{"Which output directory should be used?"}
 	if err := Validate(Result{Disposition: Clarify, Message: draft.UnresolvedDecisions[0], Contract: draft}); err != nil {
 		t.Fatalf("valid clarify: %v", err)

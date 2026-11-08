@@ -33,6 +33,9 @@ func (session *fakeSession) Submit(_ context.Context, turn product.Turn) (host.R
 	session.mu.Unlock()
 	return host.Receipt{ConversationID: session.id, TurnID: "turn-1", Disposition: interaction.Chat, Message: "AIP reply"}, nil
 }
+func (session *fakeSession) Verify(context.Context, string, string) (host.Receipt, error) {
+	return host.Receipt{ConversationID: session.id, RunID: "run-1", Message: "verified"}, nil
+}
 func (session *fakeSession) Continue(context.Context, string, string) (host.Receipt, error) {
 	session.mu.Lock()
 	defer session.mu.Unlock()

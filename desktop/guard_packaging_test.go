@@ -1,12 +1,24 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"reasonix/internal/sandbox"
 )
+
+func packagingScript(t *testing.T, script string, args ...string) *exec.Cmd {
+	t.Helper()
+	shell := sandbox.ResolveShell("bash", "", io.Discard)
+	if shell.Kind != sandbox.ShellBash {
+		t.Fatal("packaging script tests require a native Bash installation")
+	}
+	return exec.Command(shell.Path, append([]string{filepath.ToSlash(script)}, args...)...)
+}
 
 func writePortableFixture(t *testing.T, dir, name, content string) {
 	t.Helper()
@@ -37,7 +49,7 @@ func TestVerifyWindowsPortableVersionedLayout(t *testing.T) {
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("bash", verify, good).CombinedOutput(); err != nil {
+	if out, err := packagingScript(t, verify, filepath.ToSlash(good)).CombinedOutput(); err != nil {
 		t.Fatalf("valid versioned portable failed: %v\n%s", err, out)
 	}
 
@@ -53,7 +65,7 @@ func TestVerifyWindowsPortableVersionedLayout(t *testing.T) {
 	} {
 		writePortableFixture(t, flat, name, name)
 	}
-	if out, err := exec.Command("bash", verify, flat).CombinedOutput(); err == nil {
+	if out, err := packagingScript(t, verify, filepath.ToSlash(flat)).CombinedOutput(); err == nil {
 		t.Fatalf("flat portable with guard should fail, output=%s", out)
 	}
 }

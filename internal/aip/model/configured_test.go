@@ -15,6 +15,21 @@ import (
 
 type captureProvider struct{ cfg provider.Config }
 
+func TestConfiguredTransportsExposeContextCapacity(t *testing.T) {
+	for _, kind := range []string{"openai", "anthropic", "responses"} {
+		t.Run(kind, func(t *testing.T) {
+			p, err := newProviderWithCredentials(&config.ProviderEntry{Name: "capacity", Kind: kind, Model: "model", BaseURL: "https://example.invalid/v1", ContextWindow: 16384}, netclient.ProxySpec{Mode: netclient.ModeAuto}, "test-key", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capacity, ok := p.(interface{ ContextWindow() int })
+			if !ok || capacity.ContextWindow() != 16384 {
+				t.Fatal("configured context window is lost before execution")
+			}
+		})
+	}
+}
+
 func (p *captureProvider) Name() string { return p.cfg.Name }
 func (*captureProvider) Stream(context.Context, provider.Request) (<-chan provider.Chunk, error) {
 	panic("transport must not run during composition")
@@ -128,6 +143,69 @@ api_key_env = "AIP_MODEL_ABSENT_KEY"
 	_, _, err := Configured(Options{ConfigPath: path})
 	if err == nil || !strings.Contains(err.Error(), "credential environment variable") || strings.Contains(err.Error(), "legacy-secret") {
 		t.Fatalf("credential source not isolated: %v", err)
+	}
+}
+
+func TestConfiguredSourcesKeepCredentialAndRoleBoundaries(t *testing.T) {
+	const keyName = "AIP_COMPOSITION_SOURCE_TEST_KEY"
+	path := writeModelConfig(t, `default_model = "custom/first"
+[[providers]]
+name = "custom"
+kind = "aip-composition-capture"
+base_url = "https://example.invalid/v1"
+models = ["first", "second"]
+api_key_env = "AIP_COMPOSITION_SOURCE_TEST_KEY"
+effort = "low"
+`)
+	cfg := &config.Config{DefaultModel: "custom/first", Providers: []config.ProviderEntry{{
+		Name: "custom", Kind: "aip-composition-capture", BaseURL: "https://example.invalid/v1",
+		Models: []string{"first", "second"}, APIKeyEnv: keyName, Effort: "low",
+	}}}
+	// Pin a fixture snapshot, then change the process environment to distinguish sources.
+	t.Setenv(keyName, "snapshot-fixture-key")
+	cfg.Providers[0].ResolveAPIKeyFromProcessEnvForProbe()
+	t.Setenv(keyName, "process-fixture-key")
+	effort := "high"
+	for _, source := range []struct {
+		name, key, label string
+		options          Options
+	}{
+		{"file", "process-fixture-key", "process environment", Options{ConfigPath: path}},
+		{"snapshot", "snapshot-fixture-key", cfg.Providers[0].APIKeySourceLabel(), Options{Config: cfg}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			options := source.options
+			options.Execution = provider.Selection{Ref: "custom/second", Effort: &effort}
+			left, right, err := Configured(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, r := left.(*captureProvider).cfg, right.(*captureProvider).cfg
+			if left == right || l.Model != "first" || r.Model != "second" || l.Extra["effort"] != "low" || r.Extra["effort"] != effort {
+				t.Fatal("independent role selection was lost")
+			}
+			for _, got := range []provider.Config{l, r} {
+				if got.APIKey != source.key || got.Extra["api_key_source"] != source.label {
+					t.Fatal("credential source crossed configuration boundaries")
+				}
+			}
+			options.Interaction.Ref = "missing-interaction"
+			options.Execution.Ref = "missing-execution"
+			for _, role := range []string{"interaction", "execution"} {
+				left, right, err = Configured(options)
+				if left != nil || right != nil || err == nil || !strings.HasPrefix(err.Error(), role+" model:") {
+					t.Fatalf("partial result or wrong role error: %v", err)
+				}
+				options.Interaction.Ref = "custom/first"
+			}
+		})
+	}
+	if cfg.Providers[0].Effort != "low" || cfg.Providers[0].APIKey() != "snapshot-fixture-key" {
+		t.Fatal("composition mutated the caller's loaded snapshot")
+	}
+	left, right, err := Configured(Options{Config: cfg, ConfigPath: path})
+	if left != nil || right != nil || err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("ambiguous configuration sources accepted: %v", err)
 	}
 }
 

@@ -10,9 +10,8 @@ routes = [{ pattern = "crash.reasonix.io", custom_domain = true }]
 # hitting the size cap and failing every ingest write (purgeExpiredStatsRows).
 # Second entry: ingest sentinel four times a day (runIngestSentinel) — canary
 # write + checkpointed ping growth; alerts via the optional ALERT_WEBHOOK worker
-# secret, log-only when unset. The secret is mirrored from the GitHub repo
-# secret of the same name by deploy-crash-worker.yml on every deploy — set it
-# under repo Settings → Secrets → Actions, no Cloudflare login needed. The
+# secret, log-only when unset. AIP does not deploy this inherited service or
+# synchronize its secrets; a separate deployment must configure its own secrets. The
 # sentinel expression must stay in sync with SENTINEL_CRON in src/index.ts.
 # Third entry: hourly metric_user rollup (refreshMetricUserRollup) — the
 # preferences module reads it instead of a 30-day query D1 will not finish. Each
@@ -38,7 +37,7 @@ database_name = "reasonix-crash"
 database_id = "54825184-366f-4877-80fc-924efab0239b"
 
 # Skill/MCP registry data plane, folded in from the standalone worker. Before
-# merging (the crash worker auto-deploys on push to main-v2):
+# deploying this service separately (there is no AIP auto-deployment):
 #   wrangler d1 create reasonix-registry   # paste the id below
 #   wrangler d1 execute reasonix-registry --remote --file=registry-schema.sql
 [[d1_databases]]

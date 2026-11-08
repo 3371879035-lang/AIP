@@ -39,17 +39,26 @@ func ScopeFingerprint(scope Scope) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	capabilities := make([]Capability, 0, len(validated.capabilities))
-	for _, capability := range allCapabilities {
-		if _, ok := validated.capabilities[capability]; ok {
-			capabilities = append(capabilities, capability)
-		}
-	}
 	payload := Scope{
-		ToolPolicy: normalizedToolPolicy(validated.toolPolicy), Capabilities: capabilities,
-		ReadRoots: append([]string(nil), validated.readRoots...), ReadFiles: append([]string(nil), validated.readFiles...),
+		ToolPolicy:   validated.toolPolicy,
+		Capabilities: validated.appendCapabilities(make([]Capability, 0, len(validated.capabilities))),
+		ReadRoots:    append([]string(nil), validated.readRoots...), ReadFiles: append([]string(nil), validated.readFiles...),
 		DisclosureRoots: append([]string(nil), validated.disclosureRoots...), DisclosureFiles: append([]string(nil), validated.disclosureFiles...),
 		WriteRoots: append([]string(nil), validated.writeRoots...),
+	}
+	// validateScope already owns a detached policy; sorting cannot alter the caller.
+	if policy := payload.ToolPolicy; policy != nil {
+		for _, rules := range [][]permission.Rule{policy.Allow, policy.Ask, policy.Deny, policy.SessionAllow} {
+			sort.Slice(rules, func(i, j int) bool {
+				if rules[i].Tool != rules[j].Tool {
+					return rules[i].Tool < rules[j].Tool
+				}
+				if rules[i].Subject != rules[j].Subject {
+					return rules[i].Subject < rules[j].Subject
+				}
+				return !rules[i].Literal && rules[j].Literal
+			})
+		}
 	}
 	sort.Strings(payload.ReadRoots)
 	sort.Strings(payload.ReadFiles)
@@ -62,29 +71,6 @@ func ScopeFingerprint(scope Scope) (string, error) {
 	}
 	digest := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
-}
-
-func normalizedToolPolicy(policy *permission.Policy) *permission.Policy {
-	copy := cloneToolPolicy(policy)
-	if copy == nil {
-		return nil
-	}
-	less := func(rules []permission.Rule) {
-		sort.Slice(rules, func(i, j int) bool {
-			if rules[i].Tool != rules[j].Tool {
-				return rules[i].Tool < rules[j].Tool
-			}
-			if rules[i].Subject != rules[j].Subject {
-				return rules[i].Subject < rules[j].Subject
-			}
-			return !rules[i].Literal && rules[j].Literal
-		})
-	}
-	less(copy.Allow)
-	less(copy.Ask)
-	less(copy.Deny)
-	less(copy.SessionAllow)
-	return copy
 }
 
 func (s Selection) IsZero() bool {
@@ -115,6 +101,7 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 			scope.Capabilities = append(scope.Capabilities, WriteOrDelete, ExecuteLocalProcess, UnconfinedHostProcess)
 			if strings.TrimSpace(workspace) != "" {
 				scope.WriteRoots = append(scope.WriteRoots, workspace)
+				scope.Capabilities = append(scope.Capabilities, AutomaticDelivery)
 			}
 		default:
 			return Scope{}, fmt.Errorf("unknown authority profile %q", selection.Profile)
@@ -133,22 +120,16 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 			scope.Capabilities = append(scope.Capabilities, ReadLocal, DiscloseToModel)
 		}
 		if selection.Network {
-			scope.Capabilities = append(scope.Capabilities, SendToNetwork)
+			scope.Capabilities = append(scope.Capabilities, SendToNetwork, DiscloseToModel)
 		}
 	}
 	validated, err := validateScope(scope)
 	if err != nil {
 		return Scope{}, err
 	}
-	var capabilities []Capability
-	for _, capability := range allCapabilities {
-		if _, ok := validated.capabilities[capability]; ok {
-			capabilities = append(capabilities, capability)
-		}
-	}
 	return Scope{
-		ToolPolicy:   cloneToolPolicy(scope.ToolPolicy),
-		Capabilities: capabilities, ReadRoots: validated.readRoots, ReadFiles: validated.readFiles,
+		ToolPolicy:   validated.toolPolicy,
+		Capabilities: validated.appendCapabilities(nil), ReadRoots: validated.readRoots, ReadFiles: validated.readFiles,
 		DisclosureRoots: validated.disclosureRoots, DisclosureFiles: validated.disclosureFiles,
 		WriteRoots: validated.writeRoots,
 	}, nil

@@ -12,10 +12,8 @@ import (
 )
 
 type dispatchedTool struct {
-	name       string
-	path       string
-	diff       string
-	fileWriter bool
+	path string
+	diff string
 }
 
 type eventFacts struct {
@@ -51,11 +49,8 @@ func (s *eventFacts) Emit(item event.Event) {
 		}
 		// Opaque tools may also accept a path; their successful RPC is not
 		// proof that a local file changed. File writers expose that capability.
-		s.dispatch[item.Tool.ID] = dispatchedTool{
-			name:       item.Tool.Name,
-			path:       path,
-			diff:       item.Tool.Diff,
-			fileWriter: fileWriter,
+		if fileWriter && path != "" {
+			s.dispatch[item.Tool.ID] = dispatchedTool{path: path, diff: item.Tool.Diff}
 		}
 		s.facts = append(s.facts, NewToolActionFact(item.Tool.Name, path))
 	case event.ToolResult:
@@ -63,9 +58,13 @@ func (s *eventFacts) Emit(item event.Event) {
 		if strings.TrimSpace(item.Tool.Err) != "" {
 			resultErr = errors.New(item.Tool.Err)
 		}
-		s.facts = append(s.facts, NewToolResultFact(item.Tool.Name, item.Tool.Output, resultErr))
+		result := NewToolResultFact(item.Tool.Name, item.Tool.Output, resultErr)
+		result.ToolResult.Complete = !item.Tool.Truncated
+		result.ToolResult.ExitObserved = item.Tool.ExitObserved
+		s.facts = append(s.facts, result)
 		dispatch := s.dispatch[item.Tool.ID]
-		if resultErr == nil && dispatch.fileWriter && dispatch.path != "" {
+		delete(s.dispatch, item.Tool.ID)
+		if resultErr == nil && dispatch.path != "" {
 			change := strings.TrimSpace(dispatch.diff)
 			if change == "" {
 				change = "write completed"
@@ -99,21 +98,22 @@ func (s *eventFacts) recordDenial(request authority.Request) {
 	s.facts = append(s.facts, NewCapabilityRequestFact(request))
 }
 
-func (s *eventFacts) recordExecutionError(err error) {
+func (s *eventFacts) recordRuntimeError(err error) {
 	if err == nil {
 		return
 	}
-	// A provider or capability failure before any Worker action is an
-	// execution prerequisite interruption, not evidence that an implementation
-	// was attempted and failed. This decision uses observed event structure,
-	// never executable names or error-string keywords.
+	// A failed model/tool loop is not evidence of an incorrect implementation,
+	// even after it has produced changes. Keep those facts without reclassifying
+	// them as failed code. BeforeWork only distinguishes startup from partial work.
+	failure := NewRuntimeErrorFact(err)
+	failure.ExecutionFailure.BeforeWork = s.message == ""
 	for _, fact := range s.facts {
-		if fact.ToolAction != nil || fact.FileChange != nil || fact.WorkerOutput != nil {
-			s.facts = append(s.facts, NewExecutionErrorFact(err))
-			return
+		if fact.ToolAction != nil || fact.ToolResult != nil || fact.FileChange != nil || fact.WorkerOutput != nil {
+			failure.ExecutionFailure.BeforeWork = false
+			break
 		}
 	}
-	s.facts = append(s.facts, NewSetupErrorFact(err))
+	s.facts = append(s.facts, failure)
 }
 
 func (s *eventFacts) result(candidateRoot string) Result {
@@ -124,7 +124,6 @@ func (s *eventFacts) result(candidateRoot string) Result {
 	return Result{
 		Facts:         facts,
 		CandidateRoot: candidateRoot,
-		WorkerMessage: s.message,
 	}
 }
 

@@ -2,9 +2,11 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +16,15 @@ import (
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/provider"
 )
 
 type outageHarness struct {
-	calls  int
-	cancel context.CancelFunc
-	mutate bool
+	calls    int
+	cancel   context.CancelFunc
+	mutate   bool
+	failure  error
+	findings []outcome.Finding
 }
 
 func (h *outageHarness) Verify(_ context.Context, request outcome.VerifyRequest) ([]outcome.Finding, error) {
@@ -33,6 +38,9 @@ func (h *outageHarness) Verify(_ context.Context, request outcome.VerifyRequest)
 			}
 			h.cancel()
 			return nil, context.Canceled
+		}
+		if h.failure != nil {
+			return h.findings, h.failure
 		}
 		return []outcome.Finding{{ID: "discard-partial", Condition: "candidate exists", Status: outcome.FindingPass}}, fmt.Errorf("provider error contains secret-token")
 	}
@@ -55,24 +63,34 @@ func TestVerificationCancellationCannotHideChangedCandidate(t *testing.T) {
 	testVerificationFinalization(t, true, true)
 }
 
-func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool) {
+func TestVerificationHTTPFailurePreservesStatusWithoutProviderPayload(t *testing.T) {
+	testVerificationFinalization(t, false, false, &provider.APIError{
+		Provider: "secret-token", Status: 400, Body: "secret-token", TraceID: "secret-token", ToolContext: "secret-token",
+	})
+}
+
+func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool, failure ...error) {
 	ctx := context.Background()
 	source := copyFixture(t)
 	store := state.NewStore(t.TempDir())
 	wg, ag, og := persistentGovernors(t, ctx, store)
 	harness := &outageHarness{mutate: mutate}
+	if len(failure) != 0 {
+		harness.failure = failure[0]
+	}
 	requestContext, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if cancelVerification {
 		harness.cancel = cancel
 	}
 	draft := work.ContractDraft{Goal: "prepare candidate", ObservableResults: []string{"candidate exists"}}
-	turnHost, err := host.New(host.Dependencies{
+	dependencies := host.Dependencies{
 		Decider: fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "Prepare candidate.", Contract: &draft}},
 		Engine:  newScriptedEngine(t, engineScript{WorkerMessage: "candidate prepared"}), Diagnoser: rejectingDiagnoser{}, Harness: harness,
 		Store: store, WorkGovernor: wg, AuthorityGovernor: ag, OutcomeGovernor: og,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
-	})
+	}
+	turnHost, err := host.New(dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +127,40 @@ func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool)
 	if first.RunStatus != work.RunBlocked || first.Verification != outcome.Unverified || first.Delivery != outcome.DeliveryCandidate {
 		t.Fatalf("outage receipt = %+v", first)
 	}
+	if first.View == nil || first.View.StopReason != "independent verification is unavailable" {
+		t.Fatalf("outage hid its authoritative pause reason: %+v", first.View)
+	}
+	restoredHost, err := host.New(dependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := restoredHost.InspectRun(first.ConversationID, first.RunID)
+	if err != nil || !reflect.DeepEqual(first.View, restored.View) || harness.calls != 1 {
+		t.Fatalf("read-only restore lost pause facts or replayed verification: %+v %v calls=%d", restored.View, err, harness.calls)
+	}
+	publicReceipt, err := json.Marshal(restored)
+	if err != nil || strings.Contains(string(publicReceipt), "secret-token") {
+		t.Fatalf("restored receipt leaked provider error: %s %v", publicReceipt, err)
+	}
 	evidence, err := store.LoadAttemptEvidence(og, wg, first.RunID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	retainedStatus := false
 	for _, record := range evidence {
 		if f, ok := record.Finding(); ok && (f.Status == outcome.FindingPass || strings.Contains(f.Detail, "secret-token")) {
 			t.Fatalf("partial or secret provider result persisted: %+v", f)
 		}
+		if f, ok := record.Finding(); ok && harness.failure != nil {
+			var diagnostic struct {
+				Stage      string `json:"stage"`
+				HTTPStatus int    `json:"http_status"`
+			}
+			retainedStatus = json.Unmarshal([]byte(f.Detail), &diagnostic) == nil && diagnostic.Stage == "independent-inspection" && diagnostic.HTTPStatus == 400
+		}
+	}
+	if harness.failure != nil && !retainedStatus {
+		t.Fatal("verification lost the actual HTTP status with the sensitive payload")
 	}
 	second, err := turnHost.HandleTurn(ctx, host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil {
@@ -125,7 +169,7 @@ func testVerificationFinalization(t *testing.T, cancelVerification, mutate bool)
 	if harness.calls != 2 || second.AttemptID != first.AttemptID || second.RunStatus != work.RunCompleted || second.Verification != outcome.Verified {
 		t.Fatalf("verification retry receipt=%+v calls=%d", second, harness.calls)
 	}
-	if harness.calls != 2 {
-		t.Fatalf("unexpected verification retry count %d", harness.calls)
+	if second.View == nil || second.View.StopReason != "" {
+		t.Fatalf("completed work retained an obsolete pause reason: %+v", second.View)
 	}
 }

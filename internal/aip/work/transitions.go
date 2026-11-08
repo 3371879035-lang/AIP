@@ -2,6 +2,8 @@ package work
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,7 +15,7 @@ func (g *Governor) FailAttempt(run RunRecord, attempt AttemptRecord, reason stri
 	if err := ValidateCurrentAttempt(run, attempt); err != nil {
 		return AttemptRecord{}, err
 	}
-	if strings.TrimSpace(reason) == "" || finishedAt.Before(attempt.startedAt) {
+	if strings.TrimSpace(reason) == "" || finishedAt.Before(run.updatedAt) {
 		return AttemptRecord{}, fmt.Errorf("attempt failure requires a reason and monotonic finish time")
 	}
 	predecessorTag := attempt.authenticationTag()
@@ -32,7 +34,7 @@ func (g *Governor) InterruptAttempt(run RunRecord, attempt AttemptRecord, reason
 	if err := ValidateCurrentAttempt(run, attempt); err != nil {
 		return AttemptRecord{}, err
 	}
-	if strings.TrimSpace(reason) == "" || finishedAt.Before(attempt.startedAt) {
+	if strings.TrimSpace(reason) == "" || finishedAt.Before(run.updatedAt) {
 		return AttemptRecord{}, fmt.Errorf("attempt interruption requires a reason and monotonic finish time")
 	}
 	predecessorTag := attempt.authenticationTag()
@@ -51,8 +53,8 @@ func (g *Governor) SucceedAttempt(run RunRecord, attempt AttemptRecord, candidat
 	if err := ValidateCurrentAttempt(run, attempt); err != nil {
 		return AttemptRecord{}, err
 	}
-	candidateHash, ok := candidate.snapshotIdentity(run, attempt)
-	if !ok || finishedAt.Before(attempt.startedAt) {
+	candidateHash, ok := candidate.snapshotIdentity(run, attempt, nil, nil)
+	if !ok || finishedAt.Before(run.updatedAt) {
 		return AttemptRecord{}, fmt.Errorf("attempt success requires a candidate and monotonic finish time")
 	}
 	predecessorTag := attempt.authenticationTag()
@@ -72,8 +74,7 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if err := validateRun(next); err != nil {
 		return fmt.Errorf("invalid next Run: %w", err)
 	}
-	if previous.owner != next.owner || previous.id != next.id || previous.lineageID != next.lineageID ||
-		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
+	if previous.owner != next.owner || previous.id != next.id || previous.lineageID != next.lineageID || previous.previousRunID != next.previousRunID ||
 		previous.authorityGrantID != next.authorityGrantID ||
 		previous.conversationID != next.conversationID || previous.requestID != next.requestID || previous.requestHash != next.requestHash ||
 		previous.turnID != next.turnID || previous.understandingID != next.understandingID ||
@@ -87,12 +88,12 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 	if next.predecessorTag != previous.authenticationTag() {
 		return fmt.Errorf("Run successor is not linked to its authenticated predecessor")
 	}
-	if !equalStrings(previous.checkpointIDs, next.checkpointIDs) {
+	if !slices.Equal(previous.checkpointIDs, next.checkpointIDs) {
 		return fmt.Errorf("Run successor changed links without their owner transition")
 	}
-	deliveryStable := equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs)
+	deliveryStable := slices.Equal(previous.deliveryRecordIDs, next.deliveryRecordIDs)
 	deliveryOffered := len(next.deliveryRecordIDs) == len(previous.deliveryRecordIDs)+1 &&
-		equalStrings(previous.deliveryRecordIDs, next.deliveryRecordIDs[:len(previous.deliveryRecordIDs)])
+		slices.Equal(previous.deliveryRecordIDs, next.deliveryRecordIDs[:len(previous.deliveryRecordIDs)])
 	if !deliveryStable && !deliveryOffered {
 		return fmt.Errorf("Run successor changed Delivery links without one offered candidate")
 	}
@@ -100,12 +101,21 @@ func ValidateRunSuccessor(previous, next RunRecord) error {
 		previous.actionRequestHash == next.actionRequestHash && previous.actionTurnID == next.actionTurnID
 	actionAdvanced := !actionStable && validRequestID(next.actionRequestID) &&
 		validDigest(next.actionRequestHash) && validRecordID(next.actionTurnID)
-	sameAttempts := equalStrings(previous.attemptIDs, next.attemptIDs)
+	sameAttempts := slices.Equal(previous.attemptIDs, next.attemptIDs)
 	resumedAttempt := previous.status == RunBlocked && next.status == RunRunning &&
 		len(next.attemptIDs) == len(previous.attemptIDs)+1 &&
-		equalStrings(previous.attemptIDs, next.attemptIDs[:len(previous.attemptIDs)]) &&
+		slices.Equal(previous.attemptIDs, next.attemptIDs[:len(previous.attemptIDs)]) &&
 		next.attemptIDs[len(next.attemptIDs)-1] == fmt.Sprintf("attempt-%04d", len(next.attemptIDs))
-	resumedVerification := previous.status == RunBlocked && next.status == RunRunning && sameAttempts
+	resumedVerification := (previous.status == RunBlocked || previous.status == RunCompleted && actionAdvanced) && next.status == RunRunning && sameAttempts
+	contractChanged := previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity
+	if contractChanged {
+		revision, err := strconv.Atoi(strings.TrimPrefix(previous.contractRevisionID, "task-contract-"))
+		if err != nil || previous.contractRevisionID != fmt.Sprintf("task-contract-%04d", revision) ||
+			next.contractRevisionID != fmt.Sprintf("task-contract-%04d", revision+1) || previous.contractIdentity == next.contractIdentity ||
+			!resumedAttempt || !actionAdvanced || next.acceptanceID != "" {
+			return fmt.Errorf("task revision requires a correlated resumption and the next contract")
+		}
+	}
 	cancelled := (previous.status == RunRunning || previous.status == RunBlocked) && next.status == RunCancelled && sameAttempts
 	switch {
 	case previous.status == RunRunning && next.status == RunBlocked && sameAttempts && actionStable:
@@ -126,15 +136,21 @@ func ValidateAttemptSuccessor(previous, next AttemptRecord) error {
 	if err := validateAttempt(next); err != nil {
 		return fmt.Errorf("invalid next Attempt: %w", err)
 	}
+	resuming := previous.status == AttemptInterrupted && next.status == AttemptRunning
 	if previous.owner != next.owner || previous.id != next.id || previous.runLineageID != next.runLineageID ||
 		previous.sequence != next.sequence || previous.runID != next.runID ||
 		previous.contractRevisionID != next.contractRevisionID || previous.contractIdentity != next.contractIdentity ||
-		previous.authorityGrantID != next.authorityGrantID || previous.requestID != next.requestID ||
-		previous.requestHash != next.requestHash || previous.turnID != next.turnID || !previous.startedAt.Equal(next.startedAt) {
+		previous.authorityGrantID != next.authorityGrantID || !previous.startedAt.Equal(next.startedAt) {
 		return fmt.Errorf("Attempt successor changed ownership or immutable identity")
 	}
-	if previous.status != AttemptRunning || next.version != previous.version+1 {
-		return fmt.Errorf("Attempt successor must finish one running version")
+	if !resuming && (previous.requestID != next.requestID || previous.requestHash != next.requestHash || previous.turnID != next.turnID) {
+		return fmt.Errorf("Attempt closure changed its execution interval or request")
+	}
+	if resuming && (!validRequestID(next.requestID) || !validDigest(next.requestHash) || !validRecordID(next.turnID)) {
+		return fmt.Errorf("Attempt resumption requires a monotonic explicit request")
+	}
+	if (!resuming && (previous.status != AttemptRunning || next.status == AttemptRunning)) || next.version != previous.version+1 {
+		return fmt.Errorf("Attempt successor must close or explicitly resume one version")
 	}
 	if next.predecessorTag != previous.authenticationTag() {
 		return fmt.Errorf("Attempt successor is not linked to its authenticated predecessor")
@@ -179,31 +195,19 @@ func ValidateCurrentAttempt(run RunRecord, attempt AttemptRecord) error {
 	if run.requestHash != "" {
 		expectedRequestID, expectedRequestHash, expectedTurnID = run.requestID, run.requestHash, run.turnID
 	}
-	if attempt.sequence > 1 {
+	if attempt.sequence > 1 || run.actionRequestID != "" {
 		expectedRequestID, expectedRequestHash, expectedTurnID = run.actionRequestID, run.actionRequestHash, run.actionTurnID
 	}
 	if run.owner != attempt.owner || run.status != RunRunning || len(run.attemptIDs) == 0 ||
 		run.attemptIDs[len(run.attemptIDs)-1] != attempt.id || attempt.sequence != len(run.attemptIDs) ||
-		attempt.version != 1 || attempt.status != AttemptRunning || attempt.runID != run.id ||
+		attempt.status != AttemptRunning || attempt.runID != run.id ||
 		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
 		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID ||
 		attempt.requestID != expectedRequestID || attempt.requestHash != expectedRequestHash || attempt.turnID != expectedTurnID ||
-		attempt.startedAt.Before(run.updatedAt) {
+		attempt.startedAt.Before(run.createdAt) {
 		return fmt.Errorf("Attempt does not belong to the current AIP Run")
 	}
 	return nil
-}
-
-func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func (g *Governor) BlockRun(run RunRecord, reason string, updatedAt time.Time) (RunRecord, error) {
@@ -239,6 +243,47 @@ func (g *Governor) ResumeRunForRequest(run RunRecord, requestID, requestHash, tu
 	return g.resumeRun(run, requestID, requestHash, turnID, updatedAt)
 }
 
+// ReviseRunForRequest replaces task meaning only at an explicit resumption.
+// It preserves Authority, inputs, lineage, history, and the original baseline.
+func (g *Governor) ReviseRunForRequest(run RunRecord, previous TaskContractRevision, draft ContractDraft, requestID, requestHash, turnID string, at time.Time) (TaskContractRevision, RunRecord, AttemptRecord, error) {
+	if !g.owns(previous.owner) || previous.runID != run.id || previous.id != run.contractRevisionID || previous.identity != run.contractIdentity {
+		return TaskContractRevision{}, RunRecord{}, AttemptRecord{}, fmt.Errorf("revision requires the current owned task contract")
+	}
+	contract, err := g.newTaskContract(run.id, previous.revision+1, draft, previous.inputs, at)
+	if err != nil {
+		return TaskContractRevision{}, RunRecord{}, AttemptRecord{}, err
+	}
+	resumed, attempt, err := g.ResumeRunForRequest(run, requestID, requestHash, turnID, at)
+	if err != nil {
+		return TaskContractRevision{}, RunRecord{}, AttemptRecord{}, err
+	}
+	resumed.contractRevisionID, resumed.contractIdentity = contract.id, contract.identity
+	attempt.contractRevisionID, attempt.contractIdentity = contract.id, contract.identity
+	if err := ValidateTaskRevision(previous, contract, run, resumed); err != nil {
+		return TaskContractRevision{}, RunRecord{}, AttemptRecord{}, err
+	}
+	return contract, resumed, attempt, nil
+}
+
+func ValidateTaskRevision(previous, next TaskContractRevision, before, after RunRecord) error {
+	if err := ValidateRunSuccessor(before, after); err != nil {
+		return err
+	}
+	if err := validateContract(previous); err != nil {
+		return err
+	}
+	if err := validateContract(next); err != nil {
+		return err
+	}
+	if previous.owner != before.owner || next.owner != before.owner || previous.runID != before.id || next.runID != before.id ||
+		previous.id != before.contractRevisionID || previous.identity != before.contractIdentity ||
+		next.id != after.contractRevisionID || next.identity != after.contractIdentity || next.revision != previous.revision+1 ||
+		!slices.Equal(previous.inputs, next.inputs) || !next.createdAt.Equal(after.updatedAt) {
+		return fmt.Errorf("task revision does not match the authorized work transition")
+	}
+	return nil
+}
+
 func (g *Governor) resumeRun(run RunRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, AttemptRecord, error) {
 	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
 		return RunRecord{}, AttemptRecord{}, err
@@ -269,7 +314,7 @@ func (g *Governor) resumeRun(run RunRecord, requestID, requestHash, turnID strin
 // produced a sealed candidate. It does not create another implementation
 // Attempt or authorize Worker execution.
 func (g *Governor) ResumeVerification(run RunRecord, attempt AttemptRecord, updatedAt time.Time) (RunRecord, error) {
-	return g.resumeVerification(run, attempt, "", "", "", updatedAt)
+	return g.resumeCurrentAttempt(run, attempt, AttemptSucceeded, "", "", "", updatedAt)
 }
 
 // ResumeVerificationForRequest authenticates the user action that retried
@@ -278,18 +323,47 @@ func (g *Governor) ResumeVerificationForRequest(run RunRecord, attempt AttemptRe
 	if !validRequestID(requestID) || !validDigest(requestHash) || !validRecordID(turnID) {
 		return RunRecord{}, fmt.Errorf("verification resumption requires valid request correlation")
 	}
-	return g.resumeVerification(run, attempt, requestID, requestHash, turnID, updatedAt)
+	return g.resumeCurrentAttempt(run, attempt, AttemptSucceeded, requestID, requestHash, turnID, updatedAt)
 }
 
-func (g *Governor) resumeVerification(run RunRecord, attempt AttemptRecord, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, error) {
-	if err := g.canTransition(run, RunBlocked, updatedAt); err != nil {
+// ResumeExecutionForRequest continues an interrupted implementation rather than
+// allocating another Attempt and moving its working files.
+func (g *Governor) ResumeExecutionForRequest(run RunRecord, attempt AttemptRecord, requestID, requestHash, turnID string, at time.Time) (RunRecord, AttemptRecord, error) {
+	if !validRequestID(requestID) || !validDigest(requestHash) || !validRecordID(turnID) {
+		return RunRecord{}, AttemptRecord{}, fmt.Errorf("execution resumption requires valid request correlation")
+	}
+	resumed, err := g.resumeCurrentAttempt(run, attempt, AttemptInterrupted, requestID, requestHash, turnID, at)
+	if err != nil {
+		return RunRecord{}, AttemptRecord{}, err
+	}
+	if at.Before(*attempt.finishedAt) {
+		return RunRecord{}, AttemptRecord{}, fmt.Errorf("execution resumption precedes the interruption")
+	}
+	resumed.acceptanceID = ""
+	previous := attempt
+	attempt.predecessorTag = previous.authenticationTag()
+	attempt.status, attempt.interruption, attempt.finishedAt = AttemptRunning, "", nil
+	attempt.requestID, attempt.requestHash, attempt.turnID = requestID, requestHash, turnID
+	attempt.version++
+	if err := ValidateAttemptSuccessor(previous, attempt); err != nil {
+		return RunRecord{}, AttemptRecord{}, err
+	}
+	return resumed, attempt, ValidateCurrentAttempt(resumed, attempt)
+}
+
+func (g *Governor) resumeCurrentAttempt(run RunRecord, attempt AttemptRecord, status AttemptStatus, requestID, requestHash, turnID string, updatedAt time.Time) (RunRecord, error) {
+	from := RunBlocked
+	if run.status == RunCompleted && status == AttemptSucceeded && requestID != "" {
+		from = RunCompleted // Explicit review of the same sealed result; never rerun implementation.
+	}
+	if err := g.canTransition(run, from, updatedAt); err != nil {
 		return RunRecord{}, err
 	}
-	if !g.owns(attempt.owner) || attempt.status != AttemptSucceeded || len(run.attemptIDs) == 0 ||
+	if !g.owns(attempt.owner) || attempt.status != status || len(run.attemptIDs) == 0 ||
 		run.attemptIDs[len(run.attemptIDs)-1] != attempt.id || attempt.runID != run.id ||
 		attempt.runLineageID != run.lineageID || attempt.contractRevisionID != run.contractRevisionID ||
 		attempt.contractIdentity != run.contractIdentity || attempt.authorityGrantID != run.authorityGrantID {
-		return RunRecord{}, fmt.Errorf("verification resume requires the current succeeded Attempt")
+		return RunRecord{}, fmt.Errorf("resumption requires the current owned Attempt with status %q", status)
 	}
 	run = cloneRun(run)
 	run.predecessorTag = run.authenticationTag()

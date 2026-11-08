@@ -65,14 +65,13 @@ func TestApplyRuntimeAutoPricingCurrency(t *testing.T) {
 		desktopLanguage string
 		language        string
 		wantCurrency    string
-		wantOutput      float64
 	}{
-		{name: "auto Chinese locale", runtimeCurrency: "CNY", wantCurrency: "¥", wantOutput: 2},
-		{name: "auto English locale", runtimeCurrency: "USD", wantCurrency: "$", wantOutput: 0.28},
-		{name: "explicit USD wins", runtimeCurrency: "CNY", desktopCurrency: "USD", wantCurrency: "$", wantOutput: 0.28},
-		{name: "explicit CNY wins", runtimeCurrency: "USD", desktopCurrency: "CNY", wantCurrency: "¥", wantOutput: 2},
-		{name: "desktop language wins", runtimeCurrency: "USD", desktopLanguage: "zh", wantCurrency: "¥", wantOutput: 2},
-		{name: "CLI language wins", runtimeCurrency: "USD", language: "zh", wantCurrency: "¥", wantOutput: 2},
+		{name: "auto Chinese locale", runtimeCurrency: "CNY", wantCurrency: "¥"},
+		{name: "auto English locale", runtimeCurrency: "USD", wantCurrency: "$"},
+		{name: "explicit USD wins", runtimeCurrency: "CNY", desktopCurrency: "USD", wantCurrency: "$"},
+		{name: "explicit CNY wins", runtimeCurrency: "USD", desktopCurrency: "CNY", wantCurrency: "¥"},
+		{name: "desktop language wins", runtimeCurrency: "USD", desktopLanguage: "zh", wantCurrency: "¥"},
+		{name: "CLI language wins", runtimeCurrency: "USD", language: "zh", wantCurrency: "¥"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,8 +88,9 @@ func TestApplyRuntimeAutoPricingCurrency(t *testing.T) {
 				t.Fatal("default DeepSeek provider is missing")
 			}
 			price := deepseek.PriceForModel("deepseek-v4-flash")
-			if price == nil || price.Currency != tt.wantCurrency || price.Output != tt.wantOutput {
-				t.Fatalf("flash price = %#v, want currency %q output %v", price, tt.wantCurrency, tt.wantOutput)
+			want := config.DeepSeekV4PricesForCurrency(tt.wantCurrency)["deepseek-v4-flash"]
+			if !reflect.DeepEqual(price, want) {
+				t.Fatalf("flash price = %#v, want %#v", price, want)
 			}
 		})
 	}

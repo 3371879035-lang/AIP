@@ -150,6 +150,44 @@ func TestReserveStartForSessionIsAtomic(t *testing.T) {
 	}
 }
 
+func TestRunningStatusQueryIsScopedAndDoesNotReadOutput(t *testing.T) {
+	m := NewManager(event.Discard)
+	defer m.Close()
+	if m.HasRunningForSession("session-a") {
+		t.Fatal("empty session has running jobs")
+	}
+	exit := make(chan struct{})
+	defer close(exit)
+	j := m.StartForSession("session-a", "task", "unwinding", func(context.Context, io.Writer) (string, error) {
+		<-exit
+		return "done", nil
+	})
+	j.mu.Lock()
+	j.artifactPath = t.TempDir() // Reading a directory as output would set artifactErr.
+	j.mu.Unlock()
+	if !m.HasRunningForSession("session-a") || !m.HasRunningForSession("") {
+		t.Fatal("running job was not reported")
+	}
+	if m.HasRunningForSession("session-b") {
+		t.Fatal("another session's job was reported")
+	}
+	j.mu.Lock()
+	artifactErr := j.artifactErr
+	j.mu.Unlock()
+	if artifactErr != "" {
+		t.Fatalf("status query attempted to read output: %s", artifactErr)
+	}
+	if !m.KillForSession("session-a", j.ID) {
+		t.Fatal("running job was not stopped")
+	}
+	if m.HasRunningForSession("session-a") {
+		t.Fatal("intentional stop was reported as running work")
+	}
+	if !m.HasUnfinishedForSession("session-a") {
+		t.Fatal("stopped job must still be awaited before workspace handoff")
+	}
+}
+
 func TestReserveStartForSessionCountsKilledJobUntilExit(t *testing.T) {
 	m := NewManager(event.Discard)
 	defer m.Close()

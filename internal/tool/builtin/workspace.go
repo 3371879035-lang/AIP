@@ -8,6 +8,7 @@ import (
 
 	"reasonix/internal/netclient"
 	"reasonix/internal/sandbox"
+	"reasonix/internal/terminal"
 	"reasonix/internal/tool"
 )
 
@@ -34,7 +35,10 @@ type Workspace struct {
 	Search          SearchSpec
 	ProxySpec       netclient.ProxySpec
 	ReadPaths       *PathResolver
-	SessionGuard    SessionDataGuard
+	// ReadAllowed consumes the host's existing permission decision for each
+	// search result; nil retains the original standalone tool behavior.
+	ReadAllowed  func(toolName, path string) bool
+	SessionGuard SessionDataGuard
 	// ManagedConfig names the Reasonix-owned config files the file-writers may
 	// touch outside WriteRoots after a fresh per-write human approval (see
 	// ManagedConfigPaths). The zero value disables the escape hatch.
@@ -45,6 +49,12 @@ type Workspace struct {
 	// sandbox is not enforcing. Both are nil outside host transports like ACP.
 	FileOverlay FileOverlay
 	Terminal    TerminalRunner
+	// ExecutionShell is local, already-authorized foreground state. The execution
+	// owner must close it before verification; host transport terminals are separate.
+	ExecutionShell *terminal.Shell
+	// ProcessDirectory is an owned OS launch alias for Dir, not another scope.
+	// File tools and authorization continue to use the original directory.
+	ProcessDirectory string
 }
 
 // Tools returns the built-in tools bound to the workspace, ready to Add to a
@@ -59,6 +69,10 @@ func (w Workspace) Tools(enabled ...string) []tool.Tool {
 	}
 	roots := realRoots(writeRoots)
 	forbidRoots := realRoots(w.ForbidReadRoots)
+	processDirectory := w.Dir
+	if w.ProcessDirectory != "" {
+		processDirectory = w.ProcessDirectory
+	}
 
 	overrides := map[string]tool.Tool{
 		"read_file":     readFile{workDir: w.Dir, paths: w.ReadPaths, forbidRoots: forbidRoots, overlay: w.FileOverlay},
@@ -70,33 +84,36 @@ func (w Workspace) Tools(enabled ...string) []tool.Tool {
 		"delete_range":  deleteRange{workDir: w.Dir, roots: roots, guard: w.SessionGuard, managed: w.ManagedConfig},
 		"delete_symbol": deleteSymbol{workDir: w.Dir, roots: roots, guard: w.SessionGuard, managed: w.ManagedConfig},
 		"code_index":    codeIndex{workDir: w.Dir, forbidRoots: forbidRoots},
-		"bash":          bash{workDir: w.Dir, sb: w.Bash, timeout: w.BashTimeout, guard: w.SessionGuard, terminal: w.Terminal},
+		"bash":          bash{workDir: processDirectory, sb: w.Bash, timeout: w.BashTimeout, guard: w.SessionGuard, terminal: w.Terminal, local: w.ExecutionShell},
 		"ls":            listDir{workDir: w.Dir, paths: w.ReadPaths, forbidRoots: forbidRoots},
-		"glob":          globTool{workDir: w.Dir, paths: w.ReadPaths, forbidRoots: forbidRoots},
-		"grep":          grepTool{workDir: w.Dir, paths: w.ReadPaths, rg: w.Search.RgPath, forbidRoots: forbidRoots, sb: w.Bash},
+		"glob":          globTool{workDir: w.Dir, paths: w.ReadPaths, forbidRoots: forbidRoots, readAllowed: w.ReadAllowed},
+		"grep":          grepTool{workDir: w.Dir, paths: w.ReadPaths, rg: w.Search.RgPath, forbidRoots: forbidRoots, sb: w.Bash, readAllowed: w.ReadAllowed},
 		"web_fetch":     webFetch{proxySpec: w.ProxySpec},
 	}
-	all := tool.Builtins()
-	if len(enabled) == 0 {
-		for i, t := range all {
-			if bound, ok := overrides[t.Name()]; ok {
-				all[i] = bound
-			}
+	for name, candidate := range overrides {
+		if name != "bash" && name != "web_fetch" {
+			overrides[name] = bindFileIdentity(candidate, w.Bash.AccessToken)
 		}
-		return all
 	}
+	all := tool.Builtins()
 	want := make(map[string]bool, len(enabled))
 	for _, n := range enabled {
 		want[n] = true
 	}
-	out := make([]tool.Tool, 0, len(enabled))
+	out := make([]tool.Tool, 0, len(all))
 	for _, t := range all {
-		if want[t.Name()] {
-			if bound, ok := overrides[t.Name()]; ok {
-				t = bound
-			}
-			out = append(out, t)
+		if len(enabled) != 0 && !want[t.Name()] {
+			continue
 		}
+		if bound, ok := overrides[t.Name()]; ok {
+			t = bound
+		}
+		if shell, ok := t.(bash); ok {
+			// Publish and execute the same shell, as ConfineBash does.
+			shell.shell = shell.resolved()
+			t = shell
+		}
+		out = append(out, t)
 	}
 	return out
 }

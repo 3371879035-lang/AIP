@@ -158,6 +158,19 @@ type Policy struct {
 	AllowDynamicBash bool
 }
 
+// Clone returns an independent policy snapshot, preserving an absent policy.
+func (p *Policy) Clone() *Policy {
+	if p == nil {
+		return nil
+	}
+	copy := *p
+	copy.Allow = append([]Rule(nil), p.Allow...)
+	copy.Ask = append([]Rule(nil), p.Ask...)
+	copy.Deny = append([]Rule(nil), p.Deny...)
+	copy.SessionAllow = append([]Rule(nil), p.SessionAllow...)
+	return &copy
+}
+
 // WithSessionAllow returns a copy of p with additional ephemeral allow rules.
 // Malformed entries are ignored consistently with New.
 func (p Policy) WithSessionAllow(rules []string) Policy {

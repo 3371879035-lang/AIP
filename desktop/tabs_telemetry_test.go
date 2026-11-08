@@ -153,8 +153,9 @@ func TestRepriceTabUsageUsesDetectedLocaleForAutoCurrency(t *testing.T) {
 	app.repriceTabUsageForCurrentCurrency(tab)
 
 	got := tab.telemetrySnapshot().Usage
-	if got.SessionCurrency != "¥" || got.SessionCost != 1 {
-		t.Fatalf("auto-locale repriced usage = %f %q, want 1 CNY", got.SessionCost, got.SessionCurrency)
+	want := config.DeepSeekV4PricesForCurrency("CNY")["deepseek-v4-flash"]
+	if got.SessionCurrency != want.Currency || got.SessionCost != want.Input {
+		t.Fatalf("auto-locale repriced usage = %f %q, want %f %q", got.SessionCost, got.SessionCurrency, want.Input, want.Currency)
 	}
 }
 

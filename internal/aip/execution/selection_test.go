@@ -9,11 +9,13 @@ import (
 
 	"reasonix/internal/agent/testutil"
 	"reasonix/internal/aip/execution"
+	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
 
 func TestSelectedToolsExecuteWithoutChangingTheAuthority(t *testing.T) {
 	request, _ := newRequest(t)
+	request.AdditionalInputs = func() ([]work.InputArtifact, error) { return nil, nil }
 	if err := os.WriteFile(filepath.Join(request.Workspace, "visible.txt"), []byte("fact"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +78,7 @@ func TestSelectedToolStillCannotWriteOutsideGrant(t *testing.T) {
 
 func TestEmptySelectionDisablesBuiltins(t *testing.T) {
 	request, _ := newRequest(t)
+	request.AdditionalInputs = func() ([]work.InputArtifact, error) { return nil, nil }
 	model := testutil.NewMock("no-tools", testutil.Turn{Text: "no actions"})
 	engine, err := execution.NewEngineWithTools(model, []string{})
 	if err != nil {

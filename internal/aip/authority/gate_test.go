@@ -68,6 +68,39 @@ func TestGateResolvesListDefaultInsideAuthorizedWorkspace(t *testing.T) {
 	}
 }
 
+func TestBackgroundManagementUsesExistingAuthority(t *testing.T) {
+	for _, granted := range []bool{false, true} {
+		root := t.TempDir()
+		run := newRun(t, "authority-1", root)
+		capabilities := []authority.Capability{authority.ReadLocal}
+		if granted {
+			capabilities = append(capabilities, authority.DiscloseToModel, authority.ExecuteLocalProcess)
+		}
+		scope := authority.Scope{Capabilities: capabilities, ReadRoots: []string{root}}
+		if granted {
+			scope.DisclosureRoots = []string{root}
+		}
+		grant, err := authority.NewGovernor().NewRunGrant("authority-1", run, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry := tool.NewRegistry()
+		for _, name := range []string{"wait", "bash_output", "kill_shell"} {
+			registry.Add(fakeTool{name: name, readOnly: name != "kill_shell"})
+		}
+		gate, err := authority.NewGate(grant, registry, root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"wait", "bash_output", "kill_shell"} {
+			allowed, _, err := gate.Check(context.Background(), name, json.RawMessage(`{"job_id":"bash-1"}`), name != "kill_shell")
+			if err != nil || allowed != granted {
+				t.Fatalf("%s with capabilities %v: allowed=%t err=%v", name, capabilities, allowed, err)
+			}
+		}
+	}
+}
+
 func TestGateRequiresReadAndDisclosureForReadFile(t *testing.T) {
 	root := t.TempDir()
 	run := newRun(t, "authority-1", t.TempDir())

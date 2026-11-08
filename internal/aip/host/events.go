@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"reasonix/internal/aip/execution"
 	lowevent "reasonix/internal/event"
 	"reasonix/internal/fileutil"
+	"reasonix/internal/secrets"
 )
 
 type EventKind string
@@ -100,39 +100,47 @@ func (journal *EventJournal) append(item Event) error {
 	return fileutil.AtomicCreateFile(path, data, 0o600)
 }
 
-func (journal *EventJournal) load(conversationID string) ([]Event, error) {
+func (journal *EventJournal) load(conversationID string, after uint64) ([]Event, uint64, error) {
 	directory := journal.conversationDirectory(conversationID)
 	entries, err := os.ReadDir(directory)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	items := make([]Event, 0, len(entries))
+	capacity := 0
+	if after < uint64(len(entries)) {
+		capacity = len(entries) - int(after)
+	}
+	items := make([]Event, 0, capacity)
+	var latest uint64
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
-			return nil, fmt.Errorf("event journal contains invalid entry %q", entry.Name())
+			return nil, 0, fmt.Errorf("event journal contains invalid entry %q", entry.Name())
 		}
 		sequence, err := strconv.ParseUint(strings.TrimSuffix(entry.Name(), ".json"), 10, 64)
-		if err != nil || sequence != uint64(len(items)+1) {
-			return nil, fmt.Errorf("event journal sequence is not contiguous")
+		if err != nil || sequence != latest+1 {
+			return nil, 0, fmt.Errorf("event journal sequence is not contiguous")
 		}
 		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var item Event
 		if err := json.Unmarshal(data, &item); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if err := validateEvent(item); err != nil || item.ConversationID != conversationID || item.Sequence != sequence {
-			return nil, fmt.Errorf("event journal record %d is invalid", sequence)
+			return nil, 0, fmt.Errorf("event journal record %d is invalid", sequence)
 		}
-		items = append(items, item)
+		// The cursor limits retention, never validation of earlier records.
+		latest = sequence
+		if sequence > after {
+			items = append(items, item)
+		}
 	}
-	return items, nil
+	return items, latest, nil
 }
 
 func (journal *EventJournal) conversationDirectory(conversationID string) string {
@@ -156,11 +164,20 @@ func newEventBus(journal *EventJournal) *eventBus {
 	}
 }
 
-func (bus *eventBus) history(conversationID string) ([]Event, error) {
+// Callers hold bus.mu until the returned in-memory view has been consumed.
+func (bus *eventBus) history(conversationID string, after uint64) ([]Event, uint64, error) {
 	if bus.journal != nil {
-		return bus.journal.load(conversationID)
+		return bus.journal.load(conversationID, after)
 	}
-	return append([]Event(nil), bus.memory[conversationID]...), nil
+	history := bus.memory[conversationID]
+	var latest uint64
+	if len(history) != 0 {
+		latest = history[len(history)-1].Sequence
+	}
+	for len(history) != 0 && history[0].Sequence <= after {
+		history = history[1:]
+	}
+	return history, latest, nil
 }
 
 func (bus *eventBus) subscribe(ctx context.Context, conversationID string, after uint64) (<-chan Event, func(), error) {
@@ -169,22 +186,16 @@ func (bus *eventBus) subscribe(ctx context.Context, conversationID string, after
 		return nil, nil, fmt.Errorf("conversation ID is required")
 	}
 	bus.mu.Lock()
-	history, err := bus.history(conversationID)
+	history, latest, err := bus.history(conversationID, after)
 	if err != nil {
 		bus.mu.Unlock()
 		return nil, nil, err
 	}
-	if len(history) != 0 && bus.next[conversationID] < history[len(history)-1].Sequence {
-		bus.next[conversationID] = history[len(history)-1].Sequence
+	if bus.next[conversationID] < latest {
+		bus.next[conversationID] = latest
 	}
-	pending := make([]Event, 0, len(history))
+	channel := make(chan Event, len(history)+64)
 	for _, item := range history {
-		if item.Sequence > after {
-			pending = append(pending, item)
-		}
-	}
-	channel := make(chan Event, len(pending)+64)
-	for _, item := range pending {
 		channel <- item
 	}
 	bus.nextSub++
@@ -195,22 +206,23 @@ func (bus *eventBus) subscribe(ctx context.Context, conversationID string, after
 	bus.subscribers[conversationID][id] = channel
 	bus.mu.Unlock()
 
-	var once sync.Once
 	cancel := func() {
-		once.Do(func() {
-			bus.mu.Lock()
-			if current, ok := bus.subscribers[conversationID][id]; ok {
-				delete(bus.subscribers[conversationID], id)
-				close(current)
+		bus.mu.Lock()
+		defer bus.mu.Unlock()
+		if current, ok := bus.subscribers[conversationID][id]; ok {
+			delete(bus.subscribers[conversationID], id)
+			close(current)
+			if len(bus.subscribers[conversationID]) == 0 {
+				delete(bus.subscribers, conversationID)
 			}
-			bus.mu.Unlock()
-		})
+		}
 	}
 	if ctx != nil && ctx.Done() != nil {
-		go func() {
-			<-ctx.Done()
+		stop := context.AfterFunc(ctx, cancel)
+		return channel, func() {
+			stop()
 			cancel()
-		}()
+		}, nil
 	}
 	return channel, cancel, nil
 }
@@ -219,10 +231,10 @@ func (bus *eventBus) publish(item Event) error {
 	bus.mu.Lock()
 	defer bus.mu.Unlock()
 	if bus.next[item.ConversationID] == 0 {
-		if history, err := bus.history(item.ConversationID); err != nil {
+		if _, latest, err := bus.history(item.ConversationID, ^uint64(0)); err != nil {
 			return err
-		} else if len(history) != 0 {
-			bus.next[item.ConversationID] = history[len(history)-1].Sequence
+		} else {
+			bus.next[item.ConversationID] = latest
 		}
 	}
 	item.Sequence = bus.next[item.ConversationID] + 1
@@ -290,7 +302,10 @@ func projectExecutionEvent(identity eventIdentity, source lowevent.Event) (Event
 			item.Public = source.Tool.Name + " failed."
 		}
 	case lowevent.Message:
-		item.Kind, item.Public = EventWorkerReported, "The execution worker reported a candidate result."
+		if strings.TrimSpace(source.Text) == "" {
+			return Event{}, false
+		}
+		item.Kind, item.Public = EventWorkerReported, "Model report (not verification):\n"+secrets.Redact(source.Text)
 	case lowevent.Usage:
 		item.Kind, item.Public = EventUsageUpdated, "Usage updated."
 	case lowevent.ApprovalRequest:

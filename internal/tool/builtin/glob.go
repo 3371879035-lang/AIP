@@ -26,6 +26,7 @@ type globTool struct {
 	workDir     string
 	paths       *PathResolver
 	forbidRoots []string
+	readAllowed func(string, string) bool
 }
 
 func (globTool) Name() string { return "glob" }
@@ -87,6 +88,15 @@ func (g globTool) Execute(ctx context.Context, args json.RawMessage) (string, er
 		return "", fmt.Errorf("glob %q: %w", displayPattern, err)
 	}
 	matches = filterForbidMatches(matches, g.forbidRoots)
+	if g.readAllowed != nil {
+		filtered := matches[:0]
+		for _, match := range matches {
+			if g.readAllowed(g.Name(), match) {
+				filtered = append(filtered, match)
+			}
+		}
+		matches = filtered
+	}
 	if len(matches) == 0 && !strings.ContainsAny(rawPattern, "/\\") {
 		fallback := filepath.Join(g.workDir, "**", rawPattern)
 		return g.globRecursive(ctx, fallback, fallback, ResolvedPath{})
@@ -146,12 +156,12 @@ func (g globTool) globRecursive(ctx context.Context, pattern, displayPattern str
 			return nil // skip unreadable entries
 		}
 		if d.IsDir() {
-			if skipWalkDir(root, path, d.Name()) || skipForbidDir(path, g.forbidRoots) {
+			if skipWalkDir(root, path, d.Name()) || skipForbidDir(path, g.forbidRoots) || (g.readAllowed != nil && !g.readAllowed(g.Name(), path)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if confineRead(g.forbidRoots, path) {
+		if confineRead(g.forbidRoots, path) || (g.readAllowed != nil && !g.readAllowed(g.Name(), path)) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, path)

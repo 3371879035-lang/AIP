@@ -70,14 +70,19 @@ func TestPluginDeniedBeforeAnyConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 0 || len(model.Requests()) != 0 {
-		t.Fatal("denied plugin connected or called model")
+	if requests.Load() != 0 || len(model.Requests()) != 1 {
+		t.Fatal("denied plugin connected or prevented independent work")
 	}
 	if grant.Allows(authority.SendToNetwork) {
 		t.Fatal("plugin expanded grant")
 	}
-	if len(result.Facts) != 2 || result.Facts[0].CapabilityRequest == nil || result.Facts[1].ExecutionFailure == nil || !result.Facts[1].ExecutionFailure.BeforeWork {
+	if len(result.Facts) < 2 || result.Facts[0].CapabilityRequest == nil || workerReport(t, result) != "done" {
 		t.Fatalf("missing AIP authority request: %+v", result)
+	}
+	for _, fact := range result.Facts {
+		if fact.ExecutionFailure != nil {
+			t.Fatal("an unused denied plugin failed the implementation")
+		}
 	}
 }
 
@@ -121,6 +126,27 @@ func TestPluginExecutionReportsFactsAndDoesNotShareConnections(t *testing.T) {
 			t.Errorf("calls=%d starts=%d", calls.Load(), starts.Load())
 		}
 	})
+}
+
+func TestUnavailableOptionalPluginDoesNotPreventIndependentWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	request, _ := newRequestWithCapabilities(t, authority.SendToNetwork, authority.ExternalEffect, authority.UseCredential)
+	model := testutil.NewMock("test", testutil.Turn{Text: "done"})
+	engine, err := execution.NewEngineWithPlugins(model, []string{}, []config.PluginEntry{{Name: "fixture", Type: "http", URL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(context.Background(), request)
+	if err != nil || model.CallCount() != 1 || workerReport(t, result) != "done" {
+		t.Fatalf("optional plugin vetoed work: %+v %v", result, err)
+	}
+	input, _ := json.Marshal(model.Requests()[0])
+	if !strings.Contains(string(input), "fixture") || !strings.Contains(string(input), "unavailable") {
+		t.Fatal("model was not told which optional capability is unavailable")
+	}
 }
 
 func TestPluginConfigurationCopiedAndValidated(t *testing.T) {
@@ -217,8 +243,15 @@ func TestPluginStartupFailureAndCancellationAreExecutionFacts(t *testing.T) {
 			}
 			select {
 			case result := <-done:
-				if len(result.Facts) != 1 || result.Facts[0].ExecutionFailure == nil || len(model.Requests()) != 0 {
+				if len(result.Facts) != 2 || result.Facts[0].ToolResult == nil || result.Facts[0].ToolResult.Error == "" {
 					t.Fatalf("invalid startup facts: %+v", result)
+				}
+				if cancelStartup {
+					if result.Facts[1].ExecutionFailure == nil || model.CallCount() != 0 {
+						t.Fatal("cancellation did not stop the worker")
+					}
+				} else if workerReport(t, result) != "done" || model.CallCount() != 1 {
+					t.Fatal("optional outage prevented work")
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("startup failed to stop")
@@ -271,7 +304,7 @@ func TestLocalPluginLifetimeBelongsToExecution(t *testing.T) {
 
 func TestFailedLocalPluginStartupStillRecordsHostBoundary(t *testing.T) {
 	request, _ := newRequestWithCapabilities(t, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess, authority.SendToNetwork, authority.ExternalEffect, authority.UseCredential)
-	model := testutil.NewMock("must-not-run")
+	model := testutil.NewMock("independent-worker", testutil.Turn{Text: "done"})
 	engine, err := execution.NewEngineWithPlugins(model, []string{}, []config.PluginEntry{{Name: "unavailable", Command: "aip-test-no-such-plugin-executable"}})
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +315,7 @@ func TestFailedLocalPluginStartupStillRecordsHostBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Facts) != 2 || result.Facts[0].ProcessBoundary == nil || result.Facts[1].ExecutionFailure == nil || len(model.Requests()) != 0 {
+	if len(result.Facts) != 3 || result.Facts[0].ProcessBoundary == nil || result.Facts[1].ToolResult == nil || result.Facts[1].ToolResult.Error == "" || len(model.Requests()) != 1 {
 		t.Fatalf("failed startup lost launch boundary: %+v", result.Facts)
 	}
 	if err := execution.ValidateResult(request, result); err != nil {

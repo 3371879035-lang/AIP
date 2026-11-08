@@ -34,42 +34,39 @@ type PendingApproval struct {
 // approvalBroker is interaction bookkeeping for permission.Policy Ask
 // decisions. The Grant remains immutable and the decision is consumed once.
 type approvalBroker struct {
-	mu       sync.Mutex
-	pending  map[string]pendingApproval
-	runLocks map[string]*sync.Mutex
-	nextID   func(string) (string, error)
-	events   *eventBus
+	mu      sync.Mutex
+	pending map[string]pendingApproval
+	nextID  func(string) (string, error)
+	events  *eventBus
 }
 
 type boundActionApprover struct {
+	mu       sync.Mutex
 	broker   *approvalBroker
 	identity eventIdentity
 }
 
 func newApprovalBroker(nextID func(string) (string, error), events *eventBus) *approvalBroker {
 	return &approvalBroker{
-		pending: map[string]pendingApproval{}, runLocks: map[string]*sync.Mutex{},
-		nextID: nextID, events: events,
+		pending: map[string]pendingApproval{},
+		nextID:  nextID, events: events,
 	}
 }
 
 func (broker *approvalBroker) bind(identity eventIdentity) authority.ActionApprover {
-	return boundActionApprover{broker: broker, identity: identity}
+	return &boundActionApprover{broker: broker, identity: identity}
 }
 
-func (approver boundActionApprover) ApproveAction(ctx context.Context, request authority.Request, args json.RawMessage) (bool, string, error) {
+func (approver *boundActionApprover) ApproveAction(ctx context.Context, request authority.Request, args json.RawMessage) (bool, string, error) {
+	// Host leases already prevent overlapping executions of the same Run.
+	approver.mu.Lock()
+	defer approver.mu.Unlock()
 	request.ConversationID = approver.identity.conversationID
 	request.TurnID = approver.identity.turnID
-	return approver.broker.ApproveAction(ctx, request, args)
-}
-
-func (broker *approvalBroker) ApproveAction(ctx context.Context, request authority.Request, args json.RawMessage) (bool, string, error) {
+	broker := approver.broker
 	if broker == nil || broker.nextID == nil {
 		return false, "", fmt.Errorf("AIP approval interaction is unavailable")
 	}
-	lock := broker.runLock(request.RunID)
-	lock.Lock()
-	defer lock.Unlock()
 
 	id, err := broker.nextID("approval")
 	if err != nil {
@@ -132,17 +129,6 @@ func (broker *approvalBroker) resolve(conversationID, id string, allow bool) err
 	return nil
 }
 
-func (broker *approvalBroker) runLock(runID string) *sync.Mutex {
-	broker.mu.Lock()
-	defer broker.mu.Unlock()
-	lock := broker.runLocks[runID]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		broker.runLocks[runID] = lock
-	}
-	return lock
-}
-
 func (broker *approvalBroker) publish(request authority.Request, id string, kind EventKind, public string, view *ApprovalView) error {
 	if broker.events == nil || strings.TrimSpace(request.ConversationID) == "" {
 		return fmt.Errorf("AIP approval event stream is unavailable")
@@ -151,11 +137,6 @@ func (broker *approvalBroker) publish(request authority.Request, id string, kind
 		ConversationID: request.ConversationID, TurnID: request.TurnID, RunID: request.RunID,
 		ApprovalID: id, Kind: kind, Public: public, Approval: view,
 	})
-}
-
-func approvalView(request authority.Request, args json.RawMessage) ApprovalView {
-	view, _ := buildApprovalView(request, args)
-	return view
 }
 
 func buildApprovalView(request authority.Request, args json.RawMessage) (ApprovalView, bool) {
@@ -193,41 +174,27 @@ func buildApprovalView(request authority.Request, args json.RawMessage) (Approva
 	return view, ok
 }
 
+// The decoded preview payload is private; never pass shared execution objects.
 func sanitizeApprovalPayload(key string, value any) any {
-	if approvalCredentialField(key) {
+	if secrets.CredentialFieldSensitive(key) {
 		return "[redacted]"
 	}
 	switch typed := value.(type) {
 	case map[string]any:
-		clean := make(map[string]any, len(typed))
 		for childKey, child := range typed {
-			clean[childKey] = sanitizeApprovalPayload(childKey, child)
+			typed[childKey] = sanitizeApprovalPayload(childKey, child)
 		}
-		return clean
+		return typed
 	case []any:
-		clean := make([]any, len(typed))
 		for index, child := range typed {
-			clean[index] = sanitizeApprovalPayload(key, child)
+			typed[index] = sanitizeApprovalPayload(key, child)
 		}
-		return clean
+		return typed
 	case string:
 		return secrets.Redact(typed)
 	default:
 		return value
 	}
-}
-
-func approvalCredentialField(key string) bool {
-	return secrets.CredentialFieldSensitive(key)
-}
-
-func approvalPreview(value string) string {
-	value = secrets.RedactCredentials(strings.TrimSpace(value))
-	runes := []rune(value)
-	if len(runes) > 1000 {
-		value = string(runes[:1000]) + "..."
-	}
-	return value
 }
 
 func completeApprovalPreview(value string) (string, bool) {
@@ -277,4 +244,4 @@ func (h *TurnHost) PendingApprovals(conversationID string) ([]PendingApproval, e
 	return h.approvals.list(conversationID), nil
 }
 
-var _ authority.ActionApprover = boundActionApprover{}
+var _ authority.ActionApprover = (*boundActionApprover)(nil)

@@ -17,7 +17,30 @@ import (
 )
 
 func TestReviewObservesFailedChangedVersionsInsideOneLoop(t *testing.T) {
+	for _, fixture := range []string{"small", "large-asset", "near-total-budget"} {
+		t.Run(fixture, func(t *testing.T) { testReviewObservedVersions(t, fixture) })
+	}
+}
+
+func testReviewObservedVersions(t *testing.T, fixture string) {
+	t.Helper()
 	request, _ := newRequest(t)
+	write := func(name string, size int) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(request.Workspace, name), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fixture == "large-asset" {
+		write("00-large.bin", 2<<20)
+	}
+	if fixture == "near-total-budget" {
+		for i := 0; i < 15; i++ {
+			write(fmt.Sprintf("00-%02d.bin", i), 1<<20)
+		}
+		write("01-most-remaining.bin", (1<<20)-32)
+		write("02-does-not-fit.bin", 64)
+	}
 	model := testutil.NewMock("worker",
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "w1", Name: "write_file", Arguments: `{"path":"result.txt","content":"first"}`}}},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "check1", Name: "read_file", Arguments: `{"path":"missing-check.txt"}`}}},
@@ -76,6 +99,80 @@ func TestRepairObservationIncludesShellEdits(t *testing.T) {
 	}
 	if changes != 1 {
 		t.Fatalf("shell changes were not observed: %+v", result.Facts)
+	}
+}
+
+func TestRepairObservationRecoversWithoutInventingChanges(t *testing.T) {
+	for _, mode := range []string{"directory", "oversized"} {
+		t.Run(mode, func(t *testing.T) {
+			request, _ := newRequest(t)
+			path := filepath.Join(request.Workspace, "changing.txt")
+			write := func(data []byte) {
+				t.Helper()
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write([]byte("initial"))
+			notices, reviews := 0, 0
+			request.Sink = event.FuncSink(func(item event.Event) {
+				if item.Kind == event.Notice && item.Code == execution.NoticeRepairCoverage {
+					notices++
+				}
+				if item.Kind != event.ToolResult {
+					return
+				}
+				switch item.Tool.ID {
+				case "gap", "gap-again":
+					if item.Tool.ID == "gap-again" {
+						return
+					}
+					if mode == "directory" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Mkdir(path, 0700); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						write(make([]byte, 2<<20))
+					}
+				case "restored":
+					if mode == "directory" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					}
+					write([]byte("restored baseline"))
+				case "changed":
+					write([]byte("observed correction"))
+				}
+			})
+			request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
+				reviews++
+				if len(facts) != 2 || facts[0].FileChange == nil ||
+					!strings.Contains(facts[0].FileChange.Change, "restored baseline") ||
+					!strings.Contains(facts[0].FileChange.Change, "observed correction") {
+					t.Fatalf("invented a change across an observation gap: %+v", facts)
+				}
+				return "", nil
+			}
+			var turns []testutil.Turn
+			for _, id := range []string{"gap", "gap-again", "restored", "changed"} {
+				turns = append(turns, testutil.Turn{ToolCalls: []provider.ToolCall{{ID: id, Name: "read_file", Arguments: `{"path":"missing"}`}}})
+			}
+			turns = append(turns, testutil.Turn{Text: "stopped"})
+			engine, _ := execution.NewEngine(testutil.NewMock("worker", turns...))
+			if _, err := engine.Execute(context.Background(), request); err != nil {
+				t.Fatal(err)
+			}
+			if reviews != 1 {
+				t.Fatalf("reviews=%d, want 1", reviews)
+			}
+			if mode == "oversized" && notices != 1 {
+				t.Fatalf("notices=%d, want 1", notices)
+			}
+		})
 	}
 }
 

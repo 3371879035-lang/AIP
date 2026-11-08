@@ -151,13 +151,13 @@ func dispatch(ctx context.Context, turnHost *host.TurnHost, item command) (any, 
 			return nil, err
 		}
 		return turnHost.HandleTurn(ctx, request)
-	case "continue":
+	case "continue", "verify":
 		if strings.TrimSpace(item.RunID) == "" || strings.TrimSpace(item.ConversationID) == "" {
 			return nil, fmt.Errorf("conversation_id and run_id are required")
 		}
 		return turnHost.HandleTurn(ctx, host.TurnRequest{
 			ConversationID: item.ConversationID, RequestID: item.RequestID,
-			ContinueRunID: item.RunID,
+			ContinueRunID: item.RunID, VerificationOnly: item.Action == "verify",
 		})
 	case "approval":
 		if err := turnHost.AnswerApproval(item.ConversationID, item.ApprovalID, item.Allow); err != nil {

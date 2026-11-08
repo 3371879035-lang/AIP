@@ -9,6 +9,7 @@ import (
 	"reasonix/internal/aip/toolset"
 	"reasonix/internal/config"
 	"reasonix/internal/plugin"
+	"reasonix/internal/tool"
 )
 
 func configuredPlugins(entries []config.PluginEntry) ([]plugin.Spec, error) {
@@ -38,37 +39,53 @@ func configuredPlugins(entries []config.PluginEntry) ([]plugin.Spec, error) {
 	return specs, nil
 }
 
-func (e *Engine) connectPlugins(ctx context.Context, host *plugin.Host, gate *authority.Gate, sink *eventFacts) bool {
-	// Validate all launches before the first connection. A later denied entry
-	// cannot leave an earlier server running while waiting for user authority.
+func (e *Engine) connectPlugins(ctx context.Context, host *plugin.Host, gate *authority.Gate, sink *eventFacts, connect func(context.Context, plugin.Spec) ([]tool.Tool, error)) []string {
+	// Unavailable optional capabilities must not veto unrelated authorized work.
+	var unavailable []string
 	prepared := make([]plugin.Spec, 0, len(e.plugins))
 	for _, spec := range e.plugins {
 		approved, ok := gate.PreparePlugin(spec)
 		if !ok {
-			sink.facts = append(sink.facts, NewSetupErrorFact(fmt.Errorf("plugin %q requires authorization before work can start", spec.Name)))
-			return false
+			unavailable = append(unavailable, fmt.Sprintf("Optional plugin %q is unavailable under the current permissions.", spec.Name))
+			continue
 		}
+		approved.Sandbox.AccessToken = e.AccessToken
 		prepared = append(prepared, approved)
 	}
 	for _, spec := range prepared {
 		if spec.Type == "" || spec.Type == "stdio" {
 			// Entering this transport can run host-side launch probes even when
 			// initialization fails. Child confinement is only defense in depth.
+			boundary := "host"
+			if e.AccessToken != 0 || e.ToolBoundary != nil {
+				boundary = "native-identity"
+			}
 			sink.facts = append(sink.facts, NewProcessBoundaryFact(
-				"MCP stdio launch attempt", sink.workspace, "host", nil, "uncontrolled",
+				"MCP stdio launch attempt", sink.workspace, boundary, nil, "uncontrolled",
 			))
 		}
 		callCtx, cancel := context.WithTimeout(ctx, spec.ResolvedStartupTimeout())
-		tools, err := host.EnsureConnectedWithLifecycle(ctx, callCtx, spec, 0)
+		var tools []tool.Tool
+		var err error
+		if connect != nil {
+			tools, err = connect(callCtx, spec)
+		} else if e.ToolBoundary != nil {
+			err = fmt.Errorf("selected execution boundary does not bind plugins")
+		} else {
+			tools, err = host.EnsureConnectedWithLifecycle(ctx, callCtx, spec, 0)
+		}
 		cancel()
 		if err != nil {
-			sink.facts = append(sink.facts, NewSetupErrorFact(fmt.Errorf("plugin %q startup: %w", spec.Name, err)))
-			return false
+			message := fmt.Sprintf("Optional plugin %q is unavailable: startup failed.", spec.Name)
+			sink.facts = append(sink.facts, NewToolResultFact("plugin_startup", "", fmt.Errorf("%s", message)))
+			unavailable = append(unavailable, message)
+			continue
 		}
 		if err := gate.BindPluginTools(spec, tools); err != nil {
-			sink.facts = append(sink.facts, NewSetupErrorFact(err))
-			return false
+			message := fmt.Sprintf("Optional plugin %q is unavailable: tool catalog rejected.", spec.Name)
+			sink.facts = append(sink.facts, NewToolResultFact("plugin_startup", "", fmt.Errorf("%s", message)))
+			unavailable = append(unavailable, message)
 		}
 	}
-	return true
+	return unavailable
 }

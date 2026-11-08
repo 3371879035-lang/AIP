@@ -10,8 +10,12 @@ import (
 )
 
 type View struct {
-	State                    string                       `json:"state"`
-	Summary                  string                       `json:"summary"`
+	State   string `json:"state"`
+	Summary string `json:"summary"`
+	// Report is the model's public explanation, not a verification finding.
+	Report string `json:"report,omitempty"`
+	// StopReason is the Run owner's recorded reason, for technical details only.
+	StopReason               string                       `json:"stop_reason,omitempty"`
 	RequiredNext             string                       `json:"required_next,omitempty"`
 	Candidate                string                       `json:"candidate,omitempty"`
 	Verification             outcome.VerificationStrength `json:"verification"`
@@ -45,95 +49,76 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 	}
 	switch run.Status() {
 	case work.RunRunning:
-		view.Summary = "Work is in progress."
+		view.Summary = "正在处理你的任务。"
 	case work.RunBlocked:
-		view.Summary = "Work is paused because the current result needs attention."
-		view.RequiredNext = "Address the listed limits, then continue the work."
+		view.StopReason = run.BlockReason()
+		view.Summary = "任务已暂停，当前进度和证据已保留。"
+		view.RequiredNext = "查看暂停原因后，可以继续当前任务。"
 	case work.RunFailed:
-		view.Summary = "Work stopped before a usable result was produced."
-		view.RequiredNext = "Review the available details before deciding what to do next."
+		view.StopReason = run.TerminalReason()
+		view.Summary = "任务未完成，已有结果和证据已保留。"
+		view.RequiredNext = "查看详情，再决定下一步。"
 	case work.RunCancelled:
-		view.Summary = "Work was cancelled."
+		view.StopReason = run.TerminalReason()
+		view.Summary = "任务已取消。"
 	case work.RunCompleted:
 		switch verification {
 		case outcome.Verified:
-			view.Summary = "The requested work passed its required checks."
+			view.Summary = "任务所需的检查已通过。"
 		case outcome.PartiallyVerified:
-			view.Summary = "The requested work finished with some checks unavailable."
-			view.RequiredNext = "Review the verification limits before using or delivering the result."
+			view.Summary = "已有结果，部分事项尚未验证。"
+			view.RequiredNext = "使用结果前，请查看尚未验证的事项。"
 		case outcome.Unverified:
-			view.Summary = "The requested work finished, but its result is not verified."
-			view.RequiredNext = "Review the verification limits before using or delivering the result."
-		}
-		if verification == outcome.Verified && delivery != nil && delivery.Status() == outcome.DeliveryCandidate {
-			view.RequiredNext = "Review the result before delivery."
+			view.Summary = "已有结果，但尚未通过验证。"
+			view.RequiredNext = "使用结果前，请查看验证限制。"
 		}
 	default:
 		return View{}, fmt.Errorf("invalid Run status %q", run.Status())
 	}
+	if delivery != nil && delivery.Status() == outcome.DeliveryCandidate {
+		if len(view.Conflicts) != 0 {
+			view.Summary += "应用遇到冲突，未覆盖冲突文件，结果已保留。"
+			view.RequiredNext = "继续当前对话，合并两边改动后再应用。"
+		} else {
+			view.Summary += "结果尚未应用到项目，已保留供你查看。"
+			view.RequiredNext = "查看结果后，再决定是否应用。"
+		}
+	}
+	if delivery != nil && delivery.Status() == outcome.Delivered {
+		switch {
+		case len(delivery.ApplicationItems()) > 0:
+			view.Summary += "结果已应用到项目。"
+		case delivery.ApplicationPlanned():
+			view.Summary += "本次没有文件改动。"
+		default:
+			view.Summary += "交付已记录。"
+		}
+		for _, item := range delivery.ApplicationItems() {
+			if item.BackupPath != "" {
+				view.Summary += "原内容已备份。"
+				break
+			}
+		}
+	}
+	view.TechnicalDetailAvailable = view.TechnicalDetailAvailable || view.StopReason != ""
 	return view, nil
 }
 
-// ProjectRepairDiagnosis translates a trusted diagnosis into the minimum
-// decision a user needs. Detailed failure facts remain in Evidence.
-func ProjectRepairDiagnosis(run work.RunRecord, diagnosis outcome.RepairDiagnosis, evidenceIDs []string) (View, error) {
+// ProjectRepairDiagnosis adds the decision a user needs to the current outcome
+// view. A diagnosis cannot replace the assessment, candidate or work report.
+func ProjectRepairDiagnosis(run work.RunRecord, diagnosis outcome.RepairDiagnosis, view View) (View, error) {
 	if run.Status() != work.RunBlocked {
 		return View{}, fmt.Errorf("Repair diagnosis can only project a blocked Run")
 	}
 	if err := diagnosis.Validate(); err != nil {
 		return View{}, err
 	}
-	view := View{
-		State: string(run.Status()), Verification: outcome.Unverified,
-		TechnicalDetailAvailable: len(evidenceIDs) > 0,
-	}
-	switch diagnosis.Scope {
-	case outcome.RepairNoChange:
-		view.Summary = "Work remains paused because another code change is not justified by the evidence."
-		view.RequiredNext = "Review or strengthen the available verification evidence."
-	case outcome.RepairStructural:
-		view.Summary = "Work remains paused because the current approach needs to be reorganized."
-		view.RequiredNext = "Replan the approach before another implementation attempt."
-	case outcome.RepairNonCode:
-		view.Summary = "Work remains paused because the blocker is outside the code."
-		view.RequiredNext = "Resolve the environment or human prerequisite before continuing."
-	case outcome.RepairSemantic:
-		view.Summary = "Work remains paused because the confirmed task meaning needs correction."
-		view.RequiredNext = "Correct the intended outcome before continuing."
-	case outcome.RepairUnknown:
-		view.Summary = "Work remains paused because the current evidence does not justify another change."
-		view.RequiredNext = "Gather one more relevant fact or stop this work."
-	case outcome.RepairLocal:
+	if diagnosis.Scope == outcome.RepairLocal {
 		return View{}, fmt.Errorf("local Repair diagnosis permits continuation and is not a paused projection")
-	default:
-		return View{}, fmt.Errorf("invalid Repair scope %q", diagnosis.Scope)
 	}
+	view.Summary = "任务已暂停。" + diagnosis.Explanation
+	view.RequiredNext = diagnosis.NextStep
 	return view, nil
-}
-
-func ProjectRepairExhausted(run work.RunRecord, evidenceIDs []string) (View, error) {
-	if run.Status() != work.RunBlocked {
-		return View{}, fmt.Errorf("exhausted Repair can only project a blocked Run")
-	}
-	return View{
-		State:                    string(run.Status()),
-		Summary:                  "Work remains paused because the diagnosed repair did not resolve the failure.",
-		RequiredNext:             "Revisit the approach or the intended outcome before more implementation work.",
-		Verification:             outcome.Unverified,
-		TechnicalDetailAvailable: len(evidenceIDs) > 0,
-	}, nil
-}
-
-func ProjectInterruption(run work.RunRecord) (View, error) {
-	if run.Status() != work.RunBlocked {
-		return View{}, fmt.Errorf("interruption can only project a blocked Run")
-	}
-	return View{
-		State:        string(run.Status()),
-		Summary:      "Work was paused after AIP restarted.",
-		RequiredNext: "Continue when you are ready.",
-		Verification: outcome.Unverified,
-	}, nil
 }
 
 func validVerification(value outcome.VerificationStrength) bool {

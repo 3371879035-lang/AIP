@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 )
 
 var (
@@ -13,13 +14,14 @@ var (
 )
 
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		printHelp(stderr)
-		return 2
+		return runProductChat(ctx, nil, stdin, stdout, stderr)
 	}
 	switch arguments[0] {
 	case "help", "--help", "-h":
@@ -73,8 +75,9 @@ func runServe(ctx context.Context, arguments []string, stdin io.Reader, stdout, 
 }
 
 func printHelp(output io.Writer) {
-	fmt.Fprintln(output, "AIP development command")
+	fmt.Fprintln(output, "AIP")
 	fmt.Fprintln(output, "usage:")
+	fmt.Fprintln(output, "  aip                         start a conversation")
 	fmt.Fprintln(output, "  aip version")
 	fmt.Fprintln(output, "  aip run [flags] PROMPT")
 	fmt.Fprintln(output, "  aip chat [flags]")

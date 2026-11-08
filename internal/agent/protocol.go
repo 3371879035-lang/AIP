@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"reasonix/internal/event"
@@ -19,15 +18,32 @@ var ErrProtocol = errors.New("invalid model-tool protocol")
 // Interaction and Execution. It carries no Run, Authority issuer, acceptance,
 // delivery, recovery, or user-facing product state.
 type ProtocolRequest struct {
-	Provider  provider.Provider
-	Messages  []provider.Message
-	Tools     *tool.Registry
-	Gate      Gate
-	Sink      event.Sink
-	FinalTool *provider.ToolSchema
-	MaxSteps  int
+	Provider provider.Provider
+	Messages []provider.Message
+	// ContextData is a caller-owned current view, not conversation history.
+	// It is user-level data, placed after a closed reply when work resumes.
+	// It is neither saved nor summarized.
+	ContextData string
+	Tools       *tool.Registry
+	Gate        Gate
+	Sink        event.Sink
+	FinalTool   *provider.ToolSchema
+	// ValidateFinal belongs to the caller; errors use ordinary tool feedback.
+	ValidateFinal func(provider.ToolCall) error
+	// RequiredTool forwards an explicit structured-response requirement, not authority.
+	RequiredTool string
+	// MaxSteps is an optional caller budget; zero runs until response or cancellation.
+	MaxSteps int
 	// AfterTool observes facts before the next call, without owning tool policy.
 	AfterTool func(context.Context) (string, error)
+	// ReceiveInput commits queued user input with the supplied history before
+	// acknowledging it. It returns only the appended user messages, or nil.
+	// The conversation owner supplies persistence and queue identity; this
+	// loop owns neither. Supplied history may include cancelled tool calls.
+	ReceiveInput func(context.Context, []provider.Message) ([]provider.Message, error)
+	// SaveMessages persists protocol history, not task state or verification.
+	SaveMessages      func([]provider.Message) error
+	ContextArchiveDir string
 }
 
 type ProtocolResult struct {
@@ -54,18 +70,73 @@ type protocolCall struct {
 // RunProtocol performs only provider streaming, tool-call pairing, gating and
 // tool execution. A final answer or final tool call ends this protocol; it does
 // not imply that any AIP Run or delivery is complete.
-func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, error) {
+func RunProtocol(ctx context.Context, request ProtocolRequest) (result ProtocolResult, resultErr error) {
 	if nilutil.IsNil(request.Provider) {
 		return ProtocolResult{}, fmt.Errorf("%w: provider is required", ErrProtocol)
 	}
-	if request.MaxSteps <= 0 {
-		request.MaxSteps = 32
-	}
 	messages := append([]provider.Message(nil), request.Messages...)
-	for step := 0; step < request.MaxSteps; step++ {
+	defer func() { result.Messages = messages }()
+	save := func() error {
+		if request.SaveMessages == nil {
+			return nil
+		}
+		if err := request.SaveMessages(append([]provider.Message(nil), messages...)); err != nil {
+			return fmt.Errorf("persist execution context: %w", err)
+		}
+		return nil
+	}
+	receiveInput := func(pending []provider.ToolCall) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if request.ReceiveInput == nil {
+			return false, nil
+		}
+		history := append([]provider.Message(nil), messages...)
+		for _, call := range pending {
+			history = append(history, provider.Message{Role: provider.RoleTool, ToolCallID: call.ID, Name: call.Name,
+				Content: "Not executed: new user input superseded queued actions."})
+		}
+		inputs, err := request.ReceiveInput(ctx, history)
+		if err != nil {
+			return false, fmt.Errorf("receive conversation input: %w", err)
+		}
+		if len(inputs) == 0 {
+			return false, ctx.Err()
+		}
+		for _, input := range inputs {
+			if input.Role != provider.RoleUser || len(input.ToolCalls) != 0 || input.ToolCallID != "" {
+				return false, fmt.Errorf("%w: conversation input must contain only user messages", ErrProtocol)
+			}
+		}
+		messages = append(history, inputs...)
+		return true, ctx.Err()
+	}
+	for step := 0; request.MaxSteps <= 0 || step < request.MaxSteps; step++ {
+		if err := ctx.Err(); err != nil {
+			return ProtocolResult{}, err
+		}
+		if _, err := receiveInput(nil); err != nil {
+			return ProtocolResult{}, err
+		}
+		var err error
+		messages, err = compactProtocolContext(ctx, request, messages)
+		if err != nil {
+			return ProtocolResult{}, err
+		}
+		if err := save(); err != nil {
+			return ProtocolResult{}, err
+		}
 		turn, err := collectProtocolTurn(ctx, request, messages)
 		if err != nil {
 			return ProtocolResult{}, err
+		}
+		if changed, err := receiveInput(nil); err != nil {
+			return ProtocolResult{}, err
+		} else if changed {
+			// The response was generated before the new input. Do not commit
+			// its final answer or dispatch any of its proposed actions.
+			continue
 		}
 		assistant := provider.Message{
 			Role: provider.RoleAssistant, Content: turn.text,
@@ -73,25 +144,52 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 			ToolCalls: append([]provider.ToolCall(nil), turn.calls...),
 		}
 		messages = append(messages, assistant)
-		if len(turn.calls) == 0 {
+		// Save intent before dispatch. Recovery observes incomplete calls; it
+		// never replays them automatically after a crash.
+		if err := save(); err != nil {
+			return ProtocolResult{}, err
+		}
+		if turn.text != "" {
 			emitProtocol(request.Sink, event.Event{Kind: event.Message, Text: turn.text, Reasoning: turn.reasoning})
+		}
+		if len(turn.calls) == 0 {
 			return ProtocolResult{Messages: messages, FinalText: turn.text}, nil
 		}
 		// Commentary may accompany any tool call. Only the structured final
 		// call is returned as a decision; commentary cannot declare completion.
-		if final := protocolFinalCall(request.FinalTool, turn.calls); final != nil {
-			if len(turn.calls) != 1 {
-				return ProtocolResult{}, fmt.Errorf("%w: final tool call was mixed with executable tools", ErrProtocol)
-			}
-			copyCall := *final
-			return ProtocolResult{Messages: messages, FinalCall: &copyCall}, nil
-		}
-		prepared, err := prepareProtocolCalls(ctx, request, turn.calls)
+		final, err := protocolFinalCall(request.FinalTool, turn.calls)
 		if err != nil {
 			return ProtocolResult{}, err
 		}
-		for index, item := range prepared {
-			output, images, callErr := executeProtocolCall(ctx, request.Sink, item)
+		var finalError error
+		if final != nil && len(turn.calls) == 1 {
+			if request.ValidateFinal != nil {
+				finalError = request.ValidateFinal(*final)
+			}
+			if finalError == nil {
+				copyCall := *final
+				return ProtocolResult{Messages: messages, FinalCall: &copyCall}, nil
+			}
+		}
+		for index, call := range turn.calls {
+			if changed, err := receiveInput(turn.calls[index:]); err != nil {
+				return ProtocolResult{}, err
+			} else if changed {
+				break
+			}
+			item, err := prepareProtocolCall(ctx, request, call)
+			if finalError != nil {
+				item, err = protocolCall{call: call, blocked: "Final submission was not accepted: " + finalError.Error()}, nil
+			}
+			if err != nil {
+				return ProtocolResult{}, err
+			}
+			if changed, err := receiveInput(turn.calls[index:]); err != nil {
+				return ProtocolResult{}, err
+			} else if changed {
+				break
+			}
+			output, images, _ := executeProtocolCall(ctx, request.Sink, item)
 			// Transport correlation IDs are not necessarily visible to the model.
 			// Expose the exact reference for later evidence citations; event facts
 			// keep the unmodified output and remain the validation authority.
@@ -99,7 +197,10 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 				Role: provider.RoleTool, Content: "Tool call ID: " + item.call.ID + "\n" + output, Images: images,
 				ToolCallID: item.call.ID, Name: item.call.Name,
 			})
-			if callErr != nil && ctx.Err() != nil {
+			if err := save(); err != nil {
+				return ProtocolResult{}, err
+			}
+			if ctx.Err() != nil {
 				return ProtocolResult{}, ctx.Err()
 			}
 			if request.AfterTool != nil {
@@ -108,11 +209,14 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (ProtocolResult, 
 					return ProtocolResult{}, err
 				}
 				if note != "" {
-					for _, pending := range prepared[index+1:] {
-						messages = append(messages, provider.Message{Role: provider.RoleTool, ToolCallID: pending.call.ID, Name: pending.call.Name,
+					for _, pending := range turn.calls[index+1:] {
+						messages = append(messages, provider.Message{Role: provider.RoleTool, ToolCallID: pending.ID, Name: pending.Name,
 							Content: "Not executed: review guidance requires reconsidering queued actions."})
 					}
 					messages = append(messages, provider.Message{Role: provider.RoleUser, Content: note})
+					if err := save(); err != nil {
+						return ProtocolResult{}, err
+					}
 					break
 				}
 			}
@@ -129,7 +233,22 @@ func collectProtocolTurn(ctx context.Context, request ProtocolRequest, messages 
 	if request.FinalTool != nil {
 		schemas = append(schemas, *request.FinalTool)
 	}
-	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: schemas}
+	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: schemas, RequiredTool: request.RequiredTool}
+	if request.ContextData != "" {
+		head := 0
+		for head < len(transport.Messages) && transport.Messages[head].Role == provider.RoleSystem {
+			head++
+		}
+		// A resumed or newly admitted task must follow the previous final reply,
+		// rather than ask the model to continue that closed assistant response.
+		if n := len(transport.Messages); n != 0 && transport.Messages[n-1].Role == provider.RoleAssistant && len(transport.Messages[n-1].ToolCalls) == 0 {
+			head = n
+		}
+		projected := make([]provider.Message, 0, len(transport.Messages)+1)
+		projected = append(projected, transport.Messages[:head]...)
+		projected = append(projected, provider.Message{Role: provider.RoleUser, Content: request.ContextData})
+		transport.Messages = append(projected, transport.Messages[head:]...)
+	}
 	if err := provider.ValidateRequiredTool(transport); err != nil {
 		return protocolTurn{}, fmt.Errorf("%w: %v", ErrProtocol, err)
 	}
@@ -181,56 +300,66 @@ func collectProtocolTurn(ctx context.Context, request ProtocolRequest, messages 
 	if result.usage != nil {
 		emitProtocol(request.Sink, event.Event{Kind: event.Usage, Usage: result.usage})
 	}
+	if message, abnormal := finishReasonMessage(result.usage); abnormal {
+		return protocolTurn{}, fmt.Errorf("%w: %s (finish_reason=%s)", ErrProtocol, message, result.usage.FinishReason)
+	}
 	return result, nil
 }
 
-func protocolFinalCall(schema *provider.ToolSchema, calls []provider.ToolCall) *provider.ToolCall {
+func protocolFinalCall(schema *provider.ToolSchema, calls []provider.ToolCall) (*provider.ToolCall, error) {
 	if schema == nil {
-		return nil
+		return nil, nil
 	}
+	var final *provider.ToolCall
 	for index := range calls {
 		if calls[index].Name == schema.Name {
-			return &calls[index]
+			if final != nil {
+				return nil, fmt.Errorf("%w: multiple final submissions in one response", ErrProtocol)
+			}
+			final = &calls[index]
 		}
 	}
-	return nil
+	return final, nil
 }
 
-func prepareProtocolCalls(ctx context.Context, request ProtocolRequest, calls []provider.ToolCall) ([]protocolCall, error) {
+func prepareProtocolCall(ctx context.Context, request ProtocolRequest, call provider.ToolCall) (protocolCall, error) {
+	if request.FinalTool != nil && call.Name == request.FinalTool.Name {
+		return protocolCall{call: call, blocked: "Final submission was not accepted: submit it on its own after observing pending tool results."}, nil
+	}
 	if request.Tools == nil {
-		return nil, fmt.Errorf("%w: executable tools were returned without a registry", ErrProtocol)
+		return protocolCall{}, fmt.Errorf("%w: executable tools were returned without a registry", ErrProtocol)
 	}
 	if nilutil.IsNil(request.Gate) {
-		return nil, fmt.Errorf("%w: executable tools were returned without an authority gate", ErrProtocol)
+		return protocolCall{}, fmt.Errorf("%w: executable tools were returned without an authority gate", ErrProtocol)
 	}
-	prepared := make([]protocolCall, 0, len(calls))
-	for _, call := range calls {
-		visible, exists := request.Tools.Get(call.Name)
-		if !exists || visible == nil {
-			return nil, fmt.Errorf("%w: tool %q is not registered", ErrProtocol, call.Name)
-		}
-		allowed, reason, err := request.Gate.Check(ctx, call.Name, jsonRaw(call.Arguments), visible.ReadOnly())
-		if err != nil {
-			return nil, err
-		}
-		prepared = append(prepared, protocolCall{
-			call: call, visible: visible, allowed: allowed, blocked: strings.TrimSpace(reason),
-		})
+	visible, exists := request.Tools.Get(call.Name)
+	if !exists || visible == nil {
+		// An unavailable model-selected capability is feedback, not a
+		// broken host. Never dispatch it or ask for authority on its behalf.
+		return protocolCall{call: call, blocked: fmt.Sprintf("tool %q is not registered", call.Name)}, nil
 	}
-	return prepared, nil
+	allowed, reason, err := request.Gate.Check(ctx, call.Name, jsonRaw(call.Arguments), visible.ReadOnly())
+	if err != nil {
+		return protocolCall{}, err
+	}
+	return protocolCall{call: call, visible: visible, allowed: allowed, blocked: strings.TrimSpace(reason)}, nil
 }
 
 func executeProtocolCall(ctx context.Context, sink event.Sink, item protocolCall) (string, []string, error) {
+	readOnly := item.visible != nil && item.visible.ReadOnly()
 	emitProtocol(sink, event.Event{Kind: event.ToolDispatch, Tool: event.Tool{
-		ID: item.call.ID, Name: item.call.Name, Args: item.call.Arguments, ReadOnly: item.visible.ReadOnly(),
+		ID: item.call.ID, Name: item.call.Name, Args: item.call.Arguments, ReadOnly: readOnly,
 	}})
 	if !item.allowed {
 		output := "blocked: " + item.blocked
 		if item.blocked == "" {
 			output = "blocked by current Authority"
 		}
+		if item.visible == nil {
+			output = "error: " + item.blocked
+		}
 		emitProtocol(sink, event.Event{Kind: event.ToolResult, Tool: event.Tool{
-			ID: item.call.ID, Name: item.call.Name, Output: output, Err: output, ReadOnly: item.visible.ReadOnly(),
+			ID: item.call.ID, Name: item.call.Name, Output: output, Err: output, ReadOnly: readOnly,
 		}})
 		return output, nil, errors.New(output)
 	}
@@ -247,7 +376,7 @@ func executeProtocolCall(ctx context.Context, sink event.Sink, item protocolCall
 	exitObserved := false
 	if err != nil {
 		errText = err.Error()
-		var exitErr *exec.ExitError
+		var exitErr interface{ ExitCode() int }
 		exitObserved = errors.As(err, &exitErr)
 		if strings.TrimSpace(modelOutput) == "" {
 			modelOutput = "error: " + errText
@@ -257,6 +386,11 @@ func executeProtocolCall(ctx context.Context, sink event.Sink, item protocolCall
 		ID: item.call.ID, Name: item.call.Name, Output: modelOutput, Err: errText,
 		ReadOnly: item.visible.ReadOnly(), Truncated: truncationNotice != "", ExitObserved: exitObserved,
 	}})
+	// Model history must carry both partial output and failure; evidence keeps
+	// stdout/stderr and the execution error in their existing separate fields.
+	if err != nil && strings.TrimSpace(output) != "" {
+		modelOutput += "\nerror: " + errText
+	}
 	return modelOutput, append([]string(nil), images...), err
 }
 

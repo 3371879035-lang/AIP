@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/work"
 )
@@ -46,7 +47,7 @@ func (h *TurnHost) CancelRun(ctx context.Context, conversationID, runID, reason 
 	if err := h.dependencies.Store.SaveRun(ctx, run, cancelled); err != nil {
 		return Receipt{}, fmt.Errorf("persist Run cancellation: %w", err)
 	}
-	return h.InspectRun(conversationID, runID)
+	return h.inspectRun(cancelled)
 }
 
 // ApplyDelivery publishes the latest authenticated candidate into the Run's
@@ -54,6 +55,25 @@ func (h *TurnHost) CancelRun(ctx context.Context, conversationID, runID, reason 
 // persisted Run, Authority, Acceptance, and Delivery records and applies only
 // the resulting authenticated change set.
 func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, deliveryID string) (Receipt, error) {
+	return h.applyDelivery(ctx, conversationID, runID, deliveryID, false)
+}
+
+func (h *TurnHost) automaticApplicationSelected(run work.RunRecord, contract work.TaskContractRevision, grant authority.Grant) (bool, error) {
+	if h.dependencies.ApplyManager == nil || !grant.Allows(authority.AutomaticDelivery) {
+		return false, nil
+	}
+	candidateOnly := contract.Draft().CandidateOnly
+	if owner, ok := h.dependencies.Decider.(workInputOwner); ok {
+		var err error
+		candidateOnly, err = owner.DeliveryPreference(run.ConversationID(), run.ID(), contract.ID(), candidateOnly)
+		if err != nil {
+			return false, err
+		}
+	}
+	return !candidateOnly, nil
+}
+
+func (h *TurnHost) applyDelivery(ctx context.Context, conversationID, runID, deliveryID string, automatic bool) (Receipt, error) {
 	if h == nil || h.dependencies.ApplyManager == nil {
 		return Receipt{}, fmt.Errorf("AIP Delivery application is unavailable")
 	}
@@ -71,6 +91,26 @@ func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, del
 		if run.ConversationID() != conversationID {
 			return Receipt{}, fmt.Errorf("Run %q belongs to another conversation", runID)
 		}
+		grant, err := h.dependencies.Store.LoadAuthority(h.dependencies.AuthorityGovernor, h.dependencies.WorkGovernor, runID)
+		if err != nil {
+			return Receipt{}, fmt.Errorf("restore AIP Authority: %w", err)
+		}
+		if automatic && run.Status() != work.RunCompleted {
+			return h.inspectRun(run)
+		}
+		if automatic {
+			contract, err := h.dependencies.Store.LoadCurrentTaskContract(h.dependencies.WorkGovernor, runID)
+			if err != nil {
+				return Receipt{}, fmt.Errorf("restore delivery preference: %w", err)
+			}
+			selected, err := h.automaticApplicationSelected(run, contract, grant)
+			if err != nil {
+				return Receipt{}, fmt.Errorf("restore current delivery preference: %w", err)
+			}
+			if !selected {
+				return h.inspectRun(run)
+			}
+		}
 		deliveryIDs := run.DeliveryRecordIDs()
 		if len(deliveryIDs) == 0 || deliveryIDs[len(deliveryIDs)-1] != deliveryID {
 			return Receipt{}, fmt.Errorf("Delivery %q is not the current Delivery for Run %q", deliveryID, runID)
@@ -86,10 +126,6 @@ func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, del
 		candidate, err := work.NewCandidateFactory().RestoreSealed(run, attempt)
 		if err != nil {
 			return Receipt{}, fmt.Errorf("restore sealed candidate: %w", err)
-		}
-		grant, err := h.dependencies.Store.LoadAuthority(h.dependencies.AuthorityGovernor, h.dependencies.WorkGovernor, runID)
-		if err != nil {
-			return Receipt{}, fmt.Errorf("restore AIP Authority: %w", err)
 		}
 		delivery, err := h.dependencies.Store.LoadDelivery(
 			h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, runID, deliveryID,
@@ -134,6 +170,6 @@ func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, del
 		}); err != nil {
 			return Receipt{}, fmt.Errorf("publish Delivery application result: %w", err)
 		}
-		return h.InspectRun(conversationID, runID)
+		return h.inspectRun(run)
 	})
 }

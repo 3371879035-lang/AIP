@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
+
 	"reasonix/internal/permission"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
@@ -113,12 +115,24 @@ type actionPolicy struct {
 }
 
 var actionPolicies = map[string]actionPolicy{
-	"read_file":        {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"ls":               {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"inspect_artifact": {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
-	"write_file":       {pathBound: true, required: []Capability{WriteOrDelete}},
-	"edit_file":        {pathBound: true, required: []Capability{WriteOrDelete}},
-	"bash":             {required: []Capability{ExecuteLocalProcess}},
+	// These tools are bound to product-owned records, never arbitrary file paths.
+	// Mutations still use the same allow/ask/deny policy as all other tools.
+	"memory":                      {readOnly: true},
+	"remember":                    {},
+	"forget":                      {},
+	"aip_set_delivery_preference": {},
+	"read_file":                   {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"ls":                          {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"glob":                        {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"grep":                        {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"web_fetch":                   {readOnly: true, required: []Capability{SendToNetwork, DiscloseToModel}},
+	"inspect_artifact":            {readOnly: true, pathBound: true, required: []Capability{ReadLocal, DiscloseToModel}},
+	"write_file":                  {pathBound: true, required: []Capability{WriteOrDelete}},
+	"edit_file":                   {pathBound: true, required: []Capability{WriteOrDelete}},
+	"bash":                        {required: []Capability{ExecuteLocalProcess}},
+	"bash_output":                 {readOnly: true, required: []Capability{DiscloseToModel}},
+	"wait":                        {readOnly: true, required: []Capability{DiscloseToModel}},
+	"kill_shell":                  {required: []Capability{ExecuteLocalProcess}},
 }
 
 // ValidateTool checks composition against the same action catalog used by Gate.
@@ -181,14 +195,22 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		return g.resolvePolicyDecision(ctx, decision, toolName, "", required, args)
 	}
 	var parameters struct {
-		Path string `json:"path"`
+		Path    string `json:"path"`
+		Pattern string `json:"pattern"`
 	}
 	if err := json.Unmarshal(args, &parameters); err != nil {
 		reason := "tool path is missing or malformed"
 		return g.deny(toolName, "", required, reason), reason, nil
 	}
 	path := strings.TrimSpace(parameters.Path)
-	if path == "" && toolName == "ls" {
+	if path == "" && toolName == "glob" {
+		root, _ := doublestar.SplitPattern(filepath.ToSlash(filepath.Join(g.workDir, parameters.Pattern)))
+		if filepath.IsAbs(parameters.Pattern) {
+			root, _ = doublestar.SplitPattern(filepath.ToSlash(parameters.Pattern))
+		}
+		path = filepath.FromSlash(root)
+	}
+	if path == "" && (toolName == "ls" || toolName == "grep") {
 		path = "."
 	}
 	if path == "" {
@@ -216,7 +238,7 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 	}
 	allowed := false
 	switch toolName {
-	case "read_file", "inspect_artifact", "ls":
+	case "read_file", "inspect_artifact", "ls", "glob", "grep":
 		if g.verificationScope != nil {
 			allowed = g.verificationScope.allowsPath(ReadLocal, path) &&
 				g.verificationScope.allowsPath(DiscloseToModel, path)

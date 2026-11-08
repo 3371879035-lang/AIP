@@ -3,6 +3,46 @@
 This file defines the stable domain vocabulary for the AIP Clean Core branch.
 Architecture and implementation documents use these terms consistently.
 
+## Core Product Requirements
+
+- The interaction model understands and explains the user's intended result in
+  ordinary language. AIP does not substitute a fixed decomposition template for
+  that understanding. Clear requests proceed directly; genuine ambiguity or a
+  user-owned decision calls for clarification, not a confirmation box every turn.
+- A rough idea can develop through ordinary conversation before work starts.
+  Adapt to the information and feedback in that conversation, not three fixed
+  user categories. Corrections must replace the old interpretation in later work.
+- The working model chooses the language, algorithm, tools and implementation.
+  Reuse mature capabilities; do not prescribe a detailed workflow or turn example
+  tasks into universal language, command, version or path restrictions.
+- Repeated implementation failures require a fresh diagnosis using observed
+  failures, changes and verification evidence. The model must be able to revise
+  the underlying approach or stop changing code, not only add another local fix.
+  Historical lessons inform that choice; they are not proof that a new fix works.
+- Work can pause and resume without making the user restate the goal. Independent
+  conversations can run concurrently without overwriting shared project changes.
+- Default automatic delivery applies results with a recoverable backup. A user
+  request to review first takes precedence. State what was verified and what was
+  not; partial verification does not forbid delivering a useful candidate.
+  Independent model inspection is opt-in, not an extra default call. Explicit
+  review reuses the sealed Attempt and Delivery in the same Run; it does not
+  rerun implementation or application. Repeated-failure diagnosis remains active.
+- Normal output is concise and understandable. Detailed execution and audit
+  records remain available without becoming the default conversation.
+
+These are requirements, not a claim that every behavior has passed current
+end-to-end acceptance. Current source and fresh execution evidence determine the
+implementation status; historical release reports do not.
+
+## V1 Delivery Scope
+
+The user selected trusted local use for V1 on 2026-11-07. Keep existing Authority,
+backups, task continuity and honest verification. Do not silently enable dedicated
+Windows accounts or tighten ordinary file access to make isolation tests pass.
+Strong isolation from malicious scripts, including protection of AIP private
+authentication material, is deferred. Keep the negative tests and report this
+limitation; do not describe trusted-use acceptance as proof of strong isolation.
+
 ## Product Identity
 
 ### AIP
@@ -63,6 +103,12 @@ complex read-only audit can be a Run; a simple answer is not.
 
 One bounded execution effort inside a Run. An Attempt failure is an execution
 fact and does not by itself terminate the Run.
+
+Pausing, transport interruption and process restart do not start a new
+implementation: explicit continuation reopens the same Attempt and working
+directory. Its signed versions preserve the interrupted intervals and user
+actions. A genuine implementation retry or task-contract revision still creates
+a new Attempt; verification-only continuation does not rerun implementation.
 
 ### Checkpoint
 

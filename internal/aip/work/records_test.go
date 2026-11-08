@@ -1,6 +1,7 @@
 package work_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,32 @@ import (
 	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/work"
 )
+
+func TestTaskContractDraftSnapshotsPreserveAuthenticatedMeaning(t *testing.T) {
+	governor := work.NewGovernor()
+	draft := work.ContractDraft{
+		Goal: "produce a report", ObservableResults: []string{"report exists"},
+		Constraints: []string{"stay offline"}, NonGoals: []string{"no deployment"},
+		UnresolvedDecisions: []string{"choose a title"},
+	}
+	record, err := governor.NewTaskContractRevision("run-1", 1, draft, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := mustJSON(t, record)
+	for _, snapshot := range []work.ContractDraft{draft, record.Draft()} {
+		for _, values := range [][]string{snapshot.ObservableResults, snapshot.Constraints, snapshot.NonGoals, snapshot.UnresolvedDecisions} {
+			values[0] = "caller changed this"
+		}
+	}
+	if !bytes.Equal(original, mustJSON(t, record)) {
+		t.Fatal("caller changed authenticated meaning through input or returned draft")
+	}
+	restored, err := governor.RestoreTaskContractRevision(original)
+	if err != nil || restored.Identity() != record.Identity() || !bytes.Equal(original, mustJSON(t, restored)) {
+		t.Fatalf("draft serialization or identity changed after restore: %v", err)
+	}
+}
 
 func newContract(t *testing.T, governor *work.Governor, runID string) work.TaskContractRevision {
 	t.Helper()

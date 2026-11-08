@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"reasonix/internal/config"
 	"reasonix/internal/sandbox"
 	"reasonix/internal/secrets"
+	"reasonix/internal/terminal"
 	"reasonix/internal/testenv"
 	"reasonix/internal/tool"
 )
@@ -110,6 +112,38 @@ func TestReboundBashCannotWriteOutsideClaim(t *testing.T) {
 	_, _ = rebound.Execute(context.Background(), args)
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {
 		t.Fatalf("rebound bash wrote outside claim, stat err=%v", err)
+	}
+}
+
+func TestReboundBashDoesNotReuseParentShellState(t *testing.T) {
+	root := t.TempDir()
+	shell := &terminal.Shell{}
+	defer shell.Close()
+	parent := bash{workDir: root, local: shell}
+	setup, observe := "export AIP_PARENT_VALUE=parent-only", `printf 'value-%s\n' "$AIP_PARENT_VALUE"`
+	if parent.resolved().Kind == sandbox.ShellPowerShell {
+		setup, observe = "$env:AIP_PARENT_VALUE='parent-only'", "Write-Output ('value-' + $env:AIP_PARENT_VALUE)"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	args, _ := json.Marshal(map[string]string{"command": setup})
+	if _, err := parent.Execute(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	confined := parent
+	confined.sb = sandbox.Spec{Mode: "enforce", WriteRoots: []string{root}}
+	child, ok := RebindBashWriteRoots(confined, []string{filepath.Join(root, "child")})
+	if !ok {
+		t.Fatal("bash was not rebound")
+	}
+	args, _ = json.Marshal(map[string]string{"command": observe})
+	out, err := child.Execute(ctx, args)
+	if (sandbox.Available() && err != nil) || (!sandbox.Available() && err == nil) || strings.Contains(out, "parent-only") {
+		t.Fatalf("child reused parent shell: %q, %v", out, err)
+	}
+	out, err = parent.Execute(ctx, args)
+	if err != nil || !strings.Contains(out, "parent-only") {
+		t.Fatalf("parent shell was changed by rebinding: %q, %v", out, err)
 	}
 }
 

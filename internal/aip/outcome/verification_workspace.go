@@ -47,13 +47,8 @@ func (f *VerificationWorkspaceFactory) Create(request VerifyRequest) (*Verificat
 	if f == nil || f.root == "" {
 		return nil, fmt.Errorf("verification workspace factory is required")
 	}
-	if err := request.Validate(); err != nil {
+	if err := request.validateWorkContext(); err != nil {
 		return nil, err
-	}
-	if overlaps(f.root, request.Candidate.WorkspacePath()) ||
-		overlaps(f.root, request.Candidate.SourcePath()) ||
-		overlaps(f.root, request.Run.CandidateWorkspaceRoot()) {
-		return nil, fmt.Errorf("verification workspace must not overlap source or candidate roots")
 	}
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
@@ -64,21 +59,14 @@ func (f *VerificationWorkspaceFactory) Create(request VerifyRequest) (*Verificat
 	if err != nil {
 		return nil, err
 	}
-	return &VerificationWorkspace{
-		root: f.root, path: path, runID: request.Run.ID(), attemptID: request.Attempt.ID(),
-		candidateID: request.Candidate.ID(), candidateHash: request.Attempt.CandidateHash(),
-	}, nil
+	return &VerificationWorkspace{root: f.root, path: path}, nil
 }
 
 type VerificationWorkspace struct {
-	mu            sync.Mutex
-	root          string
-	path          string
-	runID         string
-	attemptID     string
-	candidateID   string
-	candidateHash string
-	closed        bool
+	mu     sync.Mutex
+	root   string
+	path   string
+	closed bool
 }
 
 func (w *VerificationWorkspace) Path() string {
@@ -113,12 +101,6 @@ func (w *VerificationWorkspace) Close() error {
 		return err
 	}
 	return closeErr
-}
-
-func overlaps(left, right string) bool {
-	leftAbs, leftErr := filepath.Abs(left)
-	rightAbs, rightErr := filepath.Abs(right)
-	return leftErr == nil && rightErr == nil && (within(leftAbs, rightAbs) || within(rightAbs, leftAbs))
 }
 
 func within(path, root string) bool {

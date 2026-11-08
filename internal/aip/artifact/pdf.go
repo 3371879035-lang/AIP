@@ -102,6 +102,9 @@ func runPDFTextCommand(parent context.Context, name string, args []string, limit
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = secrets.ProcessEnv()
+	if err := proc.ApplyAccessToken(cmd, proc.AccessToken(ctx)); err != nil {
+		return "", false, err
+	}
 	proc.SetCancelKillsTree(cmd)
 	cmd.WaitDelay = pdfExtractWaitDelay
 	proc.HideWindow(cmd)

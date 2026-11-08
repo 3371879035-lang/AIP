@@ -37,6 +37,29 @@ func TestSetupFailureCannotEraseImplementationFacts(t *testing.T) {
 	}
 }
 
+func TestWorkerReportHasOneFactSource(t *testing.T) {
+	request, _ := newRequest(t)
+	for _, tc := range []struct {
+		name  string
+		facts []execution.Fact
+		valid bool
+	}{
+		{"silent", nil, true},
+		{"report", []execution.Fact{execution.NewWorkerMessageFact("Implemented export; deployment not tested.")}, true},
+		{"duplicate", []execution.Fact{execution.NewWorkerMessageFact("done"), execution.NewWorkerMessageFact("done")}, false},
+		{"conflicting", []execution.Fact{execution.NewWorkerMessageFact("done"), execution.NewWorkerMessageFact("failed")}, false},
+		{"empty", []execution.Fact{execution.NewWorkerMessageFact(" ")}, false},
+		{"setup contradicts report", []execution.Fact{execution.NewWorkerMessageFact("implemented"), execution.NewSetupErrorFact(errors.New("not started"))}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := execution.ValidateResult(request, execution.Result{CandidateRoot: request.Workspace, Facts: tc.facts})
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%t, got %v", tc.valid, err)
+			}
+		})
+	}
+}
+
 func checkFields(t *testing.T, typ reflect.Type, forbidden []string) {
 	t.Helper()
 	for index := 0; index < typ.NumField(); index++ {
@@ -84,7 +107,9 @@ func TestValidateResultRejectsWorkerClaimsOutsideRequest(t *testing.T) {
 				ToolName: "write_file", Reason: "not granted",
 			}),
 		}}},
-		{name: "unrecorded worker message", result: execution.Result{WorkerMessage: "done"}},
+		{name: "untyped worker message", result: execution.Result{Facts: []execution.Fact{
+			{WorkerOutput: &execution.WorkerOutput{Text: "done"}},
+		}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,4 +118,18 @@ func TestValidateResultRejectsWorkerClaimsOutsideRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func workerReport(t *testing.T, result execution.Result) string {
+	t.Helper()
+	var reports []string
+	for _, fact := range result.Facts {
+		if fact.WorkerOutput != nil {
+			reports = append(reports, fact.WorkerOutput.Text)
+		}
+	}
+	if len(reports) != 1 {
+		t.Fatalf("expected one worker report fact, got %v", reports)
+	}
+	return reports[0]
 }

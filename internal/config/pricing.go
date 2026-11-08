@@ -8,11 +8,11 @@ import (
 )
 
 func deepSeekV4FlashPriceCNY() *provider.Pricing {
-	return &provider.Pricing{CacheHit: 0.02, Input: 1, Output: 2, Currency: "¥"}
+	return &provider.Pricing{CacheHit: 0.04, Input: 2, Output: 8, Currency: "¥"}
 }
 
 func deepSeekV4ProPriceCNY() *provider.Pricing {
-	return &provider.Pricing{CacheHit: 0.025, Input: 3, Output: 6, Currency: "¥"}
+	return &provider.Pricing{CacheHit: 0.30, Input: 9, Output: 27, Currency: "¥"}
 }
 
 func deepSeekV4PricesCNY() map[string]*provider.Pricing {
@@ -23,11 +23,11 @@ func deepSeekV4PricesCNY() map[string]*provider.Pricing {
 }
 
 func deepSeekV4FlashPriceUSD() *provider.Pricing {
-	return &provider.Pricing{CacheHit: 0.0028, Input: 0.14, Output: 0.28, Currency: "$"}
+	return &provider.Pricing{CacheHit: 0.006, Input: 0.3, Output: 1.2, Currency: "$"}
 }
 
 func deepSeekV4ProPriceUSD() *provider.Pricing {
-	return &provider.Pricing{CacheHit: 0.003625, Input: 0.435, Output: 0.87, Currency: "$"}
+	return &provider.Pricing{CacheHit: 0.044, Input: 1.32, Output: 3.96, Currency: "$"}
 }
 
 func deepSeekV4PricesUSD() map[string]*provider.Pricing {
@@ -37,7 +37,8 @@ func deepSeekV4PricesUSD() map[string]*provider.Pricing {
 	}
 }
 
-// DeepSeekV4PricesForCurrency returns the official regional price table.
+// DeepSeekV4PricesForCurrency uses official peak rates for conservative estimates;
+// actual billing depends on the provider's time-of-day rate.
 // Persisted custom prices still win; this is only used for built-in templates
 // and known-default refreshes.
 func DeepSeekV4PricesForCurrency(currency string) map[string]*provider.Pricing {
@@ -61,6 +62,10 @@ func deepSeekV4PricesForConfig(c *Config) map[string]*provider.Pricing {
 }
 
 func deepSeekV4PriceForModel(currency, model string) *provider.Pricing {
+	switch strings.TrimSpace(model) {
+	case "deepseek-flash", "deepseek-v4-flash-vision-exp":
+		model = "deepseek-v4-flash"
+	}
 	return clonePricing(DeepSeekV4PricesForCurrency(currency)[strings.TrimSpace(model)])
 }
 
@@ -392,8 +397,18 @@ func isKnownDeepSeekOfficialPricing(model string, price *provider.Pricing) bool 
 	if model == "" || price == nil {
 		return false
 	}
-	for _, prices := range []map[string]*provider.Pricing{deepSeekV4PricesCNY(), deepSeekV4PricesUSD()} {
-		if samePricing(price, prices[model]) {
+	for _, currency := range []string{"CNY", "USD"} {
+		if samePricing(price, deepSeekV4PriceForModel(currency, model)) {
+			return true
+		}
+	}
+	// Recognize previous built-in templates without rewriting custom prices.
+	previous := map[string][]provider.Pricing{
+		"deepseek-v4-flash": {{CacheHit: 0.02, Input: 1, Output: 2, Currency: "¥"}, {CacheHit: 0.0028, Input: 0.14, Output: 0.28, Currency: "$"}},
+		"deepseek-v4-pro":   {{CacheHit: 0.025, Input: 3, Output: 6, Currency: "¥"}, {CacheHit: 0.003625, Input: 0.435, Output: 0.87, Currency: "$"}},
+	}
+	for _, old := range previous[model] {
+		if samePricing(price, &old) {
 			return true
 		}
 	}

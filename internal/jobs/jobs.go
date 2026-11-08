@@ -1041,6 +1041,12 @@ func (m *Manager) results(targets []*Job) []Result {
 	return out
 }
 
+// HasRunningForSession checks Running status without reading job output.
+// Killed jobs may still be unwinding; teardown must wait for them separately.
+func (m *Manager) HasRunningForSession(parentSession string) bool {
+	return len(m.resolve(parentSession, nil)) != 0
+}
+
 // Running returns a snapshot of the still-running jobs (for the status bar).
 func (m *Manager) Running() []View {
 	return m.RunningForSession("")

@@ -20,7 +20,7 @@ import (
 	"reasonix/internal/provider"
 )
 
-func TestPluginDeniedStartupCannotCompleteRun(t *testing.T) {
+func TestDeniedOptionalPluginDoesNotVetoIndependentRun(t *testing.T) {
 	root := t.TempDir()
 	interactionModel := testutil.NewMock("interaction", testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "decision", Name: "aip_submit_turn", Arguments: `{"disposition":"run","message":"Inspect the project.","task_contract":{"goal":"Inspect project","observable_results":["A project report"]}}`}}})
 	engineModel := testutil.NewMock("execution", testutil.Turn{Text: "done"})
@@ -36,8 +36,8 @@ func TestPluginDeniedStartupCannotCompleteRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.RunStatus != work.RunBlocked || receipt.Delivery != outcome.DeliveryNone || receipt.AcceptanceID != "" {
-		t.Fatalf("startup denial appeared as completed work: %+v", receipt)
+	if receipt.RunStatus != work.RunCompleted || receipt.Verification == outcome.Verified || receipt.Delivery != outcome.DeliveryCandidate {
+		t.Fatalf("independent work did not reach honest unverified delivery: %+v", receipt)
 	}
 	store := state.NewStore(root)
 	owner, err := store.LoadOrCreateOwner(context.Background(), state.WorkOwner)
@@ -52,8 +52,8 @@ func TestPluginDeniedStartupCannotCompleteRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if attempt.Status() != work.AttemptInterrupted || len(engineModel.Requests()) != 0 {
-		t.Fatalf("setup was counted as implementation failure: %+v", attempt.Status())
+	if attempt.Status() != work.AttemptSucceeded || len(engineModel.Requests()) != 1 {
+		t.Fatalf("optional plugin prevented independent implementation: %+v", attempt.Status())
 	}
 }
 
@@ -87,7 +87,7 @@ func availabilityPluginServer(t *testing.T, available *atomic.Bool) *httptest.Se
 	return server
 }
 
-func TestPluginSetupRecoveryPreservesRunAndImplementationBudget(t *testing.T) {
+func TestOptionalPluginRecoveryPreservesIndependentWork(t *testing.T) {
 	var available atomic.Bool
 	server := availabilityPluginServer(t, &available)
 	source, root := t.TempDir(), t.TempDir()
@@ -104,25 +104,20 @@ func TestPluginSetupRecoveryPreservesRunAndImplementationBudget(t *testing.T) {
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("first setup: %+v, %v", first, err)
 	}
-	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-	if err != nil || second.RunID != first.RunID || second.RunStatus != work.RunBlocked || len(engineModel.Requests()) != 0 {
-		t.Fatalf("second setup: %+v, %v", second, err)
+	if len(engineModel.Requests()) != 1 {
+		t.Fatal("plugin outage prevented implementation")
 	}
 	available.Store(true)
-	third, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-	if err != nil || third.RunStatus != work.RunBlocked || len(engineModel.Requests()) != 1 {
-		t.Fatalf("first implementation: %+v, %v", third, err)
+	second, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	if err != nil || second.RunID != first.RunID || second.RunStatus != work.RunCompleted || len(engineModel.Requests()) != 2 {
+		t.Fatalf("independent repair did not continue: %+v, %v", second, err)
 	}
-	fourth, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-	if err != nil || fourth.RunID != first.RunID || fourth.RunStatus != work.RunCompleted || len(engineModel.Requests()) != 2 {
-		t.Fatalf("setup consumed repair budget: %+v, %v", fourth, err)
-	}
-	if fourth.Verification == outcome.Verified {
+	if second.Verification == outcome.Verified {
 		t.Fatal("worker report substituted for independent verification")
 	}
 }
 
-func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
+func TestOptionalPluginOutageDoesNotPreventDiagnosedRepair(t *testing.T) {
 	var available atomic.Bool
 	available.Store(true)
 	server := availabilityPluginServer(t, &available)
@@ -152,13 +147,6 @@ func TestPluginInterruptionReusesDiagnosisForUnchangedFailures(t *testing.T) {
 		t.Fatalf("second failure: %+v, %v", second, err)
 	}
 	available.Store(false)
-	for i := 0; i < 2; i++ {
-		paused, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
-		if err != nil || paused.RunID != first.RunID || paused.RunStatus != work.RunBlocked || engineModel.CallCount() != 5 {
-			t.Fatalf("setup repeated diagnosis: %+v, %v, calls=%d", paused, err, engineModel.CallCount())
-		}
-	}
-	available.Store(true)
 	resumed, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
 	if err != nil || resumed.RunID != first.RunID || resumed.RunStatus != work.RunCompleted || engineModel.CallCount() != 6 {
 		t.Fatalf("diagnosed repair did not resume: %+v, %v, calls=%d", resumed, err, engineModel.CallCount())

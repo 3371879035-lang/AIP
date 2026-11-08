@@ -8,8 +8,26 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/sandbox"
 	"reasonix/internal/tool"
 )
+
+func TestWorkspaceBindsOneShellForDescriptionAndExecution(t *testing.T) {
+	for _, enabled := range [][]string{nil, {"bash"}} {
+		candidate := byName((Workspace{Dir: t.TempDir()}).Tools(enabled...))["bash"].(bash)
+		if candidate.shell.Path == "" {
+			t.Fatal("workspace shell is still re-detected independently for description and execution")
+		}
+		selected := candidate.resolved()
+		if !strings.Contains(candidate.Description(), selected.Path) {
+			t.Fatal("model description does not name the selected execution shell")
+		}
+		candidate.sb.Shell = sandbox.Shell{Path: "different-later-environment"}
+		if candidate.resolved() != selected {
+			t.Fatal("assembled tool changed its shell after its contract was published")
+		}
+	}
+}
 
 func TestResolveIn(t *testing.T) {
 	workDir := filepath.Join(t.TempDir(), "proj")

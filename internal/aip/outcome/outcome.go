@@ -40,8 +40,8 @@ const (
 
 type Finding struct {
 	ID string `json:"id"`
-	// Condition references the exact confirmed contract condition it checks.
-	// Additional diagnostics cannot substitute for missing contract evidence.
+	// Condition references an authoritative assessment target or quotes part of
+	// it. Additional diagnostics cannot substitute for full task coverage.
 	Condition string        `json:"condition"`
 	Status    FindingStatus `json:"status"`
 	// Required adds an independent safeguard; false cannot downgrade a
@@ -63,14 +63,110 @@ func (f Finding) Validate() error {
 }
 
 type VerifyRequest struct {
-	Run       work.RunRecord
-	Attempt   work.AttemptRecord
-	Candidate work.Candidate
-	Contract  work.TaskContractRevision
-	Authority authority.Grant
+	Run          work.RunRecord
+	Attempt      work.AttemptRecord
+	Candidate    work.Candidate
+	Contract     work.TaskContractRevision
+	UserRequests []string
+	// Originating current revision and consumed follow-ups, projected from the
+	// conversation owner. UserRequests retains earlier context and boundaries.
+	TaskRequests           []string
+	ConfirmedUnderstanding bool
+	Authority              authority.Grant
+	ExecutionEvidence      []EvidenceRecord
+	Delivery               *DeliveryRecord
+}
+
+// AcceptanceConditions selects the existing task source, not a new task state.
+// Direct contract clients supply requirements themselves. In conversations the
+// draft is an interpretation unless the user explicitly accepted that revision.
+func (r VerifyRequest) AcceptanceConditions() []string {
+	draft := r.Contract.Draft()
+	var conditions []string
+	if r.UserRequests == nil || r.ConfirmedUnderstanding {
+		conditions = append(conditions, draft.ObservableResults...)
+		conditions = append(conditions, draft.Constraints...)
+		conditions = append(conditions, draft.NonGoals...)
+	}
+	if r.TaskRequests != nil {
+		conditions = append(conditions, r.TaskRequests...)
+	} else if r.UserRequests != nil {
+		conditions = append(conditions, r.UserRequests...)
+	}
+	if r.UserRequests != nil {
+		// One current task in chronological context, not the old confirmed
+		// checklist competing with a later user correction.
+		return []string{strings.Join(conditions, "\n\n")}
+	}
+	return conditions
+}
+
+// A partial observation is evidence, not another task. Unknown fragments do
+// not add obligations; the whole target still needs coverage. An observed
+// counterexample to a user boundary remains binding.
+func (r VerifyRequest) requiresFinding(f Finding, conditions []string) bool {
+	for _, condition := range conditions {
+		if condition == f.Condition || r.UserRequests != nil && f.Status != FindingUnavailable && strings.Contains(condition, f.Condition) {
+			return true
+		}
+	}
+	if r.UserRequests != nil && f.Status == FindingFail {
+		for _, source := range r.UserRequests {
+			if strings.Contains(source, f.Condition) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r VerifyRequest) Validate() error {
+	if r.TaskRequests != nil {
+		if len(r.TaskRequests) == 0 {
+			return fmt.Errorf("current task source is empty")
+		}
+		next := 0
+		for _, current := range r.TaskRequests {
+			for next < len(r.UserRequests) && r.UserRequests[next] != current {
+				next++
+			}
+			if strings.TrimSpace(current) == "" || next == len(r.UserRequests) {
+				return fmt.Errorf("current task source is not in the original conversation order")
+			}
+			next++
+		}
+	}
+	if err := r.validateWorkContext(); err != nil {
+		return err
+	}
+	return work.ValidateSealedCandidate(r.Run, r.Attempt, r.Candidate)
+}
+
+// The copy operation owns its candidate checks before and after materialization.
+// Both entry points retain the same task, Authority and reference-input binding.
+func (r VerifyRequest) validateWorkContext() error {
+	if r.Delivery != nil {
+		if err := validateDelivery(*r.Delivery); err != nil {
+			return err
+		}
+		if r.Delivery.runID != r.Run.ID() || r.Delivery.runLineageID != r.Run.LineageID() || r.Delivery.attemptID != r.Attempt.ID() || r.Delivery.candidateID != r.Candidate.ID() || r.Delivery.candidateHash != r.Attempt.CandidateHash() {
+			return fmt.Errorf("verification Delivery belongs to another sealed result")
+		}
+	}
+	seen := make(map[string]bool)
+	for _, record := range r.ExecutionEvidence {
+		if record.Source() != SourceExecution || seen[record.ID()] {
+			return fmt.Errorf("verification requires unique execution Evidence")
+		}
+		if err := ValidateEvidenceForWork(record, r.Contract, r.Run, r.Attempt); err != nil {
+			return err
+		}
+		fact, _ := record.ExecutionFact()
+		if fact.ToolResult == nil && fact.ProcessBoundary == nil {
+			return fmt.Errorf("verification requires observed tool results or process boundaries, not worker claims")
+		}
+		seen[record.ID()] = true
+	}
 	attempts := r.Run.AttemptIDs()
 	if r.Run.Status() != work.RunRunning || len(attempts) == 0 || attempts[len(attempts)-1] != r.Attempt.ID() {
 		return fmt.Errorf("verification requires the current Attempt of a running Run")
@@ -85,7 +181,7 @@ func (r VerifyRequest) Validate() error {
 	if err := work.ValidateInputsCurrent(r.Contract.Inputs()); err != nil {
 		return fmt.Errorf("verification reference inputs changed: %w", err)
 	}
-	return work.ValidateSealedCandidate(r.Run, r.Attempt, r.Candidate)
+	return nil
 }
 
 type Harness interface {
@@ -217,6 +313,11 @@ func (g *Governor) newEvidence(id string, contract work.TaskContractRevision, ru
 
 func cloneFact(fact execution.Fact) execution.Fact {
 	copy := fact
+	if fact.ProcessBoundary != nil {
+		value := *fact.ProcessBoundary
+		value.WriteRoots = append([]string(nil), value.WriteRoots...)
+		copy.ProcessBoundary = &value
+	}
 	if fact.RepairCheckpoint != nil {
 		value := *fact.RepairCheckpoint
 		value.Changes = append([]execution.FileChange(nil), value.Changes...)

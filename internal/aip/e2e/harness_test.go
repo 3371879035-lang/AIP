@@ -48,7 +48,25 @@ func newAppConfigHarness(t *testing.T, sourcePath string) appConfigHarness {
 }
 
 func (h appConfigHarness) Verify(_ context.Context, request outcome.VerifyRequest) ([]outcome.Finding, error) {
-	return h.verifyPath(request.Candidate.WorkspacePath())
+	findings, err := h.verifyPath(request.Candidate.WorkspacePath())
+	if err == nil && request.UserRequests != nil {
+		// This is a fixed fixture oracle, not a general semantic verifier. Its
+		// existing file assertions must assess this request, not create policy
+		// from a set of mock Condition labels left over from the old protocol.
+		status := outcome.FindingPass
+		for _, finding := range findings {
+			if finding.Status == outcome.FindingFail {
+				status = outcome.FindingFail
+				break
+			}
+			if finding.Status == outcome.FindingUnavailable {
+				status = outcome.FindingUnavailable
+			}
+		}
+		findings = append(findings, outcome.Finding{ID: "fixture-task", Condition: request.AcceptanceConditions()[0], Status: status,
+			Detail: "The fixed app-config fixture assertions above assess this task. This fixture does not judge arbitrary user semantics."})
+	}
+	return findings, err
 }
 
 func (h appConfigHarness) verifyPath(root string) ([]outcome.Finding, error) {

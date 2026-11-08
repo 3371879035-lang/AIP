@@ -1,10 +1,18 @@
 param(
     [string]$Version = "dev",
-    [string]$OutputRoot = ""
+    [string]$OutputRoot = "",
+    [string]$ElectronRoot = $env:AIP_ELECTRON_ROOT
 )
 
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if (!$ElectronRoot) { $ElectronRoot = Join-Path $Root 'desktop\electron\node_modules\electron\dist' }
+$ElectronVersion = (Get-Content -LiteralPath (Join-Path $Root 'desktop\electron\package.json') -Raw | ConvertFrom-Json).devDependencies.electron
+if (!(Test-Path -LiteralPath (Join-Path $ElectronRoot 'electron.exe')) -or
+    !(Test-Path -LiteralPath (Join-Path $ElectronRoot 'version')) -or
+    (Get-Content -LiteralPath (Join-Path $ElectronRoot 'version') -Raw).Trim() -ne $ElectronVersion) {
+    throw "Electron $ElectronVersion is required; install desktop/electron dependencies or set AIP_ELECTRON_ROOT"
+}
 $Revision = (git -C $Root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw "Cannot identify the source revision" }
 $Changes = git -C $Root status --porcelain --untracked-files=normal
@@ -26,6 +34,8 @@ $Ldflags = "-s -w -X main.version=$Version -X main.revision=$Revision"
 
 & $Go build -trimpath -ldflags $Ldflags -o (Join-Path $BinRoot "aip.exe") (Join-Path $Root "cmd\aip")
 if ($LASTEXITCODE -ne 0) { throw "AIP CLI build failed with exit code $LASTEXITCODE" }
+& $Go build -trimpath -ldflags '-s -w' -o (Join-Path $BinRoot 'aip-execution.exe') (Join-Path $Root 'cmd\aip-execution')
+if ($LASTEXITCODE -ne 0) { throw "AIP execution worker build failed with exit code $LASTEXITCODE" }
 Push-Location (Join-Path $Root "desktop")
 try {
     & $Go build -trimpath -tags production -ldflags "-s -w -H windowsgui -X main.version=$Version" -o (Join-Path $OutputRoot "AIP.exe") .\cmd\aip-desktop
@@ -34,7 +44,18 @@ try {
     Pop-Location
 }
 
-foreach ($name in @("LICENSE", "OPEN_SOURCE_NOTICES.md")) {
+$DesktopRoot = Join-Path $OutputRoot 'desktop'
+New-Item -ItemType Directory -Path $DesktopRoot | Out-Null
+Get-ChildItem -LiteralPath $ElectronRoot -Force | Copy-Item -Destination $DesktopRoot -Recurse
+Rename-Item -LiteralPath (Join-Path $DesktopRoot 'electron.exe') -NewName 'AIPDesktop.exe'
+$ShellRoot = Join-Path $DesktopRoot 'resources\app'
+New-Item -ItemType Directory -Force -Path $ShellRoot | Out-Null
+foreach ($Name in @('main.cjs', 'preload.cjs', 'host.cjs', 'package.json', 'LICENSE.DeepSeek-Harness')) {
+    Copy-Item -LiteralPath (Join-Path $Root "desktop\electron\$Name") -Destination $ShellRoot
+}
+Copy-Item -LiteralPath (Join-Path $Root 'desktop\cmd\aip-desktop\frontend\dist') -Destination (Join-Path $ShellRoot 'frontend') -Recurse
+
+foreach ($name in @("README.md", "README.zh-CN.md", "LICENSE", "OPEN_SOURCE_NOTICES.md")) {
     $source = Join-Path $Root $name
     if (Test-Path -LiteralPath $source) {
         Copy-Item -LiteralPath $source -Destination (Join-Path $OutputRoot $name) -Force
@@ -53,7 +74,8 @@ $Manifest = [ordered]@{
     version = $Version
     revision = $Revision
     platform = "windows-amd64"
-    entries = [ordered]@{ desktop = "AIP.exe"; cli = "bin/aip.exe" }
+    desktopRuntime = [ordered]@{ name = 'Electron'; version = $ElectronVersion }
+    entries = [ordered]@{ desktop = "AIP.exe"; cli = "bin/aip.exe"; worker = 'bin/aip-execution.exe' }
     files = @($Files)
 }
 $Manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputRoot "manifest.json") -Encoding utf8NoBOM

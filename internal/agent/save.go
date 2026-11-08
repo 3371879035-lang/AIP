@@ -1307,7 +1307,21 @@ func LoadSession(path string) (*Session, error) {
 	return loadSessionUnlocked(path)
 }
 
+// LoadSessionTranscript preserves stored message positions for owners that
+// reconcile a separate commit record. Tool pairing is repaired only at the
+// provider boundary; synthetic results must not shift persisted offsets.
+// Legacy display-content migration and snapshot conflict checks still apply.
+func LoadSessionTranscript(path string) (*Session, error) {
+	unlock := lockSessionSavePath(path)
+	defer unlock()
+	return loadSessionTranscriptUnlocked(path, false)
+}
+
 func loadSessionUnlocked(path string) (*Session, error) {
+	return loadSessionTranscriptUnlocked(path, true)
+}
+
+func loadSessionTranscriptUnlocked(path string, repairTools bool) (*Session, error) {
 	msgs, _, damaged, err := loadSessionMessages(path)
 	if err != nil {
 		return nil, err
@@ -1322,7 +1336,10 @@ func loadSessionUnlocked(path string) (*Session, error) {
 	// for a well-formed history, so we detect an actual repair by comparing
 	// slice headers: when NormalizeSession allocated a new backing array, the
 	// session is marked dirty so the next Save persists the fix.
-	normalized := NormalizeSession(s.Messages)
+	normalized := s.Messages
+	if repairTools {
+		normalized = NormalizeSession(normalized)
+	}
 	normalized = migrateLegacyProviderContent(normalized)
 	if len(normalized) != len(s.Messages) || (len(s.Messages) > 0 && &normalized[0] != &s.Messages[0]) {
 		s.normalizedDirty = true
@@ -1334,7 +1351,13 @@ func loadSessionUnlocked(path string) (*Session, error) {
 		s.rawMessages = msgs
 	}
 	s.Messages = normalized
-	if digest, err := digestSessionMessages(s.Messages); err == nil {
+	persistedMessages := s.Messages
+	if !repairTools {
+		// Ownership refers to the stored transcript, not a migration-only view
+		// that differs from both the raw and fully repaired legacy views.
+		persistedMessages = msgs
+	}
+	if digest, err := digestSessionMessages(persistedMessages); err == nil {
 		if meta, ok, metaErr := loadBranchMetaRetry(path); metaErr != nil {
 			// The sidecar exists but is unreadable even after retries (torn or
 			// corrupt). The session must still open, but revision 0 must not

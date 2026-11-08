@@ -214,7 +214,7 @@ func newSucceededChainWithDraft(t *testing.T, runID string, draft work.ContractD
 	return newSucceededChainWithInputs(t, runID, draft, nil)
 }
 
-func newSucceededChainWithInputs(t *testing.T, runID string, draft work.ContractDraft, inputs []work.InputArtifact, edits ...func(work.Candidate)) chain {
+func newSucceededChainWithInputs(t testing.TB, runID string, draft work.ContractDraft, inputs []work.InputArtifact, edits ...func(work.Candidate)) chain {
 	t.Helper()
 	governor := work.NewGovernor()
 	createdAt := time.Unix(100, 0).UTC()

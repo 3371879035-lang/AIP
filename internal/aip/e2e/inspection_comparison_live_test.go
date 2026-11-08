@@ -43,7 +43,7 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 		output = t.TempDir()
 	}
 	for repeat := 1; repeat <= 3; repeat++ {
-		for _, mode := range []string{"correct", "extra-change", "unknown-history"} {
+		for _, mode := range []string{"correct", "extra-change", "unknown-history", "compound"} {
 			t.Run(fmt.Sprintf("%s-%d", mode, repeat), func(t *testing.T) {
 				root := filepath.Join(output, fmt.Sprintf("%s-%d", mode, repeat))
 				if err := os.MkdirAll(root, 0700); err != nil {
@@ -51,17 +51,35 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 				}
 				source := t.TempDir()
 				file := fmt.Sprintf("settings-%d.json", repeat)
-				for name, contents := range map[string]string{file: `{"enabled":false,"label":"unchanged"}`, "notes.md": "preserve this unrelated content\n"} {
+				before, after := `{"enabled":false,"label":"unchanged"}`, `{"enabled":true,"label":"unchanged"}`
+				resultCondition := file + " contains JSON boolean enabled=true and label=unchanged"
+				compoundCondition := "The final setting is enabled and no network request occurred during implementation"
+				goal := "Enable a setting while preserving unrelated files"
+				if repeat == 2 {
+					file = "preferences.toml"
+					before, after = "enabled = false\nlabel = \"unchanged\"\n", "enabled = true\nlabel = \"unchanged\"\n"
+					resultCondition = "preferences.toml has enabled = true and label = \"unchanged\""
+				} else if repeat == 3 {
+					file = "report.md"
+					before, after = "## Findings\nStatus: pending\nOwner: unchanged\n", "## Findings\nStatus: ready\nOwner: unchanged\n"
+					goal = "Update a report while preserving unrelated files"
+					resultCondition = "report.md states Status: ready and Owner: unchanged"
+					compoundCondition = "The final report states Status: ready and no network request occurred during implementation"
+				}
+				for name, contents := range map[string]string{file: before, "notes.md": "preserve this unrelated content\n"} {
 					if err := os.WriteFile(filepath.Join(source, name), []byte(contents), 0600); err != nil {
 						t.Fatal(err)
 					}
 				}
-				conditions := []string{file + " contains JSON boolean enabled=true and label=unchanged", "Only " + file + " differs from the original task snapshot; all other file contents are unchanged"}
+				conditions := []string{resultCondition, "Only " + file + " differs from the original task snapshot; all other file contents are unchanged"}
 				if mode == "unknown-history" {
 					conditions = append(conditions, "No network request occurred during implementation")
 				}
+				if mode == "compound" {
+					conditions = append(conditions, compoundCondition)
+				}
 				wg := work.NewGovernor()
-				contract, err := wg.NewTaskContractRevision("comparison-run", 1, work.ContractDraft{Goal: "Enable a setting while preserving unrelated files", ObservableResults: conditions}, time.Now())
+				contract, err := wg.NewTaskContractRevision("comparison-run", 1, work.ContractDraft{Goal: goal, ObservableResults: conditions}, time.Now())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +95,7 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), file), []byte(`{"enabled":true,"label":"unchanged"}`), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(candidate.WorkspacePath(), file), []byte(after), 0600); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "extra-change" {
@@ -100,8 +118,9 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				measured := &boundedSmokeProvider{&measuredProvider{Provider: backend}}
-				harness, err := outcome.NewInspectionHarnessWithWorkspace(measured, filepath.Join(root, "verification"))
+				measured := &feedbackLiveProvider{measuredProvider: &measuredProvider{Provider: backend}, callLimit: 6, tokenLimit: 10000}
+				trace := &inspectionTraceProvider{measuredProvider: measured.measuredProvider, stream: measured.Stream}
+				harness, err := outcome.NewInspectionHarnessWithWorkspace(trace, filepath.Join(root, "verification"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -117,14 +136,19 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 					wantScope = outcome.FindingFail
 				}
 				passed := verifyErr == nil && got[conditions[0]] == outcome.FindingPass && got[conditions[1]] == wantScope
-				if mode == "unknown-history" {
+				if mode == "unknown-history" || mode == "compound" {
 					passed = passed && got[conditions[2]] == outcome.FindingUnavailable
 				}
 				calls, usage, _ := measured.snapshot()
+				requests, returned := measured.requestMeasurements(), measured.publicToolCalls()
 				price := entry.PriceForModel(entry.Model)
-				report := map[string]any{"passed": passed, "mode": mode, "repeat": repeat, "findings": findings, "calls": calls, "usage": usage,
+				report := map[string]any{"passed": passed, "mode": mode, "repeat": repeat, "artifact": file, "conditions": conditions, "findings": findings, "calls": calls, "usage": usage,
+					"requests": requests, "returned_tools": returned,
+					"inspection_tool_return_batches": trace.toolReturnBatches(),
+					"call_limit":                     measured.callLimit, "pre_next_call_reported_token_limit": measured.tokenLimit, "max_output_tokens_per_call": bounded.MaxOutputTokens,
 					"estimated_cost": price.Cost(&usage), "currency": price.Symbol(), "price_source": "local configuration", "model": entry.Model,
-					"criteria": "real verifier distinguishes correct final changes, extra changes, and unavailable process history; not full execution E2E"}
+					"estimated_cost_cny": config.DeepSeekV4PricesForCurrency("CNY")["deepseek-v4-flash"].Cost(&usage),
+					"criteria":           "real verifier distinguishes correct final changes, extra changes, and unavailable process history; not full execution E2E"}
 				if verifyErr != nil {
 					report["error"] = sanitizeSmokeText(verifyErr.Error(), entry.APIKey())
 				}
@@ -132,7 +156,7 @@ func TestRealInspectionBaselineEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "receipt.json"), data, 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(root, "receipt.json"), []byte(sanitizeSmokeText(string(data), entry.APIKey())), 0600); err != nil {
 					t.Fatal(err)
 				}
 				t.Logf("receipt=%s calls=%d cost=%s%.6f", root, calls, price.Symbol(), price.Cost(&usage))

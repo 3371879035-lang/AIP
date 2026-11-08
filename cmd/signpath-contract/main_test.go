@@ -2,12 +2,49 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
-func TestRepositoryReleaseSigningContract(t *testing.T) {
-	root := "../.."
+// Recreate the inherited repository layout only inside a disposable fixture.
+func upstreamReleaseFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("../..", contractPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract releaseSigningContract
+	if err := yaml.Unmarshal(data, &contract); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(root, ".github/workflows"), os.DirFS("../../testdata/upstream-release/workflows")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append([]string{contractPath}, contract.FingerprintFiles...) {
+		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("../..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestRetainedUpstreamReleaseSigningContract(t *testing.T) {
+	root := upstreamReleaseFixture(t)
 	contract, err := loadAndValidate(root)
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +59,7 @@ func TestRepositoryReleaseSigningContract(t *testing.T) {
 }
 
 func TestTopLevelSignPathWorkflowCallGraph(t *testing.T) {
-	got, err := discoverTopLevelSigningWorkflows("../..")
+	got, err := discoverTopLevelSigningWorkflows(upstreamReleaseFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,13 +73,24 @@ func TestTopLevelSignPathWorkflowCallGraph(t *testing.T) {
 }
 
 func TestReleaseSigningContractRejectsWildcards(t *testing.T) {
-	contract, err := loadAndValidate("../..")
+	root := upstreamReleaseFixture(t)
+	contract, err := loadAndValidate(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	contract.AllowedBuildDefinitions = []string{".github/workflows/release-*.yml"}
-	if err := validateContract("../..", contract); err == nil {
+	if err := validateContract(root, contract); err == nil {
 		t.Fatal("wildcard build definition unexpectedly passed validation")
+	}
+}
+
+func TestAIPHasNoActiveUpstreamSigningEntryPoint(t *testing.T) {
+	got, err := discoverTopLevelSigningWorkflows("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("AIP still reaches upstream signing: %v", got)
 	}
 }
 

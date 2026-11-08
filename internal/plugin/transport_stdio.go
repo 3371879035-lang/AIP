@@ -102,6 +102,9 @@ func newStdioTransport(ctx context.Context, s Spec) (*stdioTransport, error) {
 		proc.LowPriority(cmd)
 	}
 	cmd.Env = env
+	if err := proc.ApplyAccessToken(cmd, processSandbox.AccessToken); err != nil {
+		return nil, err
+	}
 	cmd.Dir = stdioWorkingDir(s)
 	stderr := &tailBuffer{limit: 16 * 1024}
 	cmd.Stderr = stderr
@@ -117,7 +120,11 @@ func newStdioTransport(ctx context.Context, s Spec) (*stdioTransport, error) {
 	if err != nil {
 		return nil, err
 	}
-	job, err := proc.StartTracked(cmd)
+	start := proc.StartTracked
+	if processSandbox.AccessToken != 0 {
+		start = proc.StartTrackedRequired
+	}
+	job, err := start(cmd)
 	if err != nil {
 		return nil, err
 	}

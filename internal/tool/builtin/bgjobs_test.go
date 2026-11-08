@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -11,6 +12,65 @@ import (
 	"reasonix/internal/jobs"
 	"reasonix/internal/planmode"
 )
+
+func TestBackgroundFailureIsReportedAsToolError(t *testing.T) {
+	m := jobs.NewManager(event.Discard)
+	defer m.Close()
+	ctx := jobs.WithSession(jobs.WithManager(context.Background(), m), "owner")
+	j := m.StartForSession("owner", "bash", "failing check", func(context.Context, io.Writer) (string, error) {
+		return "check-output", fmt.Errorf("check failed")
+	})
+	for _, test := range []struct {
+		name string
+		run  func(context.Context, []byte) (string, error)
+		args []byte
+	}{
+		{"wait", func(ctx context.Context, args []byte) (string, error) { return (waitJob{}).Execute(ctx, args) }, []byte(`{"job_ids":["` + j.ID + `"]}`)},
+		{"bash_output", func(ctx context.Context, args []byte) (string, error) { return (bashOutput{}).Execute(ctx, args) }, []byte(`{"job_id":"` + j.ID + `"}`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output, err := test.run(ctx, test.args)
+			if err == nil || !strings.Contains(output, "failed") || !strings.Contains(output, "check-output") {
+				t.Fatalf("background failure lost its status or output: output=%q err=%v", output, err)
+			}
+		})
+	}
+}
+
+func TestWaitDoesNotTreatMissingJobsAsCompleted(t *testing.T) {
+	m := jobs.NewManager(event.Discard)
+	defer m.Close()
+	ctx := jobs.WithSession(jobs.WithManager(context.Background(), m), "owner")
+	for _, test := range []struct {
+		name string
+		args string
+	}{
+		{"stale", `{"job_ids":["old-job"]}`},
+		{"empty-id", `{"job_ids":[""]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if output, err := (waitJob{}).Execute(ctx, []byte(test.args)); err == nil {
+				t.Fatalf("missing job was reported as success: %q", output)
+			}
+		})
+	}
+	foreign := m.StartForSession("other", "task", "private", func(context.Context, io.Writer) (string, error) {
+		return "private-output", nil
+	})
+	if output, err := (waitJob{}).Execute(ctx, []byte(`{"job_ids":["`+foreign.ID+`"]}`)); err == nil || strings.Contains(output, "private-output") {
+		t.Fatalf("foreign job produced success or disclosed output: %q %v", output, err)
+	}
+	local := m.StartForSession("owner", "bash", "local", func(context.Context, io.Writer) (string, error) {
+		return "local-output", nil
+	})
+	output, err := (waitJob{}).Execute(ctx, []byte(`{"job_ids":["`+local.ID+`","old-job"]}`))
+	if err == nil || !strings.Contains(output, "local-output") || strings.Contains(output, "private-output") {
+		t.Fatalf("mixed wait lost actual results or ignored missing job: %q %v", output, err)
+	}
+	if _, err := (waitJob{}).Execute(ctx, []byte(`{}`)); err != nil {
+		t.Fatalf("waiting for all current jobs without explicit IDs should remain valid: %v", err)
+	}
+}
 
 // End-to-end through the actual tools: a background bash job runs under a manager
 // injected on the context, the wait tool collects its output, and bash_output

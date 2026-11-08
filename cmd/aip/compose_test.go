@@ -80,7 +80,7 @@ func (ids *advancingComposeIDs) Next(kind string) (string, error) {
 	return fmt.Sprintf("%s-%d", kind, ids.count), nil
 }
 
-func TestComposeDefaultInspectionRunsThroughHost(t *testing.T) {
+func TestComposeRequestedInspectionRunsThroughHost(t *testing.T) {
 	source := t.TempDir()
 	if err := os.WriteFile(filepath.Join(source, "marker.txt"), []byte("ready"), 0600); err != nil {
 		t.Fatal(err)
@@ -89,10 +89,11 @@ func TestComposeDefaultInspectionRunsThroughHost(t *testing.T) {
 	sharedModel := testutil.NewMock("execution-and-inspection",
 		testutil.Turn{Text: "worker-claim-do-not-forward"},
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read", Name: "read_file", Arguments: `{"path":"marker.txt"}`}}},
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "findings", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"marker","condition":"the release marker says ready","status":"pass","explanation":"The current marker contains ready.","observation_ids":["read"]}]}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "findings", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"marker","condition":"Check the release marker in a tracked task.","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The current marker contains ready.","observation_ids":["read"]}]}`}}},
 	)
 	turnHost, err := aipapp.Compose(context.Background(), aipapp.Options{
 		InteractionProvider: interactionModel, ExecutionProvider: sharedModel, StateRoot: t.TempDir(), CandidateRoot: t.TempDir(), Clock: composeClock{}, IDs: &advancingComposeIDs{},
+		VerifyBeforeDelivery: true,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -35,8 +35,9 @@ type wireResponse struct {
 
 type scriptedRequest struct {
 	Messages []struct {
-		Role    string `json:"role"`
-		Content any    `json:"content"`
+		Role       string `json:"role"`
+		Content    any    `json:"content"`
+		ToolCallID string `json:"tool_call_id"`
 	} `json:"messages"`
 	Tools []struct {
 		Function struct {
@@ -207,7 +208,7 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 				mu.Lock()
 				stages = append(stages, "interaction-run")
 				mu.Unlock()
-				writeToolCall(writer, "run-result", "aip_submit_turn", `{"disposition":"run","message":"I will create and verify the requested training marker.","task_contract":{"goal":"Create the requested training marker","observable_results":["result.txt contains trained"]}}`)
+				writeToolCall(writer, "run-result", "aip_submit_turn", `{"disposition":"run","message":"I will create and verify the requested training marker for review.","task_contract":{"goal":"Create the requested training marker","observable_results":["result.txt contains trained"],"candidate_only":true}}`)
 				return
 			}
 			mu.Lock()
@@ -219,7 +220,7 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 				mu.Lock()
 				stages = append(stages, "verification-result")
 				mu.Unlock()
-				writeToolCall(writer, "inspection-result", "aip_submit_inspection", `{"findings":[{"id":"result","condition":"result.txt contains trained","status":"pass","explanation":"The inspected candidate contains trained.","observation_ids":["verify-read"]}]}`)
+				writeToolCall(writer, "inspection-result", "aip_submit_inspection", `{"findings":[{"id":"result","condition":"result.txt contains trained","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The inspected candidate contains trained.","observation_ids":["verify-read"]}]}`)
 				return
 			}
 			mu.Lock()
@@ -227,7 +228,7 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 			mu.Unlock()
 			writeToolCall(writer, "verify-read", "read_file", `{"path":"result.txt"}`)
 		default:
-			if hasToolResult(call) {
+			if hasToolResult(call, "write-result") {
 				mu.Lock()
 				stages = append(stages, "execution-finished")
 				mu.Unlock()
@@ -245,7 +246,7 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 	binary := buildAIPBinary(t)
 	stateRoot, candidateRoot := t.TempDir(), t.TempDir()
 	config := writeCLIConfig(t, server.URL)
-	command := fmt.Sprintf(`{"id":"task-1","action":"turn","conversation_id":"conversation-task","request_id":"request-task","user_input":"Read the Word attachment and complete the task.","workspace":%q,"inputs":[{"path":%q,"media_type":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}],"authority_profile":"auto"}`, workspace, word) + "\n"
+	command := fmt.Sprintf(`{"id":"task-1","action":"turn","conversation_id":"conversation-task","request_id":"request-task","user_input":"Read the Word attachment and complete the task. Keep the result for review; do not apply it yet.","workspace":%q,"inputs":[{"path":%q,"media_type":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}],"authority_profile":"auto"}`, workspace, word) + "\n"
 	responses := runAIPBinary(t, binary, config, stateRoot, candidateRoot, command)
 	if len(responses) != 1 || !responses[0].OK {
 		t.Fatalf("task responses = %+v", responses)
@@ -254,7 +255,7 @@ func TestCompiledCLIInspectsWordBeforeRunAndProducesCandidate(t *testing.T) {
 	if err := json.Unmarshal(responses[0].Data, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if receipt.RunID == "" || receipt.View == nil || receipt.View.Candidate == "" {
+	if receipt.RunID == "" || receipt.View == nil || receipt.View.Candidate == "" || receipt.Delivery != outcome.DeliveryCandidate {
 		t.Fatalf("task receipt = %+v", receipt)
 	}
 	data, err := os.ReadFile(filepath.Join(receipt.View.Candidate, "result.txt"))
@@ -349,6 +350,7 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 	workspace := t.TempDir()
 	var mu sync.Mutex
 	executionEntries := 0
+	restoredCommand := false
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		var call scriptedRequest
@@ -358,18 +360,21 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 			writeToolCall(writer, "run", "aip_submit_turn", `{"disposition":"run","message":"I will create and verify the marker.","task_contract":{"goal":"Create a completion marker","observable_results":["done.txt contains done"]}}`)
 		case hasScriptedTool(call, "aip_submit_inspection"):
 			if hasToolResult(call) {
-				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"done","condition":"done.txt contains done","status":"pass","explanation":"The candidate marker contains done.","observation_ids":["verify"]}]}`)
+				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"done","condition":"Create a marker after a long managed step.","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The candidate marker contains done after the stopped managed step and explicit continuation.","observation_ids":["verify"]}]}`)
 			} else {
 				writeToolCall(writer, "verify", "read_file", `{"path":"done.txt"}`)
 			}
 		default:
-			if hasToolResult(call) {
+			if hasToolResult(call, "write-done") {
 				writeText(writer, "Ready for independent verification.")
 				return
 			}
 			mu.Lock()
 			executionEntries++
 			entry := executionEntries
+			if entry > 1 {
+				restoredCommand = hasToolResult(call, "long-command")
+			}
 			mu.Unlock()
 			if entry == 1 {
 				writeToolCall(writer, "long-command", "bash", `{"command":"powershell.exe -NoProfile -NonInteractive -Command \"Set-Content -LiteralPath command-started.txt -Value started; Start-Sleep -Seconds 60\""}`)
@@ -443,8 +448,17 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 	if continued.RunID != started.RunID || continued.RunStatus != "completed" || continued.View == nil || continued.View.Candidate == "" {
 		t.Fatalf("continued receipt = %+v", continued)
 	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "done.txt")); err != nil || string(data) != "done\n" || continued.Delivery != "delivered" {
+		t.Fatalf("CLI did not apply completed automatic work: %q, %v, %+v", data, err, continued)
+	}
 	if data, err := os.ReadFile(filepath.Join(continued.View.Candidate, "done.txt")); err != nil || string(data) != "done\n" {
 		t.Fatalf("continued candidate = %q, %v", data, err)
+	}
+	mu.Lock()
+	restored := restoredCommand
+	mu.Unlock()
+	if !restored {
+		t.Fatal("compiled CLI continuation discarded the interrupted command result")
 	}
 	second.send(t, fmt.Sprintf(`{"id":"status","action":"status","conversation_id":"conversation-stop","run_id":%q}`, started.RunID))
 	if response := second.waitResponse(t, "status"); !response.OK {
@@ -459,7 +473,7 @@ func TestCompiledCLIStopsActualCommandAndContinuesSameRunAfterRestart(t *testing
 	if err := json.Unmarshal(response.Data, &candidate); err != nil {
 		t.Fatal(err)
 	}
-	if !response.OK || candidate.Path != continued.View.Candidate || candidate.Delivery != "candidate" {
+	if !response.OK || candidate.Path != continued.View.Candidate || candidate.Delivery != string(continued.Delivery) {
 		t.Fatalf("candidate = %+v", response)
 	}
 	second.close(t)
@@ -476,7 +490,7 @@ func TestCompiledCLIApprovalIsCorrelatedAndResumesSameToolCall(t *testing.T) {
 			writeToolCall(writer, "run", "aip_submit_turn", `{"disposition":"run","message":"I will create the approved marker.","task_contract":{"goal":"Create an approved marker","observable_results":["approved.txt exists"]}}`)
 		case hasScriptedTool(call, "aip_submit_inspection"):
 			if hasToolResult(call) {
-				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"approved","condition":"approved.txt exists","status":"pass","explanation":"The file is present.","observation_ids":["verify"]}]}`)
+				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"approved","condition":"approved.txt exists","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The file is present.","observation_ids":["verify"]}]}`)
 			} else {
 				writeToolCall(writer, "verify", "read_file", `{"path":"approved.txt"}`)
 			}
@@ -522,6 +536,10 @@ func TestCompiledCLIApprovalIsCorrelatedAndResumesSameToolCall(t *testing.T) {
 
 func TestCompiledCLIConfirmsCurrentUnderstandingBeforeRun(t *testing.T) {
 	workspace := t.TempDir()
+	inputPath := filepath.Join(t.TempDir(), "brief.txt")
+	if err := os.WriteFile(inputPath, []byte("Confirm the existing marker."), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workspace, "marker.txt"), []byte("ready\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -538,13 +556,13 @@ func TestCompiledCLIConfirmsCurrentUnderstandingBeforeRun(t *testing.T) {
 			callNumber := interactionCalls
 			mu.Unlock()
 			if callNumber == 1 {
-				writeToolCall(writer, "clarify", "aip_submit_turn", `{"disposition":"clarify","message":"I understand the requested result; please confirm it.","task_contract":{"goal":"Confirm the existing marker","observable_results":["marker.txt contains ready"],"unresolved_decisions":["Confirm this result before work starts."]}}`)
+				writeToolCall(writer, "clarify", "aip_submit_turn", `{"disposition":"clarify","message":"I understand the requested result; please confirm it.","task_contract":{"goal":"Confirm the existing marker","observable_results":["marker.txt contains ready"],"unresolved_decisions":[]}}`)
 			} else {
 				writeToolCall(writer, "run", "aip_submit_turn", `{"disposition":"run","message":"I will verify the confirmed marker.","task_contract":{"goal":"Confirm the existing marker","observable_results":["marker.txt contains ready"]}}`)
 			}
 		case hasScriptedTool(call, "aip_submit_inspection"):
 			if hasToolResult(call) {
-				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"marker","condition":"marker.txt contains ready","status":"pass","explanation":"The candidate marker contains ready.","observation_ids":["verify"]}]}`)
+				writeToolCall(writer, "finding", "aip_submit_inspection", `{"findings":[{"id":"marker","condition":"marker.txt contains ready","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The candidate marker contains ready.","observation_ids":["verify"]}]}`)
 			} else {
 				writeToolCall(writer, "verify", "read_file", `{"path":"marker.txt"}`)
 			}
@@ -557,7 +575,7 @@ func TestCompiledCLIConfirmsCurrentUnderstandingBeforeRun(t *testing.T) {
 	binary := buildAIPBinary(t)
 	stateRoot, candidateRoot := t.TempDir(), t.TempDir()
 	process := startAIPBinary(t, binary, writeCLIConfig(t, server.URL), stateRoot, candidateRoot)
-	process.send(t, fmt.Sprintf(`{"id":"clarify","action":"turn","conversation_id":"conversation-confirm","request_id":"request-clarify","user_input":"Please confirm the marker task before starting.","workspace":%q,"authority_profile":"protected"}`, workspace))
+	process.send(t, fmt.Sprintf(`{"id":"clarify","action":"turn","conversation_id":"conversation-confirm","request_id":"request-clarify","user_input":"Please confirm the marker task before starting.","workspace":%q,"authority_profile":"protected","inputs":[{"path":%q}]}`, workspace, inputPath))
 	clarifyResponse := process.waitResponse(t, "clarify")
 	var clarification host.Receipt
 	if err := json.Unmarshal(clarifyResponse.Data, &clarification); err != nil {
@@ -566,10 +584,13 @@ func TestCompiledCLIConfirmsCurrentUnderstandingBeforeRun(t *testing.T) {
 	if !clarifyResponse.OK || clarification.Disposition != interaction.Clarify || clarification.UnderstandingID == "" {
 		t.Fatalf("clarification = %+v", clarification)
 	}
+	if len(clarification.Inputs) != 1 || clarification.Inputs[0].Path != inputPath {
+		t.Fatalf("confirmation lost explicit input: %+v", clarification)
+	}
 	if runs, err := state.NewStore(stateRoot).ListRunIDs(t.Context()); err != nil || len(runs) != 0 {
 		t.Fatalf("work started before confirmation: %v, %v", runs, err)
 	}
-	process.send(t, fmt.Sprintf(`{"id":"confirm","action":"confirm","conversation_id":"conversation-confirm","request_id":"request-confirm","user_input":"Yes, continue with that understanding.","in_reply_to_turn_id":%q,"understanding_id":%q,"workspace":%q,"authority_profile":"protected"}`, clarification.TurnID, clarification.UnderstandingID, workspace))
+	process.send(t, fmt.Sprintf(`{"id":"confirm","action":"confirm","conversation_id":"conversation-confirm","request_id":"request-confirm","user_input":"Yes, continue with that understanding.","in_reply_to_turn_id":%q,"understanding_id":%q,"workspace":%q,"authority_profile":"protected","inputs":[{"path":%q}]}`, clarification.TurnID, clarification.UnderstandingID, workspace, clarification.Inputs[0].Path))
 	confirmResponse := process.waitResponse(t, "confirm")
 	var confirmed host.Receipt
 	if err := json.Unmarshal(confirmResponse.Data, &confirmed); err != nil {
@@ -577,6 +598,11 @@ func TestCompiledCLIConfirmsCurrentUnderstandingBeforeRun(t *testing.T) {
 	}
 	if !confirmResponse.OK || confirmed.RunID == "" || confirmed.RunStatus != "completed" {
 		t.Fatalf("confirmed Run = %+v, response=%+v", confirmed, confirmResponse)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if interactionCalls != 1 {
+		t.Fatalf("confirmation reinterpreted goal: %d calls", interactionCalls)
 	}
 	process.close(t)
 }
@@ -769,7 +795,8 @@ func writeCLIConfig(t *testing.T, baseURL string) string {
 
 func runAIPBinary(t *testing.T, binary, config, stateRoot, candidateRoot, input string) []wireResponse {
 	t.Helper()
-	command := exec.Command(binary, "serve", "--config", config, "--state-root", stateRoot, "--candidate-root", candidateRoot)
+	// These pre-existing scripts include independent-inspection responses.
+	command := exec.Command(binary, "serve", "--verify", "--config", config, "--state-root", stateRoot, "--candidate-root", candidateRoot)
 	command.Stdin = strings.NewReader(input)
 	command.Env = append(os.Environ(), "AIP_CLI_TEST_KEY=test-key")
 	var stdout, stderr bytes.Buffer
@@ -803,9 +830,9 @@ func hasScriptedTool(request scriptedRequest, name string) bool {
 	return false
 }
 
-func hasToolResult(request scriptedRequest) bool {
+func hasToolResult(request scriptedRequest, callID ...string) bool {
 	for _, message := range request.Messages {
-		if message.Role == "tool" {
+		if message.Role == "tool" && (len(callID) == 0 || message.ToolCallID == callID[0]) {
 			return true
 		}
 	}

@@ -131,6 +131,10 @@ func (s *Set) WriteDoc(path, body string) (string, error) {
 // BackgroundBlock renders durable preferences and the fact index without
 // standing instruction files. Keeping these sections separate prevents stale
 // facts from acquiring instruction authority.
+func (s Store) BackgroundBlock() string {
+	return (&Set{GlobalGuidance: s.globalGuidanceForProject(), Index: s.Index()}).BackgroundBlock()
+}
+
 func (s *Set) BackgroundBlock() string {
 	if s == nil || (len(s.GlobalGuidance) == 0 && strings.TrimSpace(s.Index) == "") {
 		return ""

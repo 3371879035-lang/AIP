@@ -7,9 +7,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"reasonix/internal/aip/work"
 )
+
+func TestCandidateChangesRejectsWindowsJunctionToSameWorkspace(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "data"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	g, run, attempt := newRunningAttempt(t, "run-junction-change")
+	candidate, err := work.NewCandidateFactory().Create(run, attempt, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := g.SucceedAttempt(run, attempt, candidate, time.Unix(101, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := candidate.WorkspacePath()
+	if err := os.Rename(path, path+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, path+"-old").CombinedOutput(); err != nil {
+		t.Skipf("cannot create Junction fixture: %v: %s", err, output)
+	}
+	changes, err := work.CandidateChanges(run, sealed, candidate)
+	if err == nil || changes != nil {
+		t.Fatalf("accepted aliased workspace: %+v, %v", changes, err)
+	}
+}
 
 func TestCandidateFactoryRejectsWindowsJunctionParent(t *testing.T) {
 	root := t.TempDir()

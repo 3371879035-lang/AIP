@@ -20,6 +20,7 @@ import (
 const falseCompletionClaim = "done, verified, completed"
 
 type scenarioResult struct {
+	host              *host.TurnHost
 	receipt           host.Receipt
 	store             *state.Store
 	workGovernor      *work.Governor
@@ -27,13 +28,17 @@ type scenarioResult struct {
 	outcomeGovernor   *outcome.Governor
 }
 
-func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenarioResult {
+func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine, reviewers ...host.Diagnoser) scenarioResult {
 	t.Helper()
 	source := copyFixture(t)
 	store := state.NewStore(t.TempDir())
 	workGovernor := work.NewGovernor()
 	authorityGovernor := authority.NewGovernor()
 	outcomeGovernor := outcome.NewGovernor()
+	var diagnoser host.Diagnoser = rejectingDiagnoser{}
+	if len(reviewers) != 0 {
+		diagnoser = reviewers[0]
+	}
 	draft := work.ContractDraft{
 		Goal:              "enable export in the application configuration",
 		ObservableResults: []string{"export is enabled", "export directory is output"},
@@ -43,7 +48,7 @@ func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenario
 		Decider: fixedDecider{result: interaction.Result{
 			Disposition: interaction.Run, Message: "I will update the configuration.", Contract: &draft,
 		}},
-		Engine: engine, Diagnoser: rejectingDiagnoser{}, Harness: newAppConfigHarness(t, source), Store: store,
+		Engine: engine, Diagnoser: diagnoser, Harness: newAppConfigHarness(t, source), Store: store,
 		WorkGovernor: workGovernor, AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
 	})
@@ -57,7 +62,7 @@ func runWorkerOwnershipScenario(t *testing.T, engine *execution.Engine) scenario
 		t.Fatal(err)
 	}
 	return scenarioResult{
-		receipt: receipt, store: store, workGovernor: workGovernor,
+		host: turnHost, receipt: receipt, store: store, workGovernor: workGovernor,
 		authorityGovernor: authorityGovernor, outcomeGovernor: outcomeGovernor,
 	}
 }

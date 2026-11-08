@@ -2,6 +2,8 @@ package outcome
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/work"
@@ -34,7 +36,7 @@ func (r AcceptanceRecord) UnmetConditions() []string {
 }
 func (r AcceptanceRecord) BlocksCompletion() bool { return r.blocksCompletion }
 
-func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, evidence []EvidenceRecord) (AcceptanceRecord, error) {
+func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, evidence []EvidenceRecord, taskSources ...VerifyRequest) (AcceptanceRecord, error) {
 	if g == nil || g.owner == nil || !validID(id) {
 		return AcceptanceRecord{}, fmt.Errorf("Outcome Governor and valid Acceptance id are required")
 	}
@@ -44,25 +46,29 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 		attempt.RunLineageID() != run.LineageID() || attempt.ContractIdentity() != contract.Identity() {
 		return AcceptanceRecord{}, fmt.Errorf("Acceptance requires one succeeded current AIP work chain")
 	}
-	if len(evidence) == 0 {
-		return AcceptanceRecord{}, fmt.Errorf("Acceptance requires recorded Evidence")
-	}
-
 	seen := make(map[string]struct{}, len(evidence))
 	seenFindings := make(map[string]struct{})
 	evidenceIDs := make([]string, 0, len(evidence))
-	// The confirmed contract owns coverage. A reporter can add a required
-	// safeguard, but cannot remove a condition or make it optional.
-	draft := contract.Draft()
+	if len(taskSources) > 1 {
+		return AcceptanceRecord{}, fmt.Errorf("Acceptance requires one task source")
+	}
+	targets := (VerifyRequest{Contract: contract}).AcceptanceConditions()
+	if len(taskSources) == 1 {
+		targets = taskSources[0].AcceptanceConditions()
+		if len(taskSources[0].UserRequests) == 0 || len(targets) == 0 || slices.ContainsFunc(targets, func(target string) bool { return strings.TrimSpace(target) == "" }) {
+			return AcceptanceRecord{}, fmt.Errorf("Acceptance task source is missing")
+		}
+	}
+	// User-authored sources (or explicitly supplied contracts) own coverage.
+	// The independent reporter assesses them; it cannot replace the whole task
+	// with its own checklist or promote an unrequested implementation choice.
 	conditions := make([]string, 0)
 	requiredConditions := make(map[string]bool)
 	observations := make(map[string]FindingStatus)
-	for _, group := range [][]string{draft.ObservableResults, draft.Constraints, draft.NonGoals} {
-		for _, condition := range group {
-			if !requiredConditions[condition] {
-				conditions = append(conditions, condition)
-				requiredConditions[condition] = true
-			}
+	for _, condition := range targets {
+		if !requiredConditions[condition] {
+			conditions = append(conditions, condition)
+			requiredConditions[condition] = true
 		}
 	}
 	contractConditions := len(conditions)
@@ -89,7 +95,8 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 		}
 		seenFindings[finding.ID] = struct{}{}
 		observations[finding.Condition] = combineFindingStatus(observations[finding.Condition], finding.Status)
-		if finding.Required && !requiredConditions[finding.Condition] {
+		grounded := len(taskSources) == 1 && taskSources[0].requiresFinding(finding, targets)
+		if (grounded || len(taskSources) == 0 && finding.Required) && !requiredConditions[finding.Condition] {
 			conditions = append(conditions, finding.Condition)
 			requiredConditions[finding.Condition] = true
 		}
@@ -99,7 +106,7 @@ func (g *Governor) Evaluate(id string, contract work.TaskContractRevision, run w
 	for index, condition := range conditions {
 		switch observations[condition] {
 		case FindingPass:
-			if index < contractConditions {
+			if index < contractConditions || len(taskSources) == 1 {
 				covered++
 			}
 		case FindingFail:

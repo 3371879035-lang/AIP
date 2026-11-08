@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const maxDocumentXMLBytes = 16 * 1024 * 1024
@@ -58,6 +59,9 @@ func extractDOCX(raw []byte, limit int) (string, bool, error) {
 			break
 		}
 		if len(text) > remaining {
+			for remaining > 0 && !utf8.RuneStart(text[remaining]) {
+				remaining--
+			}
 			output.WriteString(text[:remaining])
 			truncated = true
 			break

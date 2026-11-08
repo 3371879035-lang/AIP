@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
+workflow_root="$repo_root/testdata/upstream-release/workflows"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/reasonix-release-workflow-test.XXXXXX")"
 cleanup() {
 	case "$test_root" in
@@ -13,73 +14,73 @@ trap cleanup EXIT
 
 # Stable tags have one entrypoint and one protected environment. Reusable
 # publishers must verify that only that entrypoint can claim prior approval.
-[ "$(grep -Ec '^    environment: release$' "$repo_root/.github/workflows/release-stable.yml")" = "1" ]
-relay="$repo_root/.github/workflows/release-stable-trigger.yml"
+[ "$(grep -Ec '^    environment: release$' "$workflow_root/release-stable.yml")" = "1" ]
+relay="$workflow_root/release-stable-trigger.yml"
 grep -Eq 'actions: write' "$relay"
 grep -Eq "CONTROL_PLANE_REF.*default_branch" "$relay"
 grep -Eq "CONTROL_PLANE_REF !== 'main-v2'" "$relay"
 grep -Eq 'createWorkflowDispatch' "$relay"
 grep -Eq 'ref: process\.env\.CONTROL_PLANE_REF' "$relay"
 grep -Eq "workflow_id: 'release-stable\.yml'" \
-	"$repo_root/.github/workflows/release-stable-trigger.yml"
+	"$workflow_root/release-stable-trigger.yml"
 grep -Eq "allow_recovery: 'false'" \
-	"$repo_root/.github/workflows/release-stable-trigger.yml"
+	"$workflow_root/release-stable-trigger.yml"
 grep -Eq 'ALLOW_STABLE_RECOVERY:.*inputs\.allow_recovery' \
-	"$repo_root/.github/workflows/release-stable.yml"
+	"$workflow_root/release-stable.yml"
 grep -Fq 'bash scripts/validate-stable-candidate.sh "$RELEASE_VERSION" "$RELEASE_SHA"' \
-	"$repo_root/.github/workflows/release-stable.yml"
+	"$workflow_root/release-stable.yml"
 grep -Fq 'bash scripts/verify-release-push-ci.sh "$RELEASE_SHA"' \
-	"$repo_root/.github/workflows/release-stable.yml"
+	"$workflow_root/release-stable.yml"
 grep -Fq 'if: ${{ !inputs.allow_recovery }}' \
-	"$repo_root/.github/workflows/release-stable.yml"
+	"$workflow_root/release-stable.yml"
 test -x "$repo_root/scripts/validate-stable-candidate.sh"
 test -x "$repo_root/scripts/verify-release-push-ci.sh"
 for retired in release-preview.yml release-cli-trigger.yml release-desktop-trigger.yml; do
 	test ! -e "$repo_root/.github/workflows/$retired"
 done
-! sed -n '/^on:/,/^permissions:/p' "$repo_root/.github/workflows/release-npm.yml" |
+! sed -n '/^on:/,/^permissions:/p' "$workflow_root/release-npm.yml" |
 	grep -Eq 'push:|npm-v\*-\*'
-grep -Eq '^name: Prepare release$' "$repo_root/.github/workflows/prepare-release-notes.yml"
-[ "$(sed -n '/workflow_dispatch:/,/permissions:/p' "$repo_root/.github/workflows/prepare-release-notes.yml" | grep -Ec '^      [a-z_]+:$')" = "1" ]
+grep -Eq '^name: Prepare release$' "$workflow_root/prepare-release-notes.yml"
+[ "$(sed -n '/workflow_dispatch:/,/permissions:/p' "$workflow_root/prepare-release-notes.yml" | grep -Ec '^      [a-z_]+:$')" = "1" ]
 grep -Fq 'GitHub Actions could not open the PR; the reviewed branch is preserved.' \
-	"$repo_root/.github/workflows/prepare-release-notes.yml"
-if grep -Eq '^  push:$' "$repo_root/.github/workflows/release-stable.yml" ||
-	grep -Eq '^  push:$' "$repo_root/.github/workflows/release.yml" ||
-	grep -Eq '^  push:$' "$repo_root/.github/workflows/release-desktop.yml"; then
+	"$workflow_root/prepare-release-notes.yml"
+if grep -Eq '^  push:$' "$workflow_root/release-stable.yml" ||
+	grep -Eq '^  push:$' "$workflow_root/release.yml" ||
+	grep -Eq '^  push:$' "$workflow_root/release-desktop.yml"; then
 	echo "production workflow must be dispatched on protected main-v2, not run on a tag origin" >&2
 	exit 1
 fi
 for workflow in release.yml release-npm.yml release-desktop.yml; do
-	grep -Eq 'github\.workflow_ref' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'github\.ref_protected' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'inputs\.approved_sha' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'verify-release-tag\.sh' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'release-\{1\}\.yml' "$repo_root/.github/workflows/$workflow"
-	grep -Eq "needs\.cache-guard\.result == 'success'" "$repo_root/.github/workflows/$workflow"
+	grep -Eq 'github\.workflow_ref' "$workflow_root/$workflow"
+	grep -Eq 'github\.ref_protected' "$workflow_root/$workflow"
+	grep -Eq 'inputs\.approved_sha' "$workflow_root/$workflow"
+	grep -Eq 'verify-release-tag\.sh' "$workflow_root/$workflow"
+	grep -Eq 'release-\{1\}\.yml' "$workflow_root/$workflow"
+	grep -Eq "needs\.cache-guard\.result == 'success'" "$workflow_root/$workflow"
 done
-grep -Eq 'options: \[stable\]' "$repo_root/.github/workflows/release.yml"
-grep -A6 -E '^      channel:' "$repo_root/.github/workflows/release.yml" |
+grep -Eq 'options: \[stable\]' "$workflow_root/release.yml"
+grep -A6 -E '^      channel:' "$workflow_root/release.yml" |
 	grep -Eq 'default: stable'
-grep -Eq '^    environment: release$' "$repo_root/.github/workflows/release.yml"
+grep -Eq '^    environment: release$' "$workflow_root/release.yml"
 grep -Eq 'GORELEASER_CURRENT_TAG:.*needs\.resolve\.outputs\.tag' \
-	"$repo_root/.github/workflows/release.yml"
-grep -Eq 'bash scripts/resolve-cli-release\.sh' "$repo_root/.github/workflows/release.yml"
-grep -Eq 'git merge-base --is-ancestor.*origin/main-v2' "$repo_root/.github/workflows/release.yml"
-grep -Eq 'CLI Preview must tag current main-v2' "$repo_root/.github/workflows/release.yml"
-grep -Fq 'ALLOW_PREVIEW_RECOVERY: ${{ inputs.allow_preview_recovery }}' "$repo_root/.github/workflows/release.yml"
-grep -Eq 'Preview recovery requires the approved Preview orchestrator' "$repo_root/.github/workflows/release.yml"
-grep -Eq "channel == 'stable'.*HOMEBREW_TAP_TOKEN" "$repo_root/.github/workflows/release.yml"
+	"$workflow_root/release.yml"
+grep -Eq 'bash scripts/resolve-cli-release\.sh' "$workflow_root/release.yml"
+grep -Eq 'git merge-base --is-ancestor.*origin/main-v2' "$workflow_root/release.yml"
+grep -Eq 'CLI Preview must tag current main-v2' "$workflow_root/release.yml"
+grep -Fq 'ALLOW_PREVIEW_RECOVERY: ${{ inputs.allow_preview_recovery }}' "$workflow_root/release.yml"
+grep -Eq 'Preview recovery requires the approved Preview orchestrator' "$workflow_root/release.yml"
+grep -Eq "channel == 'stable'.*HOMEBREW_TAP_TOKEN" "$workflow_root/release.yml"
 grep -Fq 'name: Isolate release-control checkout from product git state' \
-	"$repo_root/.github/workflows/release.yml"
-grep -Fq "grep -qxF '/release-control/'" "$repo_root/.github/workflows/release.yml"
-grep -Fq 'git check-ignore -q release-control/' "$repo_root/.github/workflows/release.yml"
+	"$workflow_root/release.yml"
+grep -Fq "grep -qxF '/release-control/'" "$workflow_root/release.yml"
+grep -Fq 'git check-ignore -q release-control/' "$workflow_root/release.yml"
 release_control_isolation_line="$(
 	grep -n -m1 'name: Isolate release-control checkout from product git state' \
-		"$repo_root/.github/workflows/release.yml" | cut -d: -f1
+		"$workflow_root/release.yml" | cut -d: -f1
 )"
 goreleaser_action_line="$(
 	grep -n -m1 'uses: goreleaser/goreleaser-action@' \
-		"$repo_root/.github/workflows/release.yml" | cut -d: -f1
+		"$workflow_root/release.yml" | cut -d: -f1
 )"
 [ "$release_control_isolation_line" -lt "$goreleaser_action_line" ]
 
@@ -97,187 +98,185 @@ product_exclude="$product_git_common_dir/info/exclude"
 printf '%s\n' '/release-control/' >>"$product_exclude"
 git -C "$test_root/product-checkout" check-ignore -q release-control/
 [ -z "$(git -C "$test_root/product-checkout" status --porcelain --untracked-files=all)" ]
-grep -Eq "needs\.build\.result == 'success'" "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq "needs\.publish\.result == 'success'" "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'options: \[stable\]' "$repo_root/.github/workflows/release-desktop.yml"
-if sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$repo_root/.github/workflows/release-desktop.yml" |
+grep -Eq "needs\.build\.result == 'success'" "$workflow_root/release-desktop.yml"
+grep -Eq "needs\.publish\.result == 'success'" "$workflow_root/release-desktop.yml"
+grep -Eq 'options: \[stable\]' "$workflow_root/release-desktop.yml"
+if sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$workflow_root/release-desktop.yml" |
 	grep -Eqi 'preview|canary'; then
 	echo "Standalone Desktop dispatch must not expose a Preview or Canary choice" >&2
 	exit 1
 fi
-grep -Eq '^  resolve:$' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'sha:.*steps\.candidate\.outputs\.sha' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'bash scripts/resolve-desktop-candidate.sh' "$repo_root/.github/workflows/release-desktop.yml"
-[ "$(grep -Fc 'IN_ORCHESTRATOR: ${{ inputs.orchestrator }}' "$repo_root/.github/workflows/release-desktop.yml")" = "3" ]
-[ "$(grep -Fc 'name: Revalidate immutable Desktop candidate' "$repo_root/.github/workflows/release-desktop.yml")" = "2" ]
-[ "$(grep -Fc 'ref: ${{ needs.resolve.outputs.sha }}' "$repo_root/.github/workflows/release-desktop.yml")" -ge 4 ]
-[ "$(grep -Ec '^          path: release-control$' "$repo_root/.github/workflows/release-desktop.yml")" = "3" ]
-grep -Fq 'name: Checkout protected release verifier' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq './release-control/scripts/verify-windows-authenticode.ps1' "$repo_root/.github/workflows/release-desktop.yml"
-[ "$(grep -Fc 'ref: ${{ github.workflow_sha }}' "$repo_root/.github/workflows/release-desktop.yml")" -ge 2 ]
-[ "$(grep -Fc 'bash release-control/scripts/resolve-desktop-candidate.sh' "$repo_root/.github/workflows/release-desktop.yml")" = "2" ]
-[ "$(grep -Fc 'RELEASE_TAG: ${{ inputs.approved_cli_tag }}' "$repo_root/.github/workflows/release-desktop.yml")" = "3" ]
-if sed -n '/^  mirror:/,$p' "$repo_root/.github/workflows/release-desktop.yml" |
+grep -Eq '^  resolve:$' "$workflow_root/release-desktop.yml"
+grep -Eq 'sha:.*steps\.candidate\.outputs\.sha' "$workflow_root/release-desktop.yml"
+grep -Fq 'bash scripts/resolve-desktop-candidate.sh' "$workflow_root/release-desktop.yml"
+[ "$(grep -Fc 'IN_ORCHESTRATOR: ${{ inputs.orchestrator }}' "$workflow_root/release-desktop.yml")" = "3" ]
+[ "$(grep -Fc 'name: Revalidate immutable Desktop candidate' "$workflow_root/release-desktop.yml")" = "2" ]
+[ "$(grep -Fc 'ref: ${{ needs.resolve.outputs.sha }}' "$workflow_root/release-desktop.yml")" -ge 4 ]
+[ "$(grep -Ec '^          path: release-control$' "$workflow_root/release-desktop.yml")" = "3" ]
+grep -Fq 'name: Checkout protected release verifier' "$workflow_root/release-desktop.yml"
+grep -Fq './release-control/scripts/verify-windows-authenticode.ps1' "$workflow_root/release-desktop.yml"
+[ "$(grep -Fc 'ref: ${{ github.workflow_sha }}' "$workflow_root/release-desktop.yml")" -ge 2 ]
+[ "$(grep -Fc 'bash release-control/scripts/resolve-desktop-candidate.sh' "$workflow_root/release-desktop.yml")" = "2" ]
+[ "$(grep -Fc 'RELEASE_TAG: ${{ inputs.approved_cli_tag }}' "$workflow_root/release-desktop.yml")" = "3" ]
+if sed -n '/^  mirror:/,$p' "$workflow_root/release-desktop.yml" |
 	grep -Fq 'RELEASE_TAG: ${{ inputs.tag }}'; then
 	echo "Desktop mirror must revalidate the orchestrator-approved CLI tag" >&2
 	exit 1
 fi
 if sed -n '/name: publish release/,/name: mirror to R2/p' \
-	"$repo_root/.github/workflows/release-desktop.yml" |
+	"$workflow_root/release-desktop.yml" |
 	grep -Eq 'bash scripts/(resolve-desktop-candidate|validate-desktop-release-manifest|publish-desktop-github-release)\.sh'; then
 	echo "Desktop publish job uses candidate-controlled release scripts" >&2
 	exit 1
 fi
 if sed -n '/name: mirror to R2/,$p' \
-	"$repo_root/.github/workflows/release-desktop.yml" |
+	"$workflow_root/release-desktop.yml" |
 	grep -Eq 'bash scripts/(resolve-desktop-candidate|validate-desktop-release-manifest|verify-desktop-release-directory|decide-desktop-pointer-update)\.sh'; then
 	echo "Desktop mirror job uses candidate-controlled release scripts" >&2
 	exit 1
 fi
 if grep -Fq 'ref: ${{ inputs.approved_sha || inputs.tag || github.ref }}' \
-	"$repo_root/.github/workflows/release-desktop.yml"; then
+	"$workflow_root/release-desktop.yml"; then
 	echo "Desktop jobs must checkout the resolved immutable candidate SHA" >&2
 	exit 1
 fi
 grep -Fq "group: release-desktop-\${{ (inputs.channel == 'preview' || inputs.channel == 'canary') && 'preview' || 'stable' }}" \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Eq 'IN_PRODUCTION_SIGNING_SMOKE:.*inputs\.production_signing_smoke' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Eq 'IN_SIGNING_PREFLIGHT:.*inputs\.signing_preflight' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Fq "group: release-npm-\${{ inputs.channel || 'next' }}" \
-	"$repo_root/.github/workflows/release-npm.yml"
-sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$repo_root/.github/workflows/release-npm.yml" |
+	"$workflow_root/release-npm.yml"
+sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$workflow_root/release-npm.yml" |
 	grep -Eq 'default: stable'
-if sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$repo_root/.github/workflows/release-npm.yml" |
+if sed -n '/^  workflow_dispatch:/,/^  workflow_call:/p' "$workflow_root/release-npm.yml" |
 	grep -Eq '^          - canary$'; then
 	echo "Standalone npm dispatch must not expose public Canary publication" >&2
 	exit 1
 fi
-grep -Fq 'if: ${{ !inputs.orchestrated }}' "$repo_root/.github/workflows/release-npm.yml"
-grep -Fq 'Publish or recover immutable npm packages' "$repo_root/.github/workflows/release-npm.yml"
+grep -Fq 'if: ${{ !inputs.orchestrated }}' "$workflow_root/release-npm.yml"
+grep -Fq 'Publish or recover immutable npm packages' "$workflow_root/release-npm.yml"
 grep -Fq 'publishPackages' "$repo_root/npm/build.mjs"
-grep -Eq 'signing-policy-slug: release-signing' "$repo_root/.github/workflows/release-desktop.yml"
-if grep -Eq 'signing-policy-slug:.*test-signing' "$repo_root/.github/workflows/release-desktop.yml"; then
+grep -Eq 'signing-policy-slug: release-signing' "$workflow_root/release-desktop.yml"
+if grep -Eq 'signing-policy-slug:.*test-signing' "$workflow_root/release-desktop.yml"; then
 	echo "public desktop workflow must not use the SignPath test certificate" >&2
 	exit 1
 fi
-grep -Eq 'SIGNPATH_RELEASE_SIGNING_ATTESTATION does not match' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^      signing_preflight:$' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^      signing_preflight_verified:$' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^  signing-contract:$' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^  attest-signing-contract:$' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^      production_signing_smoke:$' "$repo_root/.github/workflows/release-desktop.yml"
+grep -Eq 'SIGNPATH_RELEASE_SIGNING_ATTESTATION does not match' "$workflow_root/release-desktop.yml"
+grep -Eq '^      signing_preflight:$' "$workflow_root/release-desktop.yml"
+grep -Eq '^      signing_preflight_verified:$' "$workflow_root/release-desktop.yml"
+grep -Eq '^  signing-contract:$' "$workflow_root/release-desktop.yml"
+grep -Eq '^  attest-signing-contract:$' "$workflow_root/release-desktop.yml"
+grep -Eq '^      production_signing_smoke:$' "$workflow_root/release-desktop.yml"
 grep -Eq "needs\.build\.result == 'success'.*!inputs\.production_signing_smoke.*!inputs\.signing_preflight" \
-	"$repo_root/.github/workflows/release-desktop.yml"
-[ "$(grep -Ec 'wait-for-completion: false' "$repo_root/.github/workflows/release-desktop.yml")" = "2" ]
-[ "$(grep -Ec 'complete-signpath-request\.ps1' "$repo_root/.github/workflows/release-desktop.yml")" = "2" ]
-[ "$(grep -Ec -- '-WaitForExternalApproval:\$waitForExternalApproval' "$repo_root/.github/workflows/release-desktop.yml")" = "2" ]
-[ "$(grep -Ec 'signpath-api-url' "$repo_root/.github/workflows/release-desktop.yml")" = "0" ]
+	"$workflow_root/release-desktop.yml"
+[ "$(grep -Ec 'wait-for-completion: false' "$workflow_root/release-desktop.yml")" = "2" ]
+[ "$(grep -Ec 'complete-signpath-request\.ps1' "$workflow_root/release-desktop.yml")" = "2" ]
+[ "$(grep -Ec -- '-WaitForExternalApproval:\$waitForExternalApproval' "$workflow_root/release-desktop.yml")" = "2" ]
+[ "$(grep -Ec 'signpath-api-url' "$workflow_root/release-desktop.yml")" = "0" ]
 grep -Eq 'steps\.submit-windows-payload\.outputs\.signing-request-id' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Eq 'steps\.submit-windows-installer\.outputs\.signing-request-id' \
-	"$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'artifact-configuration-slug: windows-payload' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'artifact-configuration-slug: windows-installer-v2' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq -- '-RequireTrusted:$true' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq '^  signpath-preflight:$' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'signing_preflight: true' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'signing_preflight_verified: true' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'needs: \[authorize, signpath-preflight\]' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'name: Require R2 for Preview' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq "channel == 'preview'.*HAS_R2 != 'true'" "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'name: Validate generated manifest before publication' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Eq 'name: Validate R2 manifest before upload' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'scripts/publish-desktop-github-release.sh' "$repo_root/.github/workflows/release-desktop.yml"
-if grep -Eq 'gh release create .*dist/' "$repo_root/.github/workflows/release-desktop.yml"; then
+	"$workflow_root/release-desktop.yml"
+grep -Eq 'artifact-configuration-slug: windows-payload' "$workflow_root/release-desktop.yml"
+grep -Eq 'artifact-configuration-slug: windows-installer-v2' "$workflow_root/release-desktop.yml"
+grep -Fq -- '-RequireTrusted:$true' "$workflow_root/release-desktop.yml"
+grep -Eq '^  signpath-preflight:$' "$workflow_root/release-stable.yml"
+grep -Eq 'signing_preflight: true' "$workflow_root/release-stable.yml"
+grep -Eq 'signing_preflight_verified: true' "$workflow_root/release-stable.yml"
+grep -Eq 'needs: \[authorize, signpath-preflight\]' "$workflow_root/release-stable.yml"
+grep -Eq 'name: Require R2 for Preview' "$workflow_root/release-desktop.yml"
+grep -Eq "channel == 'preview'.*HAS_R2 != 'true'" "$workflow_root/release-desktop.yml"
+grep -Eq 'name: Validate generated manifest before publication' "$workflow_root/release-desktop.yml"
+grep -Eq 'name: Validate R2 manifest before upload' "$workflow_root/release-desktop.yml"
+grep -Fq 'scripts/publish-desktop-github-release.sh' "$workflow_root/release-desktop.yml"
+if grep -Eq 'gh release create .*dist/' "$workflow_root/release-desktop.yml"; then
 	echo "Desktop release publication must recover an existing GitHub release" >&2
 	exit 1
 fi
-grep -Fq 'scripts/decide-desktop-pointer-update.sh' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'scripts/verify-desktop-release-directory.sh' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'scripts/compare-desktop-release-manifests.sh' "$repo_root/.github/workflows/release-desktop.yml"
+grep -Fq 'scripts/decide-desktop-pointer-update.sh' "$workflow_root/release-desktop.yml"
+grep -Fq 'scripts/verify-desktop-release-directory.sh' "$workflow_root/release-desktop.yml"
+grep -Fq 'scripts/compare-desktop-release-manifests.sh' "$workflow_root/release-desktop.yml"
 grep -Fq 'go -C release-control/desktop build -o "$signature_verifier" ./cmd/sign' \
-	"$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'verify_signature_directory assets' "$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
+grep -Fq 'verify_signature_directory assets' "$workflow_root/release-desktop.yml"
 grep -Fq 'verify_signature_directory "$existing_directory"' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Fq -- '--allow-authenticated-payload-differences' \
-	"$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'cp "$payload" "assets/$payload_relative"' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'cp "$signature" "assets/$relative"' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'verify-desktop-release-manifest-assets.sh' "$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
+grep -Fq 'cp "$payload" "assets/$payload_relative"' "$workflow_root/release-desktop.yml"
+grep -Fq 'cp "$signature" "assets/$relative"' "$workflow_root/release-desktop.yml"
+grep -Fq 'verify-desktop-release-manifest-assets.sh' "$workflow_root/release-desktop.yml"
 grep -Fq 'verify_signature_directory "$published_directory"' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 manifest_adoption_line="$(grep -nF 'cp "$existing_directory/latest.json" assets/latest.json' \
-	"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1)"
+	"$workflow_root/release-desktop.yml" | cut -d: -f1)"
 authenticated_compare_line="$(grep -nF -- '--allow-authenticated-payload-differences assets "$existing_directory"' \
-	"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1)"
+	"$workflow_root/release-desktop.yml" | cut -d: -f1)"
 if [ -z "$manifest_adoption_line" ] || [ -z "$authenticated_compare_line" ] ||
 	[ "$manifest_adoption_line" -ge "$authenticated_compare_line" ]; then
 	echo "Desktop recovery must adopt a validated existing manifest before directory comparison" >&2
 	exit 1
 fi
-grep -Fq 'download_optional "preview/latest.json"' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'download_optional "canary/latest.json"' "$repo_root/.github/workflows/release-desktop.yml"
+grep -Fq 'download_optional "preview/latest.json"' "$workflow_root/release-desktop.yml"
+grep -Fq 'download_optional "canary/latest.json"' "$workflow_root/release-desktop.yml"
 grep -Fq '"legacy-${current_channel}" "$current_version" "$current_base"' \
-	"$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
 grep -Fq 'legacy-preview "$current_version" "$legacy_preview_base"' \
-	"$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'publish_pointer canary' "$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'publish_pointer preview' "$repo_root/.github/workflows/release-desktop.yml"
+	"$workflow_root/release-desktop.yml"
+grep -Fq 'publish_pointer canary' "$workflow_root/release-desktop.yml"
+grep -Fq 'publish_pointer preview' "$workflow_root/release-desktop.yml"
 grep -Fq 'cmp -s /tmp/reasonix-desktop-canary-latest.json /tmp/reasonix-desktop-preview-latest.json' \
-	"$repo_root/.github/workflows/release-desktop.yml"
-grep -Fq 'steps.mirror_r2.outputs.pointer_moved' "$repo_root/.github/workflows/release-desktop.yml"
-if grep -Fq 'aws s3 cp assets/ "s3://${R2_BUCKET}/preview/"' "$repo_root/.github/workflows/release-desktop.yml" ||
-	grep -Fq 'aws s3 cp assets/ "s3://${R2_BUCKET}/canary/"' "$repo_root/.github/workflows/release-desktop.yml"; then
+	"$workflow_root/release-desktop.yml"
+grep -Fq 'steps.mirror_r2.outputs.pointer_moved' "$workflow_root/release-desktop.yml"
+if grep -Fq 'aws s3 cp assets/ "s3://${R2_BUCKET}/preview/"' "$workflow_root/release-desktop.yml" ||
+	grep -Fq 'aws s3 cp assets/ "s3://${R2_BUCKET}/canary/"' "$workflow_root/release-desktop.yml"; then
 	echo "Desktop public pointers must contain only latest.json, not mutable asset copies" >&2
 	exit 1
 fi
 
 desktop_generated_validation_line="$(
 	grep -n -m1 'name: Validate generated manifest before publication' \
-		"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1
+		"$workflow_root/release-desktop.yml" | cut -d: -f1
 )"
 desktop_github_publish_line="$(
 	grep -n -m1 'name: Publish GitHub release' \
-		"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1
+		"$workflow_root/release-desktop.yml" | cut -d: -f1
 )"
 desktop_r2_validation_line="$(
 	grep -n -m1 'name: Validate R2 manifest before upload' \
-		"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1
+		"$workflow_root/release-desktop.yml" | cut -d: -f1
 )"
 desktop_r2_upload_line="$(
 	grep -n -m1 'name: Mirror immutable assets and advance R2 pointer' \
-		"$repo_root/.github/workflows/release-desktop.yml" | cut -d: -f1
+		"$workflow_root/release-desktop.yml" | cut -d: -f1
 )"
 [ "$desktop_generated_validation_line" -lt "$desktop_github_publish_line" ]
 [ "$desktop_r2_validation_line" -lt "$desktop_r2_upload_line" ]
-grep -Eq '^  postflight:$' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'verify-stable-release-artifacts\.sh' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'name: Upload reviewed release notes' "$repo_root/.github/workflows/release-stable.yml"
-grep -Eq 'name: orchestrator-reviewed-release-notes' "$repo_root/.github/workflows/release-stable.yml"
+grep -Eq '^  postflight:$' "$workflow_root/release-stable.yml"
+grep -Eq 'verify-stable-release-artifacts\.sh' "$workflow_root/release-stable.yml"
+grep -Eq 'name: Upload reviewed release notes' "$workflow_root/release-stable.yml"
+grep -Eq 'name: orchestrator-reviewed-release-notes' "$workflow_root/release-stable.yml"
 for channel in cli npm desktop; do
-	grep -Eq '^      publish_'"$channel"':' "$repo_root/.github/workflows/release-stable.yml"
-	grep -Eq "inputs\.publish_$channel" "$repo_root/.github/workflows/release-stable.yml"
+	grep -Eq '^      publish_'"$channel"':' "$workflow_root/release-stable.yml"
+	grep -Eq "inputs\.publish_$channel" "$workflow_root/release-stable.yml"
 done
 
-# The checked-in SignPath policy contract is the single source of truth for the
-# provider allowlist and every top-level workflow that can reach signing.
-go run ./cmd/signpath-contract validate
-contract_fingerprint="$(go run ./cmd/signpath-contract fingerprint)"
-grep -Eq '^v1:[0-9a-f]{64}$' <<<"$contract_fingerprint"
-grep -Eq 'public postflight will still verify it' "$repo_root/.github/workflows/release-stable.yml"
+# Validate the inherited contract in a disposable layout, and check that the
+# active AIP workflow graph no longer reaches upstream signing.
+go test ./cmd/signpath-contract -count=1
+grep -Eq 'public postflight will still verify it' "$workflow_root/release-stable.yml"
 for workflow in release.yml release-desktop.yml; do
-	grep -Eq 'name: Download orchestrator-reviewed release notes' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'name: orchestrator-reviewed-release-notes' "$repo_root/.github/workflows/$workflow"
-	grep -Eq 'if: \$\{\{ !inputs\.orchestrated' "$repo_root/.github/workflows/$workflow"
+	grep -Eq 'name: Download orchestrator-reviewed release notes' "$workflow_root/$workflow"
+	grep -Eq 'name: orchestrator-reviewed-release-notes' "$workflow_root/$workflow"
+	grep -Eq 'if: \$\{\{ !inputs\.orchestrated' "$workflow_root/$workflow"
 done
 
 # CLI clients and the website consume separate Stable and Preview pointers. The
 # publisher must validate every public archive before moving a pointer, retain an
 # immutable per-tag record, and leave both public pointers untouched for RCs.
-cli_release_workflow="$repo_root/.github/workflows/release.yml"
+cli_release_workflow="$workflow_root/release.yml"
 grep -Eq 'name: Publish CLI release metadata to R2' "$cli_release_workflow"
 grep -Fq 'cli/releases/${TAG}/latest.json' "$cli_release_workflow"
 grep -Fq 'cli/${channel}/latest.json' "$cli_release_workflow"
@@ -1130,7 +1129,7 @@ expect_invalid_desktop_manifest "a non-official asset base" preview "$desktop_pr
 
 # Release notes use one deterministic branch per official version. Failure to
 # open the PR must preserve that branch and print an exact manual handoff.
-prepare_notes="$repo_root/.github/workflows/prepare-release-notes.yml"
+prepare_notes="$workflow_root/prepare-release-notes.yml"
 if grep -Eq '^      (target_pr|from_tag):$' "$prepare_notes"; then
 	echo "Prepare release must expose only the official version input" >&2
 	exit 1

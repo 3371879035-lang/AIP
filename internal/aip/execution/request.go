@@ -6,20 +6,38 @@ import (
 	"path/filepath"
 	"strings"
 
+	"reasonix/internal/agent"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/event"
+	"reasonix/internal/provider"
+	"reasonix/internal/tool"
 )
 
 type Request struct {
-	RunID        string
-	AttemptID    string
-	Workspace    string
-	Contract     work.TaskContractRevision
-	Authority    authority.Grant
-	Approver     authority.ActionApprover
-	Sink         event.Sink
-	Observations []string
+	RunID     string
+	AttemptID string
+	Workspace string
+	// Product application facts are not Worker write permissions or outcomes.
+	ProjectWorkspace string
+	ApplicationMode  string
+	// Bound interaction capability; execution can propose a choice, not own it.
+	DeliveryPreference tool.Tool
+	Contract           work.TaskContractRevision
+	Authority          authority.Grant
+	Approver           authority.ActionApprover
+	Sink               event.Sink
+	Observations       []string
+	// ContextPath is Host-owned private history, outside the candidate tree.
+	ContextPath string
+	// Session and SaveMessages are supplied by the conversation owner. Execution
+	// uses its history rather than maintaining a second product conversation.
+	Session      *agent.Session
+	SaveMessages func([]provider.Message) error
+	// ReceiveInput uses the same owner and commit contract as agent.ProtocolRequest.
+	ReceiveInput func(context.Context, []provider.Message) ([]provider.Message, error)
+	// AdditionalInputs reads consumed attachment identities from the conversation.
+	AdditionalInputs func() ([]work.InputArtifact, error)
 	// Review observes changed work followed by a tool error, before the next call.
 	// The host supplies governance; the execution engine only supplies facts.
 	Review func(context.Context, []Fact) (string, error)
@@ -28,7 +46,6 @@ type Request struct {
 type Result struct {
 	Facts         []Fact
 	CandidateRoot string
-	WorkerMessage string
 }
 
 func ValidateRequest(request Request) error {
@@ -93,16 +110,13 @@ func ValidateResult(request Request, result Result) error {
 		}
 		if fact.WorkerOutput != nil {
 			workerMessageFacts++
-			if fact.WorkerOutput.Text != result.WorkerMessage {
-				return fmt.Errorf("Fact %d worker message does not match Result", index)
-			}
 		}
 	}
 	if setupFailure && implementationObserved {
 		return fmt.Errorf("setup failure contradicts observed implementation facts")
 	}
-	if strings.TrimSpace(result.WorkerMessage) != "" && workerMessageFacts != 1 {
-		return fmt.Errorf("WorkerMessage requires exactly one matching Fact")
+	if workerMessageFacts > 1 {
+		return fmt.Errorf("execution result contains multiple worker reports")
 	}
 	return nil
 }

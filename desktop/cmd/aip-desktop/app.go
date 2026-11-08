@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
-
 	aipapp "reasonix/internal/aip/app"
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/host"
@@ -28,6 +26,7 @@ type sessionAPI interface {
 	Workspace() string
 	Submit(context.Context, product.Turn) (host.Receipt, error)
 	Continue(context.Context, string, string) (host.Receipt, error)
+	Verify(context.Context, string, string) (host.Receipt, error)
 	Subscribe(context.Context, uint64) (<-chan host.Event, func(), error)
 	History() ([]interaction.HistoryItem, error)
 	Inspect(string) (host.Receipt, error)
@@ -60,14 +59,15 @@ type sessionRecord struct {
 }
 
 type SessionRequest struct {
-	SessionID      string   `json:"session_id"`
-	ConversationID string   `json:"conversation_id,omitempty"`
-	Workspace      string   `json:"workspace"`
-	Model          string   `json:"model,omitempty"`
-	Effort         string   `json:"effort,omitempty"`
-	Authority      string   `json:"authority"`
-	Network        bool     `json:"network"`
-	AccessRoots    []string `json:"access_roots,omitempty"`
+	SessionID            string   `json:"session_id"`
+	ConversationID       string   `json:"conversation_id,omitempty"`
+	Workspace            string   `json:"workspace"`
+	Model                string   `json:"model,omitempty"`
+	Effort               string   `json:"effort,omitempty"`
+	Authority            string   `json:"authority"`
+	Network              bool     `json:"network"`
+	VerifyBeforeDelivery bool     `json:"verify_before_delivery,omitempty"`
+	AccessRoots          []string `json:"access_roots,omitempty"`
 }
 
 type SessionView struct {
@@ -94,8 +94,9 @@ type SubmitRequest struct {
 }
 
 type ContinueRequest struct {
-	RequestID string `json:"request_id,omitempty"`
-	RunID     string `json:"run_id"`
+	RequestID        string `json:"request_id,omitempty"`
+	RunID            string `json:"run_id"`
+	VerificationOnly bool   `json:"verification_only,omitempty"`
 }
 
 type DeliveryRequest struct {
@@ -120,11 +121,7 @@ func NewApp() (*App, error) {
 	}
 	app := &App{sessions: map[string]*sessionRecord{}}
 	app.factory = composeProductSession(layout.StateRoot, layout.CandidateRoot)
-	app.emit = func(name string, payload any) {
-		if app.ctx != nil {
-			runtime.EventsEmit(app.ctx, name, payload)
-		}
-	}
+	app.emit = func(string, any) {}
 	return app, nil
 }
 
@@ -221,8 +218,37 @@ func (app *App) Continue(sessionID string, request ContinueRequest) (host.Receip
 		return host.Receipt{}, err
 	}
 	return app.withEvents(record, func(ctx context.Context) (host.Receipt, error) {
+		if request.VerificationOnly {
+			return record.session.Verify(ctx, request.RequestID, request.RunID)
+		}
 		return record.session.Continue(ctx, request.RequestID, request.RunID)
 	})
+}
+
+// QueueInput must not wait behind the action lock held by the active Submit.
+func (app *App) QueueInput(sessionID, runID, requestID, text string, inputs []InputRequest) error {
+	record, err := app.session(sessionID)
+	if err != nil {
+		return err
+	}
+	record.operation.Lock()
+	if record.cancel == nil {
+		record.operation.Unlock()
+		return fmt.Errorf("work is no longer running; keep the message and submit normally")
+	}
+	session := record.session
+	record.operation.Unlock()
+	input, ok := session.(interface {
+		QueueInput(context.Context, string, string, string, ...work.InputSpec) error
+	})
+	if !ok {
+		return fmt.Errorf("work input is unavailable")
+	}
+	specs := make([]work.InputSpec, 0, len(inputs))
+	for _, item := range inputs {
+		specs = append(specs, work.InputSpec(item))
+	}
+	return input.QueueInput(app.context(), runID, requestID, text, specs...)
 }
 
 func (app *App) History(sessionID string) ([]interaction.HistoryItem, error) {
@@ -294,7 +320,7 @@ func (app *App) Models(workspace string) ([]ModelView, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.LoadForRootReadOnly(root)
+	cfg, err := desktopConfig(root)
 	if err != nil {
 		return nil, err
 	}
@@ -306,28 +332,6 @@ func (app *App) Models(workspace string) ([]ModelView, error) {
 		}
 	}
 	return models, nil
-}
-
-func (app *App) ChooseWorkspace() (string, error) {
-	if app.ctx == nil {
-		return "", fmt.Errorf("desktop is not ready")
-	}
-	return runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{Title: "Select AIP workspace"})
-}
-
-func (app *App) ChooseInputs() ([]InputRequest, error) {
-	if app.ctx == nil {
-		return nil, fmt.Errorf("desktop is not ready")
-	}
-	paths, err := runtime.OpenMultipleFilesDialog(app.ctx, runtime.OpenDialogOptions{Title: "Select task inputs"})
-	if err != nil {
-		return nil, err
-	}
-	inputs := make([]InputRequest, 0, len(paths))
-	for _, path := range paths {
-		inputs = append(inputs, InputRequest{Path: path, DisplayName: filepath.Base(path)})
-	}
-	return inputs, nil
 }
 
 func (app *App) withEvents(record *sessionRecord, action func(context.Context) (host.Receipt, error)) (host.Receipt, error) {
@@ -392,11 +396,7 @@ func sessionView(id string, record *sessionRecord) SessionView {
 func cleanWorkspace(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		var err error
-		path, err = os.Getwd()
-		if err != nil {
-			return "", err
-		}
+		return "", nil
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -412,9 +412,16 @@ func cleanWorkspace(path string) (string, error) {
 	return filepath.Clean(absolute), nil
 }
 
+func desktopConfig(workspace string) (*config.Config, error) {
+	if workspace == "" {
+		return config.LoadUserConfigReadOnly()
+	}
+	return config.LoadForRootReadOnly(workspace)
+}
+
 func composeProductSession(stateRoot, candidateRoot string) sessionFactory {
 	return func(ctx context.Context, request SessionRequest) (sessionAPI, error) {
-		cfg, err := config.LoadForRootReadOnly(request.Workspace)
+		cfg, err := desktopConfig(request.Workspace)
 		if err != nil {
 			return nil, fmt.Errorf("load model configuration: %w", err)
 		}
@@ -423,9 +430,9 @@ func composeProductSession(stateRoot, candidateRoot string) sessionFactory {
 			selection.Effort = &effort
 		}
 		turnHost, err := aipapp.Compose(ctx, aipapp.Options{
-			Models:           &model.Options{Config: cfg, Interaction: selection, Execution: selection},
-			ExecutionPlugins: append([]config.PluginEntry(nil), cfg.Plugins...),
-			StateRoot:        stateRoot, CandidateRoot: candidateRoot,
+			Models:               &model.Options{Config: cfg, Interaction: selection, Execution: selection},
+			VerifyBeforeDelivery: request.VerifyBeforeDelivery,
+			StateRoot:            stateRoot, CandidateRoot: candidateRoot,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("compose AIP runtime: %w", err)

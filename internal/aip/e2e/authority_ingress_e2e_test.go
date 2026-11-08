@@ -249,6 +249,62 @@ func TestAuthorizedExternalDOCXIsMaterializedInsideOneAIPRun(t *testing.T) {
 	}
 }
 
+func TestIndependentVerificationReadsAuthorizedPDFWithoutProcessAuthority(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	source := copyFixture(t)
+	path := filepath.Join(t.TempDir(), "requirements.pdf")
+	writeTextPDF(t, path, "Enable export to output - pdf-reference-291")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := testutil.NewMock("independent-pdf-checker",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "pdf", Name: "inspect_artifact", Arguments: `{"path":` + quoted(path) + `}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "config", Name: "read_file", Arguments: `{"path":"config/app.json"}`}}},
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "finish", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"enabled","condition":"export is enabled","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The PDF requirement and actual candidate configuration agree.","observation_ids":["pdf","config"]},{"id":"directory","condition":"export directory is output","status":"pass","unverified_parts":[],"scope":"artifact","explanation":"The observed output setting matches the PDF requirement.","observation_ids":["pdf","config"]}]}`}}},
+	)
+	harness, err := outcome.NewInspectionHarness(checker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := work.ContractDraft{Goal: "apply the supplied requirements", ObservableResults: []string{"export is enabled", "export directory is output"}}
+	turnHost, err := host.New(host.Dependencies{
+		Decider:   fixedDecider{result: interaction.Result{Disposition: interaction.Run, Message: "Apply the supplied requirements.", Contract: &draft}},
+		Engine:    newScriptedEngine(t, engineScript{Content: correctConfig, WorkerMessage: "Configuration prepared."}),
+		Diagnoser: rejectingDiagnoser{}, Harness: harness, Store: state.NewStore(t.TempDir()),
+		WorkGovernor: work.NewGovernor(), AuthorityGovernor: authority.NewGovernor(), OutcomeGovernor: outcome.NewGovernor(),
+		CandidateRoot: t.TempDir(), Clock: &sequenceClock{next: time.Unix(100, 0).UTC()}, IDs: &sequenceIDs{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := inputScope(source, path)
+	for _, capability := range scope.Custom.Capabilities {
+		if capability == authority.ExecuteLocalProcess {
+			t.Fatal("fixture accidentally grants process execution")
+		}
+	}
+	receipt, err := turnHost.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Apply this PDF requirement.", Workspace: source, Inputs: []work.InputSpec{{Path: path}}, Authority: scope})
+	if err != nil || receipt.RunStatus != work.RunCompleted || receipt.Verification != outcome.Verified {
+		t.Fatalf("PDF verification=%+v, %v", receipt, err)
+	}
+	requests := checker.Requests()
+	if len(requests) != 3 || !requestContains(requests[1], "pdf-reference-291") || !requestContains(requests[1], "AIP native PDF reader") {
+		t.Fatalf("independent reader did not receive PDF facts: %+v", requests)
+	}
+	for _, request := range requests {
+		for _, tool := range request.Tools {
+			if tool.Name == "bash" {
+				t.Fatal("PDF reading enabled process execution")
+			}
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("verification changed its PDF reference")
+	}
+}
+
 func writeTaskDOCX(t *testing.T, path, documentXML string) {
 	t.Helper()
 	var data bytes.Buffer

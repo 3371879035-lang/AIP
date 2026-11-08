@@ -12,6 +12,7 @@ import (
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/product"
 	"reasonix/internal/aip/work"
+	"reasonix/internal/permission"
 )
 
 type recordingEndpoint struct {
@@ -21,6 +22,34 @@ type recordingEndpoint struct {
 	appliedRun      string
 	appliedDelivery string
 	answered        string
+}
+
+type inputEndpoint struct {
+	*recordingEndpoint
+	conversation, run, request, text string
+	inputs                           []work.InputSpec
+}
+
+func (e *inputEndpoint) QueueInput(_ context.Context, conversation, run, request, text string, inputs ...work.InputSpec) error {
+	e.conversation, e.run, e.request, e.text = conversation, run, request, text
+	e.inputs = inputs
+	return nil
+}
+
+func TestSessionWorkInputResolvesAttachmentsWithoutStartingAnotherTurn(t *testing.T) {
+	endpoint := &inputEndpoint{recordingEndpoint: &recordingEndpoint{}}
+	root := t.TempDir()
+	session, err := product.NewSession(product.SessionOptions{Host: endpoint, ConversationID: "c", Workspace: root, Authority: authority.Selection{Profile: authority.Auto}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := work.InputSpec{Path: "notes.docx", DisplayName: "Notes"}
+	if err := session.QueueInput(context.Background(), "r", "i", "", input); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.conversation != "c" || endpoint.run != "r" || endpoint.request != "i" || len(endpoint.turns) != 0 || len(endpoint.inputs) != 1 || endpoint.inputs[0].Path != filepath.Join(root, "notes.docx") || input.Path != "notes.docx" {
+		t.Fatalf("wrong input projection: %+v", endpoint)
+	}
 }
 
 func (endpoint *recordingEndpoint) HandleTurn(_ context.Context, request host.TurnRequest) (host.Receipt, error) {
@@ -125,6 +154,44 @@ func TestTurnMayNarrowOrChangeTheNextAuthoritySelectionWithoutMutatingTheSession
 	}
 	if got := session.Authority().Profile; got != authority.Auto {
 		t.Fatalf("session default Authority mutated to %q", got)
+	}
+}
+
+func TestSessionPolicySnapshotsDoNotShareMutableRules(t *testing.T) {
+	policy := permission.New("deny", []string{"Edit(src/**)"}, []string{"Edit(review/**)"}, []string{"Edit(private/**)"}).
+		WithSessionAllow([]string{"Edit(review/approved.txt)"}).WithAllowDynamicBashFallback(true)
+	want := permission.New("deny", []string{"Edit(src/**)"}, []string{"Edit(review/**)"}, []string{"Edit(private/**)"}).
+		WithSessionAllow([]string{"Edit(review/approved.txt)"}).WithAllowDynamicBashFallback(true)
+	endpoint := &recordingEndpoint{}
+	session, err := product.NewSession(product.SessionOptions{
+		Host: endpoint, ConversationID: "policy-snapshots",
+		Authority: authority.Selection{Profile: authority.Custom, Custom: &authority.Scope{ToolPolicy: &policy}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(p *permission.Policy) {
+		p.Mode = permission.Allow
+		p.AllowDynamicBash = false
+		p.Allow[0].Subject = "changed"
+		p.Ask[0].Subject = "changed"
+		p.Deny[0].Subject = "changed"
+		p.SessionAllow[0].Subject = "changed"
+	}
+	mutate(&policy)
+	if got := session.Authority().Custom.ToolPolicy; !reflect.DeepEqual(got, &want) {
+		t.Fatalf("caller changed session policy: %+v", got)
+	}
+	mutate(session.Authority().Custom.ToolPolicy)
+	if _, err := session.Submit(context.Background(), product.Turn{Text: "inspect"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := endpoint.turns[0].Authority.Custom.ToolPolicy; !reflect.DeepEqual(got, &want) {
+		t.Fatalf("getter changed submitted policy: %+v", got)
+	}
+	mutate(endpoint.turns[0].Authority.Custom.ToolPolicy)
+	if got := session.Authority().Custom.ToolPolicy; !reflect.DeepEqual(got, &want) {
+		t.Fatalf("submitted request changed session policy: %+v", got)
 	}
 }
 

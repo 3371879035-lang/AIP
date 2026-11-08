@@ -16,16 +16,22 @@ import (
 	"reasonix/internal/aip/model"
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/state"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/config"
 	"reasonix/internal/provider"
 )
 
 type Options struct {
+	// NativeAccessToken is borrowed for the Host lifetime. Provisioning owns it;
+	// it is not persisted, disclosed, or inferred from a model request.
+	NativeAccessToken    uintptr          `json:"-"`
+	ToolBoundary         toolset.Boundary `json:"-"`
 	Models               *model.Options
 	InteractionProvider  provider.Provider
 	ExecutionProvider    provider.Provider
 	VerificationProvider provider.Provider
+	VerifyBeforeDelivery bool // Opt-in; ordinary work is delivered as unverified.
 	ExecutionTools       []string
 	ExecutionPlugins     []config.PluginEntry
 	Harness              outcome.Harness
@@ -44,9 +50,13 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 			return nil, fmt.Errorf("choose configured models or explicit Providers, not both")
 		}
 		var err error
-		options.InteractionProvider, options.ExecutionProvider, err = model.Configured(*options.Models)
+		var configuration *config.Config
+		options.InteractionProvider, options.ExecutionProvider, configuration, err = model.ConfiguredWithSource(*options.Models)
 		if err != nil {
 			return nil, err
+		}
+		if options.ExecutionPlugins == nil {
+			options.ExecutionPlugins = append([]config.PluginEntry(nil), configuration.Plugins...)
 		}
 	}
 	if options.InteractionProvider == nil || options.ExecutionProvider == nil {
@@ -66,9 +76,16 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, err
 	}
+	if options.ToolBoundary == nil && options.NativeAccessToken == 0 {
+		options.ToolBoundary, err = configuredBoundary(stateRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if options.Harness != nil && options.VerificationProvider != nil {
 		return nil, fmt.Errorf("choose an explicit Harness or verification provider, not both")
 	}
+	inspectByDefault := options.VerifyBeforeDelivery || options.Harness != nil || options.VerificationProvider != nil
 	if options.Harness == nil {
 		verificationModel := options.VerificationProvider
 		if verificationModel == nil {
@@ -80,10 +97,18 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 			return nil, err
 		}
 	}
+	if harness, ok := options.Harness.(*outcome.InspectionHarness); ok {
+		bound := *harness
+		bound.AccessToken = options.NativeAccessToken
+		bound.ToolBoundary = options.ToolBoundary
+		options.Harness = &bound
+	}
 	engine, err := execution.NewEngineWithPlugins(options.ExecutionProvider, options.ExecutionTools, options.ExecutionPlugins)
 	if err != nil {
 		return nil, err
 	}
+	engine.AccessToken = options.NativeAccessToken
+	engine.ToolBoundary = options.ToolBoundary
 	store := state.NewStore(stateRoot)
 	workOwner, err := store.LoadOrCreateOwner(ctx, state.WorkOwner)
 	if err != nil {
@@ -117,6 +142,8 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compose AIP conversation store: %w", err)
 	}
+	decider.AccessToken = options.NativeAccessToken
+	decider.ToolBoundary = options.ToolBoundary
 	eventJournal, err := host.NewEventJournal(filepath.Join(stateRoot, "events"))
 	if err != nil {
 		return nil, fmt.Errorf("compose AIP event journal: %w", err)
@@ -125,14 +152,22 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compose AIP Delivery application: %w", err)
 	}
-	return host.New(host.Dependencies{
+	turnHost, err := host.New(host.Dependencies{
 		Decider: decider, Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
-		Store: store, WorkGovernor: workGovernor,
+		InspectionOnDemand: !inspectByDefault,
+		Store:              store, WorkGovernor: workGovernor,
 		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		ApplyManager:  applyManager,
 		CandidateRoot: candidateRoot, Clock: options.Clock, IDs: options.IDs,
 		EventJournal: eventJournal,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := turnHost.RecoverInterruptedRuns(ctx); err != nil {
+		return nil, fmt.Errorf("recover interrupted AIP work: %w", err)
+	}
+	return turnHost, nil
 }
 
 func absoluteRoot(kind, path string) (string, error) {

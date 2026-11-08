@@ -70,7 +70,10 @@ func testDeliveryStateProjection(t *testing.T, blocked bool, retry ...string) {
 	}
 	receipt, err := turnHost.HandleTurn(ctx, host.TurnRequest{
 		ConversationID: "conversation-apply", UserInput: "Enable export.", Workspace: source,
-		Authority: authority.Selection{Profile: authority.Auto},
+		Authority: customSelection(authority.Scope{
+			Capabilities: []authority.Capability{authority.ReadLocal, authority.DiscloseToModel, authority.WriteOrDelete},
+			ReadRoots:    []string{source}, DisclosureRoots: []string{source}, WriteRoots: []string{source},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -88,12 +91,24 @@ func testDeliveryStateProjection(t *testing.T, blocked bool, retry ...string) {
 		t.Fatalf("Worker changed source or skipped candidate Delivery: receipt=%+v", receipt)
 	}
 
+	for _, unauthorized := range []string{"", "another-conversation"} {
+		if _, err := turnHost.ApplyDelivery(ctx, unauthorized, receipt.RunID, receipt.DeliveryID); err == nil {
+			t.Fatalf("application accepted unauthorized conversation %q", unauthorized)
+		}
+		if _, err := turnHost.CancelRun(ctx, unauthorized, receipt.RunID, "unauthorized cancellation"); err == nil {
+			t.Fatalf("cancellation accepted unauthorized conversation %q", unauthorized)
+		}
+	}
 	applied, err := turnHost.ApplyDelivery(ctx, receipt.ConversationID, receipt.RunID, receipt.DeliveryID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if applied.Delivery != outcome.Delivered {
 		t.Fatalf("application receipt = %+v", applied)
+	}
+	queried, err = turnHost.InspectRun(receipt.ConversationID, receipt.RunID)
+	if err != nil || !reflect.DeepEqual(applied, queried) {
+		t.Fatalf("application receipt differs from fresh inspection: applied=%+v queried=%+v err=%v", applied, queried, err)
 	}
 	after, err := os.ReadFile(filepath.Join(source, "config", "app.json"))
 	if err != nil || string(after) != correctConfig {
@@ -133,8 +148,13 @@ func testDeliveryStateProjection(t *testing.T, blocked bool, retry ...string) {
 		if err != nil || delivery.AcceptanceID() != receipt.AcceptanceID {
 			t.Fatalf("reverification rewrote the historical delivery assessment: %+v %v", delivery, err)
 		}
-		if _, err := turnHost.ApplyDelivery(ctx, receipt.ConversationID, receipt.RunID, receipt.DeliveryID); err != nil {
+		reapplied, err := turnHost.ApplyDelivery(ctx, receipt.ConversationID, receipt.RunID, receipt.DeliveryID)
+		if err != nil {
 			t.Fatal(err)
+		}
+		queried, err := turnHost.InspectRun(receipt.ConversationID, receipt.RunID)
+		if err != nil || !reflect.DeepEqual(reapplied, queried) {
+			t.Fatalf("reapplication receipt differs from fresh inspection: reapplied=%+v queried=%+v err=%v", reapplied, queried, err)
 		}
 		if contents, err := os.ReadFile(filepath.Join(source, "config", "app.json")); err != nil || string(contents) != "user changes after delivery\n" {
 			t.Fatalf("reverification/repeated application overwrote user changes: %q %v", contents, err)

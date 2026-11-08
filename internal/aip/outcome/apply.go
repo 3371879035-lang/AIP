@@ -69,9 +69,6 @@ func (m *ApplyManager) Apply(ctx context.Context, governor *Governor, run work.R
 	if err := authority.ValidateForRun(grant, run); err != nil {
 		return DeliveryRecord{}, err
 	}
-	if err := work.ValidateSealedCandidate(run, attempt, candidate); err != nil {
-		return DeliveryRecord{}, err
-	}
 	current := delivery
 	if current.version == 1 {
 		changes, err := work.CandidateChanges(run, attempt, candidate)
@@ -89,6 +86,8 @@ func (m *ApplyManager) Apply(ctx context.Context, governor *Governor, run work.R
 			return DeliveryRecord{}, err
 		}
 		current = planned
+	} else if err := work.ValidateSealedCandidate(run, attempt, candidate); err != nil {
+		return DeliveryRecord{}, err
 	} else if err := validateApplicationAuthority(grant, current); err != nil {
 		return DeliveryRecord{}, err
 	}
@@ -521,17 +520,11 @@ func applyItem(destination *os.Root, path string, candidate work.Candidate, item
 	if err != nil {
 		return false, err
 	}
-	parent := filepath.Dir(path)
-	if parent != "." {
-		if err := destination.MkdirAll(parent, 0o700); err != nil {
-			return false, err
-		}
-	}
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return false, err
 	}
-	staging := filepath.Join(parent, fmt.Sprintf(".aip-apply-%x", token[:]))
+	staging := fmt.Sprintf(".aip-apply-%x", token[:])
 	file, err := destination.OpenFile(staging, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return false, err
@@ -548,7 +541,7 @@ func applyItem(destination *os.Root, path string, candidate work.Candidate, item
 	if item.Kind == work.ChangeUpdate {
 		return publishGuardedExisting(destination, staging, path, guard, item)
 	}
-	return false, publishApplicationFile(destination, staging, path, item.Kind)
+	return false, publishApplicationCreate(destination, staging, path)
 }
 
 func publishGuardedDirectoryDelete(destination *os.Root, path, guard string, item ApplicationItem) (bool, error) {
@@ -620,40 +613,28 @@ func applicationGuardPath(deliveryID string, index int, path string) string {
 }
 
 func publishGuardedExisting(destination *os.Root, staging, path, guard string, item ApplicationItem) (bool, error) {
+	if staging != "" {
+		defer func() { _ = destination.Remove(staging) }()
+	}
 	guarded, err := guardMatchesBaseline(destination, guard, item)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return false, err
 		}
 		if err := destination.Rename(path, guard); err != nil {
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return true, nil
 		}
 		guarded, err = guardMatchesBaseline(destination, guard, item)
 		if err != nil {
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return false, err
 		}
 	}
 	if !guarded {
-		if staging != "" {
-			_ = destination.Remove(staging)
-		}
 		_ = restoreGuard(destination, guard, path)
 		return true, nil
 	}
 	_, pathErr := destination.Lstat(path)
 	if pathErr != nil && !os.IsNotExist(pathErr) {
-		if staging != "" {
-			_ = destination.Remove(staging)
-		}
 		return false, pathErr
 	}
 	if pathErr == nil {
@@ -661,31 +642,19 @@ func publishGuardedExisting(destination *os.Root, staging, path, guard string, i
 		relationItem.Path = filepath.ToSlash(path)
 		relation, relationErr := sourceRelation(destination, relationItem)
 		if relationErr != nil {
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return false, relationErr
 		}
 		if relation == "candidate" {
 			_ = destination.Remove(guard)
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return false, nil
 		}
 		if relation != "baseline" {
 			_ = destination.Remove(guard)
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return true, nil
 		}
 		// A prior recovery restored the baseline while retaining its guard.
 		_ = destination.Remove(guard)
 		if err := destination.Rename(path, guard); err != nil {
-			if staging != "" {
-				_ = destination.Remove(staging)
-			}
 			return true, nil
 		}
 	}
@@ -696,7 +665,6 @@ func publishGuardedExisting(destination *os.Root, staging, path, guard string, i
 		return false, nil
 	}
 	if err := destination.Link(staging, path); err != nil {
-		_ = destination.Remove(staging)
 		if _, pathErr := destination.Lstat(path); os.IsNotExist(pathErr) {
 			if restoreErr := restoreGuard(destination, guard, path); restoreErr != nil {
 				return false, fmt.Errorf("restore source after failed Delivery publication: %w", restoreErr)
@@ -708,7 +676,6 @@ func publishGuardedExisting(destination *os.Root, staging, path, guard string, i
 		}
 		return true, nil
 	}
-	_ = destination.Remove(staging)
 	_ = destination.Remove(guard)
 	return false, nil
 }
@@ -744,25 +711,11 @@ func restoreGuard(destination *os.Root, guard, path string) error {
 	return destination.Remove(guard)
 }
 
-func publishApplicationFile(destination *os.Root, staging, path string, kind work.ChangeKind) error {
-	if kind == work.ChangeCreate {
-		// A hard link is the rooted equivalent of O_EXCL publication: if a
-		// concurrent writer creates path after conflict detection, that writer
-		// wins and its bytes are never replaced.
-		if err := destination.Link(staging, path); err != nil {
-			_ = destination.Remove(staging)
-			return fmt.Errorf("publish Delivery create without replacement: %w", err)
-		}
-		if err := destination.Remove(staging); err != nil {
-			return nil
-		}
-		return nil
-	}
-	if err := destination.Rename(staging, path); err != nil {
-		// Never remove path as a fallback. A failed replacement must leave the
-		// source version intact so restart can retry or report a conflict.
-		_ = destination.Remove(staging)
-		return fmt.Errorf("atomically publish Delivery update: %w", err)
+func publishApplicationCreate(destination *os.Root, staging, path string) error {
+	defer func() { _ = destination.Remove(staging) }()
+	// Exclusive publication preserves a concurrent writer's file.
+	if err := destination.Link(staging, path); err != nil {
+		return fmt.Errorf("publish Delivery create without replacement: %w", err)
 	}
 	return nil
 }

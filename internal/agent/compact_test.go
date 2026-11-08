@@ -630,7 +630,7 @@ func TestMaybeCompactThreshold(t *testing.T) {
 	newSess := func() *Session {
 		return &Session{Messages: []provider.Message{
 			{Role: provider.RoleSystem, Content: "sys"},
-			{Role: provider.RoleUser, Content: strings.Repeat("a ", 500)},
+			{Role: provider.RoleUser, Content: strings.Repeat("a ", 1000)},
 			{Role: provider.RoleAssistant, Content: "b"},
 			{Role: provider.RoleUser, Content: "c"},
 			{Role: provider.RoleAssistant, Content: "d"},

@@ -11,10 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
@@ -111,7 +110,7 @@ func (s *Store) LoadAuthority(authorityGovernor *authority.Governor, workGoverno
 	if err != nil {
 		return authority.Grant{}, err
 	}
-	runs, err := loadRunChain(root, workGovernor, runDir, runID)
+	runs, err := loadRunChain(root, workGovernor, runDir, runID, false)
 	if err != nil {
 		return authority.Grant{}, err
 	}
@@ -155,7 +154,7 @@ func (s *Store) LoadCurrentTaskContract(governor *work.Governor, runID string) (
 	if err != nil {
 		return work.TaskContractRevision{}, err
 	}
-	runs, err := loadRunChain(root, governor, runDir, runID)
+	runs, err := loadRunChain(root, governor, runDir, runID, false)
 	if err != nil {
 		return work.TaskContractRevision{}, err
 	}
@@ -288,97 +287,93 @@ func (s *Store) ListRunIDs(ctx context.Context) ([]string, error) {
 		}
 		ids = append(ids, entry.Name())
 	}
-	sort.Strings(ids)
 	return ids, nil
 }
 
-// FindRunByRequest resolves a committed top-level request through authenticated
-// Work records. It deliberately keeps no second correlation index.
-func (s *Store) FindRunByRequest(ctx context.Context, governor *work.Governor, conversationID, requestID string) (work.RunRecord, bool, error) {
-	if strings.TrimSpace(conversationID) == "" || strings.TrimSpace(requestID) == "" {
-		return work.RunRecord{}, false, nil
-	}
-	ids, err := s.ListRunIDs(ctx)
-	if err != nil {
-		return work.RunRecord{}, false, err
-	}
-	var match work.RunRecord
-	found := false
-	for _, id := range ids {
-		run, err := s.LoadRun(governor, id)
-		if err != nil {
-			return work.RunRecord{}, false, err
-		}
-		if run.ConversationID() != conversationID || run.RequestID() != requestID {
-			continue
-		}
-		if found {
-			return work.RunRecord{}, false, fmt.Errorf("request %q is linked to more than one Run", requestID)
-		}
-		match, found = run, true
-	}
-	return match, found, nil
+// RequestMatch is a query result, not a persisted correlation index. Run is
+// current; Hash and TurnID identify the original action being replayed.
+type RequestMatch struct {
+	Run          work.RunRecord
+	Hash         string
+	TurnID       string
+	Continuation bool
 }
 
-// FindRunActionByRequest resolves an already committed continuation through
-// authenticated Run history. It returns the current Run plus the original
-// request hash and Turn ID, so replay reports current facts without executing
-// another Attempt.
-func (s *Store) FindRunActionByRequest(ctx context.Context, governor *work.Governor, conversationID, requestID string) (work.RunRecord, string, string, bool, error) {
+// FindRunRequest resolves initial and continuation requests in one authenticated
+// history traversal. A match never skips validation of the remaining records.
+func (s *Store) FindRunRequest(ctx context.Context, governor *work.Governor, conversationID, requestID string) (RequestMatch, bool, error) {
 	if strings.TrimSpace(conversationID) == "" || strings.TrimSpace(requestID) == "" {
-		return work.RunRecord{}, "", "", false, nil
+		return RequestMatch{}, false, nil
 	}
 	ids, err := s.ListRunIDs(ctx)
 	if err != nil {
-		return work.RunRecord{}, "", "", false, err
+		return RequestMatch{}, false, err
 	}
-	var matched work.RunRecord
-	var requestHash, turnID string
-	matchedRunID := ""
+	root, err := s.openRoot(false)
+	if err != nil {
+		return RequestMatch{}, false, err
+	}
+	defer root.Close()
+	var matched RequestMatch
 	found := false
 	for _, id := range ids {
-		root, openErr := s.openRoot(false)
-		if openErr != nil {
-			return work.RunRecord{}, "", "", false, openErr
+		if err := contextError(ctx); err != nil {
+			return RequestMatch{}, false, err
 		}
 		runDir, prepareErr := prepareRunDirectory(root, id, false)
 		if prepareErr != nil {
-			_ = root.Close()
-			return work.RunRecord{}, "", "", false, prepareErr
+			return RequestMatch{}, false, prepareErr
 		}
-		runs, loadErr := loadRunChain(root, governor, runDir, id)
-		_ = root.Close()
+		runs, _, _, loadErr := loadRunHistory(root, governor, runDir, id)
 		if loadErr != nil {
-			return work.RunRecord{}, "", "", false, loadErr
+			return RequestMatch{}, false, loadErr
 		}
-		if len(runs) == 0 || runs[len(runs)-1].ConversationID() != conversationID {
+		current := runs[len(runs)-1]
+		if current.ConversationID() != conversationID {
 			continue
 		}
-		matchedThisRun := false
+		candidate := RequestMatch{Run: current, Hash: current.RequestHash(), TurnID: current.TurnID()}
+		matchedThisRun := current.RequestID() == requestID
 		for _, version := range runs {
 			if version.ActionRequestID() != requestID {
 				continue
 			}
-			if matchedThisRun && (requestHash != version.ActionRequestHash() || turnID != version.ActionTurnID()) {
-				return work.RunRecord{}, "", "", false, fmt.Errorf("action request %q has conflicting authenticated correlations", requestID)
+			if matchedThisRun && (!candidate.Continuation || candidate.Hash != version.ActionRequestHash() || candidate.TurnID != version.ActionTurnID()) {
+				return RequestMatch{}, false, fmt.Errorf("request %q has conflicting authenticated correlations", requestID)
 			}
-			if found && matchedRunID != id {
-				return work.RunRecord{}, "", "", false, fmt.Errorf("action request %q is linked to more than one Run", requestID)
-			}
-			matchedThisRun, found = true, true
-			matchedRunID = id
-			requestHash, turnID = version.ActionRequestHash(), version.ActionTurnID()
+			matchedThisRun = true
+			candidate.Hash, candidate.TurnID, candidate.Continuation = version.ActionRequestHash(), version.ActionTurnID(), true
 		}
 		if matchedThisRun {
-			matched = runs[len(runs)-1]
+			if found {
+				return RequestMatch{}, false, fmt.Errorf("request %q is linked to more than one Run", requestID)
+			}
+			matched, found = candidate, true
 		}
 	}
-	return matched, requestHash, turnID, found, nil
+	return matched, found, nil
 }
 
 // SaveResumption publishes a fresh running Attempt and then commits the
-// blocked-to-running Run successor that links it.
-func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, nextAttempt work.AttemptRecord) error {
+// blocked-to-running Run successor that links it. A task revision supplies its
+// previous and next contracts; the next contract is staged before the Run commit.
+func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, nextAttempt work.AttemptRecord, revision ...work.TaskContractRevision) error {
+	return s.saveResumption(ctx, blockedRun, resumedRun, nil, nextAttempt, revision...)
+}
+
+// SaveExecutionResumption commits the next version of the same interrupted
+// Attempt through the existing Attempt-first, Run-last publication order.
+func (s *Store) SaveExecutionResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, previous, next work.AttemptRecord) error {
+	if previous.Status() != work.AttemptInterrupted || previous.ID() != next.ID() {
+		return fmt.Errorf("execution resumption requires the same interrupted Attempt")
+	}
+	if err := work.ValidateAttemptSuccessor(previous, next); err != nil {
+		return err
+	}
+	return s.saveResumption(ctx, blockedRun, resumedRun, &previous, next)
+}
+
+func (s *Store) saveResumption(ctx context.Context, blockedRun, resumedRun work.RunRecord, previous *work.AttemptRecord, nextAttempt work.AttemptRecord, revision ...work.TaskContractRevision) error {
 	if err := contextError(ctx); err != nil {
 		return err
 	}
@@ -390,6 +385,20 @@ func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.
 	}
 	if err := work.ValidateCurrentAttempt(resumedRun, nextAttempt); err != nil {
 		return err
+	}
+	if previous == nil && nextAttempt.Version() != 1 {
+		return fmt.Errorf("a resumed Attempt requires its persisted interrupted predecessor")
+	}
+	changed := blockedRun.ContractRevisionID() != resumedRun.ContractRevisionID()
+	if changed {
+		if len(revision) != 2 {
+			return fmt.Errorf("task revision requires previous and next contracts")
+		}
+		if err := work.ValidateTaskRevision(revision[0], revision[1], blockedRun, resumedRun); err != nil {
+			return err
+		}
+	} else if len(revision) != 0 {
+		return fmt.Errorf("unchanged resumption cannot publish a task revision")
 	}
 	root, err := s.openRoot(true)
 	if err != nil {
@@ -403,8 +412,23 @@ func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.
 	if err := requireLatestRun(root, runDir, blockedRun); err != nil {
 		return fmt.Errorf("compare blocked Run: %w", err)
 	}
+	if previous != nil {
+		if err := requirePersisted(root, filepath.Join(runDir, attemptFile(previous.Sequence(), previous.Version())), *previous); err != nil {
+			return fmt.Errorf("compare interrupted Attempt: %w", err)
+		}
+	}
+	if changed {
+		if err := requirePersisted(root, filepath.Join(runDir, revision[0].ID()+".json"), revision[0]); err != nil {
+			return err
+		}
+	}
 	if err := createOrRequireRecord(root, filepath.Join(runDir, attemptFile(nextAttempt.Sequence(), nextAttempt.Version())), nextAttempt); err != nil {
 		return fmt.Errorf("persist resumed Attempt: %w", err)
+	}
+	if changed {
+		if err := createOrRequireRecord(root, filepath.Join(runDir, revision[1].ID()+".json"), revision[1]); err != nil {
+			return err
+		}
 	}
 	if err := requireLatestRun(root, runDir, blockedRun); err != nil {
 		return fmt.Errorf("recheck blocked Run: %w", err)
@@ -412,19 +436,7 @@ func (s *Store) SaveResumption(ctx context.Context, blockedRun, resumedRun work.
 	return createRunVersion(root, runDir, resumedRun)
 }
 
-// PendingResumptionTime returns the start time of a fully authenticated next
-// Attempt that reached disk before the blocked-to-running Run commit. The
-// record is not authoritative by itself; callers may only use its timestamp
-// to recreate the exact successor and finish the interrupted publication.
-func (s *Store) PendingResumptionTime(governor *work.Governor, blockedRun work.RunRecord) (time.Time, bool, error) {
-	attempt, found, err := s.PendingResumptionAttempt(governor, blockedRun)
-	if err != nil || !found {
-		return time.Time{}, found, err
-	}
-	return attempt.StartedAt(), true, nil
-}
-
-// PendingResumptionAttempt returns the authenticated next Attempt written
+// PendingResumptionAttempt returns a staged new Attempt or resumed version
 // before its blocked-to-running Run commit. Its request correlation prevents
 // another continuation from adopting that crash window.
 func (s *Store) PendingResumptionAttempt(governor *work.Governor, blockedRun work.RunRecord) (work.AttemptRecord, bool, error) {
@@ -446,6 +458,14 @@ func (s *Store) PendingResumptionAttempt(governor *work.Governor, blockedRun wor
 	sequence := len(blockedRun.AttemptIDs()) + 1
 	attempts, err := loadAttemptChain(root, governor, runDir, blockedRun.ID(), sequence)
 	if errors.Is(err, fs.ErrNotExist) {
+		attempts, err = loadAttemptChain(root, governor, runDir, blockedRun.ID(), sequence-1)
+		if err != nil {
+			return work.AttemptRecord{}, false, err
+		}
+		last := attempts[len(attempts)-1]
+		if len(attempts) > 1 && last.Status() == work.AttemptRunning && attempts[len(attempts)-2].Status() == work.AttemptInterrupted {
+			return last, true, nil
+		}
 		return work.AttemptRecord{}, false, nil
 	}
 	if err != nil {
@@ -493,64 +513,66 @@ func (s *Store) PendingAttemptClosure(governor *work.Governor, runningRun work.R
 }
 
 func (s *Store) LoadAttempt(governor *work.Governor, runID string, sequence int) (work.AttemptRecord, error) {
-	if sequence <= 0 {
-		return work.AttemptRecord{}, fmt.Errorf("positive attempt sequence is required")
+	attempts, err := s.LoadAttempts(governor, runID, sequence, sequence)
+	if err != nil {
+		return work.AttemptRecord{}, err
+	}
+	return attempts[0], nil
+}
+
+// LoadAttempts reads an inclusive sequence range from one authenticated Run
+// history. Pending closures and resumptions remain invisible until committed.
+func (s *Store) LoadAttempts(governor *work.Governor, runID string, first, last int) ([]work.AttemptRecord, error) {
+	if first <= 0 || last < first {
+		return nil, fmt.Errorf("positive ordered attempt range is required")
 	}
 	root, err := s.openRoot(false)
 	if err != nil {
-		return work.AttemptRecord{}, err
+		return nil, err
 	}
 	defer root.Close()
 	runDir, err := prepareRunDirectory(root, runID, false)
 	if err != nil {
-		return work.AttemptRecord{}, err
+		return nil, err
 	}
-	runs, err := loadRunChain(root, governor, runDir, runID)
+	runs, initialAttempts, _, err := loadRunHistory(root, governor, runDir, runID)
 	if err != nil {
-		return work.AttemptRecord{}, err
+		return nil, err
 	}
 	latestRun := runs[len(runs)-1]
 	attemptIDs := latestRun.AttemptIDs()
-	if sequence > len(attemptIDs) || attemptIDs[sequence-1] != fmt.Sprintf("attempt-%04d", sequence) {
-		return work.AttemptRecord{}, fmt.Errorf("Attempt sequence is not linked by the authoritative Run")
+	if last > len(attemptIDs) {
+		return nil, fmt.Errorf("Attempt sequence is not linked by the authoritative Run")
 	}
-	attempts, err := loadAttemptChain(root, governor, runDir, runID, sequence)
-	if err != nil {
-		return work.AttemptRecord{}, err
-	}
-	// A failed or interrupted Attempt is committed only by the blocked Run
-	// version written after it. If that final write was interrupted, the latest
-	// authoritative Run is still running and must continue to observe the prior
-	// running Attempt version. A succeeded Attempt remains authoritative while
-	// independent verification is in progress.
-	if latestRun.Status() == work.RunRunning && sequence == len(attemptIDs) {
-		for len(attempts) > 1 {
-			status := attempts[len(attempts)-1].Status()
-			if status != work.AttemptFailed && status != work.AttemptInterrupted {
-				break
+	history := make([]work.AttemptRecord, 0, last-first+1)
+	for sequence := first; sequence <= last; sequence++ {
+		if attemptIDs[sequence-1] != fmt.Sprintf("attempt-%04d", sequence) {
+			return nil, fmt.Errorf("Attempt sequence is not linked by the authoritative Run")
+		}
+		attempts := initialAttempts
+		if sequence != 1 {
+			attempts, err = loadAttemptChain(root, governor, runDir, runID, sequence)
+			if err != nil {
+				return nil, err
 			}
+		}
+		// Failed/interrupted successors commit with the blocked Run; success
+		// stays visible while independent verification is still in progress.
+		if latestRun.Status() == work.RunBlocked && sequence == len(attemptIDs) && len(attempts) > 1 && attempts[len(attempts)-1].Status() == work.AttemptRunning {
 			attempts = attempts[:len(attempts)-1]
 		}
-	}
-	initialAttempts := attempts
-	if sequence != 1 {
-		initialAttempts, err = loadAttemptChain(root, governor, runDir, runID, 1)
-		if err != nil {
-			return work.AttemptRecord{}, err
+		if latestRun.Status() == work.RunRunning && sequence == len(attemptIDs) {
+			for len(attempts) > 1 {
+				status := attempts[len(attempts)-1].Status()
+				if status != work.AttemptFailed && status != work.AttemptInterrupted {
+					break
+				}
+				attempts = attempts[:len(attempts)-1]
+			}
 		}
+		history = append(history, attempts[len(attempts)-1])
 	}
-	contractRevision, err := contractRevisionFromID(runs[0].ContractRevisionID())
-	if err != nil {
-		return work.AttemptRecord{}, err
-	}
-	contract, err := loadTaskContract(root, governor, runDir, runID, contractRevision)
-	if err != nil {
-		return work.AttemptRecord{}, err
-	}
-	if err := work.ValidateInitialWork(contract, runs[0], initialAttempts[0]); err != nil {
-		return work.AttemptRecord{}, fmt.Errorf("validate persisted work lineage: %w", err)
-	}
-	return attempts[len(attempts)-1], nil
+	return history, nil
 }
 
 func (s *Store) SaveRun(ctx context.Context, previous, next work.RunRecord) error {
@@ -579,35 +601,62 @@ func (s *Store) SaveRun(ctx context.Context, previous, next work.RunRecord) erro
 }
 
 func (s *Store) LoadRun(governor *work.Governor, runID string) (work.RunRecord, error) {
+	run, _, err := s.LoadRunWithContract(governor, runID)
+	return run, err
+}
+
+// LoadRunWithContract retains the contract already authenticated by the Run
+// history reader. The validated successor chain cannot change that contract.
+func (s *Store) LoadRunWithContract(governor *work.Governor, runID string) (work.RunRecord, work.TaskContractRevision, error) {
 	root, err := s.openRoot(false)
 	if err != nil {
-		return work.RunRecord{}, err
+		return work.RunRecord{}, work.TaskContractRevision{}, err
 	}
 	defer root.Close()
 	runDir, err := prepareRunDirectory(root, runID, false)
 	if err != nil {
-		return work.RunRecord{}, err
+		return work.RunRecord{}, work.TaskContractRevision{}, err
 	}
-	runs, err := loadRunChain(root, governor, runDir, runID)
+	runs, _, contract, err := loadRunHistory(root, governor, runDir, runID)
 	if err != nil {
-		return work.RunRecord{}, err
+		return work.RunRecord{}, work.TaskContractRevision{}, err
+	}
+	return runs[len(runs)-1], contract, nil
+}
+
+// Return the authenticated first Attempt chain for readers that also need it.
+// Its initial binding is checked once here, not reassembled by each reader.
+func loadRunHistory(root *os.Root, governor *work.Governor, runDir, runID string) ([]work.RunRecord, []work.AttemptRecord, work.TaskContractRevision, error) {
+	runs, err := loadRunChain(root, governor, runDir, runID, true)
+	if err != nil {
+		return nil, nil, work.TaskContractRevision{}, err
 	}
 	attempts, err := loadAttemptChain(root, governor, runDir, runID, 1)
 	if err != nil {
-		return work.RunRecord{}, err
+		return nil, nil, work.TaskContractRevision{}, err
 	}
 	contractRevision, err := contractRevisionFromID(runs[0].ContractRevisionID())
 	if err != nil {
-		return work.RunRecord{}, err
+		return nil, nil, work.TaskContractRevision{}, err
 	}
 	contract, err := loadTaskContract(root, governor, runDir, runID, contractRevision)
 	if err != nil {
-		return work.RunRecord{}, err
+		return nil, nil, work.TaskContractRevision{}, err
 	}
 	if err := work.ValidateInitialWork(contract, runs[0], attempts[0]); err != nil {
-		return work.RunRecord{}, fmt.Errorf("validate persisted work lineage: %w", err)
+		return nil, nil, work.TaskContractRevision{}, fmt.Errorf("validate persisted work lineage: %w", err)
 	}
-	return runs[len(runs)-1], nil
+	if current := runs[len(runs)-1]; current.ContractRevisionID() != contract.ID() {
+		revision, err := contractRevisionFromID(current.ContractRevisionID())
+		if err != nil {
+			return nil, nil, work.TaskContractRevision{}, err
+		}
+		contract, err = loadTaskContract(root, governor, runDir, runID, revision)
+		if err != nil {
+			return nil, nil, work.TaskContractRevision{}, err
+		}
+	}
+	return runs, attempts, contract, nil
 }
 
 func loadTaskContract(root *os.Root, governor *work.Governor, runDir, runID string, revision int) (work.TaskContractRevision, error) {
@@ -625,59 +674,71 @@ func loadTaskContract(root *os.Root, governor *work.Governor, runDir, runID stri
 	return record, nil
 }
 
-func loadRunChain(root *os.Root, governor *work.Governor, runDir, runID string) ([]work.RunRecord, error) {
-	files, err := versionedFiles(root, runDir, "run-v")
-	if err != nil {
-		return nil, fmt.Errorf("find Run versions: %w", err)
-	}
-	records := make([]work.RunRecord, 0, len(files))
-	for _, file := range files {
-		data, readErr := root.ReadFile(filepath.Join(runDir, file.name))
-		if readErr != nil {
-			return nil, fmt.Errorf("read Run version %d: %w", file.version, readErr)
-		}
-		record, restoreErr := governor.RestoreRun(data)
-		if restoreErr != nil {
-			return nil, fmt.Errorf("restore Run version %d: %w", file.version, restoreErr)
-		}
-		if record.ID() != runID || record.Version() != file.version {
-			return nil, fmt.Errorf("Run path does not match record identity")
-		}
-		if len(records) > 0 {
-			if successorErr := work.ValidateRunSuccessor(records[len(records)-1], record); successorErr != nil {
-				return nil, fmt.Errorf("validate Run version chain: %w", successorErr)
+func loadRunChain(root *os.Root, governor *work.Governor, runDir, runID string, retainHistory bool) ([]work.RunRecord, error) {
+	return loadVersionChain(root, runDir, "run-v", "Run", governor.RestoreRun,
+		func(record work.RunRecord) bool { return record.ID() == runID }, func(before, after work.RunRecord) error {
+			if err := work.ValidateRunSuccessor(before, after); err != nil {
+				return err
 			}
-		}
-		records = append(records, record)
-	}
-	return records, nil
+			if before.ContractRevisionID() == after.ContractRevisionID() {
+				return nil
+			}
+			previousRevision, err := contractRevisionFromID(before.ContractRevisionID())
+			if err != nil {
+				return err
+			}
+			previous, err := loadTaskContract(root, governor, runDir, runID, previousRevision)
+			if err != nil {
+				return err
+			}
+			next, err := loadTaskContract(root, governor, runDir, runID, previousRevision+1)
+			if err != nil {
+				return err
+			}
+			return work.ValidateTaskRevision(previous, next, before, after)
+		}, retainHistory)
 }
 
 func loadAttemptChain(root *os.Root, governor *work.Governor, runDir, runID string, sequence int) ([]work.AttemptRecord, error) {
-	prefix := fmt.Sprintf("attempt-%04d-v", sequence)
+	return loadVersionChain(root, runDir, fmt.Sprintf("attempt-%04d-v", sequence), "Attempt", governor.RestoreAttempt,
+		func(record work.AttemptRecord) bool { return record.RunID() == runID && record.Sequence() == sequence }, work.ValidateAttemptSuccessor, true)
+}
+
+// Share traversal only; each record owner still authenticates its contents and
+// decides which successor and subject are valid.
+// Latest-only readers still validate every version but retain only the predecessor.
+func loadVersionChain[T interface{ Version() uint64 }](root *os.Root, runDir, prefix, label string, restore func([]byte) (T, error), matches func(T) bool, successor func(T, T) error, retainHistory bool) ([]T, error) {
 	files, err := versionedFiles(root, runDir, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("find Attempt versions: %w", err)
+		return nil, fmt.Errorf("find %s versions: %w", label, err)
 	}
-	records := make([]work.AttemptRecord, 0, len(files))
+	capacity := 1
+	if retainHistory {
+		capacity = len(files)
+	}
+	records := make([]T, 0, capacity)
 	for _, file := range files {
 		data, readErr := root.ReadFile(filepath.Join(runDir, file.name))
 		if readErr != nil {
-			return nil, fmt.Errorf("read Attempt version %d: %w", file.version, readErr)
+			return nil, fmt.Errorf("read %s version %d: %w", label, file.version, readErr)
 		}
-		record, restoreErr := governor.RestoreAttempt(data)
+		record, restoreErr := restore(data)
 		if restoreErr != nil {
-			return nil, fmt.Errorf("restore Attempt version %d: %w", file.version, restoreErr)
+			return nil, fmt.Errorf("restore %s version %d: %w", label, file.version, restoreErr)
 		}
-		if record.RunID() != runID || record.Sequence() != sequence || record.Version() != file.version {
-			return nil, fmt.Errorf("Attempt path does not match record identity")
+		if !matches(record) || record.Version() != file.version {
+			return nil, fmt.Errorf("%s path does not match record identity", label)
 		}
 		if len(records) > 0 {
-			if successorErr := work.ValidateAttemptSuccessor(records[len(records)-1], record); successorErr != nil {
-				return nil, fmt.Errorf("validate Attempt version chain: %w", successorErr)
+			if successorErr := successor(records[len(records)-1], record); successorErr != nil {
+				return nil, fmt.Errorf("validate %s version chain: %w", label, successorErr)
 			}
 		}
-		records = append(records, record)
+		if retainHistory || len(records) == 0 {
+			records = append(records, record)
+		} else {
+			records[0] = record
+		}
 	}
 	return records, nil
 }
@@ -780,6 +841,10 @@ func requirePersisted(root *os.Root, name string, record any) error {
 	if err != nil {
 		return err
 	}
+	return requirePersistedBytes(root, name, want)
+}
+
+func requirePersistedBytes(root *os.Root, name string, want []byte) error {
 	got, err := root.ReadFile(name)
 	if err != nil {
 		return err
@@ -796,18 +861,14 @@ func createOrRequireRecord(root *os.Root, name string, record any) error {
 		return err
 	}
 	if _, err := root.Lstat(name); err == nil {
-		return requirePersisted(root, name, record)
+		return requirePersistedBytes(root, name, data)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := rootedAtomicCreate(root, name, data, 0o600); err == nil {
-		return nil
-	} else {
-		if persistedErr := requirePersisted(root, name, record); persistedErr == nil {
-			return nil
-		}
+	if err := rootedAtomicCreate(root, name, data, 0o600); err != nil && requirePersistedBytes(root, name, data) != nil {
 		return err
 	}
+	return nil
 }
 
 func requireLatestRun(root *os.Root, runDir string, run work.RunRecord) error {
@@ -887,30 +948,35 @@ type versionedFile struct {
 // unauthenticated maximum version number. A sparse or malformed chain fails
 // before record allocation or iteration.
 func versionedFiles(root *os.Root, directory, prefix string) ([]versionedFile, error) {
-	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directory))
+	dir, err := root.Open(directory)
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	// Do not reserve version slots for or sort unrelated record families.
+	entries = slices.DeleteFunc(entries, func(entry fs.DirEntry) bool {
+		return entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) || !strings.HasSuffix(entry.Name(), ".json")
+	})
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	files := make([]versionedFile, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
-			continue
-		}
 		version, err := versionFromFile(name, prefix)
 		if err != nil {
 			return nil, fmt.Errorf("malformed versioned record %q: %w", name, err)
+		}
+		// Canonical fixed-width versions have the same lexical and numeric order.
+		if version != uint64(len(files))+1 {
+			return nil, fmt.Errorf("versioned record chain is not contiguous at %q", name)
 		}
 		files = append(files, versionedFile{name: name, version: version})
 	}
 	if len(files) == 0 {
 		return nil, fs.ErrNotExist
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].version < files[j].version })
-	for index, file := range files {
-		if file.version != uint64(index+1) {
-			return nil, fmt.Errorf("versioned record chain is not contiguous at %q", file.name)
-		}
 	}
 	return files, nil
 }

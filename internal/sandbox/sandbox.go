@@ -21,6 +21,9 @@ import (
 // Spec describes how to confine one command. The zero value (Mode == "") does
 // not enforce, so an unconfigured caller runs commands unchanged.
 type Spec struct {
+	// AccessToken is a borrowed Windows execution token. It selects an OS
+	// identity, not product permissions or a filesystem/network guarantee.
+	AccessToken uintptr `json:"-"`
 	// Mode is "enforce" to wrap the command, anything else (incl. "off" and "")
 	// to run it unwrapped.
 	Mode string

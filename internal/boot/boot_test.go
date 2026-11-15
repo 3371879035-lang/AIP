@@ -23,6 +23,8 @@ import (
 
 	"reasonix/internal/agent"
 	"reasonix/internal/agent/testutil"
+	aipmodel "reasonix/internal/aip/model"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
 	"reasonix/internal/event"
@@ -63,14 +65,13 @@ func TestApplyRuntimeAutoPricingCurrency(t *testing.T) {
 		desktopLanguage string
 		language        string
 		wantCurrency    string
-		wantOutput      float64
 	}{
-		{name: "auto Chinese locale", runtimeCurrency: "CNY", wantCurrency: "¥", wantOutput: 2},
-		{name: "auto English locale", runtimeCurrency: "USD", wantCurrency: "$", wantOutput: 0.28},
-		{name: "explicit USD wins", runtimeCurrency: "CNY", desktopCurrency: "USD", wantCurrency: "$", wantOutput: 0.28},
-		{name: "explicit CNY wins", runtimeCurrency: "USD", desktopCurrency: "CNY", wantCurrency: "¥", wantOutput: 2},
-		{name: "desktop language wins", runtimeCurrency: "USD", desktopLanguage: "zh", wantCurrency: "¥", wantOutput: 2},
-		{name: "CLI language wins", runtimeCurrency: "USD", language: "zh", wantCurrency: "¥", wantOutput: 2},
+		{name: "auto Chinese locale", runtimeCurrency: "CNY", wantCurrency: "¥"},
+		{name: "auto English locale", runtimeCurrency: "USD", wantCurrency: "$"},
+		{name: "explicit USD wins", runtimeCurrency: "CNY", desktopCurrency: "USD", wantCurrency: "$"},
+		{name: "explicit CNY wins", runtimeCurrency: "USD", desktopCurrency: "CNY", wantCurrency: "¥"},
+		{name: "desktop language wins", runtimeCurrency: "USD", desktopLanguage: "zh", wantCurrency: "¥"},
+		{name: "CLI language wins", runtimeCurrency: "USD", language: "zh", wantCurrency: "¥"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -87,8 +88,9 @@ func TestApplyRuntimeAutoPricingCurrency(t *testing.T) {
 				t.Fatal("default DeepSeek provider is missing")
 			}
 			price := deepseek.PriceForModel("deepseek-v4-flash")
-			if price == nil || price.Currency != tt.wantCurrency || price.Output != tt.wantOutput {
-				t.Fatalf("flash price = %#v, want currency %q output %v", price, tt.wantCurrency, tt.wantOutput)
+			want := config.DeepSeekV4PricesForCurrency(tt.wantCurrency)["deepseek-v4-flash"]
+			if !reflect.DeepEqual(price, want) {
+				t.Fatalf("flash price = %#v, want %#v", price, want)
 			}
 		})
 	}
@@ -1305,14 +1307,14 @@ func TestNewProviderAppliesConfiguredDefaultEffort(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:             "custom",
 		Kind:             "openai",
 		BaseURL:          srv.URL,
 		Model:            "m",
 		SupportedEfforts: []string{"low", "medium", "high"},
 		DefaultEffort:    "MEDIUM",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1343,7 +1345,7 @@ func TestNewProviderPreservesExplicitlySupportedKimiK3Efforts(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:              "opencode-go",
 		Kind:              "openai",
 		BaseURL:           srv.URL,
@@ -1351,7 +1353,7 @@ func TestNewProviderPreservesExplicitlySupportedKimiK3Efforts(t *testing.T) {
 		ReasoningProtocol: config.ReasoningProtocolOpenAI,
 		SupportedEfforts:  []string{"high", "max"},
 		DefaultEffort:     "max",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1382,7 +1384,7 @@ func TestNewProviderAppliesOfficialKimiK3RequestContract(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:              "kimi-cn",
 		Kind:              "openai",
 		BaseURL:           "https://api.moonshot.cn/v1",
@@ -1391,7 +1393,7 @@ func TestNewProviderAppliesOfficialKimiK3RequestContract(t *testing.T) {
 		ReasoningProtocol: config.ReasoningProtocolOpenAI,
 		SupportedEfforts:  []string{"low", "high", "max"},
 		DefaultEffort:     "max",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1429,10 +1431,10 @@ func TestNewProviderPropagatesConfiguredMaxOutputTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name: "openai", Kind: "openai", BaseURL: "https://api.openai.com/v1",
 		ChatURL: srv.URL, Model: "o3", MaxOutputTokens: 4096,
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1466,12 +1468,12 @@ func TestNewProviderAppliesModelReasoningProtocol(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:    "deepseek-proxy",
 		Kind:    "openai",
 		BaseURL: srv.URL,
 		Model:   "deepseek-v4-flash",
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1508,7 +1510,7 @@ func TestNewProviderBuildsDeepSeekAnthropicPreset(t *testing.T) {
 	if !ok {
 		t.Fatal("ResolveModel failed")
 	}
-	p, err := NewProvider(entry)
+	p, err := aipmodel.NewProviderWithProxy(entry, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -1528,14 +1530,14 @@ func TestNewProviderAllowsExplicitOfficialDeepSeekVisionModel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewProvider(&config.ProviderEntry{
+	p, err := aipmodel.NewProviderWithProxy(&config.ProviderEntry{
 		Name:         "deepseek",
 		Kind:         "openai",
 		BaseURL:      "https://api.deepseek.com",
 		ChatURL:      srv.URL,
 		Model:        "deepseek-v5-vision",
 		VisionModels: []string{"deepseek-v5-vision"},
-	})
+	}, netclient.ProxySpec{Mode: netclient.ModeAuto})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
@@ -3201,8 +3203,9 @@ model = "x"
 
 func TestAddBuiltinsWithWorkspaceRootKeepsSessionTools(t *testing.T) {
 	reg := tool.NewRegistry()
-	var stderr bytes.Buffer
-	addBuiltins(reg, nil, []string{robustTempDir(t)}, sandbox.Spec{}, 120*time.Second, builtin.SearchSpec{}, &stderr, robustTempDir(t), netclient.ProxySpec{}, nil, nil, builtin.SessionDataGuard{}, builtin.ManagedConfigPaths{}, nil, nil)
+	if err := toolset.AddBuiltins(reg, builtin.Workspace{Dir: robustTempDir(t), WriteRoots: []string{robustTempDir(t)}, BashTimeout: 120 * time.Second}, nil); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{
 		"todo_write",
 		"complete_step",

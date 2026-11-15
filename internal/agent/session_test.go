@@ -1,14 +1,124 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"reasonix/internal/provider"
 )
+
+func TestUpdateMessagesPreservesRewriteClassification(t *testing.T) {
+	first := provider.Message{Role: provider.RoleUser, Content: "first"}
+	second := provider.Message{Role: provider.RoleAssistant, Content: "second"}
+	for _, tc := range []struct {
+		name          string
+		before, after []provider.Message
+		rewrite       bool
+	}{
+		{"unchanged", []provider.Message{first}, []provider.Message{first}, false},
+		{"append", []provider.Message{first}, []provider.Message{first, second}, false},
+		{"edit", []provider.Message{first}, []provider.Message{second}, true},
+		{"shorten", []provider.Message{first, second}, []provider.Message{first}, true},
+		{"reorder", []provider.Message{first, second}, []provider.Message{second, first}, true},
+		{"clear", []provider.Message{first}, nil, true},
+		{"nil", nil, nil, false},
+		{"empty to nil", []provider.Message{}, nil, false},
+		{"nil to empty", nil, []provider.Message{}, true},
+		{"empty", []provider.Message{}, []provider.Message{}, true},
+		{"first message", nil, []provider.Message{first}, true},
+		{"metadata", []provider.Message{first}, []provider.Message{{Role: provider.RoleUser, Content: "first", ToolCalls: []provider.ToolCall{}}}, true},
+		{"tool arguments", []provider.Message{{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "tool", Name: "read_file", Arguments: `{"path":"before"}`}}}},
+			[]provider.Message{{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "tool", Name: "read_file", Arguments: `{"path":"after"}`}}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Session{Messages: tc.before, version: 8, rewriteVersion: 3, persistedRewriteVersion: 2}
+			s.UpdateMessages(tc.after)
+			wantRewrite := 3
+			if tc.rewrite {
+				wantRewrite++
+			}
+			if s.version != 9 || s.rewriteVersion != wantRewrite || s.persistedRewriteVersion != 2 || !s.NeedsRewriteSave() {
+				t.Fatalf("versions = %d/%d/%d", s.version, s.rewriteVersion, s.persistedRewriteVersion)
+			}
+			if !reflect.DeepEqual(s.Messages, tc.after) {
+				t.Fatal("message content or nil shape changed")
+			}
+		})
+	}
+}
+
+func TestUpdateMessagesPersistsAppendAndRewriteWithoutOverwritingAnotherWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	s := NewSession("sys")
+	s.Add(provider.Message{Role: provider.RoleUser, Content: "first"})
+	if err := s.SaveSnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := LoadSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpdateMessages(append(s.Snapshot(), provider.Message{Role: provider.RoleAssistant, Content: "answer"}))
+	if s.NeedsRewriteSave() {
+		t.Fatal("append was classified as a rewrite")
+	}
+	if err := s.SaveSnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	stale.UpdateMessages([]provider.Message{{Role: provider.RoleSystem, Content: "sys"}, {Role: provider.RoleUser, Content: "stale summary"}})
+	if err := stale.SaveSnapshot(path); !errors.Is(err, ErrSessionSnapshotConflict) {
+		t.Fatalf("stale update bypassed conflict detection: %v", err)
+	}
+	loaded, err := LoadSession(path)
+	if err != nil || !reflect.DeepEqual(loaded.Snapshot(), s.Snapshot()) {
+		t.Fatalf("append was lost after rejected stale write: %v", err)
+	}
+	s.UpdateMessages([]provider.Message{{Role: provider.RoleSystem, Content: "sys"}, {Role: provider.RoleUser, Content: "current summary"}})
+	if !s.NeedsRewriteSave() {
+		t.Fatal("summary did not require a rewrite")
+	}
+	if err := s.SaveSnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = LoadSession(path)
+	if err != nil || !reflect.DeepEqual(loaded.Snapshot(), s.Snapshot()) || s.NeedsRewriteSave() {
+		t.Fatalf("owned rewrite did not persist: %v", err)
+	}
+}
+
+func BenchmarkUpdateMessages(b *testing.B) {
+	for _, legacy := range []bool{true, false} {
+		name := "session-owned"
+		if legacy {
+			name = "previous-caller-logic"
+		}
+		b.Run(name, func(b *testing.B) {
+			s := NewSession("sys")
+			for i := 0; i < 1000; i++ {
+				s.Add(provider.Message{Role: provider.RoleUser, Content: "working history"})
+			}
+			messages := s.Snapshot()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if legacy {
+					previous := s.Snapshot()
+					if len(messages) >= len(previous) && reflect.DeepEqual(previous, messages[:len(previous)]) {
+						s.Replace(messages)
+					} else {
+						s.Rewrite(messages)
+					}
+				} else {
+					s.UpdateMessages(messages)
+				}
+			}
+		})
+	}
+}
 
 // --- NewSession ---
 
@@ -386,32 +496,6 @@ func TestNewSessionPath(t *testing.T) {
 	}
 }
 
-func TestNewSessionPathConcurrentCallsAreUnique(t *testing.T) {
-	const workers = 128
-	start := make(chan struct{})
-	paths := make(chan string, workers)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			paths <- NewSessionPath("sessions", "deepseek-v4-flash")
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(paths)
-
-	seen := make(map[string]struct{}, workers)
-	for path := range paths {
-		if _, duplicate := seen[path]; duplicate {
-			t.Fatalf("concurrent session path collision: %s", path)
-		}
-		seen[path] = struct{}{}
-	}
-}
-
 func TestNewSessionPathSanitizesSlashes(t *testing.T) {
 	path := NewSessionPath("/dir", "provider/model")
 	base := filepath.Base(path)
@@ -599,5 +683,65 @@ func TestRewriteBaselineStaysWithClones(t *testing.T) {
 	}
 	if !clone.NeedsRewriteSave() {
 		t.Fatal("saving the source must not mark the clone's rewrite persisted")
+	}
+}
+
+func TestSessionClonePreservesRecoveryState(t *testing.T) {
+	for _, checked := range []bool{false, true} {
+		name := "trusted"
+		if checked {
+			name = "compatible"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "session.jsonl")
+			s := NewSession("old system")
+			s.Add(provider.Message{Role: provider.RoleUser, Content: "keep this task"})
+			if err := s.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			s.IncrementRewrite()
+			s.normalizedDirty, s.eventLogDamaged = true, true
+			clone := func(messages []provider.Message) *Session {
+				if !checked {
+					return s.CloneWithMessages(messages)
+				}
+				result, ok := s.CloneWithMessagesIfCompatible(messages)
+				if !ok {
+					t.Fatal("compatible history was rejected")
+				}
+				return result
+			}
+			unchanged := clone(s.Snapshot())
+			if unchanged.version != s.version {
+				t.Fatal("unchanged history advanced the version")
+			}
+			messages := s.Snapshot()
+			messages[0].Content = "refreshed system"
+			updated := clone(messages)
+			if updated.version != s.version+1 || updated.rewriteVersion != s.rewriteVersion ||
+				updated.persistedRewriteVersion != s.persistedRewriteVersion ||
+				!reflect.DeepEqual(updated.persisted, s.persisted) ||
+				!updated.normalizedDirty || !updated.eventLogDamaged || !updated.NeedsRewriteSave() {
+				t.Fatal("clone lost its recovery state or version semantics")
+			}
+			messages[1].Content = "mutated input"
+			unchanged.Messages[1].Content = "mutated sibling"
+			if updated.Messages[1].Content != "keep this task" || s.Messages[1].Content != "keep this task" {
+				t.Fatal("clone shares its top-level message slice")
+			}
+			if err := updated.SaveSnapshot(path); err != nil {
+				t.Fatalf("save cloned recovery state: %v", err)
+			}
+			loaded, err := LoadSession(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Messages[0].Content != "refreshed system" || loaded.Messages[1].Content != "keep this task" {
+				t.Fatal("cloned history did not survive reload")
+			}
+			if updated.NeedsRewriteSave() || !s.NeedsRewriteSave() {
+				t.Fatal("saving a clone changed the source rewrite baseline")
+			}
+		})
 	}
 }

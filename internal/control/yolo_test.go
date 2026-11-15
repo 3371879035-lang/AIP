@@ -25,6 +25,7 @@ func TestAutoApproveToolsStillRequiresExplicitPlanApproval(t *testing.T) {
 	ag := agent.New(prov, tool.NewRegistry(), agent.NewSession(""), agent.Options{}, event.Discard)
 
 	approvalRequests := make(chan event.Approval, 1)
+	var seeded bool
 	c := New(Options{
 		Runner:   ag,
 		Executor: ag,
@@ -32,6 +33,10 @@ func TestAutoApproveToolsStillRequiresExplicitPlanApproval(t *testing.T) {
 			switch e.Kind {
 			case event.ApprovalRequest:
 				approvalRequests <- e.Approval
+			case event.ToolDispatch:
+				if e.Tool.ID == "plan-seed" {
+					seeded = true
+				}
 			}
 		}),
 	})
@@ -73,6 +78,9 @@ func TestAutoApproveToolsStillRequiresExplicitPlanApproval(t *testing.T) {
 	}
 	if !c.AutoApproveTools() {
 		t.Fatal("tool auto-approval should remain on after plan approval")
+	}
+	if !seeded {
+		t.Fatal("approved plan should seed the task list")
 	}
 	if prov.call != 2 {
 		t.Fatalf("provider called %d times, want 2 (plan + execution)", prov.call)

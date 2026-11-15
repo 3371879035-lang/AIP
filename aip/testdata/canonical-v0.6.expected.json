@@ -1,1 +1,0 @@
-{"requirements":[{"description":"preserve intent","id":"req-001"}],"scope":{"read_paths":["src/a.ts","src/a.test.ts"],"write_paths":["src/a.ts"]},"state":"compiled","unicode":"文件","version":"aip.reasonix/v0.6"}

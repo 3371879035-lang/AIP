@@ -1,6 +1,6 @@
 // Run: tsx src/__tests__/use-controller-meta.test.ts
 
-import { currentTurnWaitMs, effortSwitchNoticeText, foregroundRunningFromRuntimeMeta, historyMessagesToItems, initialState, localizedBackendNoticeText, localizedNoticeText, localizedTurnErrorText, metaFromTab, modelSwitchNoticeText, reducer, sameMeta, shouldReconcileStaleTurn, tokenModeSwitchNoticeText } from "../lib/useController";
+import { currentTurnWaitMs, effortSwitchNoticeText, foregroundRunningFromRuntimeMeta, historyMessagesToItems, initialState, localizedBackendNoticeText, localizedNoticeText, metaFromTab, modelSwitchNoticeText, reducer, sameMeta, shouldReconcileStaleTurn, tokenModeSwitchNoticeText } from "../lib/useController";
 import type { HistoryMessage, Meta, TabMeta, WireUsage } from "../lib/types";
 
 type LooseTabMeta = Omit<TabMeta, "toolApprovalMode"> & { toolApprovalMode?: TabMeta["toolApprovalMode"] | "" };
@@ -115,7 +115,7 @@ console.log("\nuse controller meta");
   );
   eq(
     modelSwitchNoticeText("this session is already open in another Reasonix window or still running in the background; close the other window or open a copy before changing model"),
-    "This session is open in another AIP window or still running in the background. Close that window, stop the background run, or open a copy before changing models.",
+    "This session is open in another Reasonix window or still running in the background. Close that window, stop the background run, or open a copy before changing models.",
     "model lease conflict explains the safe path",
   );
   eq(
@@ -141,20 +141,6 @@ console.log("\nuse controller meta");
 }
 
 {
-  const interrupted = localizedTurnErrorText("context canceled");
-  ok(interrupted.includes("interrupted") || interrupted.includes("中断"), "raw context cancellation is presented as a user interruption");
-  eq(localizedTurnErrorText("provider connection reset"), "provider connection reset", "ordinary turn errors remain visible");
-
-  let s = reducer(initialState, { type: "event", e: { kind: "turn_started" } });
-  s = reducer(s, { type: "event", e: { kind: "turn_done", err: "context canceled" } });
-  const notice = s.items.find((item) => item.kind === "notice");
-  ok(
-    notice?.kind === "notice" && !notice.text.includes("context canceled"),
-    "turn_done does not render a bare context cancellation",
-  );
-}
-
-{
   eq(
     effortSwitchNoticeText("finish or cancel the current turn, answer pending prompts, and stop background jobs before changing effort"),
     "Reasoning effort cannot change yet. Stop the current answer, handle pending prompts, or wait for background jobs to finish.",
@@ -162,7 +148,7 @@ console.log("\nuse controller meta");
   );
   eq(
     effortSwitchNoticeText("this session is already open in another Reasonix window or still running in the background; close the other window or open a copy before changing effort"),
-    "This session is open in another AIP window or still running in the background. Close that window, stop the background run, or open a copy before changing effort.",
+    "This session is open in another Reasonix window or still running in the background. Close that window, stop the background run, or open a copy before changing effort.",
     "effort lease conflict explains the safe path",
   );
   eq(
@@ -233,12 +219,12 @@ console.log("\nuse controller meta");
   );
   eq(
     localizedBackendNoticeText("session changed on disk; adopted the newer transcript"),
-    "The session changed on disk, so AIP adopted the newer transcript.",
+    "The session changed on disk, so Reasonix adopted the newer transcript.",
     "adopted transcript notice can be normalized",
   );
   eq(
     localizedBackendNoticeText("session changed on disk; adopted the newer transcript (local changes already covered)"),
-    "The session changed on disk, so AIP adopted the newer transcript; the local changes were already covered.",
+    "The session changed on disk, so Reasonix adopted the newer transcript; the local changes were already covered.",
     "covered adopted transcript notice can be normalized",
   );
   eq(

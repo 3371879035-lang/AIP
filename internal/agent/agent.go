@@ -34,7 +34,7 @@ import (
 // context. ~32KB is roughly 8K tokens — enough for a full file read or a busy
 // grep, while preventing one accidental "read this 5 MB log" from blowing the
 // window before the next compaction runs.
-const maxToolOutputBytes = 32 * 1024
+const maxToolOutputBytes = tool.MaxOutputBytes
 
 const maxFinalReadinessBlocks = 3
 
@@ -52,13 +52,7 @@ const defaultReasoningByteLimit = 128 * 1024
 
 const finishReasonClientReasoningLimit = "client_reasoning_limit"
 
-// ErrReasoningByteLimitExceeded is a host-side guard. Callers may classify it
-// to choose a documented bounded fallback, but it never establishes success.
-var ErrReasoningByteLimitExceeded = errors.New("reasoning output exceeded client byte limit")
-
-func IsReasoningByteLimitExceeded(err error) bool {
-	return errors.Is(err, ErrReasoningByteLimitExceeded)
-}
+var errReasoningByteLimitExceeded = errors.New("reasoning output exceeded client byte limit")
 
 // DeliveryRuntimeMarker is the delivery-mode contract block appended to user
 // turns (withTurnPreferences). Exported as the single source of truth for the
@@ -274,14 +268,13 @@ type Agent struct {
 	maxOutputTokens    int
 	// executorHandoffGuard is enabled by Coordinator for the executor agent. The
 	// per-turn marker check in Run keeps ordinary single-model turns unaffected.
-	executorHandoffGuard    bool
-	temperature             float64
-	pricing                 *provider.Pricing
-	usageSource             string
-	modelRef                string
-	responseLanguage        atomic.Value // string: auto|zh|en
-	reasoningLanguage       atomic.Value // string: auto|zh|en
-	suppressTurnPreferences bool
+	executorHandoffGuard bool
+	temperature          float64
+	pricing              *provider.Pricing
+	usageSource          string
+	modelRef             string
+	responseLanguage     atomic.Value // string: auto|zh|en
+	reasoningLanguage    atomic.Value // string: auto|zh|en
 
 	// sink receives the turn's typed event stream (reasoning/text deltas, tool
 	// dispatch/results, usage, notices). The agent no longer formats output
@@ -612,20 +605,6 @@ func (a *Agent) SetTools(tools *tool.Registry) {
 	a.tools = tools
 }
 
-// SwapTools temporarily replaces the active tool surface and returns the
-// previous registry. Callers must serialize it with Agent.Run and restore the
-// returned registry before another turn begins. AIP uses this to give the
-// parent task session an isolated workspace without constructing a second
-// execution persona.
-func (a *Agent) SwapTools(tools *tool.Registry) *tool.Registry {
-	if a == nil {
-		return nil
-	}
-	previous := a.tools
-	a.tools = tools
-	return previous
-}
-
 // SetReasoningLanguage updates the visible reasoning language preference for
 // subsequent user-role messages emitted by this agent.
 func (a *Agent) SetReasoningLanguage(lang string) {
@@ -652,98 +631,6 @@ func (a *Agent) SetGate(g Gate) {
 		g = nil
 	}
 	a.gate = g
-}
-
-// SwapGate temporarily installs a per-call authority gate and returns the
-// previous gate. It is intentionally separate from persistent approval
-// settings: callers use it only for a serialized, host-owned execution span.
-func (a *Agent) SwapGate(g Gate) Gate {
-	if a == nil {
-		return nil
-	}
-	if nilutil.IsNil(g) {
-		g = nil
-	}
-	previous := a.gate
-	a.gate = g
-	return previous
-}
-
-// SwapSink temporarily replaces the event sink. It lets a host expose
-// execution progress while retaining the model's private intermediate text in
-// the task transcript rather than rendering it as a second user-facing turn.
-func (a *Agent) SwapSink(sink event.Sink) event.Sink {
-	if a == nil {
-		return nil
-	}
-	if sink == nil {
-		sink = event.Discard
-	}
-	previous := a.sink
-	a.sink = sink
-	return previous
-}
-
-// SwapDeliveryProfile disables or restores the ordinary Agent delivery gates
-// for one serialized run. AIP's Harness and Checker remain the sole technical
-// delivery authority during an AIP execution loop.
-func (a *Agent) SwapDeliveryProfile(enabled bool) bool {
-	if a == nil {
-		return false
-	}
-	previous := a.deliveryProfile
-	a.deliveryProfile = enabled
-	return previous
-}
-
-// NewTaskSpanAgent creates a short-lived execution surface over the same
-// conversation session. Hosts use it when a task needs narrower tools and
-// authority than the ordinary conversation, without mutating the parent
-// agent's live registry, gate, sink, or delivery profile.
-//
-// Calls must still be serialized with the parent Agent.Run because the session
-// is intentionally shared. This preserves the conversation while making the
-// scoped authority construction-time state rather than a temporary hot swap.
-func (a *Agent) NewTaskSpanAgent(tools *tool.Registry, gate Gate, sink event.Sink, deliveryProfile bool) *Agent {
-	if a == nil || tools == nil {
-		return nil
-	}
-	responseLanguage, _ := a.responseLanguage.Load().(string)
-	reasoningLanguage, _ := a.reasoningLanguage.Load().(string)
-	return New(a.prov, tools, a.Session(), Options{
-		MaxSteps:                  a.maxSteps,
-		MaxStepsKey:               a.maxStepsKey,
-		ReasoningByteLimit:        a.reasoningByteLimit,
-		MaxOutputTokens:           a.maxOutputTokens,
-		Temperature:               a.temperature,
-		Pricing:                   a.pricing,
-		UsageSource:               a.usageSource,
-		ModelRef:                  a.modelRef,
-		Gate:                      gate,
-		PlanModeReadOnlyTrustGate: a.planModeReadOnlyTrust,
-		SandboxEscapeApprover:     a.sandboxEscapeApprover,
-		ConfigWriteApprover:       a.configWriteApprover,
-		ContextWindow:             a.contextWindow,
-		SoftCompactRatio:          a.softCompactRatio,
-		ToolResultSnipRatio:       a.toolResultSnipRatio,
-		CompactRatio:              a.compactRatio,
-		CompactForceRatio:         a.compactForceRatio,
-		RecentKeep:                a.recentKeep,
-		ArchiveDir:                a.archiveDir,
-		KeepPolicy:                a.keepPolicy,
-		Hooks:                     a.hooks,
-		Jobs:                      a.jobs,
-		ProjectChecks:             append([]instruction.VerifyCheck(nil), a.projectChecks...),
-		DeliveryProfile:           deliveryProfile,
-		ResponseLanguage:          responseLanguage,
-		ReasoningLanguage:         reasoningLanguage,
-		SuppressTurnPreferences:   a.suppressTurnPreferences,
-		RecoveryGate:              a.recoveryGate,
-		RecoveryAgentID:           a.recoveryAgentID,
-		RecoveryTaskID:            a.recoveryTaskID,
-		SubagentDepth:             a.subagentDepth,
-		MaxSubagentDepth:          a.maxSubagentDepth,
-	}, sink)
 }
 
 // SetRecoveryGate installs Auto Guard. Safe to call before the run loop starts;
@@ -804,7 +691,7 @@ func (a *Agent) SetConfigWriteApprover(g tool.ConfigWriteApprover) {
 }
 
 func (a *Agent) withTurnPreferences(input string) string {
-	if a == nil || a.suppressTurnPreferences {
+	if a == nil {
 		return input
 	}
 	responseLang := "auto"
@@ -1180,11 +1067,6 @@ type Options struct {
 	// user-turn context. Empty/auto keeps the stable same-as-user policy.
 	ResponseLanguage string
 
-	// SuppressTurnPreferences keeps a bounded internal contract call free of
-	// user-facing language and delivery framing. It is for isolated host roles;
-	// ordinary parent sessions must keep the normal interaction preferences.
-	SuppressTurnPreferences bool
-
 	// PlanModeReadOnlyCommands is retained for old config/controller data. Main
 	// Plan execution classifies bash through Permissions instead.
 	PlanModeReadOnlyCommands []string
@@ -1280,7 +1162,6 @@ func New(prov provider.Provider, tools *tool.Registry, session *Session, opts Op
 		pricing:                   opts.Pricing,
 		usageSource:               usageSourceOrDefault(opts.UsageSource, event.UsageSourceExecutor),
 		modelRef:                  strings.TrimSpace(opts.ModelRef),
-		suppressTurnPreferences:   opts.SuppressTurnPreferences,
 		sink:                      sink,
 		gate:                      gate,
 		recoveryGate:              opts.RecoveryGate,
@@ -2907,7 +2788,7 @@ func (a *Agent) stream(ctx context.Context, turn int, sink event.Sink) (string, 
 				usage = bestEffortStreamUsage(usage, text.Len(), reasoning.Len(), finishReasonClientReasoningLimit)
 				usage = provider.UsageWithRequestAttemptCount(ctx, usage)
 				a.lastUsage.Store(usage)
-				return text.String(), stored, signature, calls, usage, false, partialToolStarted, partialCalls, ErrReasoningByteLimitExceeded
+				return text.String(), stored, signature, calls, usage, false, partialToolStarted, partialCalls, errReasoningByteLimitExceeded
 			}
 		case provider.ChunkText:
 			text.WriteString(chunk.Text)
@@ -3074,7 +2955,6 @@ func (a *Agent) systemPrompt() string {
 type batchExecution struct {
 	results            []string
 	images             [][]string
-	hostHandoff        bool
 	recoveryStopTurn   bool
 	recoveryStopReason string
 }
@@ -3196,18 +3076,6 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			recoveryStopReason = reason
 		}
 	}
-	hostHandoff := false
-	markHandoffSkipped := func(start int) {
-		const msg = "not executed: control returned to the host after a successful handoff"
-		for j := start; j < len(calls); j++ {
-			if results[j] != "" {
-				continue
-			}
-			results[j] = msg
-			outcomes[j] = toolOutcome{output: msg, blocked: true, errMsg: "host handoff"}
-		}
-		hostHandoff = true
-	}
 
 	for _, batch := range partitionToolCalls(a.tools, calls) {
 		if ctx.Err() != nil {
@@ -3257,10 +3125,6 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			}
 			run(i)
 			finalize(i)
-			if outcomes[i].hostHandoff {
-				markHandoffSkipped(i + 1)
-				break
-			}
 			if outcomes[i].recoveryStopTurn {
 				recoveryBatchStop = true
 				recoveryStopReason = outcomes[i].recoveryStopReason
@@ -3275,7 +3139,7 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 				break
 			}
 		}
-		if cancelled || recoveryBatchStop || hostHandoff {
+		if cancelled || recoveryBatchStop {
 			break
 		}
 	}
@@ -3304,7 +3168,7 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 			a.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Text: o.truncMsg})
 		}
 	}
-	if !cancelled && !hostHandoff {
+	if !cancelled {
 		a.applyStormBreaker(calls, outcomes, results, receiptMark)
 	}
 	images := make([][]string, len(calls))
@@ -3320,7 +3184,6 @@ func (a *Agent) executeBatch(ctx context.Context, calls []provider.ToolCall) bat
 	return batchExecution{
 		results:            results,
 		images:             images,
-		hostHandoff:        hostHandoff,
 		recoveryStopTurn:   recoveryBatchStop,
 		recoveryStopReason: recoveryStopReason,
 	}
@@ -3459,11 +3322,7 @@ func parallelisable(r *tool.Registry, name string) bool {
 		return false
 	}
 	t, _, ambiguous := r.ResolveCall(name)
-	if t == nil || len(ambiguous) != 0 || !t.ReadOnly() {
-		return false
-	}
-	_, handsOff := t.(tool.HostHandoff)
-	return !handsOff
+	return t != nil && len(ambiguous) == 0 && t.ReadOnly()
 }
 
 func runParallel(ctx context.Context, start, end int, run func(int)) int {
@@ -3671,9 +3530,6 @@ type toolOutcome struct {
 	// recoveryGeneration is the gate generation captured before execution so
 	// ObserveResult can ignore stale results after a mode switch.
 	recoveryGeneration uint64
-	// hostHandoff ends the current model turn after this successful tool result
-	// has been persisted, returning control to the caller without cancellation.
-	hostHandoff bool
 	// recoveryStopTurn is set when Auto Episode budgets are exhausted.
 	recoveryStopTurn   bool
 	recoveryStopReason string
@@ -4255,6 +4111,8 @@ func finishReasonMessage(u *provider.Usage) (string, bool) {
 		return "response blocked by content filter", true
 	case "repetition_truncation":
 		return "response truncated: model repetition detected", true
+	case "incomplete":
+		return "response incomplete", true
 	default:
 		return "", false
 	}

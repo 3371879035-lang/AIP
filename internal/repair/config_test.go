@@ -929,7 +929,7 @@ func TestRestoreConfigSnapshotPreservesSymlinkThroughUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(dotfiles, dest); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+		t.Fatal(err)
 	}
 	if err := RecordHealthyConfig("v1"); err != nil {
 		t.Fatal(err)
@@ -1033,7 +1033,7 @@ func TestRestoreConfigSnapshotCrossDeviceCleanupRestoresSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(dotfiles, dest); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+		t.Fatal(err)
 	}
 	if err := RecordHealthyConfig("v1"); err != nil {
 		t.Fatal(err)

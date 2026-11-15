@@ -495,7 +495,7 @@ func (a *Agent) handleFinalResponse(ctx context.Context, state *runLoopState, te
 			_, _ = ctrl.ConsumeFinalization(a.recoveryTaskID)
 		}
 		return false, &RecoveryPauseError{
-			Message:    "Automatic retries paused. AIP stopped repeated attempts and kept completed work. Send \"continue\" to start a fresh attempt, or add instructions to change direction.",
+			Message:    "Automatic retries paused. Reasonix stopped repeated attempts and kept completed work. Send \"continue\" to start a fresh attempt, or add instructions to change direction.",
 			StopReason: reason,
 		}
 	}
@@ -603,7 +603,7 @@ func (a *Agent) handleToolRound(ctx context.Context, state *runLoopState, step i
 		}
 		a.maybeCompact(ctx, usage)
 		return false, &RecoveryPauseError{
-			Message:    "Automatic retries paused. AIP stopped repeated attempts and kept completed work. Send \"continue\" to start a fresh attempt, or add instructions to change direction.",
+			Message:    "Automatic retries paused. Reasonix stopped repeated attempts and kept completed work. Send \"continue\" to start a fresh attempt, or add instructions to change direction.",
 			StopReason: reason,
 		}
 	}
@@ -622,9 +622,6 @@ func (a *Agent) handleToolRound(ctx context.Context, state *runLoopState, step i
 			ToolCallID: call.ID,
 			Name:       call.Name,
 		})
-	}
-	if batch.hostHandoff {
-		return false, nil
 	}
 	// If the context was cancelled during tool execution, return after storing
 	// the batch results so the session keeps paired tool-call history.

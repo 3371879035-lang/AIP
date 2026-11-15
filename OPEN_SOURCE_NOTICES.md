@@ -1,33 +1,30 @@
 # Open Source Notices
 
-## AIP source basis
+AIP is developed from and with open-source agent software. Its primary source
+base is DeepSeek-Reasonix, with selected capabilities reorganized under AIP's
+product, task-governance, verification, and delivery architecture.
 
-This AIP distribution contains modifications to
-[DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix), obtained
-from its MIT-licensed source repository. AIP is an independent modified
-distribution and is not endorsed by, affiliated with, or an official release
-of the upstream project. The applicable upstream MIT license is retained in
-[LICENSE](./LICENSE).
+The upstream source and this distribution are provided under the MIT License.
+See `LICENSE` for the full license text. Additional third-party components keep
+their respective licenses and notices in the source tree and release materials.
 
-## Primary bundled components
+DeepSeek-Reasonix is an important implementation source, but AIP is an
+independently modified distribution and is not an official DeepSeek-Reasonix
+release.
 
-The release build is assembled from the following principal components. Their
-respective license texts remain available in the source tree, Go module cache,
-or package distribution as required by their licenses.
+## Desktop shell
 
-| Component | Version in this source tree | License |
-| --- | --- | --- |
-| DeepSeek-Reasonix source kernel | modified source basis | MIT |
-| Wails | v2.12.0 | MIT |
-| React | v19.2.7 | MIT |
-| React DOM | v19.2.7 | MIT |
-| Vite | v8.0.16 | MIT |
-| Xterm.js | v6.0.0 | MIT |
-| Mermaid | v11.16.0 | MIT |
-| Lucide React | v1.21.0 | ISC |
+The AIP desktop window lifecycle and renderer isolation settings are adapted
+from DeepSeek Harness `apps/desktop/src/main.ts`, revision
+`b2e3b2a0125854567a4a5fcba75782e42fe84901`, copyright (c) 2026 DeepSeek, MIT.
+The full notice is in `desktop/electron/LICENSE.DeepSeek-Harness` and packaged
+beside the desktop application. Electron and Chromium retain their bundled
+licenses. The AIP backend, task authority, and execution sandbox are unchanged;
+the desktop renderer sandbox is not a replacement for the execution sandbox.
 
-The full Go module and frontend dependency graphs are declared in
-[`go.mod`](./go.mod), [`desktop/go.mod`](./desktop/go.mod), and
-[`desktop/frontend/package.json`](./desktop/frontend/package.json). AIP does
-not claim ownership of upstream code, dependencies, names, trademarks, or
-release infrastructure.
+## Bundled PDF text extraction
+
+AIP's native text-layer PDF reader uses `github.com/giraffesyo/pdf` v0.6.0,
+copyright (c) 2026 Michael McQuade (@giraffesyo), under the MIT License. The
+license terms are the same MIT terms reproduced in this distribution's
+`LICENSE` file.

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,45 +10,6 @@ import (
 	"reasonix/internal/agent"
 	"reasonix/internal/provider"
 )
-
-func TestResolveRunPromptReadsUTF8FileWithoutWindowsArgvTranscoding(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "request.txt")
-	want := "从零创建统一记忆驱动的多时间尺度 MoE 实验。"
-	if err := os.WriteFile(path, append([]byte{0xef, 0xbb, 0xbf}, []byte(want)...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := resolveRunPrompt(nil, path, func() string { return "ignored stdin" })
-	if err != nil {
-		t.Fatalf("resolveRunPrompt: %v", err)
-	}
-	if got != want {
-		t.Fatalf("prompt = %q, want %q", got, want)
-	}
-}
-
-func TestResolveRunPromptRejectsInvalidUTF8File(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "request.txt")
-	if err := os.WriteFile(path, []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := resolveRunPrompt(nil, path, func() string { return "" }); err == nil || !strings.Contains(err.Error(), "UTF-8") {
-		t.Fatalf("resolveRunPrompt invalid UTF-8 error = %v", err)
-	}
-}
-
-func TestResolveRunPromptRejectsFileAndPositionalPrompt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "request.txt")
-	if err := os.WriteFile(path, []byte("task"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := resolveRunPrompt([]string{"other", "task"}, path, func() string { return "" }); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
-		t.Fatalf("resolveRunPrompt conflicting inputs error = %v", err)
-	}
-}
 
 func TestSplitAllowedToolRules(t *testing.T) {
 	got, err := splitAllowedToolRules([]string{

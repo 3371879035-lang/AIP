@@ -227,15 +227,11 @@ func isolateDesktopUserDirs(t *testing.T) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("REASONIX_CREDENTIALS_STORE", "file")
-	// AIP owns new product state. Keep every desktop test's AIP config and
-	// session state beside its existing per-test home rather than sharing the
-	// package-wide TestMain fallback.
-	t.Setenv("AIP_HOME", filepath.Join(home, "aip-home"))
-	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "aip-state"))
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("REASONIX_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("REASONIX_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("AIP_HOME", filepath.Join(home, "aip"))
 	t.Setenv("AppData", appData)
 	return home
 }
@@ -1221,8 +1217,8 @@ func TestSettingsShowsGlobalCredentialWithoutMutatingWorkspaceEnv(t *testing.T) 
 		if p.Name != "settings-provider" {
 			continue
 		}
-		if !p.KeySet || !strings.Contains(p.KeySource, "AIP credentials") {
-			t.Fatalf("settings-provider key = set:%v source:%q, want AIP credentials: %+v", p.KeySet, p.KeySource, p)
+		if !p.KeySet || !strings.Contains(p.KeySource, "Reasonix credentials") {
+			t.Fatalf("settings-provider key = set:%v source:%q, want Reasonix credentials: %+v", p.KeySet, p.KeySource, p)
 		}
 		if env := os.Getenv("SHARED_SETTINGS_KEY"); env != "from-project" {
 			t.Fatalf("Settings mutated SHARED_SETTINGS_KEY = %q, want existing project env", env)
@@ -2154,7 +2150,7 @@ func TestSetProviderKeyLeaseHeldKeepsCurrentController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetProviderKey: %v", err)
 	}
-	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another AIP window") {
+	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another Reasonix window") {
 		t.Fatalf("SetProviderKey warning = %q, want deferred rebuild warning", warning)
 	}
 	if strings.Contains(warning, sessionPath) || strings.Contains(warning, "held by") {
@@ -2298,7 +2294,7 @@ func TestSaveProviderWithKeyLeaseHeldPersistsCustomProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveProviderWithKey: %v", err)
 	}
-	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another AIP window") {
+	if !strings.Contains(warning, "current session could not refresh yet") || !strings.Contains(warning, "another Reasonix window") {
 		t.Fatalf("SaveProviderWithKey warning = %q, want deferred rebuild warning", warning)
 	}
 	if strings.Contains(warning, sessionPath) || strings.Contains(warning, "held by") {
@@ -2871,11 +2867,12 @@ language = "zh"
 	}
 	flash := p.Prices["deepseek-v4-flash"]
 	pro := p.Prices["deepseek-v4-pro"]
-	if flash == nil || flash.Output != 2 || flash.Currency != "¥" {
-		t.Fatalf("flash price = %+v, want CNY preset", flash)
+	want := config.DeepSeekV4PricesForCurrency("CNY")
+	if !reflect.DeepEqual(flash, want["deepseek-v4-flash"]) {
+		t.Fatalf("flash price = %+v, want %+v", flash, want["deepseek-v4-flash"])
 	}
-	if pro == nil || pro.Output != 6 || pro.Currency != "¥" {
-		t.Fatalf("pro price = %+v, want CNY preset", pro)
+	if !reflect.DeepEqual(pro, want["deepseek-v4-pro"]) {
+		t.Fatalf("pro price = %+v, want %+v", pro, want["deepseek-v4-pro"])
 	}
 }
 
@@ -5107,7 +5104,7 @@ func TestConnectKeyRebuildLeaseHeldKeepsCurrentController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConnectKey: %v", err)
 	}
-	if !strings.Contains(warning, "another AIP window") {
+	if !strings.Contains(warning, "another Reasonix window") {
 		t.Fatalf("ConnectKey warning = %q, want user-facing lease warning", warning)
 	}
 	if tab.Ctrl != oldCtrl {
@@ -7456,11 +7453,10 @@ url = %q
 	sharedHost := plugin.NewHost()
 	defer sharedHost.Close()
 	ctrl, err := boot.Build(ctx, boot.Options{
-		ForceNativeAIP: true,
-		WorkspaceRoot:  dir,
-		SessionDir:     filepath.Join(dir, "sessions"),
-		SharedHost:     sharedHost,
-		Stderr:         io.Discard,
+		WorkspaceRoot: dir,
+		SessionDir:    filepath.Join(dir, "sessions"),
+		SharedHost:    sharedHost,
+		Stderr:        io.Discard,
 	})
 	if err != nil {
 		t.Fatalf("boot.Build: %v", err)
@@ -7512,8 +7508,8 @@ func TestProjectMCPViewIsTrustedAndKeepsProjectSource(t *testing.T) {
 	if blocked.RequiresLaunchApproval {
 		t.Fatalf("project MCP exposed obsolete launch approval action: %+v", blocked)
 	}
-	if blocked.Source != "project" || blocked.ConfigSource != "aip.toml" {
-		t.Fatalf("blocked project MCP source = %q/%q, want project/aip.toml", blocked.Source, blocked.ConfigSource)
+	if blocked.Source != "project" || blocked.ConfigSource != "reasonix.toml" {
+		t.Fatalf("blocked project MCP source = %q/%q, want project/reasonix.toml", blocked.Source, blocked.ConfigSource)
 	}
 
 	user := withPluginConfig(ServerView{Name: "user", Status: "connected"},
@@ -8858,7 +8854,7 @@ command = "project-docs"
 		t.Fatalf("RemoveMCPServer(docs): %v", err)
 	}
 
-	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
+	projectCfg := config.LoadForEdit(projectPath)
 	if _, found := findPluginEntry(projectCfg.Plugins, "docs"); found {
 		t.Fatalf("project docs still configured after removal: %+v", projectCfg.Plugins)
 	}
@@ -9141,7 +9137,7 @@ command = "project-docs"
 		t.Fatalf("UpdateMCPServer(project reasonix.toml docs): %v", err)
 	}
 
-	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
+	projectCfg := config.LoadForEdit(projectPath)
 	projectEntry, found := findPluginEntry(projectCfg.Plugins, "docs")
 	if !found || projectEntry.Command != "project-docs-updated" {
 		t.Fatalf("project docs entry = %+v, found=%v", projectEntry, found)
@@ -9610,7 +9606,7 @@ tier = "lazy"
 	if _, ok := findPluginEntry(userCfg.Plugins, "playwright"); ok {
 		t.Fatalf("project plugin should not be copied to user config: %+v", userCfg.Plugins)
 	}
-	projectCfg := config.LoadForEdit(config.ProjectConfigPathForRoot(dir))
+	projectCfg := config.LoadForEdit(filepath.Join(dir, "reasonix.toml"))
 	projectPlugin, ok := findPluginEntry(projectCfg.Plugins, "playwright")
 	if !ok {
 		t.Fatalf("playwright should remain in project config: %+v", projectCfg.Plugins)

@@ -1,8 +1,8 @@
 import { lazy, memo, Suspense, startTransition, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode } from "react";
-import { Bot as BotIcon, Check, CheckCircle2, ChevronDown, ChevronUp, Clipboard, GripVertical, KeyRound, Loader2, MessageCircle, Play, QrCode, RefreshCw, Send } from "lucide-react";
+import { Bot as BotIcon, Check, CheckCircle2, ChevronDown, ChevronUp, Clipboard, ExternalLink, GripVertical, KeyRound, Loader2, MessageCircle, Play, QrCode, RefreshCw, Send } from "lucide-react";
 import { asArray } from "../lib/array";
 import { useDeferredClose } from "../lib/useMountTransition";
-import { app } from "../lib/bridge";
+import { app, openExternal } from "../lib/bridge";
 import { normalizeLangPref, useI18n, useT, type DictKey, type LangPref } from "../lib/i18n";
 import { apiKeyEnvFromProviderName, inferredVisionModels, mergedFetchedProviderModels, mergeProviderModelContextWindows, providerApiKeyEnvForSave, providerDefaultModel, providerIsConfigured, providerModelCandidates, providerModelContextWindowDrafts, providerModelContextWindowIsSmall, providerRequiresKey } from "../lib/providerModels";
 import { cachedFetchProviderModels, invalidateProviderCacheByAPIKeyEnv, shouldSkipAutoRefresh } from "../lib/providerModelCache";
@@ -71,7 +71,6 @@ import { SoundSelect } from "./SoundSelect";
 import { getSuccessPreference, setSuccessPreference, getAttentionPreference, setAttentionPreference, playSuccessChime, playAttentionChime, type SoundWavPref } from "../lib/sound";
 import { ModalCloseButton } from "./ModalCloseButton";
 import { ShortcutComboDisplay } from "./ShortcutComboDisplay";
-import { aipCopy, type AIPCopyKey } from "./AIPCopy";
 
 const SETTINGS_TABS: SettingsTab[] = ["general", "models", "bots", "mcp", "remote", "skills", "subagents", "plugins", "memory", "hooks", "diagnostics", "shortcuts", "permissions", "sandbox", "network", "appearance", "updates"];
 export type SettingsInitialFocus =
@@ -1098,7 +1097,7 @@ function defaultBotSettings(): BotSettingsView {
     control: {
       enabled: false,
       addr: "127.0.0.1:37913",
-      tokenEnv: "AIP_BOT_CONTROL_TOKEN",
+      tokenEnv: "REASONIX_BOT_CONTROL_TOKEN",
     },
     pairing: {
       enabled: true,
@@ -6999,7 +6998,6 @@ function SandboxSection({ s, busy, apply, windows }: SectionProps & { windows: b
 
 const MB = 1024 * 1024;
 const mb = (n: number) => (n / MB).toFixed(1);
-const AIP_UPSTREAM_COMMIT = "34af76be31668b40a710e98e44c50a82ab9ff333";
 
 // UpdatesSection is the manual side of the auto-updater: it shows the startup
 // check preference, running version, and a Check button, then the same state
@@ -7021,9 +7019,7 @@ function UpdatesSection({
   applySettings: (fn: () => Promise<void>) => Promise<boolean>;
 }) {
   const t = useT();
-  const { locale } = useI18n();
-  const aip = (key: AIPCopyKey, values?: Record<string, string | number>) => aipCopy(locale, key, values);
-  const { status, check, apply: applyUpdate } = useUpdater();
+  const { status, check, apply: applyUpdate, openDownload } = useUpdater();
   const [version, setVersion] = useState("");
   useEffect(() => {
     app.Version().then(setVersion).catch(() => {});
@@ -7075,6 +7071,7 @@ function UpdatesSection({
         ? t("updater.manualFallbackHint")
         : ""
     : "";
+  const downloadIsPrimary = status.kind === "error" && status.disposition !== "retryable";
 
   return (
     <SettingsSection>
@@ -7115,29 +7112,26 @@ function UpdatesSection({
         className="updates-control__hint"
         style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 8px" }}
       >
-        <span>{aip("aboutLocalReleaseHint")}</span>
+        <span>{t("updater.officialReleaseHint")}</span>
+        <button
+          className="btn btn--small"
+          type="button"
+          onClick={openDownload}
+          style={{
+            height: "auto",
+            minHeight: 0,
+            padding: 0,
+            borderColor: "transparent",
+            background: "transparent",
+            color: "var(--fg-dim)",
+            textDecoration: "underline",
+            textUnderlineOffset: 2,
+          }}
+        >
+          {t("updater.officialDownload")}
+          <ExternalLink size={13} aria-hidden="true" />
+        </button>
       </div>
-      <section className="aip-about" aria-labelledby="aip-about-title">
-        <div className="aip-about__head">
-          <div>
-            <h3 id="aip-about-title">{aip("aboutTitle")}</h3>
-            <p>{aip("aboutSubtitle")}</p>
-          </div>
-          <span className="aip-about__version">{aip("aboutVersion", { v: version || "…" })}</span>
-        </div>
-        <dl className="aip-about__facts">
-          <div>
-            <dt>{aip("aboutUpstream")}</dt>
-            <dd>DeepSeek-Reasonix · <code>{AIP_UPSTREAM_COMMIT.slice(0, 12)}</code></dd>
-          </div>
-          <div>
-            <dt>{aip("aboutLicense")}</dt>
-            <dd>MIT</dd>
-          </div>
-        </dl>
-        <p className="aip-about__copy">{aip("aboutDistribution")}</p>
-        <p className="aip-about__copy">{aip("aboutFeatures")}</p>
-      </section>
       {status.kind === "available" && (
         <div className="updates-control__action">
           <div className="updates-control__action-copy">
@@ -7168,8 +7162,14 @@ function UpdatesSection({
             )}
           </div>
           <span className="banner__spacer" />
+          {downloadIsPrimary && (
+            <button className="btn btn--primary btn--small" type="button" onClick={openDownload}>
+              {t("updater.officialDownload")}
+              <ExternalLink size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
-            className="btn btn--primary btn--small"
+            className={`btn btn--small${downloadIsPrimary ? "" : " btn--primary"}`}
             type="button"
             disabled={settingsBusy || updaterBusy}
             onClick={() => status.info ? applyUpdate(status.info) : void check()}
@@ -7178,6 +7178,38 @@ function UpdatesSection({
           </button>
         </div>
       )}
+      <SettingsField
+        className="settings-field--wide-copy"
+        label={t("changelog.title")}
+        hint={t("changelog.subtitle")}
+      >
+        <button className="btn btn--small" onClick={() => void openExternal("https://reasonix.io/changelog/")}>
+          {t("changelog.openWeb")}
+          <ExternalLink size={14} aria-hidden="true" />
+        </button>
+      </SettingsField>
+      <SettingsField
+        className="settings-field--wide-copy"
+        label={t("feedback.title")}
+        hint={t("feedback.subtitle")}
+      >
+        <div className="settings-inline-controls">
+          <button
+            className="btn btn--small"
+            onClick={() => void openExternal("https://github.com/esengine/DeepSeek-Reasonix/issues/new/choose")}
+          >
+            {t("feedback.submitIssue")}
+            <ExternalLink size={14} aria-hidden="true" />
+          </button>
+          <button
+            className="btn btn--small"
+            onClick={() => void openExternal("https://github.com/esengine/DeepSeek-Reasonix/issues")}
+          >
+            {t("feedback.viewIssues")}
+            <ExternalLink size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </SettingsField>
       <details
         className="provider-editor-advanced"
         style={{

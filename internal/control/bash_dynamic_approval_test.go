@@ -45,12 +45,13 @@ func assertDynamicApprovalPending(t *testing.T, done <-chan dynamicApprovalResul
 	}
 }
 
-func TestDynamicBashRequiresInteractiveHumanInAuto(t *testing.T) {
+func TestDynamicBashRequiresInteractiveHumanInAutoAndApprovedPlan(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		setup func(*Controller)
 	}{
 		{name: "auto", setup: func(c *Controller) { c.SetToolApprovalMode(ToolApprovalAuto) }},
+		{name: "approved plan", setup: func(c *Controller) { c.approval.setPlanAutoApprove(true) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			approvals := make(chan event.Approval, 1)
@@ -88,7 +89,7 @@ func TestDynamicBashRequiresInteractiveHumanInAuto(t *testing.T) {
 	}
 }
 
-func TestExactOnlyBashDoesNotPromptInAuto(t *testing.T) {
+func TestExactOnlyBashDoesNotPromptInAutoOrApprovedPlan(t *testing.T) {
 	commands := []string{
 		"REV=HEAD git diff",
 		"git status > status.txt",
@@ -100,6 +101,7 @@ func TestExactOnlyBashDoesNotPromptInAuto(t *testing.T) {
 		setup func(*Controller)
 	}{
 		{name: "auto", setup: func(c *Controller) { c.SetToolApprovalMode(ToolApprovalAuto) }},
+		{name: "approved plan", setup: func(c *Controller) { c.approval.setPlanAutoApprove(true) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			approvals := make(chan event.Approval, len(commands))

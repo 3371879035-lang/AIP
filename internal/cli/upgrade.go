@@ -22,6 +22,7 @@ import (
 
 	"reasonix/internal/config"
 	"reasonix/internal/i18n"
+	"reasonix/internal/netclient"
 
 	"github.com/spf13/pflag"
 	"golang.org/x/mod/semver"
@@ -175,10 +176,8 @@ var persistCLIReleaseChannel = func(channel cliReleaseChannel) error {
 
 var loadCLIUpgradeConfig = config.Load
 
-const aipCLIUpgradeDisabled = "AIP independent distributions are updated from their release package; the upstream CLI update service is disabled"
-
 // upgradeCommand handles `reasonix upgrade` (and `reasonix update`).
-func upgradeCommand(args []string, _ string) int {
+func upgradeCommand(args []string, version string) int {
 	syntax, err := parseCLIUpgradeSyntax(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
@@ -188,8 +187,144 @@ func upgradeCommand(args []string, _ string) int {
 		fmt.Fprint(os.Stdout, syntax.helpText)
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, aipCLIUpgradeDisabled)
-	return 1
+
+	// 1. Normalize running version.
+	cur, ok := normalizeVersion(version)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "%s %s\n", i18n.M.ErrorPrefix, i18n.M.UpgradeDevBuild)
+		return 1
+	}
+
+	// 2. Build HTTP client using configured proxy.
+	cfg, err := loadCLIUpgradeConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s cannot load config: %v\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+	if cfg == nil {
+		fmt.Fprintf(os.Stderr, "%s cannot load config: empty result\n", i18n.M.ErrorPrefix)
+		return 1
+	}
+	legacyConfigChannel := strings.TrimSpace(cfg.CLI.UpdateChannel)
+	selectedChannel, persistChannel, err := resolveCLIUpgradeChannel(syntax, cfg.CLIUpdateChannel())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
+		return 2
+	}
+	if persistChannel || legacyConfigChannel != "" {
+		if err := persistCLIReleaseChannel(selectedChannel); err != nil {
+			fmt.Fprintf(os.Stderr, "%s cannot save CLI update channel: %v\n", i18n.M.ErrorPrefix, err)
+			return 1
+		}
+	}
+	if syntax.positional != nil || syntax.flagChannel != nil || legacyConfigChannel != "" {
+		fmt.Fprintln(os.Stderr, i18n.M.UpgradeChannelDeprecated)
+	}
+	spec := cfg.NetworkProxySpec()
+	c, err := netclient.NewHTTPClient(spec, netclient.TransportOptions{
+		ResponseHeaderTimeout: upgradeTimeout,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+	c.CheckRedirect = validateCLIUpgradeRedirect
+
+	// 3. Fetch latest release from GitHub API.
+	fmt.Println(i18n.M.UpgradeChecking)
+	rel, err := fetchLatestRelease(c, selectedChannel)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeFetchFailed+"\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+
+	// 4. Compare versions.
+	latest := rel.TagName
+	if !strings.HasPrefix(latest, "v") {
+		latest = "v" + latest
+	}
+	if !semver.IsValid(latest) {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeInvalidVersion+"\n", i18n.M.ErrorPrefix, latest)
+		return 1
+	}
+	sameChannel := versionBelongsToCLIChannel(cur, selectedChannel)
+	if latest == cur {
+		if syntax.force {
+			fmt.Println(i18n.M.UpgradeForcing)
+		} else {
+			fmt.Println(i18n.M.UpgradeAlreadyLatest)
+			return 0
+		}
+	} else if !sameChannel || semver.Compare(latest, cur) > 0 {
+		fmt.Printf(i18n.M.UpgradeAvailableFmt+"\n", cur, latest)
+	} else if syntax.force {
+		fmt.Println(i18n.M.UpgradeForcing)
+	} else {
+		fmt.Println(i18n.M.UpgradeAlreadyLatest)
+		return 0
+	}
+
+	if syntax.checkOnly {
+		return 0
+	}
+
+	// 5. Find the asset for the current platform.
+	base := fmt.Sprintf("reasonix-%s-%s", runtime.GOOS, runtime.GOARCH)
+	asset := findCLIPlatformAsset(rel, runtime.GOOS, runtime.GOARCH)
+	if asset == nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeNoAssetFmt+"\n", i18n.M.ErrorPrefix, base)
+		return 1
+	}
+
+	// 6. Find the checksum asset from the same validated release metadata. Do
+	// not synthesize a URL: the manifest's exact URL and size are part of the
+	// release trust boundary.
+	checksumAsset := findCLIReleaseAsset(rel, "SHA256SUMS")
+	if checksumAsset == nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeChecksumFailed+"\n", i18n.M.ErrorPrefix, errors.New("release is missing a valid SHA256SUMS asset"))
+		return 1
+	}
+
+	// 7. Download archive.
+	fmt.Printf(i18n.M.UpgradeDownloadingFmt+"\n", asset.Name, humanSize(asset.Size))
+	archiveData, err := fetchBytesSized(c, asset.BrowserDownloadURL, asset.Size)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeDownloadFailed+"\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+
+	// 8. Verify SHA256 checksum — fail closed: abort on any verification error.
+	fmt.Println(i18n.M.UpgradeVerifying)
+	checksumData, err := fetchBytesSized(c, checksumAsset.BrowserDownloadURL, checksumAsset.Size)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeChecksumFailed+"\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+	if err := verifyChecksum(archiveData, asset.Name, checksumData); err != nil {
+		fmt.Fprintf(os.Stderr, "%s %v\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+
+	// 9. Extract binary from archive.
+	binName := "reasonix"
+	if runtime.GOOS == "windows" {
+		binName = "reasonix.exe"
+	}
+	binary, err := extractBinary(archiveData, asset.Name, binName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeExtractFailed+"\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+
+	// 10. Replace the running binary.
+	fmt.Println(i18n.M.UpgradeApplying)
+	if err := replaceBinary(binary); err != nil {
+		fmt.Fprintf(os.Stderr, "%s "+i18n.M.UpgradeApplyFailed+"\n", i18n.M.ErrorPrefix, err)
+		return 1
+	}
+
+	fmt.Println(upgradeSuccessMessage(cur, latest))
+	return 0
 }
 
 func upgradeSuccessMessage(cur, latest string) string {

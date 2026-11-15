@@ -34,32 +34,23 @@ func NewRememberTool(store Store) tool.Tool { return rememberTool{store: store} 
 func (rememberTool) Name() string { return "remember" }
 
 func (rememberTool) Description() string {
-	return "Save a durable background fact so it survives across sessions. " +
-		"Use for things worth remembering long-term: who the user is and their preferences (type \"user\"); " +
-		"guidance on how to work, including the why (type \"feedback\"); ongoing goals or constraints not " +
-		"derivable from the code (type \"project\"); or pointers to external resources (type \"reference\"). " +
-		"For feedback/project, structure the body with a \"**Why:**\" line and a \"**How to apply:**\" line so the fact is actionable later; " +
-		"link related memories inline with [[their-name]]. " +
-		"Do NOT save what the repo already records (code structure, git history) or facts that only matter to the current conversation; " +
-		"if asked to remember one of those, save instead the non-obvious point behind it. " +
-		"Choose scope \"project\" for the current workspace (the safe default) or \"global\" only when the fact should affect every project. " +
-		"Standing rules that must always be followed belong in project or global REASONIX.md/AGENTS.md instructions, not background memory. " +
-		"Before saving, check the loaded memory index for an entry that already covers this — reuse that name to update it rather than create a near-duplicate, and use `forget` to drop one that is now wrong. " +
-		"The saved index loads into context at the start of each session."
+	return "Save or update a durable background fact, not standing instructions or facts already in the repo. " +
+		"Check memory first to avoid duplicates. Use project scope by default; global only for cross-project facts. " +
+		"Feedback should explain why and how it applies. The index loads in future sessions."
 }
 
 func (rememberTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
-			"id": {"type": "string", "description": "Stable memory id for an update. Prefer this over name when supplied by memory search/read."},
-			"expected_revision": {"type": "integer", "minimum": 1, "description": "Revision returned by memory search/read. When set with id, the update fails instead of overwriting a newer change."},
-			"name": {"type": "string", "description": "Stable project/<name>.md or global/<name>.md reference returned by memory search/read/list, or a short kebab-case slug for a new fact. Reusing a reference updates that exact memory. Omit to derive a new slug from the description."},
-			"title": {"type": "string", "description": "Short human-readable label shown in the memory index, e.g. \"Prefers tabs\". Omit to derive one from the name."},
-			"description": {"type": "string", "description": "One-line hook shown in the index — the phrase a future session reads to decide whether to open this memory. Make it specific."},
+			"id": {"type": "string", "description": "Stable id for updating a recalled fact."},
+			"expected_revision": {"type": "integer", "minimum": 1, "description": "Recalled revision; rejects stale updates."},
+			"name": {"type": "string", "description": "Recalled project/name.md or global/name.md reference to update, or new slug. Omit to derive from description."},
+			"title": {"type": "string", "description": "Index label; defaults to name."},
+			"description": {"type": "string", "description": "Specific one-line index summary."},
 			"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "Category of the fact."},
-			"scope": {"type": "string", "enum": ["project", "global"], "description": "Where the fact applies. For a new fact, omit for the safe default, project. When updating an existing name, omit to preserve its current scope. Use global only when it should affect every workspace."},
-			"body": {"type": "string", "description": "The fact itself (Markdown). For feedback/project, include a \"**Why:**\" line and a \"**How to apply:**\" line; link related memories with [[their-name]]."}
+			"scope": {"type": "string", "enum": ["project", "global"], "description": "Omit to preserve existing scope or default new facts to project."},
+			"body": {"type": "string", "description": "Durable fact in Markdown, including why and how it applies."}
 		},
 		"required": ["description", "body"]
 	}`)

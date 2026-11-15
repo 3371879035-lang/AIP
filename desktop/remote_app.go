@@ -272,7 +272,17 @@ func (a *App) ScanSSHConfig() ([]RemoteHostInput, error) {
 }
 
 func (a *App) ConnectRemoteHost(id string) error {
-	return errAIPRemoteRuntimeDisabled
+	rt, err := a.remoteRT()
+	if err != nil {
+		return err
+	}
+	if err := rt.Connect(id); err != nil {
+		view := RemoteConnectionStatusView{HostID: id, State: "stopped"}
+		applyRemoteConnectionError(&view, err)
+		a.onStatus(view)
+		return err
+	}
+	return nil
 }
 
 func applyRemoteConnectionError(view *RemoteConnectionStatusView, err error) {
@@ -414,13 +424,20 @@ func (a *App) RemoveRemoteForward(hostID, forwardID string) error {
 }
 
 func (a *App) EnsureRemoteServer(hostID, workspace string) error {
-	return errAIPRemoteRuntimeDisabled
+	rt, err := a.remoteRT()
+	if err != nil {
+		return err
+	}
+	a.goSafe("remoteEnsureServer", func() {
+		_, _, _ = rt.EnsureServer(a.bootContext(), hostID, workspace)
+	})
+	return nil
 }
 
-// OpenRemoteWorkspace is retained as a stable bridge method while the AIP-native
-// remote runtime is not part of this release.
+// OpenRemoteWorkspace opens the Remote Workbench path: SSH stdio attach-workspace
+// + local Provider Broker. It does not open a Serve HTML child window.
 func (a *App) OpenRemoteWorkspace(hostID, workspace string) error {
-	return errAIPRemoteRuntimeDisabled
+	return a.WorkbenchConnectRemote(hostID, workspace)
 }
 
 func (a *App) StopRemoteServer(hostID string) error {

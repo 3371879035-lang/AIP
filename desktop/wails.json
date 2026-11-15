@@ -1,19 +1,19 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "AIP",
-  "outputfilename": "AIP",
+  "name": "reasonix-desktop",
+  "outputfilename": "reasonix-desktop",
   "frontend:install": "pnpm install",
   "frontend:build": "pnpm build",
   "frontend:dev:watcher": "pnpm dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
-    "name": "AIP Contributors"
+    "name": "esengine"
   },
   "info": {
-    "companyName": "AIP",
-    "productName": "AIP",
+    "companyName": "Reasonix",
+    "productName": "Reasonix",
     "productVersion": "0.0.0",
-    "copyright": "Copyright © 2026 AIP Contributors. Includes MIT-licensed DeepSeek-Reasonix components.",
-    "comments": "AIP 人-AI协作编程工具 — a Wails shell around an MIT-derived Go kernel."
+    "copyright": "Copyright © 2026 Reasonix Contributors",
+    "comments": "Reasonix desktop — a Wails shell around the Go kernel."
   }
 }

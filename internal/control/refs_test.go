@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/aip/artifact"
 	"reasonix/internal/memory"
 )
 
@@ -166,7 +167,6 @@ func TestClassifyRef(t *testing.T) {
 	files := map[string]bool{
 		"src/main.go": true,
 		"README.md":   true,
-		".aip/attachments/clipboard-20260601-010203.000000.png": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.png": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.yml": true,
 		".reasonix/attachments/clipboard-20260601-010203.000000.zip": true,
@@ -181,7 +181,6 @@ func TestClassifyRef(t *testing.T) {
 		{"docs:doc://style", true, refResource}, // known server + uri
 		{"src/main.go", true, refFile},          // existing file
 		{"README.md", true, refFile},            // existing file
-		{".aip/attachments/clipboard-20260601-010203.000000.png", true, refImage},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.png", true, refImage},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.yml", true, refFile},
 		{".reasonix/attachments/clipboard-20260601-010203.000000.zip", true, refFile},
@@ -338,11 +337,14 @@ func TestReadFileRefPDFExtraction(t *testing.T) {
 	oldExtract := extractPDFText
 	t.Cleanup(func() { extractPDFText = oldExtract })
 
-	extractPDFText = func(path string) (pdfExtractResult, error) {
+	extractPDFText = func(_ context.Context, path string, limit int) (artifact.PDFText, error) {
 		if path != pdfPath {
 			t.Fatalf("extract path = %q, want %q", path, pdfPath)
 		}
-		return pdfExtractResult{text: "Quarterly results\nRevenue up", tool: "test-extractor"}, nil
+		if limit != maxFileRefBytes {
+			t.Fatalf("extract limit = %d", limit)
+		}
+		return artifact.PDFText{Text: "Quarterly results\nRevenue up", Extractor: "test-extractor"}, nil
 	}
 	got, isDir, err := readFileRef(pdfPath, "")
 	if err != nil || isDir {
@@ -352,8 +354,8 @@ func TestReadFileRefPDFExtraction(t *testing.T) {
 		t.Fatalf("pdf text extraction missing from output: %s", got)
 	}
 
-	extractPDFText = func(string) (pdfExtractResult, error) {
-		return pdfExtractResult{text: "   ", tool: "test-extractor"}, nil
+	extractPDFText = func(context.Context, string, int) (artifact.PDFText, error) {
+		return artifact.PDFText{Text: "   ", Extractor: "test-extractor"}, nil
 	}
 	got, _, err = readFileRef(pdfPath, "")
 	if err != nil {
@@ -363,8 +365,8 @@ func TestReadFileRefPDFExtraction(t *testing.T) {
 		t.Fatalf("empty pdf should ask for OCR, got: %s", got)
 	}
 
-	extractPDFText = func(string) (pdfExtractResult, error) {
-		return pdfExtractResult{}, os.ErrNotExist
+	extractPDFText = func(context.Context, string, int) (artifact.PDFText, error) {
+		return artifact.PDFText{}, os.ErrNotExist
 	}
 	got, _, err = readFileRef(pdfPath, "")
 	if err != nil {
@@ -373,30 +375,6 @@ func TestReadFileRefPDFExtraction(t *testing.T) {
 	if !strings.Contains(got, "text extraction unavailable") || !strings.Contains(got, "multimodal/vision") {
 		t.Fatalf("failed pdf should mention OCR/vision fallback, got: %s", got)
 	}
-}
-
-func TestRunPDFTextCommandCapsStderr(t *testing.T) {
-	t.Setenv("GO_WANT_PDF_STDERR_HELPER", "1")
-
-	_, _, err := runPDFTextCommand(os.Args[0], []string{"-test.run=TestPDFStderrHelperProcess", "--"})
-	if err == nil {
-		t.Fatal("expected helper command to fail")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "truncated") {
-		t.Fatalf("expected stderr truncation marker, got: %q", msg)
-	}
-	if len(msg) > maxFileRefBytes+1024 {
-		t.Fatalf("stderr error grew too large: len=%d", len(msg))
-	}
-}
-
-func TestPDFStderrHelperProcess(t *testing.T) {
-	if os.Getenv("GO_WANT_PDF_STDERR_HELPER") != "1" {
-		return
-	}
-	_, _ = os.Stderr.WriteString(strings.Repeat("x", maxFileRefBytes+4096))
-	os.Exit(7)
 }
 
 func TestResolveBareNamesDuplicates(t *testing.T) {
@@ -926,11 +904,11 @@ func TestReadFileRefPDFExtractionWithBaseDirUsesAbsPath(t *testing.T) {
 
 	oldExtract := extractPDFText
 	t.Cleanup(func() { extractPDFText = oldExtract })
-	extractPDFText = func(path string) (pdfExtractResult, error) {
+	extractPDFText = func(_ context.Context, path string, _ int) (artifact.PDFText, error) {
 		if path != pdfPath {
 			t.Fatalf("extract path = %q, want %q", path, pdfPath)
 		}
-		return pdfExtractResult{text: "workspace pdf", tool: "test-extractor"}, nil
+		return artifact.PDFText{Text: "workspace pdf", Extractor: "test-extractor"}, nil
 	}
 
 	got, isDir, err := readFileRef("docs/report.pdf", base)

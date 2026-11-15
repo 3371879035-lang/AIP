@@ -560,9 +560,8 @@ command = "project-only"
 	if got := byName["global-only"]; got.Source != config.MCPSourceUserConfig || got.ConfigPath != userPath {
 		t.Fatalf("global-only view = %+v, want global source path %q", got, userPath)
 	}
-	projectWritePath := filepath.Join(workspace, "aip.toml")
-	if got := byName["project-only"]; got.Source != config.MCPSourceProjectConfig || got.ConfigPath != projectWritePath {
-		t.Fatalf("project-only view = %+v, want AIP write path %q", got, projectWritePath)
+	if got := byName["project-only"]; got.Source != config.MCPSourceProjectConfig || got.ConfigPath != projectPath {
+		t.Fatalf("project-only view = %+v, want project source path %q", got, projectPath)
 	}
 	if got := byName["shared"]; got.Source != config.MCPSourceProjectMCPJSON || got.ConfigPath != mcpJSONPath || got.Command != "project-shared" {
 		t.Fatalf("shared view = %+v, want project .mcp.json to override global", got)
@@ -641,7 +640,7 @@ func TestRenderMCPManagerProjectServerIsReadyWithoutInstallAction(t *testing.T) 
 	got := p.renderDetail(120)
 	for _, want := range []string{
 		"connected",
-		"current project aip.toml",
+		"current project reasonix.toml",
 		"View tools",
 		"Disable for this session",
 	} {

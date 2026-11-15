@@ -23,7 +23,7 @@ import (
 )
 
 var safeTaskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-var explicitTaskPath = regexp.MustCompile(`\.(?:aip|reasonix)/autoresearch/([A-Za-z0-9][A-Za-z0-9._-]*)/?`)
+var explicitTaskPath = regexp.MustCompile(`\.reasonix/autoresearch/([A-Za-z0-9][A-Za-z0-9._-]*)/?`)
 var safeCreateToken = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 // createTokenFile is written immediately after an atomic task-directory
@@ -43,7 +43,7 @@ func NewStore(workspaceRoot string) *Store {
 	}
 	return &Store{
 		workspaceRoot: workspaceRoot,
-		root:          filepath.Join(workspaceRoot, ".aip", "autoresearch"),
+		root:          filepath.Join(workspaceRoot, ".reasonix", "autoresearch"),
 		taskLocks:     map[string]*sync.Mutex{},
 	}
 }

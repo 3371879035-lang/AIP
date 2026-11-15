@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { asArray } from "./array";
 import { addBreadcrumb } from "./breadcrumbs";
-import { app, onEvent, onReady, onRuntimeRebuilt } from "./bridge";
+import { app, onEvent, onReady, onRuntimeRebuilt, type AIPInputRequest } from "./bridge";
 import { invalidateCache } from "./composerHistory";
 import { formatGuardianAssessmentNotice } from "./guardianEvents";
 import type { WorkbenchTargetToken } from "./goalSubmit";
@@ -35,7 +35,6 @@ import type {
   TokenMode,
   ToolApprovalMode,
   WireApproval,
-  WireAIPState,
   WireAsk,
   WireEvent,
   WireFinalReadiness,
@@ -139,7 +138,6 @@ interface State {
   approval?: WireApproval;
   ask?: WireAsk;
   usage?: WireUsage;
-  aip?: WireAIPState;
   context: ContextInfo;
   meta?: Meta;
   balance?: BalanceInfo;
@@ -845,12 +843,6 @@ function applyEvent(s: State, e: WireEvent): State {
     // Background-only events must not confirm an optimistic user bubble.
     return s;
   }
-  if (e.kind === "aip_state_changed") {
-    // AIP status can be restored or replayed independently of the current
-    // submit. It updates chrome state but is not proof that an optimistic user
-    // bubble reached the active controller.
-    return e.aip ? { ...s, aip: e.aip } : s;
-  }
   if (s.pendingUser !== undefined && e.kind !== "turn_done") {
     s = flushPendingUser(s);
   }
@@ -1195,7 +1187,7 @@ function applyEvent(s: State, e: WireEvent): State {
           text: t("notice.recoveryPausedBody"),
         }];
       } else if (e.err) {
-        items = [...finalized, { kind: "notice", id: `e${s.seq}`, level: "warn", text: localizedTurnErrorText(e.err) }];
+        items = [...finalized, { kind: "notice", id: `e${s.seq}`, level: "warn", text: e.err }];
       }
       // Plan approval can arrive before turn_done on some Wails event paths.
       // Keep that gate visible instead of clearing the only UI that can answer it.
@@ -1241,7 +1233,6 @@ export function reducer(s: State, a: Action): State {
         promptArrivedAt: undefined,
         promptArrivedId: undefined,
         pendingUser: a.text,
-        aip: undefined,
         deliveryRecoveryActive: Boolean(a.deliveryRecovery),
         discardTurn: false,
       };
@@ -1645,20 +1636,6 @@ export function localizedBackendNoticeText(text: string): string {
   }
   if (/^session changed on disk; adopted the newer transcript$/i.test(msg)) {
     return t("recovery.noticeAdopted");
-  }
-  return msg;
-}
-
-// Turn failures occasionally arrive from an already-cancelled parent context
-// before the AIP finalizer can publish its structured terminal report. Do not
-// expose that Go implementation detail as the user's final result.
-export function localizedTurnErrorText(text: string): string {
-  const msg = text.trim();
-  if (
-    /^(?:aip stopped:\s*)?context cancell?ed$/i.test(msg) ||
-    /^aip stopped:\s*user-cancelled$/i.test(msg)
-  ) {
-    return t("notice.cancelledTurnDisplay");
   }
   return msg;
 }
@@ -2284,16 +2261,6 @@ export function useController() {
     // Computed on pre-dispatch state so we can schedule an authoritative
     // refetch when a stale idle snapshot is ignored.
     const rejectedStaleIdle = !tab.pendingPrompt && runtimeSnapshotPredatesPrompt(statesRef.current.get(tabId), snapshotAt);
-    // A newer authoritative snapshot supersedes any delayed reconciliation
-    // scheduled for an earlier prompt window. Leaving that timer armed lets it
-    // race with a later, unrelated prompt on the same tab.
-    if (!rejectedStaleIdle) {
-      const pendingReconcile = stalePromptReconcileTimers.current.get(tabId);
-      if (pendingReconcile !== undefined) {
-        window.clearTimeout(pendingReconcile);
-        stalePromptReconcileTimers.current.delete(tabId);
-      }
-    }
     dispatchTo(tabId, {
       type: "backend_status",
       running: foregroundRunning,
@@ -2633,7 +2600,7 @@ export function useController() {
     tabId: string,
     displayText: string,
     submitText = displayText,
-    originalText?: string,
+    _originalText?: string,
     structured?: import("./invocationDisplay").StructuredInvocationSubmit,
     initialGoal?: {
       goal: string;
@@ -2641,6 +2608,7 @@ export function useController() {
       collaborationMode: CollaborationMode;
       toolApprovalMode: ToolApprovalMode;
     },
+    inputs: AIPInputRequest[] = [],
   ) => {
     if (!tabId) throw new Error(t("composer.workspaceStarting"));
     const currentState = getOrCreateState(statesRef.current, tabId);
@@ -2651,11 +2619,10 @@ export function useController() {
     const seq = currentState.seq;
     const promptEpoch = currentState.promptEpoch;
     const { display, submit } = normalizeTurnSubmit(displayText, submitText);
-    const original = originalText?.trim() ?? "";
     dispatchTo(tabId, { type: "user", text: displayText, submitText: display !== submit ? submit : undefined, seq });
     invalidateCache();
     try {
-      const submitPromise = initialGoal
+      const submitPromise = initialGoal?.target.kind === "ssh"
         ? app.SubmitInitialGoalToTab(
             tabId,
             initialGoal.goal,
@@ -2668,12 +2635,13 @@ export function useController() {
             initialGoal.target.identityGen,
             initialGoal.target.requestSeq,
           )
-        : structured
-        ? app.SubmitInvocationsToTab(tabId, structured.display.trim(), structured.input.trim(), structured.invocations)
-        : original
-        ? app.SubmitEditedDisplayToTab(tabId, display, submit, original)
-        : display !== submit ? app.SubmitDisplayToTab(tabId, display, submit) : app.SubmitToTab(tabId, submit);
-      if (initialGoal) {
+        : app.SubmitAIPTurnToTab(
+            tabId,
+            structured?.display.trim() || display,
+            structured?.input.trim() || submit,
+            inputs,
+          );
+      if (initialGoal?.target.kind === "ssh") {
         const drained = await submitPromise;
         const ids = Array.isArray(drained) ? drained : [];
         if (ids.length) dispatchTo(tabId, { type: "approval_drained", ids, epoch: promptEpoch });

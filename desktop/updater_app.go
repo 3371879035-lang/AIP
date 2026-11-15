@@ -24,7 +24,6 @@ import (
 
 var errUpdateManualRequired = errors.New("update: manual update required")
 var errUpdateInProgress = errors.New("update: another download or install is already in progress")
-var errAIPOfficialUpdatesDisabled = errors.New("AIP independent distribution does not use the upstream update service")
 
 var updaterRequestIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
@@ -83,20 +82,48 @@ func (a *App) Version() string { return version }
 // surfaces in UpdateInfo.Err rather than failing, so the UI can stay quiet.
 func (a *App) CheckUpdate(selectedChannel string) (*UpdateInfo, error) {
 	selectedChannel = targetUpdateChannel(selectedChannel)
-	return &UpdateInfo{
-		Current:      version,
-		Latest:       version,
-		Channel:      selectedChannel,
-		ManualOnly:   true,
-		ManualReason: "This AIP build is updated only with an AIP release package.",
-		InstallMode:  "aip-portable",
-	}, nil
+	profile := detectInstallProfile()
+	c, err := httpClient()
+	if err != nil {
+		a.recordUpdateError(err)
+		return &UpdateInfo{
+			Current:           version,
+			Channel:           selectedChannel,
+			CanSelfUpdate:     profile.CanSelfUpdate && canSelfUpdate(),
+			ManualOnly:        !(profile.CanSelfUpdate && canSelfUpdate()),
+			ManualReason:      firstNonEmptyStr(profile.ManualReason, manualUpdateReason()),
+			InstallMode:       profile.Mode,
+			RequiresElevation: profile.RequiresElev,
+			DownloadURL:       downloadPage(selectedChannel),
+			Err:               err.Error(),
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(a.reqCtx(), httpTimeout)
+	defer cancel()
+	v4, _ := httpClientIPv4()
+	m, err := fetchManifest(ctx, c, v4, selectedChannel)
+	if err != nil {
+		a.recordUpdateError(err)
+		return &UpdateInfo{
+			Current:           version,
+			Channel:           selectedChannel,
+			CanSelfUpdate:     profile.CanSelfUpdate && canSelfUpdate(),
+			ManualOnly:        !(profile.CanSelfUpdate && canSelfUpdate()),
+			ManualReason:      firstNonEmptyStr(profile.ManualReason, manualUpdateReason()),
+			InstallMode:       profile.Mode,
+			RequiresElevation: profile.RequiresElev,
+			DownloadURL:       downloadPage(selectedChannel),
+			Err:               err.Error(),
+		}, nil
+	}
+	info := evaluateForChannel(version, selectedChannel, m)
+	return &info, nil
 }
 
 // OpenDownloadPage opens the install page in the browser — the macOS manual-update
 // path and a fallback link elsewhere.
 func (a *App) OpenDownloadPage() {
-	return
+	a.openDownloadPage(targetUpdateChannel(""))
 }
 
 func (a *App) openDownloadPage(selectedChannel string) {
@@ -361,7 +388,27 @@ func (a *App) installPortableUpdate(requestID string, meta *cachedUpdate, data [
 // path ("更新并重启"); there is no durable cross-restart pending state when the
 // operation fails — the user simply retries.
 func (a *App) ApplyUpdateRequest(selectedChannel, expectedVersion, requestID string) error {
-	return errAIPOfficialUpdatesDisabled
+	requestID, selectedChannel, expectedVersion, err := validateUpdaterRequest(requestID, selectedChannel, expectedVersion)
+	if err != nil {
+		return err
+	}
+	finish, err := a.beginUpdaterOperation(requestID)
+	if err != nil {
+		return err
+	}
+	// One owner covers the complete download -> verify -> install -> relaunch
+	// sequence, so another request cannot slip into the former phase gap.
+	defer finish()
+
+	if _, err := a.downloadUpdateRequest(selectedChannel, expectedVersion, requestID); err != nil {
+		return err
+	}
+	a.emitProgress(requestID, selectedChannel, expectedVersion, "installing", 0, 0, "")
+	if err := a.installUpdateRequest(selectedChannel, expectedVersion, requestID); err != nil {
+		return err
+	}
+	a.emitProgress(requestID, selectedChannel, expectedVersion, "relaunching", 0, 0, "")
+	return nil
 }
 
 // downloadVerify downloads the asset (streaming progress), verifies its minisign

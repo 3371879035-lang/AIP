@@ -31,6 +31,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"reasonix/internal/agent"
+	"reasonix/internal/aip/product"
+	"reasonix/internal/aip/work"
 	"reasonix/internal/autoresearch"
 	"reasonix/internal/billing"
 	"reasonix/internal/boot"
@@ -66,33 +68,26 @@ import (
 // `data:` frames.
 const eventChannel = "agent:event"
 
-const (
-	aipSingleInstanceIDPrefix = "com.aip.desktop"
-)
-
-func singleInstanceIDPrefix() string {
-	return aipSingleInstanceIDPrefix
-}
+const singleInstanceIDPrefix = "com.reasonix.desktop"
 
 // singleInstanceID is used by Wails to route a second desktop launch back to the
-// process that owns the same AIP data home. Basing the identity on the
+// process that owns the same Reasonix data home. Basing the identity on the
 // executable path let installed, portable, stable, and canary binaries write the
 // same sessions concurrently. Explicit REASONIX_HOME isolation still produces
 // an independent instance; REASONIX_DEV continues to bypass the lock entirely.
 func singleInstanceID() string {
-	prefix := singleInstanceIDPrefix()
 	root := strings.TrimSpace(config.ReasonixHomeDir())
 	if root == "" {
-		return prefix
+		return singleInstanceIDPrefix
 	}
 	// Reuse the lease path canonicalizer so a missing home below a symlink or
 	// junction still hashes to the same physical data directory.
-	if marker := agent.CanonicalSessionPath(filepath.Join(root, ".aip-home.identity")); marker != "" {
+	if marker := agent.CanonicalSessionPath(filepath.Join(root, ".reasonix-home.identity")); marker != "" {
 		root = filepath.Dir(marker)
 	}
 	root = filepath.Clean(root)
 	sum := sha256.Sum256([]byte(root))
-	return prefix + "." + hex.EncodeToString(sum[:8])
+	return singleInstanceIDPrefix + "." + hex.EncodeToString(sum[:8])
 }
 
 // PromptHistoryEntry is one user prompt extracted from a session JSONL file.
@@ -1019,6 +1014,79 @@ func (a *App) SubmitToTab(tabID, input string) error {
 	return a.submitToTab(tabID, input, false)
 }
 
+// AIPInputRequest is one explicit user-supplied input. The shell preserves the
+// reference; the AIP product Session resolves it against the selected workspace.
+type AIPInputRequest struct {
+	Path        string `json:"path"`
+	DisplayName string `json:"displayName"`
+	MediaType   string `json:"mediaType,omitempty"`
+}
+
+// SubmitAIPTurnToTab is the local Desktop product entry. It submits exactly
+// one typed turn to the tab's AIP Session; it does not call the legacy
+// Controller or infer completion from worker output.
+func (a *App) SubmitAIPTurnToTab(tabID, display, input string, inputs []AIPInputRequest) error {
+	if err := validateTurnInput(input); err != nil {
+		return err
+	}
+	tab := a.tabByID(tabID)
+	if a.tabIsReadOnly(tab) {
+		return readOnlyChannelErr()
+	}
+	if tab == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	tab.turnStartMu.Lock()
+	defer tab.turnStartMu.Unlock()
+
+	a.mu.RLock()
+	if a.tabs[tab.ID] != tab || !tab.Ready || tab.AIP == nil {
+		a.mu.RUnlock()
+		return a.workspaceNotReadyErr(tab)
+	}
+	session := tab.AIP
+	approvalMode := tab.toolApprovalMode
+	workspace := tab.WorkspaceRoot
+	a.mu.RUnlock()
+	if session.Running() {
+		return control.ErrTurnRunning
+	}
+
+	explicitInputs := make([]work.InputSpec, 0, len(inputs))
+	for _, item := range inputs {
+		explicitInputs = append(explicitInputs, work.InputSpec{
+			Path: item.Path, DisplayName: item.DisplayName, MediaType: item.MediaType,
+		})
+	}
+	selection := desktopAuthoritySelection(approvalMode, workspace)
+	a.ensureTabTopicIndexedForUserTurn(tab)
+	return session.Submit(a.bootContext(), product.Turn{
+		Text: input, Inputs: explicitInputs, Authority: &selection,
+	})
+}
+
+func (a *App) ContinueAIPRunForTab(tabID, requestID, runID string) error {
+	tab := a.tabByID(tabID)
+	if tab == nil || tab.AIP == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	return tab.AIP.Continue(a.bootContext(), requestID, runID)
+}
+
+func (a *App) ApplyAIPDeliveryForTab(tabID, runID, deliveryID string) error {
+	tab := a.tabByID(tabID)
+	if tab == nil || tab.AIP == nil {
+		return a.workspaceNotReadyErr(tab)
+	}
+	receipt, err := tab.AIP.ApplyDelivery(a.bootContext(), runID, deliveryID)
+	if err == nil && tab.sink != nil {
+		if message := receiptMessage(receipt); message != "" {
+			tab.sink.Emit(event.Event{Kind: event.Message, Text: message})
+		}
+	}
+	return err
+}
+
 // tabTurnAdmission owns both locks acquired while a foreground turn starts.
 // Call finish after invoking the controller; callers should also defer abort so
 // every early-return and recovered-panic path releases the admission exactly
@@ -1310,7 +1378,7 @@ func (a *App) submitInitialGoalToLocalTab(
 
 	ctrl.SetPlanMode(false)
 	drained := applyTabToolApprovalModeToController(ctrl, toolApprovalMode)
-	ctrl.SetGoal(goal)
+	syncTabGoalToController(ctrl, goal)
 	a.ensureTabTopicIndexedForUserTurn(tab)
 	if len(invocations) > 0 {
 		ctrl.SubmitInvocationDisplay(display, input, controlInvocationRequests(invocations))
@@ -1442,6 +1510,10 @@ func (a *App) CancelTab(tabID string) {
 			}
 			_, _ = cli.Cancel(ctx)
 		}()
+		return
+	}
+	if tab := a.tabByID(tabID); tab != nil && tab.AIP != nil && tab.AIP.Running() {
+		_ = tab.AIP.Stop(a.bootContext())
 		return
 	}
 	if ctrl := a.ctrlByTabID(tabID); ctrl != nil {
@@ -1796,6 +1868,11 @@ func (a *App) Approve(id string, allow, session, persist bool) {
 		_, _ = a.workbenchRequest(protocol.MethodPromptApprove, protocol.PromptApproveParams{PromptID: protocol.PromptID(id), Decision: decision})
 		return
 	}
+	if tab := a.tabByID(""); tab != nil && tab.AIP != nil {
+		if err := tab.AIP.AnswerApproval(id, allow); err == nil {
+			return
+		}
+	}
 	ctrl := a.ctrlByTabID("")
 	if ctrl != nil {
 		ctrl.Approve(id, allow, session, persist)
@@ -1807,6 +1884,11 @@ func (a *App) ApproveTab(tabID, id string, allow, session, persist bool) {
 	if _, _, _, _, ok := a.activeRemoteWorkbench(); ok {
 		a.Approve(id, allow, session, persist)
 		return
+	}
+	if tab := a.tabByID(tabID); tab != nil && tab.AIP != nil {
+		if err := tab.AIP.AnswerApproval(id, allow); err == nil {
+			return
+		}
 	}
 	ctrl := a.ctrlForRuntimeTabID(tabID)
 	if ctrl != nil {
@@ -2055,9 +2137,9 @@ func (a *App) SetComposerProfileForTab(tabID, collaborationMode, toolApprovalMod
 
 	if ctrl != nil {
 		ctrl.SetPlanMode(tabModeHasPlan(mode))
-		ctrl.SetGoal(goal)
 	}
 	drained := applyTabToolApprovalModeToController(ctrl, toolApprovalMode)
+	syncTabGoalToController(ctrl, goal)
 
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -2105,7 +2187,7 @@ func (a *App) SetCollaborationModeForTab(tabID, mode string) {
 	a.mu.Unlock()
 	if ctrl != nil {
 		ctrl.SetPlanMode(plan)
-		ctrl.SetGoal(goal)
+		syncTabGoalToController(ctrl, goal)
 	}
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -2277,8 +2359,9 @@ func (a *App) NewSessionForTab(tabID string) error {
 	// telemetry keeps the previous session's totals and the status bar 会话费用
 	// silently turns into an all-sessions running total (#5850).
 	tab.resetTelemetry(ctrl.SessionPath())
-	// A new conversation also clears its tab-level sustained-task intent. AIP
-	// execution state already belongs to the discarded run and is never revived.
+	// Mirror the controller: NewSession cleared the active goal, and the tab's
+	// persisted copy must follow — otherwise the next rebuild/restart would
+	// re-seed the old goal into the fresh session via SetGoal(tab.goal).
 	a.clearTabGoal(tab)
 	a.assignFreshSessionTopic(tab)
 	a.persistTabSessionPath(tab, ctrl.SessionPath())
@@ -2468,7 +2551,6 @@ func (a *App) clearActiveSessionRuntime(tab *WorkspaceTab, oldCtrl control.Sessi
 	newSink := &tabEventSink{tabID: tab.ID, app: a, ctx: a.ctx}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    snap.model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -4502,7 +4584,6 @@ func (a *App) buildSessionRebindCandidate(
 		ownsSharedHostRef = true
 	}
 	ctrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -7141,7 +7222,7 @@ func (a *App) SetGoalForTab(tabID, goal string) error {
 	a.mu.Unlock()
 	if ctrl != nil {
 		ctrl.SetPlanMode(plan)
-		ctrl.SetGoal(goal)
+		syncTabGoalToController(ctrl, goal)
 	}
 	a.mu.Lock()
 	if a.tabs[tabIDForSave] == tab {
@@ -7149,6 +7230,21 @@ func (a *App) SetGoalForTab(tabID, goal string) error {
 	}
 	a.mu.Unlock()
 	return nil
+}
+
+// The composer re-syncs collaboration mode and Goal immediately before every
+// send. Keep those acknowledgements idempotent so one multi-turn Goal retains
+// its delivery scope; a terminal Goal with the same text still starts a fresh
+// scope when the user explicitly enters it again.
+func syncTabGoalToController(ctrl control.SessionAPI, goal string) {
+	if ctrl == nil {
+		return
+	}
+	goal = strings.TrimSpace(goal)
+	if goal != "" && strings.TrimSpace(ctrl.Goal()) == goal && ctrl.GoalStatus() == control.GoalStatusRunning {
+		return
+	}
+	ctrl.SetGoal(goal)
 }
 
 func (a *App) ClearGoal() error {
@@ -7159,9 +7255,8 @@ func (a *App) ClearGoalForTab(tabID string) error {
 	return a.SetGoalForTab(tabID, "")
 }
 
-// ResumeGoalForTab is the compatibility binding for older frontends. Local AIP
-// sessions resume through a fresh AIP turn and never revive Controller Goal
-// authority; remote peers keep their negotiated protocol behavior.
+// ResumeGoalForTab re-enters a blocked or stopped Goal while preserving its
+// delivery scope and persisted verification checkpoint.
 func (a *App) ResumeGoalForTab(tabID string) bool {
 	if cli, _, _, remoteTabID, ok := a.activeRemoteWorkbench(); ok {
 		raw, err := a.workbenchRequest(protocol.MethodSessionGoalResume, protocol.SessionGoalResumeParams{})
@@ -7175,7 +7270,23 @@ func (a *App) ResumeGoalForTab(tabID string) bool {
 		a.workbenchRefreshSnapshot(cli.Generation(), remoteTabID)
 		return decoded.(protocol.SessionGoalResumeResult).Resumed
 	}
-	return a.ResumeAIPForTab(tabID)
+	tab := a.tabByID(tabID)
+	if tab == nil {
+		return false
+	}
+	tab.turnStartMu.Lock()
+	defer tab.turnStartMu.Unlock()
+	ctrl := a.controllerForTab(tab)
+	if ctrl == nil || !ctrl.ResumeGoal() {
+		return false
+	}
+	a.mu.Lock()
+	if a.tabs[tab.ID] == tab {
+		tab.goal = strings.TrimSpace(ctrl.Goal())
+		a.saveTabsLocked()
+	}
+	a.mu.Unlock()
+	return true
 }
 
 // SetAutoApproveTools toggles YOLO/full-access tool auto-approval:
@@ -8356,7 +8467,7 @@ func withPluginConfigInWorkspace(v ServerView, p config.PluginEntry, workspace s
 func mcpServerSource(source config.MCPConfigSource) (kind, configSource string) {
 	switch source {
 	case config.MCPSourceProjectConfig:
-		return "project", config.ProjectConfigName()
+		return "project", "reasonix.toml"
 	case config.MCPSourceProjectMCPJSON:
 		return "project", ".mcp.json"
 	case config.MCPSourcePluginPackage:
@@ -9639,9 +9750,9 @@ func (e *sessionLeaseBusyError) Error() string {
 	// the session itself (startup bind), not changing a setting on it.
 	setting := strings.TrimSpace(e.setting)
 	if setting == "" {
-		return "this session is already open in another AIP window or still running in the background; close the other window or open a copy"
+		return "this session is already open in another Reasonix window or still running in the background; close the other window or open a copy"
 	}
-	return fmt.Sprintf("this session is already open in another AIP window or still running in the background; close the other window or open a copy before changing %s", setting)
+	return fmt.Sprintf("this session is already open in another Reasonix window or still running in the background; close the other window or open a copy before changing %s", setting)
 }
 
 func (e *sessionLeaseBusyError) Unwrap() error {
@@ -9895,7 +10006,6 @@ func (a *App) SetModelForTab(tabID, name string) (retErr error) {
 
 	stageStarted = time.Now()
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    name,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -10078,7 +10188,6 @@ func (a *App) SetEffortForTab(tabID, level string) error {
 	}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    modelRef,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -10220,7 +10329,6 @@ func (a *App) SetTokenModeForTab(tabID, mode string) error {
 	}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	newCtrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    modelRef,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -10982,7 +11090,7 @@ func (a *App) withActiveWorkspaceDo(fn func() error) error {
 }
 
 // SavePastedImage stores a browser clipboard image data URL under the active
-// tab's workspace .aip/attachments and returns the relative @-reference path.
+// tab's workspace .reasonix/attachments and returns the relative @-reference path.
 func (a *App) SavePastedImage(dataURL string) (string, error) {
 	return a.withActiveWorkspace(func() (string, error) {
 		return control.SaveImageDataURL(dataURL)
@@ -10990,14 +11098,14 @@ func (a *App) SavePastedImage(dataURL string) (string, error) {
 }
 
 // SaveClipboardImage reads the native OS clipboard image under the active tab's
-// workspace .aip/attachments and returns the relative @-reference path.
+// workspace .reasonix/attachments and returns the relative @-reference path.
 func (a *App) SaveClipboardImage() (string, error) {
 	return a.withActiveWorkspace(control.SaveClipboardImage)
 }
 
 // SavePastedFile stores a dropped non-image file (the browser exposes its bytes
 // as a data URL but not a real path) under the active tab's workspace
-// .aip/attachments and returns the relative @-reference path.
+// .reasonix/attachments and returns the relative @-reference path.
 func (a *App) SavePastedFile(name, dataURL string) (string, error) {
 	return a.withActiveWorkspace(func() (string, error) {
 		return control.SaveAttachmentDataURL(name, dataURL)
@@ -11177,7 +11285,7 @@ func createExportTempFile(dir string) (*os.File, os.FileMode, error) {
 		if _, err := rand.Read(suffix[:]); err != nil {
 			return nil, 0, fmt.Errorf("generate export temp name: %w", err)
 		}
-		path := filepath.Join(dir, ".aip-export-"+hex.EncodeToString(suffix[:]))
+		path := filepath.Join(dir, ".reasonix-export-"+hex.EncodeToString(suffix[:]))
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, os.ErrExist) {
 			continue
@@ -11275,7 +11383,7 @@ func exportOperationError(operation, path string, err error) error {
 func safeExportFilename(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "aip-session.md"
+		return "reasonix-session.md"
 	}
 	return filepath.Base(name)
 }
@@ -11307,7 +11415,7 @@ func (a *App) AttachmentDataURL(path string) (string, error) {
 // DroppedItem is one OS-dropped file resolved into a composer context entry: an
 // in-tree file becomes a workspace @reference (read in place, no copy), while an
 // outside directory becomes a session-scoped workspace @reference; an image or
-// out-of-tree file is copied into .aip/attachments.
+// out-of-tree file is copied into .reasonix/attachments.
 type DroppedItem struct {
 	Kind        string `json:"kind"` // "workspace" | "attachment"
 	Path        string `json:"path"`
@@ -11320,7 +11428,7 @@ type DroppedItem struct {
 // composer context entry. Images are stored as attachments so the chip shows a
 // thumbnail; in-workspace files are referenced relatively (no copy); directories
 // outside the workspace are registered as current-session folder references;
-// files outside the workspace are copied into .aip/attachments.
+// files outside the workspace are copied into .reasonix/attachments.
 func (a *App) AttachDropped(path string) (DroppedItem, error) {
 	var item DroppedItem
 	err := a.withActiveWorkspaceDo(func() error {

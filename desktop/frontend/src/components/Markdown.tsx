@@ -1,10 +1,6 @@
 import { lazy, memo, startTransition, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-const MarkdownRenderer = lazy(() => (
-  import.meta.env
-    ? import("./MarkdownRendererWithStyles")
-    : import("./MarkdownRenderer")
-));
+const MarkdownRenderer = lazy(() => import("./MarkdownRenderer"));
 const STREAMING_TAIL_THRESHOLD = 8_000;
 const FINALIZE_SETTLE_MS = 50;
 const FINALIZE_IDLE_TIMEOUT_MS = 1_000;

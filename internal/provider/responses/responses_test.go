@@ -13,6 +13,18 @@ import (
 	"reasonix/internal/provider"
 )
 
+func TestBuildRequestCompilesNamedRequiredTool(t *testing.T) {
+	c := &client{model: "gpt-test"}
+	body, _, _ := c.buildRequestBody(provider.Request{
+		Tools:        []provider.ToolSchema{{Name: "aip_submit_turn", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		RequiredTool: "aip_submit_turn",
+	})
+	choice, ok := body["tool_choice"].(map[string]any)
+	if !ok || choice["type"] != "function" || choice["name"] != "aip_submit_turn" {
+		t.Fatalf("tool_choice = %#v", body["tool_choice"])
+	}
+}
+
 func boolPtr(value bool) *bool { return &value }
 
 func collect(t *testing.T, p provider.Provider, req provider.Request) []provider.Chunk {

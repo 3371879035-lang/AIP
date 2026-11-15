@@ -268,6 +268,9 @@ jobs:
       - name: Test usage statistics frontend
         run: pnpm --dir frontend test:usage-stats
 
+      - name: Test AIP interaction frontend
+        run: node --test cmd/aip-desktop/frontend/app.test.cjs
+
       - name: vet
         run: go vet ./...
 
@@ -354,17 +357,26 @@ jobs:
         timeout-minutes: 15
         run: go test ./...
 
-      # Installer packaging is packaging validation, not a code gate: run it
-      # on pushes to main-v2 (the release pipeline builds installers again
-      # anyway), but let pull requests stop after the test step.
-      - name: Install NSIS
-        if: github.event_name != 'pull_request'
-        run: pwsh -NoProfile -File ../scripts/install-nsis.ps1
+      - name: Test AIP packaging failures and provenance
+        shell: pwsh
+        working-directory: .
+        run: ./scripts/test-build-aip-windows.ps1
 
-      - name: Build Windows installer and portable archive
+      - name: Test AIP desktop transport
+        run: node --test electron/host.test.cjs electron/main.test.cjs cmd/aip-desktop/frontend/app.test.cjs
+
+      - name: Install pinned AIP desktop runtime
+        if: github.event_name != 'pull_request'
+        run: npm ci --prefix electron
+
+      # Use the same AIP package builder as local distribution. The inherited
+      # Reasonix installer remains available for compatibility work, not this CI job.
+      - name: Build AIP Windows package
         if: github.event_name != 'pull_request'
         timeout-minutes: 20
-        run: ../scripts/desktop-build.sh windows/amd64 v0.0.0-ci canary
+        shell: pwsh
+        working-directory: .
+        run: ./scripts/build-aip-windows.ps1 -Version 'v0.0.0-ci' -OutputRoot (Join-Path $env:RUNNER_TEMP 'aip-package')
 
   lint:
     needs: changes
@@ -402,19 +414,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: release workflow contracts
+      - name: CI workflow validation
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 \
             -ignore 'label "windows-11-arm" is unknown' \
-            .github/workflows/release-stable.yml \
-            .github/workflows/prepare-release-notes.yml \
-            .github/workflows/release-stable-trigger.yml \
-            .github/workflows/release.yml \
-            .github/workflows/release-npm.yml \
-            .github/workflows/release-desktop.yml \
-            .github/workflows/release-verify-issues.yml
-          bash scripts/release-workflows.test.sh
-          node scripts/check-single-release-public-contract.mjs
+            .github/workflows/ci.yml
 
   # The site/ auth client has security-sensitive redirect-validation logic
   # (safeNext) covered by node:test unit tests. Those tests use only Node

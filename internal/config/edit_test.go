@@ -204,7 +204,7 @@ func TestDesktopCurrencyNormalizesAndRefreshesOfficialPricing(t *testing.T) {
 		t.Fatalf("desktop currency = %q, want USD", got)
 	}
 	flash, _ := c.Provider("deepseek-flash")
-	if flash.Price == nil || flash.Price.Output != 0.28 || flash.Price.Currency != "$" {
+	if flash.Price == nil || flash.Price.Output != 1.2 || flash.Price.Currency != "$" {
 		t.Fatalf("USD flash price = %+v", flash.Price)
 	}
 	if err := c.SetDesktopCurrency("auto"); err != nil {
@@ -213,7 +213,7 @@ func TestDesktopCurrencyNormalizesAndRefreshesOfficialPricing(t *testing.T) {
 	if got := c.DesktopCurrency(); got != "" {
 		t.Fatalf("auto desktop currency = %q, want empty", got)
 	}
-	if flash.Price == nil || flash.Price.Output != 2 || flash.Price.Currency != "¥" {
+	if flash.Price == nil || flash.Price.Output != 8 || flash.Price.Currency != "¥" {
 		t.Fatalf("auto Chinese flash price = %+v", flash.Price)
 	}
 	if err := c.SetDesktopCurrency("EUR"); err == nil {

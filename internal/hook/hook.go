@@ -1,8 +1,9 @@
 // Package hook runs user-configured shell-command hooks around the agent loop:
 // PreToolUse / PostToolUse fire around each tool call, PermissionRequest fires
 // before a tool approval prompt is shown, UserPromptSubmit before a turn, Stop
-// after it. Hooks come from .aip/settings.json in a project and from the AIP
-// home. Legacy .reasonix project settings remain read-compatible. A hook's exit
+// after it. Hooks come from settings.json — a project
+// (.reasonix/settings.json, only when the project is trusted) and a global
+// (<Reasonix home>/settings.json) file. A hook's exit
 // code is its verdict: 0 = pass, 2 = block (only on the gating events), other =
 // warn. The payload is delivered as JSON on stdin; output is captured (capped)
 // and surfaced to the user. This package only loads, matches, and runs hooks;
@@ -173,41 +174,21 @@ func (h ResolvedHook) timeout() time.Duration {
 	return defaultTimeout(h.Event)
 }
 
-// SettingsDirname / SettingsFilename locate AIP-owned settings. The legacy
-// directory is read only and considered only when the AIP path is absent.
+// SettingsDirname / SettingsFilename locate a scope's settings.json.
 const (
-	SettingsDirname       = ".aip"
-	LegacySettingsDirname = ".reasonix"
-	SettingsFilename      = "settings.json"
+	SettingsDirname  = ".reasonix"
+	SettingsFilename = "settings.json"
 )
 
-// GlobalSettingsPath is <AIP home>/settings.json (homeDir overrides ~ for
+// GlobalSettingsPath is <Reasonix home>/settings.json (homeDir overrides ~ for
 // tests and legacy callers).
 func GlobalSettingsPath(homeDir string) string {
 	return filepath.Join(reasonixHome(homeDir), SettingsFilename)
 }
 
-// ProjectSettingsPath is <root>/.aip/settings.json.
+// ProjectSettingsPath is <root>/.reasonix/settings.json.
 func ProjectSettingsPath(projectRoot string) string {
 	return filepath.Join(projectRoot, SettingsDirname, SettingsFilename)
-}
-
-// LegacyProjectSettingsPath is the read-only compatibility location used by
-// projects created before AIP owned new state.
-func LegacyProjectSettingsPath(projectRoot string) string {
-	return filepath.Join(projectRoot, LegacySettingsDirname, SettingsFilename)
-}
-
-func projectSettingsLoadPath(projectRoot string) string {
-	primary := ProjectSettingsPath(projectRoot)
-	if pathExists(primary) {
-		return primary
-	}
-	legacy := LegacyProjectSettingsPath(projectRoot)
-	if pathExists(legacy) {
-		return legacy
-	}
-	return primary
 }
 
 // ContextFileUsable reports whether a plugin contextFile can take the same
@@ -245,7 +226,7 @@ type LoadOptions struct {
 func Load(opts LoadOptions) []ResolvedHook {
 	var out []ResolvedHook
 	if opts.ProjectRoot != "" {
-		p := projectSettingsLoadPath(opts.ProjectRoot)
+		p := ProjectSettingsPath(opts.ProjectRoot)
 		if s := readSettings(p); s != nil {
 			appendResolved(&out, s, ScopeProject, p)
 		}
@@ -267,7 +248,7 @@ func Load(opts LoadOptions) []ResolvedHook {
 // ProjectDefinesHooks reports whether a project's settings.json exists and
 // declares at least one hook.
 func ProjectDefinesHooks(projectRoot string) bool {
-	s := readSettings(projectSettingsLoadPath(projectRoot))
+	s := readSettings(ProjectSettingsPath(projectRoot))
 	if s == nil {
 		return false
 	}
@@ -1618,7 +1599,7 @@ func legacyReasonixHome(override string) string {
 	if err != nil || home == "" {
 		return ""
 	}
-	legacy := filepath.Join(home, LegacySettingsDirname)
+	legacy := filepath.Join(home, SettingsDirname)
 	if sameCleanPath(legacy, reasonixHome("")) {
 		return ""
 	}

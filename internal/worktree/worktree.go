@@ -72,10 +72,10 @@ func Create(ctx context.Context, workspaceRoot, managedRoot string) (Result, err
 	}
 	managedRoot = strings.TrimSpace(managedRoot)
 	if managedRoot == "" {
-		return Result{}, errors.New("AIP worktree storage is unavailable")
+		return Result{}, errors.New("Reasonix worktree storage is unavailable")
 	}
 	if err := os.MkdirAll(managedRoot, 0o700); err != nil {
-		return Result{}, fmt.Errorf("create AIP worktree storage: %w", err)
+		return Result{}, fmt.Errorf("create Reasonix worktree storage: %w", err)
 	}
 
 	repoSum := sha256.Sum256([]byte(info.commonDir))

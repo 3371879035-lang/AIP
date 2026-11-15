@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"reasonix/internal/agent"
-	"reasonix/internal/aip/contract"
-	aipnative "reasonix/internal/aip/native"
+	aipmodel "reasonix/internal/aip/model"
+	"reasonix/internal/aip/toolset"
 	"reasonix/internal/capability"
 	"reasonix/internal/command"
 	"reasonix/internal/config"
@@ -60,97 +60,6 @@ import (
 // resolved to a provider — e.g. a default_model left over from a renamed or
 // removed provider. Callers can detect it (errors.Is) to re-run setup.
 var ErrUnknownModel = errors.New("unknown model")
-
-const (
-	defaultNativeAIPBudgetCNY     = 0.10
-	defaultNativeAIPMaxModelCalls = 24
-	maxNativeAIPBudgetCNY         = 20.0
-	maxNativeAIPMaxModelCalls     = 48
-)
-
-// nativeAIPRunLimits reads host-owned, opt-in limits for a single native AIP
-// run. Invalid or out-of-range values deliberately fall back to the conservative
-// defaults, so a model cannot expand its own budget through task content.
-func nativeAIPRunLimits() (contract.Money, int) {
-	budget := defaultNativeAIPBudgetCNY
-	if raw := strings.TrimSpace(os.Getenv("AIP_RUN_BUDGET_CNY")); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 && parsed <= maxNativeAIPBudgetCNY {
-			budget = parsed
-		}
-	}
-
-	maxCalls := defaultNativeAIPMaxModelCalls
-	if raw := strings.TrimSpace(os.Getenv("AIP_RUN_MAX_MODEL_CALLS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= maxNativeAIPMaxModelCalls {
-			maxCalls = parsed
-		}
-	}
-
-	return contract.Money{Amount: budget, Currency: "CNY"}, maxCalls
-}
-
-// NativeAIPRunOptions carries explicit, process-local bounds for a frontend
-// that deliberately enters the native programming runtime. It is intentionally
-// separate from model-visible task data: a model cannot raise its own budget,
-// change its sandbox posture, or select a toolchain through a MethodPlan.
-//
-// The ordinary Reasonix frontends leave this nil and retain the host defaults
-// above. The thin aip-reasonix CLI alias supplies it so it enters the same
-// boot-built Controller and GraphRunner as Desktop rather than constructing a
-// second Coordinator itself.
-type NativeAIPRunOptions struct {
-	Budget                  contract.Money
-	MaxModelCalls           int
-	DisableSandbox          bool
-	WindowsIsolatedFallback *bool
-	ToolchainsDir           string
-}
-
-func nativeAIPRunLimitsFor(overrides *NativeAIPRunOptions) (contract.Money, int) {
-	budget, maxCalls := nativeAIPRunLimits()
-	if overrides == nil {
-		return budget, maxCalls
-	}
-	if overrides.Budget.Currency == "CNY" && overrides.Budget.Amount > 0 && overrides.Budget.Amount <= maxNativeAIPBudgetCNY {
-		budget = overrides.Budget
-	}
-	if overrides.MaxModelCalls > 0 && overrides.MaxModelCalls <= maxNativeAIPMaxModelCalls {
-		maxCalls = overrides.MaxModelCalls
-	}
-	return budget, maxCalls
-}
-
-// nativeAIPPricingCurrency binds the local model price table to the native
-// AIP host budget. The AIP run limit is deliberately denominated in CNY, so a
-// user-facing CLI language must not silently select USD estimates for an AIP
-// graph and make the first real call unaccountable. Non-AIP CLI sessions keep
-// their ordinary display-region behavior.
-func nativeAIPPricingCurrency(nativeUserEnabled bool, requested string) string {
-	if nativeUserEnabled {
-		return "CNY"
-	}
-	return requested
-}
-
-// nativeAIPWindowsIsolatedFallback is deliberately host-owned. Windows cannot
-// provide Reasonix's Bash sandbox, so native AIP defaults to command execution
-// inside an AIP-created source snapshot with full receipts. Administrators can
-// still disable that bounded fallback explicitly.
-func nativeAIPWindowsIsolatedFallback() bool {
-	if runtime.GOOS != "windows" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIP_WINDOWS_ISOLATED_FALLBACK"))) {
-	case "0", "false", "no":
-		return false
-	default:
-		return true
-	}
-}
-
-func shouldAttachNativeAIP(enabled bool, role control.AIPRole) bool {
-	return enabled && role == control.AIPRoleUser
-}
 
 func agentKeepPolicy(keep []string) agent.KeepPolicy {
 	if keep == nil {
@@ -258,16 +167,6 @@ type Options struct {
 	// catalog. Remote Workbench injects a Broker resolver so no credential or
 	// provider endpoint has to exist on the Host. Nil preserves local behavior.
 	ProviderResolver provider.Resolver
-	// AIPRole marks an isolated internal role. The zero value is the
-	// user-facing controller and enables the native AIP programming router.
-	AIPRole control.AIPRole
-	// ForceNativeAIP makes an explicit AIP entrypoint route programming turns
-	// through the native runtime even when the optional process-wide default was
-	// disabled for ordinary chat. It never affects internal role sessions.
-	ForceNativeAIP bool
-	// NativeAIPRunOptions applies host-owned bounds to one explicitly requested
-	// native AIP session. Nil keeps the ordinary configured defaults.
-	NativeAIPRunOptions *NativeAIPRunOptions
 	// DisablePlanner is a process-local hard override used by supervised ACP
 	// workers. It wins over user/project planner_model configuration without
 	// mutating config or changing the provider-visible prompt/tool surface.
@@ -288,14 +187,6 @@ func recoveryHeadlessMode(opts Options) bool {
 // returned controller owns plugin subprocesses; call Close (via Controller.Close)
 // to release them.
 func Build(ctx context.Context, opts Options) (*control.Controller, error) {
-	// Product composition roots opt into AIP explicitly. Plain Build calls are
-	// the internal runtime component and must not infer product ownership from
-	// AIPRoleUser's zero value.
-	nativeAIPEnabled := opts.ForceNativeAIP
-	aipRole := opts.AIPRole
-	if nativeAIPEnabled && aipRole == "" {
-		aipRole = control.AIPRoleUser
-	}
 	stderr := opts.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
@@ -316,7 +207,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	applyRuntimeAutoPricingCurrency(cfg, nativeAIPPricingCurrency(nativeAIPEnabled, opts.AutoPricingCurrency))
+	applyRuntimeAutoPricingCurrency(cfg, opts.AutoPricingCurrency)
 	// Arm the credential-protection layers from the user-global [secrets]
 	// section before any tool, hook, or plugin subprocess can spawn. Package
 	// globals are correct here because [secrets] is user-global (project
@@ -376,14 +267,14 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	}
 
 	if migErr != nil {
-		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Legacy config import did not complete.", Detail: "legacy config import failed: " + migErr.Error()})
+		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Config migration did not complete.", Detail: "config migration from ~/.reasonix failed: " + migErr.Error()})
 	} else if migrated != nil {
 		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Text: migrated.Notice()})
 	}
 	if stepLimitsMigrated || cfg.IgnoredLegacyAgentStepLimits() {
 		level := event.LevelInfo
 		text := "Deprecated agent step limits were removed."
-		detail := "[agent].max_steps and planner_max_steps are no longer used; AIP now manages interactive progress automatically. " +
+		detail := "[agent].max_steps and planner_max_steps are no longer used; Reasonix now manages interactive progress automatically. " +
 			"Use the CLI --max-steps flag for a one-off run or [bot].max_steps for unattended bot sessions."
 		if stepLimitMigErr != nil {
 			level = event.LevelWarn
@@ -402,7 +293,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if redactToolOutputMigrated || redactToolOutputMigErr != nil {
 		level := event.LevelInfo
 		text := "Deprecated redact_tool_output setting was removed."
-		detail := "[secrets].redact_tool_output no longer has any effect: ordinary model/tool content and local session/job artifacts now preserve their original text. Explicit diagnostics and aip doctor redact-sessions still redact credential values."
+		detail := "[secrets].redact_tool_output no longer has any effect: ordinary model/tool content and local session/job artifacts now preserve their original text. Explicit diagnostics and reasonix doctor redact-sessions still redact credential values."
 		if redactToolOutputMigErr != nil {
 			level = event.LevelWarn
 			text = "Deprecated redact_tool_output setting was ignored."
@@ -413,7 +304,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	if memoryCompilerMigrated || memoryCompilerMigErr != nil {
 		level := event.LevelInfo
 		text := "Deprecated memory_compiler setting was removed."
-		detail := "The Memory v5 execution compiler has been removed from AIP: [agent].memory_compiler no longer has any effect, user turns are never replaced by compiled execution contracts, and no compiler state is written. Old transcripts containing compiled turns still display normally."
+		detail := "The Memory v5 execution compiler has been removed from Reasonix: [agent].memory_compiler no longer has any effect, user turns are never replaced by compiled execution contracts, and no compiler state is written. Old transcripts containing compiled turns still display normally."
 		if memoryCompilerMigErr != nil {
 			level = event.LevelWarn
 			text = "Deprecated memory_compiler setting was ignored."
@@ -424,7 +315,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 	migration.MigrateLegacyMemorySources(sink)
 	migration.MigrateLegacySessionSources(sink)
 	if ignored := cfg.IgnoredProjectDefaultModel(); ignored != "" {
-		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Ignored the legacy project config's default_model.", Detail: fmt.Sprintf("The imported legacy project config sets default_model = %q but no configured provider serves it; using %q from your user config instead. Edit or remove that setting to silence this notice.", ignored, cfg.DefaultModel)})
+		sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelWarn, Text: "Ignored the project config's default_model.", Detail: fmt.Sprintf("./reasonix.toml sets default_model = %q but no configured provider serves it; using %q from your user config instead. Edit or remove that default_model line to silence this notice.", ignored, cfg.DefaultModel)})
 	}
 
 	// A resolvable model whose API key env is unset would otherwise build fine
@@ -613,11 +504,27 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		enabledBuiltins = tokenEconomyBuiltins(enabledBuiltins)
 	}
 	readPathResolver := builtin.NewPathResolver()
-	// An explicit Economy allowlist can contain only on-demand tools, leaving no
-	// startup built-ins. Do not pass that filtered empty slice to addBuiltins,
-	// where an empty list intentionally means "all built-ins".
-	if !tokenEconomy || len(cfg.Tools.Enabled) == 0 || len(enabledBuiltins) > 0 {
-		addBuiltins(reg, enabledBuiltins, writeRoots, bashSpec, bashTimeout, searchSpec, stderr, root, proxySpec, forbidReadRoots, readPathResolver, sessionGuard, managedConfig, opts.FileOverlay, opts.TerminalRunner)
+	// Preserve the legacy empty-config default; a filtered Economy set may be empty.
+	if len(cfg.Tools.Enabled) == 0 && len(enabledBuiltins) == 0 {
+		enabledBuiltins = nil
+	}
+	// Legacy config also names product-injected tools. Bind only the built-in
+	// portion here; the existing product assembly below still consumes cfg.
+	if enabledBuiltins != nil {
+		selected := make([]string, 0, len(enabledBuiltins))
+		for _, name := range enabledBuiltins {
+			if _, ok := tool.LookupBuiltin(name); ok {
+				selected = append(selected, name)
+			}
+		}
+		enabledBuiltins = selected
+	}
+	if err := toolset.AddBuiltins(reg, builtin.Workspace{
+		Dir: root, WriteRoots: writeRoots, ForbidReadRoots: forbidReadRoots, Bash: bashSpec,
+		BashTimeout: bashTimeout, Search: searchSpec, ProxySpec: proxySpec, ReadPaths: readPathResolver,
+		SessionGuard: sessionGuard, ManagedConfig: managedConfig, FileOverlay: opts.FileOverlay, Terminal: opts.TerminalRunner,
+	}, enabledBuiltins); err != nil {
+		return nil, err
 	}
 	// Use the caller-supplied shared host when set, so controllers for the same
 	// workspace root reuse running MCP processes (e.g. one CodeGraph daemon
@@ -1812,7 +1719,6 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		Shell:                  shell,
 		ApprovalTimeout:        opts.ApprovalTimeout,
 		RuntimeProfile:         runtimeProfile,
-		AIPRole:                aipRole,
 		OnRemember: func(rule string) control.RememberResult {
 			return rememberPermissionRule(root, rule)
 		},
@@ -1821,37 +1727,6 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		},
 		SessionRecoveryMeta: opts.SessionRecoveryMeta,
 		OnSessionRecovered:  opts.OnSessionRecovered,
-	}
-	if shouldAttachNativeAIP(nativeAIPEnabled, aipRole) {
-		aipBudget, aipMaxModelCalls := nativeAIPRunLimitsFor(opts.NativeAIPRunOptions)
-		windowsFallback := nativeAIPWindowsIsolatedFallback()
-		toolchainsDir := ""
-		disableSandbox := false
-		if opts.NativeAIPRunOptions != nil {
-			disableSandbox = opts.NativeAIPRunOptions.DisableSandbox
-			toolchainsDir = opts.NativeAIPRunOptions.ToolchainsDir
-			if opts.NativeAIPRunOptions.WindowsIsolatedFallback != nil {
-				windowsFallback = *opts.NativeAIPRunOptions.WindowsIsolatedFallback
-			}
-		}
-		capabilityHost := aipnative.NewGitHubReadOnlySkillHost()
-		factory := &aipnative.Factory{
-			Provider: execProv, Pricing: entry.Price, ContextWindow: entry.ContextWindow,
-			SystemPrompt: sysPrompt, ToolNames: reg.Names(), MaxSteps: maxSteps, ProxySpec: proxySpec,
-			DisableSandbox: disableSandbox, WindowsIsolatedFallback: windowsFallback,
-		}
-		ctrlOpts.AIPHost = &aipnative.Coordinator{
-			Factory: factory, ProjectRoot: root, TaskRoot: nativeAIPTaskRoot(root), SessionDir: sessionDir,
-			Budget: aipBudget, MaxModelCalls: aipMaxModelCalls,
-			MaxSteps: maxSteps, Model: entry.Model, Provider: entry.Name,
-			Endpoint: firstNonEmpty(entry.ChatURL, entry.BaseURL), Sink: sink,
-			ToolchainsDir:           toolchainsDir,
-			DisableSandbox:          disableSandbox,
-			WindowsIsolatedFallback: windowsFallback,
-			MemoryStore:             memory.StoreFor(config.MemoryUserDir(), root),
-			CapabilityResolver:      capabilityHost,
-			CapabilityAcquirer:      capabilityHost,
-		}
 	}
 	// Guardian: when guardian_model is configured, spawn an LLM safety reviewer
 	// that can auto-allow safe Ask decisions and annotate risky ones before
@@ -1885,7 +1760,7 @@ func Build(ctx context.Context, opts Options) (*control.Controller, error) {
 		}
 		if recoveryModel != "" {
 			if re, ok := cfg.ResolveModel(recoveryModel); ok {
-				if rProv, err := NewProviderWithProxy(re, proxySpec); err == nil {
+				if rProv, err := aipmodel.NewProviderWithProxy(re, proxySpec); err == nil {
 					ctrlOpts.RecoveryReviewer = recovery.NewSessionWithSink(rProv, re.Price, modelRefFromEntry(re), sink)
 				} else {
 					slog.Warn("recovery reviewer provider construction failed — rule-only recovery", "model", recoveryModel, "err", err)
@@ -1997,11 +1872,11 @@ func rememberPermissionRule(workspaceRoot, rule string) control.RememberResult {
 func rememberPermissionConfigPath(workspaceRoot string) string {
 	workspaceRoot = strings.TrimSpace(workspaceRoot)
 	if workspaceRoot != "" {
-		return config.ProjectConfigPathForRoot(workspaceRoot)
+		return filepath.Join(workspaceRoot, "reasonix.toml")
 	}
 	path := config.SourcePath()
-	if path == "" || (config.ProjectConfigName() == "aip.toml" && filepath.Base(path) == "reasonix.toml") {
-		path = config.ProjectConfigPathForRoot(".")
+	if path == "" {
+		path = "reasonix.toml" // match Config.Save() fallback
 	}
 	return path
 }
@@ -2179,32 +2054,6 @@ func resolveWorkspaceRoot(explicit string) string {
 		return root
 	}
 	return wd
-}
-
-func nativeAIPTaskRoot(projectRoot string) string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return projectRoot
-	}
-	return boundedNativeAIPTaskRoot(projectRoot, wd)
-}
-
-func boundedNativeAIPTaskRoot(projectRoot, candidate string) string {
-	projectRoot = strings.TrimSpace(projectRoot)
-	candidate = strings.TrimSpace(candidate)
-	if projectRoot == "" || candidate == "" {
-		return projectRoot
-	}
-	projectAbs, projectErr := filepath.Abs(projectRoot)
-	candidateAbs, candidateErr := filepath.Abs(candidate)
-	if projectErr != nil || candidateErr != nil {
-		return projectRoot
-	}
-	rel, err := filepath.Rel(projectAbs, candidateAbs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return projectRoot
-	}
-	return candidateAbs
 }
 
 func normalizeAdditionalDirs(root string, dirs []string) ([]string, error) {
@@ -2400,102 +2249,6 @@ func subagentEffectiveIdentity(cfg *config.Config, resolver provider.Resolver, b
 	return modelID, strings.TrimSpace(config.EffectiveEffort(&entry))
 }
 
-// NewProvider builds a provider.Provider from a configured entry. Exported so
-// custom assemblers (e.g. the ACP per-session factory) can reuse it without
-// going through the full Build.
-func NewProvider(e *config.ProviderEntry) (provider.Provider, error) {
-	return NewProviderWithProxy(e, netclient.ProxySpec{Mode: netclient.ModeAuto})
-}
-
-// NewProviderWithProxy builds a provider.Provider with the configured ordinary
-// network proxy settings.
-func NewProviderWithProxy(e *config.ProviderEntry, proxy netclient.ProxySpec) (provider.Provider, error) {
-	return provider.New(e.Kind, provider.Config{
-		Name:    e.Name,
-		BaseURL: e.BaseURL,
-		Model:   e.Model,
-		APIKey:  e.APIKey(),
-		// Pass the key's env var so auth failures can name where to fix it, plus
-		// provider-kind-specific knobs. EffectiveEffort applies a configured
-		// default_effort when the user has not explicitly selected /effort.
-		Extra: map[string]any{
-			"api_key_env":           e.APIKeyEnv,
-			"api_key_source":        e.APIKeySourceLabel(),
-			"thinking":              e.Thinking,
-			"effort":                config.EffectiveEffort(e),
-			"supported_efforts":     e.SupportedEfforts,
-			"reasoning_protocol":    config.ReasoningProtocolForEntry(e),
-			"max_output_tokens":     e.MaxOutputTokens,
-			"chat_url":              e.ChatURL,
-			"headers":               e.Headers,
-			"extra_body":            e.ExtraBody,
-			"auth_header":           e.AuthHeader,
-			"proxy_spec":            proxy,
-			"vision":                config.EffectiveVision(e),
-			"vision_model_explicit": config.ExplicitModelVision(e),
-			"vision_detail":         e.VisionDetail,
-			"web_search":            e.WebSearch,
-			"mode":                  e.ResponsesMode,
-			// Keep nil as nil so the responses provider can vendor-detect its
-			// default instead of accidentally treating every endpoint as stateful.
-			"stateful": e.ResponsesStateful,
-		},
-	})
-}
-
-// addBuiltins adds enabled built-in tools to reg. An empty list means all of
-// them. writeRoots confines the file-writing built-ins to the workspace: after
-// the (unconfined) defaults are added, each enabled writer is replaced by an
-// instance bound to writeRoots (preserving registry order).
-// forbidReadRoots confines the read/list/search built-ins so they cannot peek at
-// the listed directories.
-// When workDir is non-empty, tools resolve relative paths against it instead of
-// the process cwd, enabling concurrent multi-project sessions.
-// sessionGuard blocks writer-tool targets inside Reasonix's own session stores
-// and makes bash warn when a command references them. managedConfig names the
-// Reasonix-owned config files writable outside writeRoots after a fresh
-// per-write human approval.
-func addBuiltins(reg *tool.Registry, enabled, writeRoots []string, bashSpec sandbox.Spec, bashTimeout time.Duration, searchSpec builtin.SearchSpec, stderr io.Writer, workDir string, proxySpec netclient.ProxySpec, forbidReadRoots []string, readPathResolver *builtin.PathResolver, sessionGuard builtin.SessionDataGuard, managedConfig builtin.ManagedConfigPaths, overlay builtin.FileOverlay, terminal builtin.TerminalRunner) {
-	// If a workspace directory is set, use workspace-bound tools that resolve
-	// paths relative to that directory. Otherwise fall back to the process-cwd
-	// compile-time builtins.
-	if workDir != "" {
-		ws := builtin.Workspace{Dir: workDir, WriteRoots: writeRoots, ForbidReadRoots: forbidReadRoots, Bash: bashSpec, BashTimeout: bashTimeout, Search: searchSpec, ProxySpec: proxySpec, ReadPaths: readPathResolver, SessionGuard: sessionGuard, ManagedConfig: managedConfig, FileOverlay: overlay, Terminal: terminal}
-		for _, t := range ws.Tools(enabled...) {
-			reg.Add(t)
-		}
-		return
-	}
-
-	if len(enabled) == 0 {
-		for _, t := range tool.Builtins() {
-			reg.Add(t)
-		}
-	} else {
-		for _, name := range enabled {
-			if t, ok := tool.LookupBuiltin(name); ok {
-				reg.Add(t)
-			} else {
-				fmt.Fprintf(stderr, "warning: unknown built-in tool %q\n", name)
-			}
-		}
-	}
-	// Replace the unconfined defaults with confined instances (registry order is
-	// preserved on replace): file-writers bound to the workspace, read tools
-	// bound to forbid-read roots, bash to the OS sandbox, web_fetch to the proxy.
-	// Only replace tools actually enabled/present.
-	confined := append(builtin.ConfineWriters(writeRoots, sessionGuard, managedConfig),
-		builtin.ConfineBash(bashSpec, sessionGuard, bashTimeout),
-		builtin.ConfineSearch(searchSpec, bashSpec, forbidReadRoots),
-		builtin.ConfineWebFetch(proxySpec))
-	confined = append(confined, builtin.ConfineReaders(forbidReadRoots)...)
-	for _, t := range confined {
-		if _, ok := reg.Get(t.Name()); ok {
-			reg.Add(t)
-		}
-	}
-}
-
 func builtinToolEnabled(enabled []string, name string) bool {
 	if len(enabled) == 0 {
 		return true
@@ -2562,30 +2315,17 @@ func PluginSpecsForRootWithOptions(entries []config.PluginEntry, workspaceRoot s
 }
 
 func pluginSpecFromEntryWithOptions(e config.PluginEntry, workspaceRoot string, opts PluginSpecOptions) plugin.Spec {
-	e = e.ExpandedPlugin() // resolve ${VAR} / ${VAR:-default} from the environment
 	configSource := strings.TrimSpace(string(e.Source))
 	if configSource == "" {
 		configSource = opts.ConfigSource
 	}
-	spec := plugin.ApplyKnownOverrides(plugin.Spec{
-		Name:                  e.Name,
-		Package:               strings.TrimSpace(opts.PackageOwners[e.Name]),
-		Type:                  e.Type,
-		Command:               e.Command,
-		Args:                  e.Args,
-		Env:                   e.Env,
-		URL:                   e.URL,
-		Headers:               e.Headers,
-		DefaultStartupTimeout: opts.DefaultStartupTimeout,
-		StartupTimeout:        secondsDuration(e.StartupTimeoutSeconds),
-		DefaultCallTimeout:    opts.DefaultCallTimeout,
-		CallTimeout:           secondsDuration(e.CallTimeoutSeconds),
-		ToolTimeouts:          toolTimeoutDurations(e.ToolTimeoutSeconds),
-		WorkspaceRoot:         strings.TrimSpace(workspaceRoot),
-		LaunchManager:         opts.LaunchManager,
-		ConfigSource:          configSource,
-		Authorized:            e.Source.UserAuthorized(),
-	}, workspaceRoot)
+	spec := toolset.PluginSpec(e, workspaceRoot, opts.DefaultStartupTimeout, opts.DefaultCallTimeout)
+	// These are remaining legacy product decisions, not transport configuration.
+	spec.Package = strings.TrimSpace(opts.PackageOwners[e.Name])
+	spec.LaunchManager = opts.LaunchManager
+	spec.ConfigSource = configSource
+	spec.Authorized = e.Source.UserAuthorized()
+	spec = plugin.ApplyKnownOverrides(spec, workspaceRoot)
 	if e.Source.ProjectScoped() && strings.TrimSpace(spec.Dir) == "" {
 		spec.Dir = workspaceRoot
 	}
@@ -2676,31 +2416,6 @@ func applyMCPIsolation(spec *plugin.Spec, workspaceRoot string, opts PluginSpecO
 		ForbidReadRoots:        append([]string(nil), opts.ForbidReadRoots...),
 		Network:                opts.Network, MinimalWrites: true,
 	}
-}
-
-func secondsDuration(seconds int) time.Duration {
-	if seconds <= 0 {
-		return 0
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-func toolTimeoutDurations(seconds map[string]int) map[string]time.Duration {
-	if len(seconds) == 0 {
-		return nil
-	}
-	out := make(map[string]time.Duration, len(seconds))
-	for name, sec := range seconds {
-		name = strings.TrimSpace(name)
-		if name == "" || sec <= 0 {
-			continue
-		}
-		out[name] = time.Duration(sec) * time.Second
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func applyKnownPluginOverrides(specs []plugin.Spec, workspaceRoot string) []plugin.Spec {

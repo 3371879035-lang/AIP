@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"reasonix/internal/aip/contract"
 	"reasonix/internal/event"
 	"reasonix/internal/provider"
 )
@@ -63,39 +62,6 @@ func TestKindNamesComplete(t *testing.T) {
 	}
 }
 
-func TestToWireAIPStateChangedJSON(t *testing.T) {
-	w := ToWire(event.Event{
-		Kind: event.AIPStateChanged,
-		AIP: &event.AIPState{
-			RunID:      "aip-run-1",
-			Stage:      "harness",
-			State:      contract.StateVerifying,
-			Role:       "harness",
-			Risk:       contract.ScopeMedium,
-			StopReason: "public-test-failed",
-			NeedsInput: true,
-		},
-	})
-	b, err := json.Marshal(w)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for _, want := range []string{
-		`"kind":"aip_state_changed"`,
-		`"aip":{"runId":"aip-run-1"`,
-		`"stage":"harness"`,
-		`"state":"verifying"`,
-		`"role":"harness"`,
-		`"risk":"medium"`,
-		`"stopReason":"public-test-failed"`,
-		`"needsInput":true`,
-	} {
-		if !strings.Contains(string(b), want) {
-			t.Fatalf("AIP state JSON = %s, want it to contain %s", b, want)
-		}
-	}
-}
-
 func TestDesktopWireEventKindTypeCoversSharedKinds(t *testing.T) {
 	ts := readDesktopTypes(t)
 	for k := event.Kind(0); k < event.KindCount; k++ {
@@ -123,10 +89,6 @@ func TestDesktopWireEventTypeCoversSharedPayloadFields(t *testing.T) {
 		"prefixChanged: boolean;",
 		"prefixChangeReasons?: string[];",
 		"toolSchemaTokens: number;",
-		"aip?: WireAIPState;",
-		"export interface WireAIPState",
-		"runId: string;",
-		"stopReason?: string;",
 	} {
 		if !strings.Contains(ts, want) {
 			t.Fatalf("desktop WireEvent types are missing %q", want)

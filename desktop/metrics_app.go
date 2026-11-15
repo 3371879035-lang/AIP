@@ -270,7 +270,7 @@ func (m *metricsAggregator) observeBotSettingsSnapshot(c *config.Config) {
 }
 
 func (a *App) recordSettingsMetricsSnapshot(c *config.Config) {
-	if !aipExternalReportingEnabled || version == "dev" || c == nil {
+	if version == "dev" || c == nil {
 		return
 	}
 	m := a.metrics.Load()
@@ -284,7 +284,7 @@ func (a *App) recordSettingsMetricsSnapshot(c *config.Config) {
 // recordDiagnosticMetric persists one bounded operational signal even when the
 // native event arrives before Wails OnStartup installs the session aggregator.
 func (a *App) recordDiagnosticMetric(signal, bucket string) {
-	if !aipExternalReportingEnabled || version == "dev" {
+	if version == "dev" {
 		return
 	}
 	m := a.metrics.Load()
@@ -537,7 +537,7 @@ func flatten(c counters) []metricCounter {
 // clears it on success or folds it back to retry next launch. Runs at launch
 // (mirroring the ping) so the current session's counts ship next time.
 func (a *App) flushMetrics() {
-	if !aipExternalReportingEnabled || version == "dev" {
+	if version == "dev" {
 		return
 	}
 	cfg, err := config.Load()

@@ -22,8 +22,7 @@ export type EventKind =
   | "mcp_surface_ready"
   | "retrying"
   | "steer"
-  | "guardian_assessment"
-  | "aip_state_changed";
+  | "guardian_assessment";
 
 export interface WireCompaction {
   trigger?: string; // "auto" | "manual"
@@ -128,17 +127,6 @@ export interface WireGuardian {
   usage?: WireUsage;
 }
 
-export interface WireAIPState {
-  runId: string;
-  stage: string;
-  state: string;
-  role?: string;
-  risk?: string;
-  stopReason?: string;
-  needsInput?: boolean;
-  resumeRequired?: boolean;
-}
-
 export interface WireAskOption {
   label: string;
   description?: string;
@@ -187,7 +175,6 @@ export interface WireEvent {
   ask?: WireAsk;
   compaction?: WireCompaction;
   guardian?: WireGuardian;
-  aip?: WireAIPState;
   err?: string;
   outcome?: "final_readiness" | "recovery_paused";
   readiness?: WireFinalReadiness;
@@ -379,94 +366,6 @@ export interface ContextPanelInfo {
   mock?: boolean;
   readFiles: ReadFileRecord[];
   changedFiles: ChangedFileInfo[];
-}
-
-// AIP workbench data is a read-only projection of persisted public AIP
-// artifacts. It intentionally has no transcript, hidden acceptance, arbitrary
-// path, or action fields.
-export interface AIPWorkbenchView {
-  available: boolean;
-  status: AIPWorkbenchStatus;
-  understanding: AIPWorkbenchUnderstanding;
-  task: AIPWorkbenchTask;
-  boundary: AIPWorkbenchBoundary;
-  acceptance: AIPWorkbenchAcceptance[];
-  plan?: AIPWorkbenchPlan;
-  evidence: AIPWorkbenchEvidence[];
-  delivery: AIPWorkbenchDelivery;
-}
-
-export interface AIPWorkbenchStatus {
-  runId?: string;
-  state?: string;
-  stage?: string;
-  stopReason?: string;
-  needsInput?: boolean;
-  resumeRequired?: boolean;
-  attempt?: number;
-  modelCalls?: number;
-  maxCalls?: number;
-  cost?: { amount: number; currency?: string };
-  costKnown?: boolean;
-}
-
-export interface AIPWorkbenchUnderstanding {
-  available: boolean;
-  interpretation?: string;
-  goal?: string;
-  confirmationRequired?: boolean;
-  confirmationStatus?: string;
-  questions: string[];
-}
-
-export interface AIPWorkbenchTask {
-  available: boolean;
-  goal?: string;
-  outcomes: string[];
-  nonGoals: string[];
-}
-
-export interface AIPWorkbenchBoundary {
-  available: boolean;
-  readRoots?: number;
-  writeRoots?: number;
-  createRoots?: number;
-  permissions: string[];
-  riskBounds: string[];
-}
-
-export interface AIPWorkbenchAcceptance {
-  id: string;
-  description: string;
-  expected?: string;
-  kind?: string;
-}
-
-export interface AIPWorkbenchPlan {
-  summary?: string;
-  steps: string[];
-}
-
-export interface AIPWorkbenchEvidence {
-  id: string;
-  category: string;
-  summary?: string;
-  status?: string;
-  exitCode?: number;
-  timedOut?: boolean;
-  output?: string;
-}
-
-export interface AIPWorkbenchDelivery {
-  available: boolean;
-  summary?: string;
-  completed: string[];
-  partial: string[];
-  failed: string[];
-  unknown: string[];
-  risks: string[];
-  rollback?: string;
-  evidence: string[];
 }
 
 export interface UsageSourceStats {

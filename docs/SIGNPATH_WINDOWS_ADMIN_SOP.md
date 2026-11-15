@@ -1,5 +1,9 @@
 # Reasonix Windows SignPath 配置与验收 SOP
 
+> 以下为上游历史配置，不是 AIP 签名开通步骤。对应工作流已移至
+> `testdata/upstream-release/workflows`，只供兼容测试使用；AIP 没有接管上游
+> SignPath 身份或凭据。不能将下述流程仍可在本仓库 Actions 中运行作为前提。
+
 本文供 SignPath 管理员、GitHub 仓库管理员和 Release Maintainer 配置并验收
 Reasonix Windows Authenticode 两阶段签名链路。
 

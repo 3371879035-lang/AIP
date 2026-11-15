@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reasonix/internal/acp"
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -80,7 +81,7 @@ func acpCommand(args []string, version string) int {
 		networkOverride: networkOverride, workspaceOnly: *workspaceOnly,
 		bashOverride: bashMode, requireSandbox: bashMode == "enforce",
 	}
-	info := acp.AgentInfo{Name: "aip", Version: version}
+	info := acp.AgentInfo{Name: "reasonix", Version: version}
 	if err := acp.Serve(ctx, os.Stdin, os.Stdout, factory, info); err != nil {
 		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
 		return 1
@@ -124,7 +125,6 @@ func (f *acpFactory) NewSession(ctx context.Context, p acp.SessionParams) (*cont
 		bashOverride = "enforce"
 	}
 	return boot.Build(ctx, boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    firstNonEmpty(p.Model, f.model),
 		TokenMode:                firstNonEmpty(p.RuntimeProfile, f.profile),
 		RequireKey:               true,
@@ -489,7 +489,7 @@ func newACPSubagentProviderResolver(cfg *config.Config, parent *config.ProviderE
 			}
 		}
 
-		prov, err := boot.NewProviderWithProxy(entry, proxySpec)
+		prov, err := aipmodel.NewProviderWithProxy(entry, proxySpec)
 		if err != nil {
 			return nil, nil, 0, err
 		}

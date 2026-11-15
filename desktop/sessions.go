@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -161,7 +160,7 @@ func sessionTrashArtifacts(sessionPath, key string) []sessionTrashArtifact {
 // errSessionBusyElsewhere is the sanitized error surfaced when a destructive
 // session operation is blocked by a live owner. It intentionally carries no
 // writer id, hostname, or path.
-var errSessionBusyElsewhere = errors.New("session is in use by another AIP window or process")
+var errSessionBusyElsewhere = errors.New("session is in use by another Reasonix window or process")
 
 // acquireSessionRemovalGuard wraps agent.TryAcquireSessionRemovalGuard with
 // the sanitized busy error. The guard holds the session's save and lease
@@ -945,11 +944,6 @@ type plannerDisplayTurn struct {
 var (
 	sessionPlannerDisplayLockTimeout = 750 * time.Millisecond
 	errCorruptSessionPlannerDisplay  = errors.New("corrupt planner display sidecar")
-	// File locks coordinate separate Reasonix processes. Serialize updates from
-	// this process first so many tabs cannot exhaust the cross-process lock
-	// deadline while competing with each other.
-	sessionPlannerDisplayMu sync.Mutex
-	sessionDisplayMu        sync.Mutex
 )
 
 // sessionPlannerDisplayUpdateAfterLoad is a subprocess-test seam. Production
@@ -1047,8 +1041,6 @@ func updateSessionPlannerDisplays(dir string, recoverCorrupt bool, mutate func(s
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("planner display directory is empty")
 	}
-	sessionPlannerDisplayMu.Lock()
-	defer sessionPlannerDisplayMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -1190,8 +1182,6 @@ func updateSessionDisplays(dir string, mutate func(sessionDisplayMap) bool) erro
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("display directory is empty")
 	}
-	sessionDisplayMu.Lock()
-	defer sessionDisplayMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

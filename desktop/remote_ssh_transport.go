@@ -506,7 +506,7 @@ func classifyRemoteSSHExit(stderr []byte, bootstrapStarted bool, contextErr erro
 		"unknown remote subcommand \"attach-workspace\"") {
 		return &RemoteSSHConnectionFailure{
 			Code: RemoteSSHCLINotFound, Stage: RemoteSSHStageBootstrap,
-			Retryable: false, Message: "The AIP CLI was not found on the remote Host.",
+			Retryable: false, Message: "The Reasonix CLI was not found on the remote Host.",
 		}
 	}
 	if containsAnyRemoteSSHDiagnostic(lower,

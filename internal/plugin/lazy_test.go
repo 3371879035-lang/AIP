@@ -1010,7 +1010,7 @@ func TestLazyToolDemotesStaleReaderBeforeExecution(t *testing.T) {
 		shared: shared, name: name, rawName: "mutate", readOnly: true, hasCache: true,
 	}
 
-	if out, err := lazy.Execute(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "planning/read-only safety boundary") || out != "" {
+	if out, err := lazy.Execute(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "Plan/read-only safety boundary") || out != "" {
 		t.Fatalf("first Execute = (%q,%v), want retry before writer execution", out, err)
 	}
 	if target.calls != 0 || lazy.ReadOnly() {

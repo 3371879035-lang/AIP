@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"reasonix/internal/config"
 	"reasonix/internal/secrets"
+	"reasonix/internal/terminal"
 )
 
 const (
@@ -87,11 +87,7 @@ type terminalStartSpec struct {
 	rows    int
 }
 
-type terminalProcess interface {
-	io.ReadWriteCloser
-	Resize(cols, rows int) error
-	Wait() (int, error)
-}
+type terminalProcess = terminal.Process
 
 type terminalSession struct {
 	view         TerminalSessionView
@@ -124,7 +120,12 @@ func newTerminalManager(app *App) *terminalManager {
 		starting:      make(map[string]int),
 		tabGeneration: make(map[string]uint64),
 		closedTabIDs:  make(map[string]struct{}),
-		start:         startTerminalProcess,
+		start: func(spec terminalStartSpec) (terminalProcess, error) {
+			return terminal.Start(terminal.Spec{
+				Path: spec.command.path, Args: spec.command.args,
+				Dir: spec.dir, Env: spec.env, Cols: spec.cols, Rows: spec.rows,
+			})
+		},
 	}
 }
 
@@ -149,7 +150,7 @@ func (a *App) TerminalWorkspaceForTab(tabID string) (TerminalWorkspaceView, erro
 		return view, err
 	}
 	view.ReadOnly = target.readOnly
-	available, reason := terminalPlatformAvailable()
+	available, reason := terminal.Available()
 	view.Available = available
 	view.Reason = reason
 	view.Shells = terminalShellOptions()
@@ -181,7 +182,7 @@ func (a *App) CreateTerminalForTab(tabID, rel, shellID string) (TerminalSessionV
 	if err != nil {
 		return TerminalSessionView{}, err
 	}
-	available, reason := terminalPlatformAvailable()
+	available, reason := terminal.Available()
 	if !available {
 		return TerminalSessionView{}, errors.New(reason)
 	}

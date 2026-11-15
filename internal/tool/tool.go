@@ -15,6 +15,9 @@ import (
 	"reasonix/internal/provider"
 )
 
+// MaxOutputBytes is the execution loop's model-facing tool result budget.
+const MaxOutputBytes = 32 * 1024
+
 // Tool is a capability the model can invoke.
 type Tool interface {
 	Name() string
@@ -30,15 +33,6 @@ type Tool interface {
 	// ordering is preserved. bash and plugin tools must return false because
 	// their effects can't be inferred statically from args.
 	ReadOnly() bool
-}
-
-// HostHandoff marks a tool whose successful completion ends the current model
-// turn and returns control to the caller. The completed tool call and result
-// remain paired in the session; the agent simply does not ask the model for a
-// follow-up response. Admission tools use this to cross a host-owned phase
-// boundary without cancelling the context or inventing a second agent loop.
-type HostHandoff interface {
-	HandoffAfterSuccess() bool
 }
 
 // Previewer is an optional capability a writer Tool may implement: given the

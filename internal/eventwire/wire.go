@@ -23,7 +23,6 @@ type Event struct {
 	Ask             *Ask             `json:"ask,omitempty"`
 	Compaction      *Compaction      `json:"compaction,omitempty"`
 	Guardian        *Guardian        `json:"guardian,omitempty"`
-	AIP             *AIPState        `json:"aip,omitempty"`
 	Err             string           `json:"err,omitempty" externalizable:"true"`
 	Outcome         string           `json:"outcome,omitempty"`
 	Readiness       *FinalReadiness  `json:"readiness,omitempty"`
@@ -112,18 +111,6 @@ func ToWire(e event.Event) Event {
 		}
 	case event.GuardianAssessment:
 		w.Guardian = ToWireGuardian(e.Guardian)
-	case event.AIPStateChanged:
-		if e.AIP != nil {
-			w.AIP = &AIPState{
-				RunID:      e.AIP.RunID,
-				Stage:      e.AIP.Stage,
-				State:      string(e.AIP.State),
-				Role:       e.AIP.Role,
-				Risk:       string(e.AIP.Risk),
-				StopReason: e.AIP.StopReason,
-				NeedsInput: e.AIP.NeedsInput,
-			}
-		}
 	case event.TurnDone:
 		w.Outcome = e.Outcome
 		if e.Readiness != nil {
@@ -142,17 +129,6 @@ func ToWire(e event.Event) Event {
 type FinalReadiness struct {
 	Attempts int      `json:"attempts,omitempty"`
 	Missing  []string `json:"missing,omitempty"`
-}
-
-// AIPState is the frontend-safe native graph status projection.
-type AIPState struct {
-	RunID      string `json:"runId"`
-	Stage      string `json:"stage"`
-	State      string `json:"state"`
-	Role       string `json:"role,omitempty"`
-	Risk       string `json:"risk,omitempty"`
-	StopReason string `json:"stopReason,omitempty"`
-	NeedsInput bool   `json:"needsInput,omitempty"`
 }
 
 // MemoryCitation is the JSON form of provider.MemoryCitation.
@@ -405,5 +381,4 @@ var kindNames = map[event.Kind]string{
 	event.Retrying:           "retrying",
 	event.Steer:              "steer",
 	event.GuardianAssessment: "guardian_assessment",
-	event.AIPStateChanged:    "aip_state_changed",
 }

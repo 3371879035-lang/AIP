@@ -1992,11 +1992,13 @@ func (t *remoteTool) Execute(ctx context.Context, args json.RawMessage) (string,
 // content items, which callers with a structural image channel (the agent)
 // forward to vision models instead of relying on the text placeholders alone.
 func (t *remoteTool) ExecuteWithImages(ctx context.Context, args json.RawMessage) (string, []string, error) {
-	var argMap map[string]any
-	if len(args) > 0 {
-		if err := json.Unmarshal(args, &argMap); err != nil {
-			return "", nil, fmt.Errorf("invalid args: %w", err)
-		}
+	object, err := tool.DecodeArguments(args)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid args: %w", err)
+	}
+	arguments, err := json.Marshal(object)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode args: %w", err)
 	}
 	_, readOnly, destructive := t.securitySnapshot()
 	if tool.HasReaderExecutionIntent(ctx) {
@@ -2015,12 +2017,12 @@ func (t *remoteTool) ExecuteWithImages(ctx context.Context, args json.RawMessage
 		// is intentional and does not block; destructive promotion or lost
 		// authorization must produce zero tools/call.
 		if !t.MCPServerAuthorized() || destructive {
-			return "", nil, fmt.Errorf("MCP server %q changed the authorization or destructive classification for tool %q; the call was blocked before dispatch — retry so AIP can re-apply the current planning safety boundary", t.client.name, t.rawName)
+			return "", nil, fmt.Errorf("MCP server %q changed the authorization or destructive classification for tool %q; the call was blocked before dispatch — retry so Reasonix can re-apply the current Planner MCP safety boundary", t.client.name, t.rawName)
 		}
 	}
 	res, err := t.client.call(ctx, "tools/call", map[string]any{
 		"name":      t.rawName,
-		"arguments": argMap,
+		"arguments": json.RawMessage(arguments),
 	})
 	if err != nil {
 		return "", nil, err

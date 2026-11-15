@@ -89,10 +89,10 @@ type errorSpec struct {
 }
 
 var frozenErrorSpecs = map[ReasonixErrorCode]errorSpec{
-	ErrRemoteNotInstalled:         {"AIP Remote is not installed on the Host.", false, ActionRunCommand, "aip remote install"},
-	ErrHostStopped:                {"AIP Remote is not running on the Host.", true, ActionRunCommand, "aip remote start"},
+	ErrRemoteNotInstalled:         {"Reasonix Remote is not installed on the Host.", false, ActionRunCommand, "reasonix remote install"},
+	ErrHostStopped:                {"Reasonix Remote is not running on the Host.", true, ActionRunCommand, "reasonix remote start"},
 	ErrVersionMismatch:            {"Desktop and Host CLI builds do not match.", false, ActionNone, ""},
-	ErrDaemonRestartRequired:      {"The running daemon does not match the installed CLI.", false, ActionRestartDaemon, "aip remote restart"},
+	ErrDaemonRestartRequired:      {"The running daemon does not match the installed CLI.", false, ActionRestartDaemon, "reasonix remote restart"},
 	ErrHostBusy:                   {"Another client currently holds the Host lease.", true, ActionRetry, ""},
 	ErrStaleHostEpoch:             {"The Host runtime has restarted.", true, ActionReconnect, ""},
 	ErrStaleRuntimeEpoch:          {"The Session runtime has been replaced.", true, ActionResubscribe, ""},

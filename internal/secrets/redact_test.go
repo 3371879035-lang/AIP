@@ -146,6 +146,38 @@ func TestRedactMasksURLUserInfo(t *testing.T) {
 	}
 }
 
+func TestRedactMasksSignedURLCredentials(t *testing.T) {
+	in := "https://storage.example.test/object?expires=1700000000&X-Amz-Credential=USABLE_CREDENTIAL_VALUE&X-Amz-Signature=USABLE_SIGNATURE_VALUE&sig=SECOND_USABLE_VALUE"
+	got := Redact(in)
+	for _, leaked := range []string{"USABLE_CREDENTIAL_VALUE", "USABLE_SIGNATURE_VALUE", "SECOND_USABLE_VALUE"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("signed URL credential leaked %q in %q", leaked, got)
+		}
+	}
+	if !strings.Contains(got, "storage.example.test/object") {
+		t.Fatalf("signed URL redaction hid destination: %q", got)
+	}
+	if again := Redact(got); again != got {
+		t.Fatalf("signed URL redaction not idempotent: once=%q twice=%q", got, again)
+	}
+}
+
+func TestCredentialFieldSensitiveHandlesStructuredNames(t *testing.T) {
+	for _, key := range []string{
+		"accessToken", "refreshToken", "clientSecret", "proxyAuthorization",
+		"apiKey", "private_key", "signedUrlSignature", "cookies",
+	} {
+		if !CredentialFieldSensitive(key) {
+			t.Fatalf("credential field %q was not recognized", key)
+		}
+	}
+	for _, key := range []string{"tokenizer", "secretary", "target", "account_id"} {
+		if CredentialFieldSensitive(key) {
+			t.Fatalf("ordinary field %q was classified as a credential", key)
+		}
+	}
+}
+
 func TestRedactCredentialsForExternalErrors(t *testing.T) {
 	tests := []struct {
 		name   string

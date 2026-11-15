@@ -165,10 +165,7 @@ func TestRunVersionedLayoutDoesNotReadOrClaimLegacyPending(t *testing.T) {
 }
 
 func TestRunHoldsReleaseUnitLockAcrossInstallerHandoff(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
-	t.Setenv("AIP_HOME", home)
-	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("REASONIX_HOME", t.TempDir())
 	installDir := t.TempDir()
 	pending := prepareLegacyWindowsUpdate(t, installDir, "v2")
 	var events []string
@@ -333,10 +330,7 @@ func TestRunRelaunchesWhenLegacyPendingCannotBeClaimed(t *testing.T) {
 }
 
 func TestRunCancelsTransactionWhenStagedExtractionFails(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
-	t.Setenv("AIP_HOME", home)
-	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("REASONIX_HOME", t.TempDir())
 	installDir := t.TempDir()
 	originalWait := waitForProcessExitFn
 	originalInstaller := runInstallerFn
@@ -387,10 +381,7 @@ func TestRunCancelsTransactionWhenStagedExtractionFails(t *testing.T) {
 }
 
 func TestRunTreatsInstalledReleaseUnitRecordingFailureAsApplyFailure(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
-	t.Setenv("AIP_HOME", home)
-	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("REASONIX_HOME", t.TempDir())
 	installDir := t.TempDir()
 	originalWait := waitForProcessExitFn
 	originalInstaller := runInstallerFn
@@ -458,10 +449,7 @@ func TestRunTreatsInstalledReleaseUnitRecordingFailureAsApplyFailure(t *testing.
 }
 
 func TestRunRelaunchesWhenStagingIdentityCannotBeBound(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("REASONIX_HOME", home)
-	t.Setenv("AIP_HOME", home)
-	t.Setenv("AIP_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("REASONIX_HOME", t.TempDir())
 	installDir := t.TempDir()
 	originalWait := waitForProcessExitFn
 	originalInstaller := runInstallerFn

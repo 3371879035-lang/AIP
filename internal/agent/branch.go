@@ -18,27 +18,26 @@ import (
 // navigable conversation tree. The conversation itself remains in the .jsonl
 // file; metadata lives beside it at <session>.meta.
 type BranchMeta struct {
-	ID                string    `json:"id"`
-	Name              string    `json:"name,omitempty"`
-	ParentID          string    `json:"parent_id,omitempty"`
-	ForkTurn          int       `json:"fork_turn,omitempty"`
-	ForkMessageIndex  int       `json:"fork_message_index,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
-	Scope             string    `json:"scope,omitempty"`
-	WorkspaceRoot     string    `json:"workspace_root,omitempty"`
-	TopicID           string    `json:"topic_id,omitempty"`
-	TopicTitle        string    `json:"topic_title,omitempty"`
-	CustomTitle       string    `json:"custom_title,omitempty"`
-	Model             string    `json:"model,omitempty"`
-	TokenMode         string    `json:"token_mode,omitempty"`
-	Mode              string    `json:"mode,omitempty"`
-	ToolApprovalMode  string    `json:"tool_approval_mode,omitempty"`
-	AIPRuntimeVersion string    `json:"aip_runtime_version,omitempty"`
-	Goal              string    `json:"goal,omitempty"`
-	Recovered         bool      `json:"recovered,omitempty"`
-	RecoveryReason    string    `json:"recovery_reason,omitempty"`
-	RecoveryDigest    string    `json:"recovery_digest,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name,omitempty"`
+	ParentID         string    `json:"parent_id,omitempty"`
+	ForkTurn         int       `json:"fork_turn,omitempty"`
+	ForkMessageIndex int       `json:"fork_message_index,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Scope            string    `json:"scope,omitempty"`
+	WorkspaceRoot    string    `json:"workspace_root,omitempty"`
+	TopicID          string    `json:"topic_id,omitempty"`
+	TopicTitle       string    `json:"topic_title,omitempty"`
+	CustomTitle      string    `json:"custom_title,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	TokenMode        string    `json:"token_mode,omitempty"`
+	Mode             string    `json:"mode,omitempty"`
+	ToolApprovalMode string    `json:"tool_approval_mode,omitempty"`
+	Goal             string    `json:"goal,omitempty"`
+	Recovered        bool      `json:"recovered,omitempty"`
+	RecoveryReason   string    `json:"recovery_reason,omitempty"`
+	RecoveryDigest   string    `json:"recovery_digest,omitempty"`
 	// RecoveryDepth counts how many recovery forks separate this branch from a
 	// normal session (1 = forked from a normal session). SaveRecoveryBranch
 	// refuses to fork past SessionRecoveryMaxDepth so a conflict loop cannot
@@ -81,13 +80,6 @@ type InFlightTurnMeta struct {
 	StartMessageIndex int       `json:"start_message_index"`
 	PreserveUser      bool      `json:"preserve_user"`
 	StartedAt         time.Time `json:"started_at"`
-	// Owner/TurnID/RunID link an interrupted foreground turn to its product
-	// owner without making branch metadata authoritative for task state.
-	Owner          string `json:"owner,omitempty"`
-	TurnID         string `json:"turn_id,omitempty"`
-	RunID          string `json:"run_id,omitempty"`
-	Disposition    string `json:"disposition,omitempty"`
-	ResumeRequired bool   `json:"resume_required,omitempty"`
 }
 
 func (m BranchMeta) DefaultScope() string {
@@ -231,9 +223,6 @@ func preserveBranchMetaPersistence(next *BranchMeta, existing BranchMeta) {
 	if next == nil {
 		return
 	}
-	if strings.TrimSpace(next.AIPRuntimeVersion) == "" {
-		next.AIPRuntimeVersion = existing.AIPRuntimeVersion
-	}
 	if existing.Revision > next.Revision {
 		next.Revision = existing.Revision
 		next.ContentDigest = existing.ContentDigest
@@ -248,23 +237,6 @@ func preserveBranchMetaPersistence(next *BranchMeta, existing BranchMeta) {
 			next.WriterID = existing.WriterID
 		}
 	}
-}
-
-// SetSessionAIPRuntimeVersion marks the product runtime that owns future
-// turns for this transcript. It does not alter the transcript or any historical
-// task receipt.
-func SetSessionAIPRuntimeVersion(sessionPath, version string) error {
-	if strings.TrimSpace(sessionPath) == "" || strings.TrimSpace(version) == "" {
-		return fmt.Errorf("session path and AIP runtime version are required")
-	}
-	unlock := lockSessionSavePath(sessionPath)
-	defer unlock()
-	m, err := EnsureBranchMeta(sessionPath)
-	if err != nil {
-		return err
-	}
-	m.AIPRuntimeVersion = strings.TrimSpace(version)
-	return SaveBranchMetaPreserveUpdated(sessionPath, m)
 }
 
 func EnsureBranchMeta(sessionPath string) (BranchMeta, error) {

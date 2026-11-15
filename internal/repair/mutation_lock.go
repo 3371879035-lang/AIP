@@ -23,10 +23,6 @@ const repairMutationLockTimeout = 5 * time.Second
 // operations to overlap before one waits on the shared file lock.
 var repairMutationBeforeLock = func([]string) {}
 
-// repairMutationLockDirectory is replaceable only by package tests. Production
-// instances deliberately share the OS-user cache lock directory.
-var repairMutationLockDirectory = config.RepairMutationLockDir
-
 // repairMutationBeforeRename is a test seam for changing a target in the
 // narrow interval between its final state check and quarantine rename.
 var repairMutationBeforeRename = func(string) {}
@@ -225,7 +221,7 @@ func lockRepairMutations(paths ...string) (func(), error) {
 }
 
 func lockRepairMutationsTimeout(timeout time.Duration, paths ...string) (func(), error) {
-	lockDir := repairMutationLockDirectory()
+	lockDir := config.RepairMutationLockDir()
 	if lockDir == "" {
 		return nil, fmt.Errorf("lock repair mutations: OS user cache directory is unavailable")
 	}

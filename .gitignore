@@ -67,9 +67,19 @@ benchmarks/context-maintenance-e2e/run/
 
 # Local scratch
 temp/
+/artifacts/
 
 # Official theme art intermediate outputs / caches
 scripts/official-theme-art/out/
 scripts/official-theme-art/__pycache__/
 agent-complexity-report.txt
 site/.generated/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.codex/config.toml
+.codex/config.toml.backup.*
+
+# Local experiment output and host-session scratch
+/output/
+/.playwright-cli/
+/AGENTS.md.backup.*

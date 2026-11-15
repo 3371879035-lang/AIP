@@ -7,12 +7,12 @@ import (
 	"reasonix/internal/skill/builtincontent"
 )
 
-func TestLoadAIPGuide(t *testing.T) {
+func TestLoadReasonixGuide(t *testing.T) {
 	sk, err := builtincontent.LoadReasonixGuide()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sk.Name != "aip-guide" {
+	if sk.Name != "reasonix-guide" {
 		t.Fatalf("name = %q", sk.Name)
 	}
 	if sk.Description == "" {
@@ -21,7 +21,7 @@ func TestLoadAIPGuide(t *testing.T) {
 	if sk.RunAs != "inline" {
 		t.Fatalf("runAs = %q, want inline", sk.RunAs)
 	}
-	if !strings.Contains(sk.Body, "aip doctor capabilities") {
+	if !strings.Contains(sk.Body, "reasonix doctor capabilities") {
 		t.Fatal("body should recommend doctor capabilities")
 	}
 	if strings.Contains(strings.ToLower(sk.Frontmatter["auto-use"]), "require") {

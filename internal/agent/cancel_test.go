@@ -216,7 +216,7 @@ func TestRunawayReasoningStopsAtAgentSideByteGuard(t *testing.T) {
 	defer cancel()
 
 	err := a.Run(ctx, "parse this binary by offset")
-	if !errors.Is(err, ErrReasoningByteLimitExceeded) {
+	if !errors.Is(err, errReasoningByteLimitExceeded) {
 		t.Fatalf("Run error = %v, want reasoning limit guard", err)
 	}
 	if got := len(sink.kinds(event.Reasoning)); got == 0 {
@@ -235,7 +235,7 @@ func TestReasoningByteGuardCancelsProviderStream(t *testing.T) {
 	canceled := make(chan struct{})
 	a := New(reasoningGuardCancelProvider{canceled: canceled}, tool.NewRegistry(), NewSession(""), Options{ReasoningByteLimit: 32}, event.Discard)
 
-	if err := a.Run(context.Background(), "trigger the reasoning guard"); !errors.Is(err, ErrReasoningByteLimitExceeded) {
+	if err := a.Run(context.Background(), "trigger the reasoning guard"); !errors.Is(err, errReasoningByteLimitExceeded) {
 		t.Fatalf("Run error = %v, want reasoning limit guard", err)
 	}
 	select {

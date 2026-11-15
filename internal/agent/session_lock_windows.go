@@ -119,11 +119,16 @@ func (l *sessionLockFile) RemoveAndUnlock() error {
 func tryLockSessionLeaseFile(path string) (func(), error) {
 	f, err := os.OpenFile(store.SessionLeaseLock(path), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		// Cleanup holds lease lock files with DELETE access for a moment;
-		// Go's default share mode cannot coexist with that, so the open
-		// itself reports the file busy. Same retryable answer as a held lock.
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return nil, ErrSessionLeaseHeld
+		}
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			// A delete-pending sidecar cannot be statted, while a persistent
+			// read-only file can. Only the former is a transient lease race;
+			// preserve permanent access errors for the caller.
+			if _, statErr := os.Lstat(store.SessionLeaseLock(path)); statErr != nil {
+				return nil, ErrSessionLeaseHeld
+			}
 		}
 		return nil, err
 	}

@@ -58,7 +58,7 @@ func Inspect(opts LoadOptions) Inspection {
 	}
 
 	if opts.ProjectRoot != "" {
-		p := projectSettingsLoadPath(opts.ProjectRoot)
+		p := ProjectSettingsPath(opts.ProjectRoot)
 		st := inspectSettingsFile(p, ScopeProject)
 		out.Sources = append(out.Sources, st)
 		if s := readSettingsRaw(p); s != nil {

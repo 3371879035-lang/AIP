@@ -23,6 +23,7 @@ import (
 	"reasonix/internal/sandbox"
 	"reasonix/internal/secrets"
 	"reasonix/internal/shellparse"
+	"reasonix/internal/terminal"
 	"reasonix/internal/tool"
 )
 
@@ -87,6 +88,7 @@ type bash struct {
 	// enforcing — a host terminal cannot honor the confinement configuration —
 	// and never for background jobs, which need the local job manager.
 	terminal TerminalRunner
+	local    *terminal.Shell
 }
 
 type bashParams struct {
@@ -99,29 +101,21 @@ func (bash) Name() string { return "bash" }
 
 func (b bash) Description() string {
 	sh := b.resolved()
+	state := ""
+	if b.local != nil {
+		state = " Foreground commands share current directory, variables and functions for this execution. Background jobs start separately from the workspace and initial environment. Shell state is reset after interruption or execution ends."
+	}
 	if sh.Kind == sandbox.ShellPowerShell {
 		shellName := "Windows PowerShell"
-		chaining := "';' runs both regardless; 'if ($?) { ... }' is conditional. '&&' and '||' are NOT parsed."
+		chaining := "'&&' and '||' are NOT parsed."
 		if sh.SupportsChaining() {
 			shellName = "PowerShell 7 (pwsh)"
 			chaining = "'&&' and '||' are parsed for conditional chaining; ';' runs both regardless."
 		}
-		return fmt.Sprintf("Execute a command in the shell and return combined stdout/stderr. "+
-			"NOTE: bash is not available on this host — commands run under %s, so write PowerShell, not bash:\n"+
-			"  - chaining: %s\n"+
-			"  - redirect/vars: $null not /dev/null; $env:VAR not $VAR; '2>$null' drops stderr.\n"+
-			"  - file ops: Get-ChildItem (ls), Get-Content (cat), Remove-Item -Recurse -Force (rm -rf), Copy-Item (cp), Select-String (grep).\n"+
-			"  - no head/tail/which/touch: use Select-Object -First/-Last N, (Get-Command x).Source, New-Item.\n"+
-			"  - multi-line text to a native exe (e.g. git commit -m): use a single-quoted here-string @'...'@ (closing '@ at column 0)."+
-			bashToolSteer, shellName, chaining)
+		return fmt.Sprintf("Execute a command in %s (%s) and return combined stdout/stderr. %s", shellName, sh.Path, chaining) + state
 	}
-	return "Execute a command in the shell and return combined stdout/stderr." + bashToolSteer
+	return fmt.Sprintf("Execute a command in Bash (%s) and return combined stdout/stderr.", sh.Path) + state
 }
-
-// bashToolSteer points the model at the cross-platform built-in tools instead of
-// shell utilities, so it doesn't reach for grep/cat/ls/find (absent or different
-// on native Windows) when a native tool already does the job everywhere.
-const bashToolSteer = " Use for builds, tests, git, package managers, etc. To search/read/list/edit/move files, prefer the dedicated tools (grep, read_file, ls, glob, edit_file, move_file) over shell grep/cat/ls/find/sed/mv/Move-Item — they behave identically on every OS. For symbol search or architecture questions, prefer LSP/read tools and targeted grep before shell commands."
 
 // resolved returns the bound shell, resolving lazily for the zero-value instance
 // (e.g. a registry that never went through ConfineBash).
@@ -152,6 +146,7 @@ func (bash) SnipHint() tool.SnipHint {
 }
 
 func (b bash) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	ctx = proc.WithAccessToken(ctx, b.sb.AccessToken)
 	var p bashParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", fmt.Errorf("invalid args: %w", err)
@@ -173,7 +168,7 @@ func (b bash) Execute(ctx context.Context, args json.RawMessage) (string, error)
 	// (the host terminal spawns with its own unfiltered environment, which
 	// would leak the credentials the user asked to strip), and never for
 	// background jobs. ok=false falls back to local execution unchanged.
-	if b.terminal != nil && !p.RunInBackground && !b.sb.Enforce() && !secrets.FilterSubprocessEnv() {
+	if b.terminal != nil && b.sb.AccessToken == 0 && !p.RunInBackground && !b.sb.Enforce() && !secrets.FilterSubprocessEnv() {
 		if out, ok, err := b.terminal.RunCommand(ctx, p.Command, b.workDir, b.timeout); ok {
 			return appendSessionDataHint(out, b.guard.CommandHint(b.workDir, p.Command)), err
 		}
@@ -208,6 +203,7 @@ func (b bash) Execute(ctx context.Context, args json.RawMessage) (string, error)
 		// The job runs under the manager's session context (no foreground timeout), so it
 		// survives this turn; its combined output streams to the job buffer.
 		job := jm.StartForSession(jobs.SessionFromContext(ctx), "bash", commandPreview(p.Command), func(jobCtx context.Context, out io.Writer) (string, error) {
+			jobCtx = proc.WithAccessToken(jobCtx, b.sb.AccessToken)
 			cmd := exec.CommandContext(jobCtx, argv[0], argv[1:]...)
 			cmd.Dir = workDir
 			cmd.Env = cmdEnv
@@ -286,6 +282,23 @@ func (b bash) runForeground(ctx context.Context, p bashParams, sh sandbox.Shell,
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithTimeoutCause(ctx, timeout, errBashTimeout)
 		defer cancel()
+	}
+	if b.local != nil && (!b.sb.Enforce() || wrapped) {
+		args := []string{sh.Path, "--noprofile", "--norc", "-i"}
+		if sh.Kind == sandbox.ShellPowerShell {
+			args = []string{sh.Path, "-NoLogo", "-NoProfile"}
+		}
+		args, confined := sandbox.CommandArgs(b.sb, args)
+		if b.sb.Enforce() && !confined {
+			return "", fmt.Errorf("%s", sandbox.UnavailableMessage())
+		}
+		emit, _ := tool.ProgressFrom(ctx)
+		out, err := b.local.Run(runCtx, terminal.Spec{Path: args[0], Args: args[1:],
+			Dir: b.workDir, Env: cmdEnv, Cols: 160, Rows: 40, TrackChildren: true, AccessToken: b.sb.AccessToken}, sh.Kind, p.Command, emit)
+		if errors.Is(context.Cause(runCtx), errBashTimeout) {
+			return out, fmt.Errorf("command timed out (> %s); shell state reset", timeout)
+		}
+		return out, err
 	}
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)

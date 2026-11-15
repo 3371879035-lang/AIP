@@ -156,10 +156,43 @@ type ToolSchema struct {
 
 // Request is a single completion request.
 type Request struct {
-	Messages    []Message
-	Tools       []ToolSchema
+	Messages []Message
+	Tools    []ToolSchema
+
+	// RequiredTool asks the provider to return exactly this named tool rather
+	// than choosing freely between text and the declared tools. An empty value
+	// preserves the provider's ordinary automatic tool-selection behaviour.
+	// Provider adapters compile this transport-neutral requirement into their
+	// native wire format; callers still validate the returned stream.
+	RequiredTool string
+
 	Temperature *float64 // nil = omit; non-nil = send the value, including 0
 	MaxTokens   int
+}
+
+// ValidateRequiredTool checks the transport-neutral invariant shared by every
+// provider adapter: a named required tool must also be declared in the request.
+// Adapters call this before constructing or sending a wire request so an
+// unsupported contract cannot silently degrade to automatic selection.
+func ValidateRequiredTool(req Request) error {
+	name := strings.TrimSpace(req.RequiredTool)
+	if name == "" {
+		return nil
+	}
+	matches := 0
+	for _, tool := range req.Tools {
+		if tool.Name == name {
+			matches++
+		}
+	}
+	switch matches {
+	case 1:
+		return nil
+	case 0:
+		return fmt.Errorf("required tool %q is not declared", name)
+	default:
+		return fmt.Errorf("required tool %q is declared %d times", name, matches)
+	}
 }
 
 // DefaultReasoningOutputTokens is the conservative provider-side budget used
@@ -831,11 +864,12 @@ func MissingToolCallReasoningWarningFingerprint(p Provider) string {
 
 // Config is a resolved provider instance configuration.
 type Config struct {
-	Name    string         // instance name, e.g. "deepseek"
-	BaseURL string         // OpenAI-compatible endpoint
-	Model   string         // model id
-	APIKey  string         // resolved from api_key_env
-	Extra   map[string]any // kind-specific options
+	ContextWindow int            // configured capacity; zero means unknown
+	Name          string         // instance name, e.g. "deepseek"
+	BaseURL       string         // OpenAI-compatible endpoint
+	Model         string         // model id
+	APIKey        string         // resolved from api_key_env
+	Extra         map[string]any // kind-specific options
 }
 
 // AuthError reports that a provider rejected the API key (HTTP 401/403). Its
@@ -865,7 +899,7 @@ func (e *AuthError) Error() string {
 	if e.KeySource != "" {
 		key += " from " + e.KeySource
 	}
-	return fmt.Sprintf("authentication failed for provider %q (HTTP %d): %s is invalid or expired — update it (in .env or your environment) and retry, or run `aip setup`",
+	return fmt.Sprintf("authentication failed for provider %q (HTTP %d): %s is invalid or expired — update it (in .env or your environment) and retry, or run `reasonix setup`",
 		e.Provider, e.Status, key)
 }
 

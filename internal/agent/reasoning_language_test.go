@@ -81,16 +81,3 @@ func TestWithReasoningLanguageAutoUsesRawSourceOverReferencedContext(t *testing.
 		t.Fatalf("referenced English code should not make auto prefer English:\n%s", got)
 	}
 }
-
-func TestSuppressTurnPreferencesLeavesInternalContractUntouched(t *testing.T) {
-	a := New(nil, nil, NewSession(""), Options{
-		ReasoningLanguage:       "zh",
-		ResponseLanguage:        "zh",
-		DeliveryProfile:         true,
-		SuppressTurnPreferences: true,
-	}, nil)
-	const contract = `Return one JSON object only. 请不要显示推理过程。`
-	if got := a.withTurnPreferences(contract); got != contract {
-		t.Fatalf("internal contract was wrapped with user turn preferences:\n got %q\nwant %q", got, contract)
-	}
-}

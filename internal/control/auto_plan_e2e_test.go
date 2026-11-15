@@ -53,7 +53,7 @@ func textTurn(text string) []provider.Chunk {
 
 // TestPlanGateEndToEnd drives explicit Plan Mode through a real agent: the plan
 // marker reaches the model, the controller asks for approval, and approval exits
-// Plan Mode and runs the execution turn without prescribing task bookkeeping.
+// Plan Mode, seeds the task list, and runs the execution turn.
 func TestPlanGateEndToEnd(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{
 		textTurn("Plan:\n1. Add the config field\n2. Wire it into boot\n3. Add tests"),
@@ -62,6 +62,7 @@ func TestPlanGateEndToEnd(t *testing.T) {
 	ag := agent.New(prov, tool.NewRegistry(), agent.NewSession(""), agent.Options{}, event.Discard)
 
 	approvalID := make(chan string, 1)
+	var seeded bool
 	c := New(Options{
 		Runner:   ag,
 		Executor: ag,
@@ -69,6 +70,10 @@ func TestPlanGateEndToEnd(t *testing.T) {
 			switch e.Kind {
 			case event.ApprovalRequest:
 				approvalID <- e.Approval.ID
+			case event.ToolDispatch:
+				if e.Tool.ID == "plan-seed" {
+					seeded = true
+				}
 			}
 		}),
 	})
@@ -88,6 +93,9 @@ func TestPlanGateEndToEnd(t *testing.T) {
 	if c.PlanMode() {
 		t.Fatal("plan mode should be off after approval")
 	}
+	if !seeded {
+		t.Fatal("approved plan should seed the task list")
+	}
 	if got := lastAssistantText(msgs); got != "Done — implemented the plan." {
 		t.Fatalf("last assistant text = %q, want the execution turn's answer", got)
 	}
@@ -96,7 +104,7 @@ func TestPlanGateEndToEnd(t *testing.T) {
 	}
 }
 
-func TestApprovedPlanDoesNotInjectTodoWrite(t *testing.T) {
+func TestApprovedPlanSeedClearsAfterExecutionWithoutModelTodoWrite(t *testing.T) {
 	prov := &scriptedTurns{turns: [][]provider.Chunk{
 		textTurn("Plan:\n1. Add the config field\n2. Wire it into boot"),
 		textTurn("Done."),
@@ -104,7 +112,7 @@ func TestApprovedPlanDoesNotInjectTodoWrite(t *testing.T) {
 	ag := agent.New(prov, tool.NewRegistry(), agent.NewSession(""), agent.Options{}, event.Discard)
 
 	approvalID := make(chan string, 1)
-	var planSeedEvents int
+	var planSeedResults []string
 	c := New(Options{
 		Runner:   ag,
 		Executor: ag,
@@ -112,9 +120,9 @@ func TestApprovedPlanDoesNotInjectTodoWrite(t *testing.T) {
 			switch e.Kind {
 			case event.ApprovalRequest:
 				approvalID <- e.Approval.ID
-			case event.ToolDispatch, event.ToolResult:
-				if e.Tool.ID == "plan-seed" || e.Tool.Name == "todo_write" {
-					planSeedEvents++
+			case event.ToolResult:
+				if e.Tool.ID == "plan-seed" && e.Tool.Name == "todo_write" && e.Tool.Err == "" {
+					planSeedResults = append(planSeedResults, e.Tool.Args)
 				}
 			}
 		}),
@@ -128,8 +136,15 @@ func TestApprovedPlanDoesNotInjectTodoWrite(t *testing.T) {
 		t.Fatalf("runTurnWithRaw: %v", err)
 	}
 
-	if planSeedEvents != 0 {
-		t.Fatalf("approved plan injected %d todo events", planSeedEvents)
+	if len(planSeedResults) != 2 {
+		t.Fatalf("plan-seed todo results = %d, want seed then completion: %#v", len(planSeedResults), planSeedResults)
+	}
+	last := planSeedResults[len(planSeedResults)-1]
+	if strings.Contains(last, `"in_progress"`) || strings.Contains(last, `"pending"`) {
+		t.Fatalf("final plan-seed todos should be completed so the panel hides: %s", last)
+	}
+	if !strings.Contains(last, `"completed"`) {
+		t.Fatalf("final plan-seed todos should contain completed items: %s", last)
 	}
 }
 

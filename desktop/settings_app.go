@@ -861,12 +861,11 @@ func officialProviderAddedSet(cfg *config.Config) map[string]bool {
 
 func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettingsView {
 	if cfg == nil {
-		theme, style := aipDesktopAppearance("auto", "graphite", "", "")
 		return DesktopStartupSettingsView{
 			Bot:                  botSettingsView(config.BotConfig{}),
 			DesktopLayoutStyle:   "workbench",
-			DesktopTheme:         theme,
-			DesktopThemeStyle:    style,
+			DesktopTheme:         "auto",
+			DesktopThemeStyle:    "graphite",
 			DesktopTerminalTheme: "auto",
 			DisplayMode:          "standard",
 			StatusBarStyle:       "text",
@@ -876,18 +875,12 @@ func desktopStartupSettingsFromConfig(cfg *config.Config) DesktopStartupSettings
 			ConversationWidth:    "standard",
 		}
 	}
-	theme, style := aipDesktopAppearance(
-		cfg.DesktopTheme(),
-		cfg.DesktopThemeStyle(),
-		cfg.Desktop.Theme,
-		cfg.Desktop.ThemeStyle,
-	)
 	return DesktopStartupSettingsView{
 		Bot:                  botSettingsView(cfg.Bot),
 		DesktopLanguage:      cfg.DesktopLanguage(),
 		DesktopLayoutStyle:   cfg.DesktopLayoutStyle(),
-		DesktopTheme:         theme,
-		DesktopThemeStyle:    style,
+		DesktopTheme:         cfg.DesktopTheme(),
+		DesktopThemeStyle:    cfg.DesktopThemeStyle(),
 		DesktopTerminalTheme: cfg.DesktopTerminalTheme(),
 		DisplayMode:          cfg.DesktopDisplayMode(),
 		StatusBarStyle:       cfg.DesktopStatusBarStyle(),
@@ -915,7 +908,7 @@ func (a *App) DesktopStartupSettings() DesktopStartupSettingsView {
 	if err != nil {
 		view := desktopStartupSettingsFromConfig(nil)
 		view.ConfigWarnings = []string{
-			"user configuration could not be loaded; using built-in defaults. Run: aip doctor repair",
+			"user configuration could not be loaded; using built-in defaults. Run: reasonix doctor repair",
 		}
 		view.ConfigPath = config.UserConfigPath()
 		return view
@@ -1003,12 +996,6 @@ func (a *App) Settings() SettingsView {
 		effectiveWorkspaceRoot = writeRoots[0]
 	}
 	effectiveShell := sandbox.ResolveShell(cfg.Tools.Shell.Prefer, cfg.Tools.Shell.Path, nil)
-	desktopTheme, desktopThemeStyle := aipDesktopAppearance(
-		cfg.DesktopTheme(),
-		cfg.DesktopThemeStyle(),
-		cfg.Desktop.Theme,
-		cfg.Desktop.ThemeStyle,
-	)
 	v := SettingsView{
 		DefaultModel:      cfg.DefaultModel,
 		PlannerModel:      cfg.Agent.PlannerModel,
@@ -1059,8 +1046,8 @@ func (a *App) Settings() SettingsView {
 		DesktopLanguage:         cfg.DesktopLanguage(),
 		DesktopCurrency:         cfg.DesktopCurrency(),
 		DesktopLayoutStyle:      cfg.DesktopLayoutStyle(),
-		DesktopTheme:            desktopTheme,
-		DesktopThemeStyle:       desktopThemeStyle,
+		DesktopTheme:            cfg.DesktopTheme(),
+		DesktopThemeStyle:       cfg.DesktopThemeStyle(),
 		DesktopTerminalTheme:    cfg.DesktopTerminalTheme(),
 		CloseBehavior:           cfg.DesktopCloseBehavior(),
 		DisplayMode:             cfg.DesktopDisplayMode(),
@@ -1817,8 +1804,7 @@ func (a *App) rebuildSettingTurnLocked(setting string, tab *WorkspaceTab, admiss
 	}
 	sharedHost := a.lookupSharedHost(snap.sharedHostKey)
 	ctrl, err := boot.Build(a.bootContext(), boot.Options{
-		ForceNativeAIP: true,
-		Model:          model, RequireKey: false,
+		Model: model, RequireKey: false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
 		StatsSource:              "desktop",
 		Sink:                     snap.sink,

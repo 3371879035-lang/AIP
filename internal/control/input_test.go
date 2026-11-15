@@ -1214,33 +1214,6 @@ func TestSubmitRememberCommandQuickAddsMemory(t *testing.T) {
 	}
 }
 
-func TestSubmitInteractionPreferenceStartsNormalAIPTurn(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "project")
-	userDir := filepath.Join(root, "user")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runner := &fakeTurnRunner{}
-	events := make(chan event.Event, 4)
-	c := New(Options{
-		Runner: runner,
-		Memory: memory.Load(memory.Options{CWD: dir, UserDir: userDir}),
-		Sink:   event.FuncSink(func(value event.Event) { events <- value }),
-	})
-
-	c.Submit("以后按模块详细说明，方便我检查")
-	waitForTurnDone(t, events)
-
-	if len(runner.inputs) != 1 || StripComposePrefixes(runner.inputs[0]) != "以后按模块详细说明，方便我检查" {
-		t.Fatalf("interaction preference bypassed the normal turn, inputs=%q", runner.inputs)
-	}
-	memories := c.Memory().Store.ListAll()
-	if len(memories) != 0 {
-		t.Fatalf("controller phrase matching saved a preference before model interpretation: %#v", memories)
-	}
-}
-
 // waitIdle blocks until the controller's turn-admission gate reopens.
 // TurnDone is emitted INSIDE the finishing window (finishGuardedTurn sets
 // running=false, finishing=true, emits, then clears finishing), and runGuarded

@@ -20,9 +20,8 @@ func NewForgetTool(store Store) tool.Tool { return forgetTool{store: store} }
 func (forgetTool) Name() string { return "forget" }
 
 func (forgetTool) Description() string {
-	return "Delete a saved memory by name when it is wrong, stale, or superseded, so it stops loading into future sessions. " +
-		"Use the stable project/<name>.md or global/<name>.md reference returned by memory search/read/list. " +
-		"Prefer updating a memory with `remember` (reuse its name) over forget-then-recreate; reach for forget only when the fact should no longer exist at all."
+	return "Archive a wrong or obsolete fact so it no longer loads. Use a recalled id or scoped reference. " +
+		"Prefer remember for updates."
 }
 
 func (forgetTool) Schema() json.RawMessage {

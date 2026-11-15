@@ -20,9 +20,7 @@ type statsRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f statsRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRemoteProviderStreamPersistsUsageInDesktopState(t *testing.T) {
-	stateHome := t.TempDir()
-	t.Setenv("REASONIX_STATE_HOME", stateHome)
-	t.Setenv("AIP_STATE_HOME", stateHome)
+	t.Setenv("REASONIX_STATE_HOME", t.TempDir())
 	in := make(chan provider.Chunk, 2)
 	in <- provider.Chunk{Type: provider.ChunkUsage, Usage: &provider.Usage{
 		PromptTokens: 10, CompletionTokens: 4, TotalTokens: 14, RequestCount: 2,
@@ -54,9 +52,7 @@ func TestRemoteProviderStreamPersistsUsageInDesktopState(t *testing.T) {
 }
 
 func TestRemoteProviderStreamPersistsRequestOnlyFailure(t *testing.T) {
-	stateHome := t.TempDir()
-	t.Setenv("REASONIX_STATE_HOME", stateHome)
-	t.Setenv("AIP_STATE_HOME", stateHome)
+	t.Setenv("REASONIX_STATE_HOME", t.TempDir())
 	ctx := provider.WithRequestAttemptCounter(context.Background())
 	client := &http.Client{Transport: statsRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -92,9 +88,7 @@ func TestRemoteProviderStreamPersistsRequestOnlyFailure(t *testing.T) {
 }
 
 func TestWorkbenchTurnDonePersistsRemoteCompletionLocally(t *testing.T) {
-	stateHome := t.TempDir()
-	t.Setenv("REASONIX_STATE_HOME", stateHome)
-	t.Setenv("AIP_STATE_HOME", stateHome)
+	t.Setenv("REASONIX_STATE_HOME", t.TempDir())
 	app := &App{}
 	k := app.workbench()
 	_, generation, err := k.targets.BeginRemoteConnect("remote-host", "/srv/work")

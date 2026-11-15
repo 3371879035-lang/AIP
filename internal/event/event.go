@@ -14,7 +14,6 @@ package event
 import (
 	"encoding/json"
 
-	"reasonix/internal/aip/contract"
 	"reasonix/internal/evidence"
 	"reasonix/internal/nilutil"
 	"reasonix/internal/provider"
@@ -94,8 +93,6 @@ const (
 	// GuardianAssessment reports the outcome of a guardian sub-agent safety review.
 	// Carries GuardianResult payload (Outcome, RiskLevel, Rationale, etc.).
 	GuardianAssessment
-	// AIPStateChanged carries the frontend-safe state of a native AIP run.
-	AIPStateChanged
 	// KindCount is a sentinel one past the last real Kind. New event kinds must
 	// be inserted above it so completeness tests cover them automatically.
 	KindCount
@@ -122,18 +119,6 @@ type Profile struct {
 	Effort string
 }
 
-// AIPState excludes model prompts, private role transcripts, hidden tests and
-// source data. It is the only native programming state projected into UI events.
-type AIPState struct {
-	RunID      string
-	Stage      string
-	State      contract.State
-	Role       string
-	Risk       contract.ScopeRisk
-	StopReason string
-	NeedsInput bool
-}
-
 // Tool describes a tool call for ToolDispatch / ToolResult events. On dispatch
 // ID/Name/Args/ReadOnly and optional preview metadata are set; on result
 // Output/Err/Truncated are filled in. Args is the raw JSON arguments — a sink
@@ -152,6 +137,9 @@ type Tool struct {
 	ReadOnly     bool
 	Truncated    bool  // ToolResult: Output was head+tailed before display/model
 	DurationMs   int64 // ToolResult: wall-clock execution time in milliseconds
+	// ExitObserved distinguishes a process that launched and returned a
+	// non-zero status from a tool that was blocked or could not start.
+	ExitObserved bool
 	// Partial marks an early ToolDispatch emitted when a call begins (ID/Name set,
 	// Args still streaming) so a frontend can show the card immediately; a second,
 	// full ToolDispatch (Partial false, Args set) follows when the call completes.
@@ -327,7 +315,6 @@ const (
 	NoticeCodeWorkspaceLease  = "workspace_lease"
 	NoticeCodeCancelledTurn   = "cancelled_turn_display"
 	NoticeCodeUnappliedSteer  = "unapplied_steer"
-	NoticeCodeAIPPreference   = "aip_interaction_preference_saved"
 )
 
 type Event struct {
@@ -359,7 +346,6 @@ type Event struct {
 	Readiness    *FinalReadiness // TurnDone: structured final-readiness recovery state
 	Compaction   Compaction      // Compaction
 	Guardian     GuardianResult
-	AIP          *AIPState
 	RetryAttempt int // Retrying: 1-based attempt about to be made
 	RetryMax     int // Retrying: total attempts before giving up
 }

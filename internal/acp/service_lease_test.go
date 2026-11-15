@@ -48,7 +48,7 @@ func TestSessionLoadRefusedWhenLeaseHeld(t *testing.T) {
 	if resp.Error == nil {
 		t.Fatalf("session/load of a held session succeeded, want protocol error")
 	}
-	if !strings.Contains(resp.Error.Message, "in use by another AIP") {
+	if !strings.Contains(resp.Error.Message, "in use by another Reasonix") {
 		t.Fatalf("session/load error = %q, want holder wording", resp.Error.Message)
 	}
 	if strings.Contains(resp.Error.Message, path) {

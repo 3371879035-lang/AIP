@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,67 @@ import (
 
 	"reasonix/internal/provider"
 )
+
+func TestBuildRequestCompilesNamedRequiredTool(t *testing.T) {
+	c := &client{model: "test-model", extraBody: map[string]any{"tool_choice": "auto"}}
+	req := c.buildRequest(provider.Request{
+		Tools:        []provider.ToolSchema{{Name: "aip_submit_turn", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		RequiredTool: "aip_submit_turn",
+	})
+	if req.ToolChoice == nil || req.ToolChoice.Type != "function" || req.ToolChoice.Function.Name != "aip_submit_turn" {
+		t.Fatalf("tool_choice = %+v", req.ToolChoice)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(body), `"tool_choice":{"type":"function","function":{"name":"aip_submit_turn"}}`) {
+		t.Fatalf("request body missing named tool choice: %s", body)
+	}
+	if strings.Contains(string(body), `"tool_choice":"auto"`) {
+		t.Fatalf("extra_body overrode the required tool choice: %s", body)
+	}
+}
+
+func TestStreamPreservesFinishReasonWithoutTerminalUsage(t *testing.T) {
+	for _, earlyUsage := range []bool{false, true} {
+		for _, finish := range []string{"length", "content_filter", "stop"} {
+			t.Run(fmt.Sprintf("%s/early-usage-%v", finish, earlyUsage), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if earlyUsage {
+						fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n")
+					}
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial text\"},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", finish)
+				}))
+				defer srv.Close()
+				p, err := New(provider.Config{Name: "fixture", Model: "fixture", BaseURL: srv.URL, APIKey: "fixture"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream, err := p.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "Summarize"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var usage *provider.Usage
+				for chunk := range stream {
+					if chunk.Type == provider.ChunkError {
+						t.Fatal(chunk.Err)
+					}
+					if chunk.Usage != nil {
+						usage = chunk.Usage
+					}
+				}
+				if usage == nil || usage.FinishReason != finish {
+					t.Fatalf("usage=%+v want finish=%s", usage, finish)
+				}
+				if earlyUsage && usage.TotalTokens != 12 {
+					t.Fatalf("usage counts lost: %+v", usage)
+				}
+			})
+		}
+	}
+}
 
 // TestStreamRetriesThenSucceeds drives the real retry path end-to-end: the
 // server returns 503 twice, then a valid SSE stream. The provider must back off,

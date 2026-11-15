@@ -102,12 +102,8 @@ wrangler deploy
 The `id.reasonix.io` custom domain route is declared in `wrangler.toml`; point the
 DNS/custom-domain binding at this worker in the Cloudflare dashboard on first deploy.
 
-The steps above are the one-time bootstrap. After that, every merge to `main-v2`
-that touches `workers/accounts/**` redeploys via `.github/workflows/deploy-accounts-worker.yml`
-(same pattern as the crash worker). CI does **not** run migrations — apply new ones
-with `pnpm db:apply:remote` out of band.
-
-`RESEND_API_KEY` is synced to the worker on each deploy from the `RESEND_API_KEY`
-GitHub Actions repo secret (so the mail key has a single source of truth and needs
-no local wrangler auth). `SESSION_PEPPER` is not in CI — set it once with
-`wrangler secret put SESSION_PEPPER`.
+This is retained upstream service source, not an AIP deployment target. AIP's
+repository no longer deploys it or synchronizes its secrets through GitHub
+Actions. The commands and configuration above describe the upstream setup;
+before a separate deployment, replace the domains and database identities with
+resources you own. Configure secrets and migrations explicitly in that environment.

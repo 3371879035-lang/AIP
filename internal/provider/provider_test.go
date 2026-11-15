@@ -7,6 +7,22 @@ import (
 	"testing"
 )
 
+func TestValidateRequiredTool(t *testing.T) {
+	tool := ToolSchema{Name: "submit", Parameters: json.RawMessage(`{"type":"object"}`)}
+	if err := ValidateRequiredTool(Request{Tools: []ToolSchema{tool}, RequiredTool: "submit"}); err != nil {
+		t.Fatalf("ValidateRequiredTool: %v", err)
+	}
+	if err := ValidateRequiredTool(Request{Tools: []ToolSchema{tool}, RequiredTool: "missing"}); err == nil {
+		t.Fatal("ValidateRequiredTool accepted an undeclared required tool")
+	}
+	if err := ValidateRequiredTool(Request{Tools: []ToolSchema{tool, tool}, RequiredTool: "submit"}); err == nil {
+		t.Fatal("ValidateRequiredTool accepted duplicate declarations of the required tool")
+	}
+	if err := ValidateRequiredTool(Request{Tools: []ToolSchema{tool}}); err != nil {
+		t.Fatalf("automatic tool selection should remain valid: %v", err)
+	}
+}
+
 // --- SanitizeToolPairing ---
 
 // toolIDsAnswered reports whether every assistant tool_call id has a following

@@ -55,6 +55,8 @@ func RebindBashWriteRoots(tl tool.Tool, roots []string) (tool.Tool, bool) {
 	// confinement — the claim roots are the only allowed write surface.
 	spec.AppContainerWriteRoots = append([]string(nil), rs...)
 	b.sb = spec
+	// A narrower worker must not inherit a process launched with the parent spec.
+	b.local = nil
 	return b, true
 }
 

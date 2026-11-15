@@ -46,13 +46,13 @@ func pluginCommand(args []string) int {
 
 func pluginUsage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  aip plugin install <source> [--yes] [--dry-run] [--link] [--replace]
-  aip plugin list
-  aip plugin show <name>
-  aip plugin enable <name>
-  aip plugin disable <name>
-  aip plugin remove <name>
-  aip plugin doctor <name>`)
+  reasonix plugin install <source> [--yes] [--dry-run] [--link] [--replace]
+  reasonix plugin list
+  reasonix plugin show <name>
+  reasonix plugin enable <name>
+  reasonix plugin disable <name>
+  reasonix plugin remove <name>
+  reasonix plugin doctor <name>`)
 }
 
 func pluginInstallCommand(args []string) int {

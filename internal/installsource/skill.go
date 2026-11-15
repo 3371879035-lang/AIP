@@ -100,11 +100,11 @@ func (t *installSourceTool) skillRootAction(req request, path string, names []st
 func (t *installSourceTool) skillInstallRoot(scope string) (string, error) {
 	if scope == "global" {
 		if t.reasonixHome == "" {
-			return "", newErr(ErrSourceUnreadable, "global skill install requires an AIP home directory")
+			return "", newErr(ErrSourceUnreadable, "global skill install requires a Reasonix home directory")
 		}
 		return filepath.Join(t.reasonixHome, skill.SkillsDirname), nil
 	}
-	return filepath.Join(t.root, ".aip", skill.SkillsDirname), nil
+	return filepath.Join(t.root, ".reasonix", skill.SkillsDirname), nil
 }
 
 // skillCanonicalPath computes the canonical install destination:
@@ -126,7 +126,7 @@ func (t *installSourceTool) skillCanonicalPath(name, scope string) (string, erro
 func (t *installSourceTool) verifySkill(scope, name string, act *action) error {
 	custom := []string(nil)
 	if scope == "project" {
-		cfg := config.LoadForEdit(config.ProjectConfigLoadPathForRoot(t.root))
+		cfg := config.LoadForEdit(filepath.Join(t.root, "reasonix.toml"))
 		custom = cfg.SkillCustomPaths()
 	} else {
 		cfg := config.LoadForEdit(t.configPath(scope))

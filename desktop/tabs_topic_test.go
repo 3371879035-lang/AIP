@@ -28,6 +28,8 @@ func (c *runtimeStatusSessionController) RuntimeStatus() control.RuntimeStatus {
 func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	var lastStartupErr string
+	var lastHasController, lastHasAIP bool
 	for time.Now().Before(deadline) {
 		app.mu.RLock()
 		tab := app.tabs[tabID]
@@ -35,7 +37,10 @@ func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 		startupErr := ""
 		if tab != nil {
 			startupErr = tab.StartupErr
+			lastHasController = tab.Ctrl != nil
+			lastHasAIP = tab.AIP != nil
 		}
+		lastStartupErr = startupErr
 		app.mu.RUnlock()
 		if tab == nil {
 			t.Fatalf("tab %q was not found", tabID)
@@ -51,7 +56,7 @@ func waitForTabReady(t *testing.T, app *App, tabID string) *WorkspaceTab {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("tab %q was not ready before timeout", tabID)
+	t.Fatalf("tab %q was not ready before timeout (controller=%t aip=%t startupErr=%q)", tabID, lastHasController, lastHasAIP, lastStartupErr)
 	return nil
 }
 
@@ -419,35 +424,6 @@ func TestTopicMetadataUpdatesPreserveExistingEntriesWhenTimedReadSlotsFull(t *te
 	}
 	if got := created["new"]; got != 200 {
 		t.Fatalf("new created-at = %d, want 200 (all created: %v)", got, created)
-	}
-}
-
-func TestTopicMetadataImportsLegacyProjectFileIntoAIPOnUpdate(t *testing.T) {
-	isolateDesktopUserDirs(t)
-
-	projectRoot := t.TempDir()
-	legacyPath := filepath.Join(projectRoot, ".reasonix", topicTitlesFile)
-	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
-		t.Fatalf("create legacy metadata dir: %v", err)
-	}
-	if err := os.WriteFile(legacyPath, []byte(`{"legacy":"Old title"}`), 0o644); err != nil {
-		t.Fatalf("write legacy metadata: %v", err)
-	}
-
-	if got := loadTopicTitle(projectRoot, "legacy"); got != "Old title" {
-		t.Fatalf("legacy title = %q, want Old title", got)
-	}
-	if err := setTopicTitle(projectRoot, "new", "New title"); err != nil {
-		t.Fatalf("update topic title: %v", err)
-	}
-
-	primary := topicTitlesPath(projectRoot)
-	if !strings.Contains(filepath.ToSlash(primary), "/.aip/") {
-		t.Fatalf("active topic metadata path = %q, want .aip", primary)
-	}
-	titles := loadTopicTitles(projectRoot)
-	if titles["legacy"] != "Old title" || titles["new"] != "New title" {
-		t.Fatalf("imported titles = %v", titles)
 	}
 }
 

@@ -650,9 +650,5 @@ func (a *Agent) finishToolExecution(ctx context.Context, plan *toolCallPlan) too
 		a.hooks.SubagentStop(ctx, result)
 	}
 	body, truncMsg := truncateToolOutput(result)
-	handoff, _ := runTool.(tool.HostHandoff)
-	return toolOutcome{
-		output: body, images: images, truncated: truncMsg != "", truncMsg: truncMsg,
-		recoveryGeneration: recoveryGen, hostHandoff: handoff != nil && handoff.HandoffAfterSuccess(),
-	}
+	return toolOutcome{output: body, images: images, truncated: truncMsg != "", truncMsg: truncMsg, recoveryGeneration: recoveryGen}
 }

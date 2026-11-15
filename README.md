@@ -1,112 +1,89 @@
 # AIP
 
-> 人-AI协作编程工具
+[简体中文](README.zh-CN.md)
 
-AIP is an independent personal Alpha for helping people and AI collaborate on
-real programming work. It is built by modifying the MIT-licensed
-[DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix) source
-kernel. AIP is not an official Reasonix release, plugin, or affiliated product.
+AIP is a human-AI coding tool. The interaction layer helps clarify the intended
+result; the working model chooses the implementation. Repeated implementation
+failures trigger an independent diagnosis instead of another blind patch.
 
-## What AIP v1 does
+## Use AIP
 
-Most AI coding tools make a user either write a very precise prompt or review a
-large generated patch line by line. AIP v1 makes the division explicit:
+Open the installed AIP desktop application. The gear button opens model settings;
+existing provider configuration and credentials are reused. Select a project when
+work needs one, add input files, and describe the result you want.
 
-```text
-Person: state the desired outcome, boundaries, and value choices
-       ↓
-L1 parent session: restate and align the task in understandable language
-       ↓
-Model-native agent loop: inspect, implement, run tools, observe, and revise
-       ↓
-Optional L2: planning, research, recovery, or method redesign when needed
-       ↓
-Harness + fresh-context checker: establish what actually happened
-       ↓
-L1 delivery: explain files/modules/behavior, evidence, risk, and rollback
-```
+Ordinary conversation does not create a Run. Clear work can start directly;
+confirmation is for an unclear goal or a real user decision, not every message.
+Separate conversations can work concurrently. While a task runs, you can send
+additional instructions or pause it. Paused tasks can continue or be cancelled.
 
-The execution loop remains one continuous model session. L2 is an optional,
-read-only method responsibility, not a permanently active second coding agent.
-The checker receives the frozen objective, artifacts, diff, and mechanical
-evidence, but not the executor's private reasoning transcript.
+Automatic delivery applies results to the project with recoverable backups.
+Asking to review first keeps a candidate instead. Work status, verification and
+delivery remain separate; a model's completion claim is not verification.
 
-## Human-facing behavior
+Ordinary work does not make an additional independent-model inspection call and
+is delivered as unverified. Choose **独立复核成果** to inspect the saved result in
+the same Run without rerunning implementation or application. Independent diagnosis
+after repeated implementation failures remains enabled.
 
-- L1 restates the requested outcome, boundaries, and non-goals before work.
-- Clear, low-risk tasks proceed without a blocking questionnaire. Ambiguities
-  about value, permission, or irreversible risk are asked one at a time.
-- For a new project, delivery is organized by created files, modules, and their
-  functions. For an existing project, it is organized by changed modules and
-  observable behavior rather than a demand for line-by-line review.
-- Delivery distinguishes verified facts, partial work, unknowns, and manual
-  acceptance items. It also describes the chosen approach, alternatives, risk,
-  rollback path, and the basis for any pre-execution success estimate.
-
-## Safety and model freedom
-
-AIP does not prescribe the implementation method for normal work. Inside the
-approved project sandbox, the model can choose ordinary files, commands,
-tests, and repair steps. The host still enforces the non-negotiable parts:
-
-- frozen user goal, authority envelope, and acceptance criteria;
-- workspace boundaries, prohibited paths, hidden acceptance isolation, and
-  dangerous-operation gates;
-- a monotonic maximum of three code-writing attempts;
-- candidate continuity between attempts and rejection of unchanged repeated
-  method/evidence combinations;
-- Harness-only technical verification and an independent final checker.
-
-YOLO mode removes ordinary Reasonix tool confirmations. It never bypasses AIP
-project boundaries, hidden-test isolation, or dangerous-operation rules.
-
-When a required local service such as Docker or gamecore has not been started,
-AIP records a `human-prerequisite` pause. That is not treated as a code defect
-and does not consume a code-writing attempt.
-
-## Configuration and launch
-
-The AIP build prefers isolated data locations:
+## Command Line
 
 ```powershell
-$env:AIP_HOME = "D:\AIP\home"
-$env:AIP_STATE_HOME = "D:\AIP\state"
+aip
+aip chat --workspace C:\work\project
+aip run --workspace C:\work\project --input C:\docs\requirements.docx "Implement the requested result"
+aip version
 ```
 
-`REASONIX_HOME` and `REASONIX_STATE_HOME` remain read-compatible fallbacks for
-the inherited kernel. `AIP_HOME` and `AIP_STATE_HOME` always win when both are
-present.
+Interactive commands: `/stop`, `/continue`, `/cancel`, `/confirm`,
+`/history`, `/apply`, `/verify`, `/exit`. Use `/verify` for on-demand inspection,
+or start with `--verify` to request inspection before delivery. When an action needs approval, its exact ID
+is shown for `/approve ID` or `/deny ID`. Additional text during execution
+is sent to the current work, not a second agent loop.
 
-The intended Windows release artifacts are:
+`aip serve` provides the typed NDJSON interface; `aip acp` and `aip remote`
+use the same AIP product session. Run a command with `--help` for its flags.
 
-```text
-AIP.exe
-cli\aip.exe
-AIP-v1-windows-amd64-portable.zip
+## Build and Install on Windows
+
+Use the Go toolchain required by [go.mod](go.mod), Node.js, and PowerShell 7.
+From this checkout:
+
+```powershell
+$env:CGO_ENABLED = "0"
+npm ci --prefix desktop/electron
+./scripts/build-aip-windows.ps1 -Version v1-local -OutputRoot ./artifacts/AIP-v1-local
+./scripts/install-aip-windows.ps1 -CandidateRoot ./artifacts/AIP-v1-local
 ```
 
-Windows treats `AIP.exe` and `aip.exe` as the same path, so the desktop app
-stays at the package root and the CLI is deliberately placed at `cli\\aip.exe`.
+The package includes the Electron runtime; the installed app needs no source
+checkout or development server. A matching existing runtime can be passed with
+`-ElectronRoot`. The installer updates desktop and CLI entries and retains the
+previous executables for rollback without resetting user data.
 
-Independent AIP releases do not contact the upstream update service.
-Use an AIP release package to update it.
+CLI-only build: `go build -o bin/aip.exe ./cmd/aip`.
 
-## Alpha boundaries
+## Runtime and Sources
 
-This version is for personal use and competition evaluation. It does not claim
-unattended public reliability and does not include automatic Skill generation,
-automatic cross-project learning, model fine-tuning, a new programming
-language, or an independent hosted service.
+AIP owns interaction, task continuity, permissions, evidence, verification policy
+and delivery. Model transport, context, tools, terminal and plugin implementations
+are reused primarily from [DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix);
+the desktop lifecycle also reuses DeepSeek Harness.
 
-The core engine is tested with deterministic fixtures and real engineering
-experiments separately. An unsuccessful research experiment is reported as an
-experiment result; it is never silently reclassified as a verified completion.
+Compatibility configuration paths still use the `reasonix` name. This does not
+select the legacy Reasonix product entry. Source attribution is retained in
+[LICENSE](LICENSE) and [Open Source Notices](OPEN_SOURCE_NOTICES.md).
 
-## Source and licenses
+This delivery is **AIP V1 for trusted local use**, for your own trusted projects
+and files. Existing approvals, task continuity, recoverable backups and honest
+verification labels remain in place without new language or command restrictions.
 
-AIP preserves the upstream MIT [LICENSE](./LICENSE). See
-[OPEN_SOURCE_NOTICES.md](./OPEN_SOURCE_NOTICES.md) for source provenance and
-the main bundled dependency notices.
+It does not promise isolation from malicious scripts or untrusted repositories.
+Windows shell execution uses the current user's identity unless the existing
+dedicated-worker configuration is explicitly provisioned; setup does not silently
+create an account or change system permissions. Strong isolation of AIP private
+authentication material remains future work. Its negative tests and unresolved
+records are retained, not reclassified as passing.
 
-Technical acceptance records live in
-[docs/AIP_V1_ALPHA_ACCEPTANCE.zh-CN.md](./docs/AIP_V1_ALPHA_ACCEPTANCE.zh-CN.md).
+Developer checks: `go test ./cmd/aip`; from `desktop/`,
+`go test ./cmd/aip-desktop`. Paid model tests are opt-in.

@@ -1,0 +1,52 @@
+{
+  "checkpoint": "v1.0.8",
+  "date": "2026-11-08",
+  "scope": "Trusted local V1; not malicious-script isolation",
+  "installed_package": {
+    "version": "v1.0.8",
+    "pre_snapshot_revision": "c935b8526a18996a03b1e2b21d48933a959d007a+dirty",
+    "manifest_sha256": "0d337cbe01813b02acd35742e57b4ed9a479f6e9cbb791fc4c7ec695369429a5",
+    "note": "This source checkpoint records the working tree used for the installed V1 behavior. The installed package was not rebuilt to embed the new checkpoint commit."
+  },
+  "regression": {
+    "core_cli_packages": 20,
+    "root_exit": 0,
+    "desktop_exit": 0,
+    "vet": 0,
+    "diff_check": 0,
+    "excluded_test": "TestPrivateStateDisclosureBoundary",
+    "exclusion_reason": "Strong isolation is explicitly deferred by the trusted-local product scope."
+  },
+  "real_model_samples": [
+    {
+      "kind": "native desktop conversation, correction, offline catalog, follow-up, parallel chat and restart",
+      "version": "v1.0.8",
+      "first_browser_checks": 9,
+      "followup_browser_checks": 11,
+      "applied": true,
+      "backup_verified": true,
+      "verification_label": "unverified"
+    },
+    {
+      "kind": "existing Node capacity checker and Go cross-file event replay extensions",
+      "version": "v1.0.8",
+      "parallel_execution": true,
+      "external_checks": 36,
+      "checks_passed": true,
+      "changed_original_backups_verified": true,
+      "original_inputs_tests_unchanged": true,
+      "verification_label": "unverified"
+    }
+  ],
+  "repair_diagnosis": {
+    "real_provider_used": true,
+    "initial_two_failures_controlled": true,
+    "scope": "Real diagnosis and repair after controlled failures, plus structural and no-change counterfactuals; not natural failure-rate evidence."
+  },
+  "limits": [
+    "No claim every model or project succeeds.",
+    "Feedback and on-demand review also have earlier real-provider evidence and current regressions; not all were paid-repeated on this version.",
+    "Raw sessions, private state, credentials, model reasoning, binaries and full experimental output are not part of this source checkpoint."
+  ],
+  "publication": "Source, tests, selected documentation and versioned AOCI assets only; not all local branches or runtime artifacts."
+}

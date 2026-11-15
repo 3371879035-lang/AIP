@@ -78,17 +78,10 @@ var errNoSessionPath = errors.New("session has content but no session path; conv
 // Controller drives one chat session. Construct with New; drive with the command
 // methods; observe through the Sink passed in Options.
 type Controller struct {
-	runner   agent.Runner
-	executor *agent.Agent
-	aipHost  AIPTurnHost
-	aipRole  AIPRole
-	// aipMode and aipGoalIntent are product interaction posture only. They tell
-	// the AIP host whether a turn came from Normal, Plan, or Goal without giving
-	// the legacy Goal FSM execution, recovery, or completion authority.
-	aipMode       AIPInteractionMode
-	aipGoalIntent string
-	guardianSess  *guardian.Session // nil when guardian is disabled
-	guardianPath  string            // persisted guardian session file ("" when disabled)
+	runner       agent.Runner
+	executor     *agent.Agent
+	guardianSess *guardian.Session // nil when guardian is disabled
+	guardianPath string            // persisted guardian session file ("" when disabled)
 	// recoveryGate is the shared Auto Guard state for this controller.
 	// nil when the feature is not wired for this controller.
 	recoveryGate *recovery.Gate
@@ -213,15 +206,11 @@ type Controller struct {
 
 	// mu guards the run state; every critical section under it is short and
 	// non-blocking.
-	mu sync.Mutex
-	// aipTurnClaim is the sole product-turn ownership token. GraphRunner owns
-	// task state; this claim only closes transport and recovery bypasses.
-	aipTurnClaim       *AIPTurnClaim
-	lastAIPTurnReceipt TurnReceipt
-	cancel             context.CancelFunc
-	running            bool
-	finishing          bool // TurnDone is still being delivered; park a replacement turn
-	canceling          bool
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	running   bool
+	finishing bool // TurnDone is still being delivered; park a replacement turn
+	canceling bool
 	// closed marks the controller as terminally torn down (close() ran). It
 	// seals turn admission: without it, a submit arriving AFTER close cleared
 	// the parked queue — but while a still-running turn's TurnDone delivery
@@ -374,12 +363,6 @@ type Options struct {
 	Runner   agent.Runner
 	Executor *agent.Agent
 	Guardian *guardian.Session
-	// AIPHost owns every top-level user turn. Internal roles do not receive a
-	// host, so their bounded prompts cannot recursively start another AIP turn.
-	AIPHost AIPTurnHost
-	// AIPRole marks isolated internal roles so they cannot recursively route
-	// their own prompts back into the user-facing AIP graph.
-	AIPRole AIPRole
 	// RecoveryReviewer is the optional independent recovery reviewer (nil =
 	// rule-only path with fail-closed human confirmation for ambiguous cases).
 	RecoveryReviewer recovery.Reviewer
@@ -503,8 +486,6 @@ func New(opts Options) *Controller {
 	c := &Controller{
 		runner:                            opts.Runner,
 		executor:                          opts.Executor,
-		aipHost:                           opts.AIPHost,
-		aipRole:                           opts.AIPRole,
 		guardianSess:                      opts.Guardian,
 		guardianPath:                      guardian.PathFor(opts.SessionPath),
 		sink:                              sink,
@@ -865,9 +846,7 @@ func (c *Controller) Send(input string) {
 
 // SendWithRaw starts a turn with separate model input and raw prompt text.
 func (c *Controller) SendWithRaw(input, raw string) {
-	c.runGuarded(func(ctx context.Context) error {
-		return c.runHostedGoalLoopWithRawDisplay(ctx, input, raw, "", true)
-	})
+	c.runGuarded(func(ctx context.Context) error { return c.runGoalLoopWithRaw(ctx, input, raw) })
 }
 
 // planApprovalTool is the Tool name on the ApprovalRequest the controller emits
@@ -886,10 +865,9 @@ const SandboxEscapeApprovalTool = "sandbox_escape"
 // so YOLO/auto approval must never answer it.
 const ManagedConfigWriteApprovalTool = "config_write"
 
-// planApprovedMessage hands an approved read-only plan to the same AIP Execute
-// path. It deliberately does not prescribe a todo/tool choreography: the model
-// owns HOW while AIP continues to own authority, evidence, and readiness.
-const planApprovedMessage = "Plan approved. Leave read-only planning and continue through the AIP execution path. Implement the approved objective within the current authority boundary, choose the useful tools and sequence yourself, verify observable results, and report any unmet prerequisite honestly."
+// planApprovedMessage is the follow-up turn sent once the user approves a plan —
+// the in-context nudge to execute and keep the (already-seeded) task list honest.
+const planApprovedMessage = "Plan approved — plan mode is off. Implement the plan now. The ordinary writer fallback is approved for this execution turn; explicit ask/deny rules and forced fresh reviews still apply. Use this serial workflow: 1) mark the first sub-step in_progress with todo_write (this establishes the task list); 2) execute the sub-step; 3) call complete_step with evidence — the host then marks that sub-step completed and moves the next one to in_progress for you. Repeat 2–3 for each remaining sub-step. You don’t need another todo_write to mark steps completed; each complete_step advances the list. Sign off one sub-step at a time — never batch multiple completions."
 
 // runTurn runs one model turn, then applies the plan-approval gate. This is the
 // single, frontend-agnostic plan flow: in Plan the model is instructed to
@@ -937,7 +915,7 @@ func (c *Controller) RunTurn(ctx context.Context, input string) error {
 		c.mu.Unlock()
 		cancel()
 	}()
-	return c.runAIPHostedTurn(ctx, input, input, "", true, func() error { return c.runTurn(ctx, input) })
+	return c.runTurn(ctx, input)
 }
 
 func (c *Controller) runTurnWithRaw(ctx context.Context, input, raw string) error {
@@ -952,18 +930,6 @@ func (c *Controller) runGoalLoopWithRawDisplay(ctx context.Context, input, raw, 
 	return newTurnOrchestrator(c).runGoalLoopWithRawDisplay(ctx, input, raw, display)
 }
 
-func (c *Controller) runHostedGoalLoopWithRawDisplay(ctx context.Context, input, raw, display string, interactive bool) error {
-	return c.runAIPHostedTurn(ctx, input, raw, display, interactive, func() error {
-		return c.runGoalLoopWithRawDisplay(ctx, input, raw, display)
-	})
-}
-
-func (c *Controller) runHostedEditedGoalLoopWithRawDisplay(ctx context.Context, input, raw, display, original string, interactive bool) error {
-	return c.runAIPHostedTurn(ctx, input, raw, display, interactive, func() error {
-		return c.runEditedGoalLoopWithRawDisplay(ctx, input, raw, display, original)
-	})
-}
-
 func (c *Controller) runEditedGoalLoopWithRawDisplay(ctx context.Context, input, raw, display, original string) error {
 	return newTurnOrchestrator(c).runEditedGoalLoopWithRawDisplay(ctx, input, raw, display, original)
 }
@@ -975,14 +941,12 @@ func (c *Controller) runTurnWithRawDisplay(ctx context.Context, input, raw, disp
 func (c *Controller) runSubagentSkillSlash(sk skill.Skill, task, raw, display string) {
 	sk = c.skills.prepare(sk)
 	c.runGuarded(func(ctx context.Context) error {
-		return c.runAIPHostedTurn(ctx, task, raw, display, true, func() error {
-			planMode := c.PlanMode()
-			runner := c.skillRunner
-			if runner == nil {
-				return fmt.Errorf("subagent skill runner is unavailable for /%s", sk.Name)
-			}
-			return newTurnOrchestrator(c).runSubagentSkillGoalLoop(ctx, sk, task, raw, display, runner, planMode)
-		})
+		planMode := c.PlanMode()
+		runner := c.skillRunner
+		if runner == nil {
+			return fmt.Errorf("subagent skill runner is unavailable for /%s", sk.Name)
+		}
+		return newTurnOrchestrator(c).runSubagentSkillGoalLoop(ctx, sk, task, raw, display, runner, planMode)
 	})
 }
 
@@ -1053,7 +1017,7 @@ func (c *Controller) SubmitDeliveryRecovery(display, input string) {
 		if c.executor != nil {
 			c.executor.PrepareDeliveryRecovery()
 		}
-		return c.runHostedGoalLoopWithRawDisplay(ctx, input, input, display, true)
+		return c.runGoalLoopWithRawDisplay(ctx, input, input, display)
 	})
 }
 
@@ -1104,7 +1068,7 @@ func (c *Controller) submitInvocations(input, display string, requests []Invocat
 	composed := strings.Join(parts, "\n\n")
 	if len(subagents) == 0 {
 		c.runGuarded(func(ctx context.Context) error {
-			return c.runHostedGoalLoopWithRawDisplay(ctx, composed, input, display, true)
+			return c.runGoalLoopWithRawDisplay(ctx, composed, input, display)
 		})
 		return
 	}
@@ -1113,14 +1077,12 @@ func (c *Controller) submitInvocations(input, display string, requests []Invocat
 		return
 	}
 	c.runGuarded(func(ctx context.Context) error {
-		return c.runAIPHostedTurn(ctx, composed, input, display, true, func() error {
-			planMode := c.PlanMode()
-			runner := c.skillRunner
-			if runner == nil {
-				return fmt.Errorf("subagent skill runner is unavailable")
-			}
-			return newTurnOrchestrator(c).runSubagentSkillTurnsGoalLoop(ctx, subagents, composed, input, display, runner, planMode)
-		})
+		planMode := c.PlanMode()
+		runner := c.skillRunner
+		if runner == nil {
+			return fmt.Errorf("subagent skill runner is unavailable")
+		}
+		return newTurnOrchestrator(c).runSubagentSkillTurnsGoalLoop(ctx, subagents, composed, input, display, runner, planMode)
 	})
 }
 
@@ -1181,9 +1143,7 @@ func (c *Controller) submitHTTP(input, display string) {
 func (c *Controller) submitCommandOrTurn(trimmed, input, display string, scopedRefsOnly bool, editedOriginal string) {
 	runRefTurn := c.runRefTurn
 	runRefTurnWithRefs := c.runRefTurnWithRefs
-	runGoalLoop := func(ctx context.Context, input, raw, display string) error {
-		return c.runHostedGoalLoopWithRawDisplay(ctx, input, raw, display, true)
-	}
+	runGoalLoop := c.runGoalLoopWithRawDisplay
 	if scopedRefsOnly {
 		runRefTurn = c.runScopedRefTurn
 		runRefTurnWithRefs = c.runScopedRefTurnWithRefs
@@ -1196,7 +1156,7 @@ func (c *Controller) submitCommandOrTurn(trimmed, input, display string, scopedR
 			c.runEditedRefTurnWithRefs(input, refLine, display, editedOriginal)
 		}
 		runGoalLoop = func(ctx context.Context, input, raw, display string) error {
-			return c.runHostedEditedGoalLoopWithRawDisplay(ctx, input, raw, display, editedOriginal, true)
+			return c.runEditedGoalLoopWithRawDisplay(ctx, input, raw, display, editedOriginal)
 		}
 	}
 	switch {
@@ -1346,29 +1306,6 @@ func (c *Controller) rememberProjectNote(note string) {
 	}
 }
 
-// saveInteractionPreference persists only model-identified, user-authored
-// presentation guidance. AIP projects it solely into L1 interaction.
-func (c *Controller) saveInteractionPreference(note string) error {
-	note = strings.TrimSpace(note)
-	if note == "" {
-		return errors.New("interaction preference is empty")
-	}
-	_, err := c.SaveMemory(memory.Memory{
-		Name:        "aip-interaction-preference",
-		Title:       "AIP interaction preference",
-		Description: "User-confirmed preference for AIP questions and delivery wording.",
-		Type:        memory.TypeFeedback,
-		Scope:       memory.FactScopeProject,
-		ManagedBy:   "aip",
-		Locked:      true,
-		Body:        note,
-	})
-	if err == nil {
-		c.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeAIPPreference, Text: "saved AIP interaction preference"})
-	}
-	return err
-}
-
 func (c *Controller) applyGoalCommand(input, display string) bool {
 	cmd, ok := ParseGoalCommand(input)
 	if !ok {
@@ -1382,7 +1319,7 @@ func (c *Controller) applyGoalCommand(input, display string) bool {
 		c.notice(fmt.Sprintf(i18n.M.GoalSetFmt, ShortGoalForNotice(cmd.Text)))
 		if c.runner != nil {
 			c.runGuarded(func(ctx context.Context) error {
-				return c.runHostedGoalLoopWithRawDisplay(ctx, "Start pursuing the active goal now.", cmd.Text, display, true)
+				return c.runGoalLoopWithRawDisplay(ctx, "Start pursuing the active goal now.", cmd.Text, display)
 			})
 		}
 	case GoalCommandClear:
@@ -1476,7 +1413,7 @@ func (c *Controller) applyPlanExec(input, display string) {
 	c.notice(fmt.Sprintf("plan-exec: dispatching %d plan steps (strict=%v)", total, strict))
 	if c.runner != nil {
 		c.runGuarded(func(ctx context.Context) error {
-			return c.runHostedGoalLoopWithRawDisplay(ctx, prompt, prompt, display, true)
+			return c.runGoalLoopWithRawDisplay(ctx, prompt, prompt, display)
 		})
 	}
 }
@@ -1504,7 +1441,7 @@ func (c *Controller) applyPrometheus(input, display string) {
 	c.notice("prometheus: starting planning interview")
 	if c.runner != nil {
 		c.runGuarded(func(ctx context.Context) error {
-			return c.runHostedGoalLoopWithRawDisplay(ctx, prompt, prompt, display, true)
+			return c.runGoalLoopWithRawDisplay(ctx, prompt, prompt, display)
 		})
 	}
 }
@@ -1677,11 +1614,9 @@ func (c *Controller) runRefTurnWithResolverSync(ctx context.Context, input, refL
 		sent = "Referenced context:\n\n" + block + "\n\n" + input
 	}
 	if strings.TrimSpace(original) != "" {
-		return c.runHostedEditedGoalLoopWithRawDisplay(ctx, sent, input, display, original, true)
+		return c.runEditedGoalLoopWithRawDisplay(ctx, sent, input, display, original)
 	}
-	// Submit, SubmitHTTP, and Desktop all enter the AIP host. The host chooses
-	// chat, read-only exploration, or execution explicitly from the raw request.
-	return c.runHostedGoalLoopWithRawDisplay(ctx, sent, input, display, true)
+	return c.runGoalLoopWithRawDisplay(ctx, sent, input, display)
 }
 
 // notice emits an informational Notice event.
@@ -1698,15 +1633,6 @@ func (c *Controller) noticeDetail(text, detail string) {
 // just needs the exit status — no TurnDone event, no cancel bookkeeping.
 func (c *Controller) Run(ctx context.Context, input string) (err error) {
 	defer event.RecordTurnCompletion(c.sink)
-	if c.canEnterAIPHost() {
-		return c.runAIPHostedTurn(ctx, input, input, "", false, func() error {
-			return c.runHeadlessConversation(ctx, input)
-		})
-	}
-	return c.runHeadlessConversation(ctx, input)
-}
-
-func (c *Controller) runHeadlessConversation(ctx context.Context, input string) (err error) {
 	c.maybeSessionStart(ctx)
 	parentSession := c.parentSessionID()
 	ctx = agent.WithParentSession(ctx, parentSession)
@@ -1956,7 +1882,17 @@ func (p plannerPlanApprover) RunWithPlannerApproval(ctx context.Context, plan st
 	if !allow {
 		return nil
 	}
-	return run(ctx)
+	todoArgs := c.seedPlanTodos(plan)
+	execStart := c.sessionMessageCount()
+	c.approval.setPlanAutoApprove(true)
+	defer c.approval.setPlanAutoApprove(false)
+	if err := run(ctx); err != nil {
+		return err
+	}
+	if todoArgs != "" && !c.hasTodoUpdateSince(execStart) {
+		c.completePlanTodos(todoArgs)
+	}
+	return nil
 }
 
 type plannerUserDecisionAsker struct {
@@ -2237,15 +2173,6 @@ func (c *Controller) SetPlanMode(v bool) {
 func (c *Controller) applyPlanMode(v bool) {
 	c.mu.Lock()
 	c.planMode = v
-	if c.canEnterAIPHost() {
-		if v {
-			c.aipMode = AIPModePlan
-		} else if strings.TrimSpace(c.aipGoalIntent) != "" {
-			c.aipMode = AIPModeGoal
-		} else {
-			c.aipMode = AIPModeNormal
-		}
-	}
 	c.mu.Unlock()
 	if setter, ok := c.runner.(interface{ SetPlanMode(bool) }); ok {
 		setter.SetPlanMode(v)
@@ -2296,9 +2223,6 @@ func (c *Controller) PlanMode() bool {
 // cannot override an incomplete-todo intercept — it must actually finish or
 // update all items before [goal:complete] is accepted.
 func (c *Controller) GoalStrict(strict bool) {
-	if c.canEnterAIPHost() {
-		return
-	}
 	path, data, ok := c.goals.setStrict(strict, c.goalTodos())
 	c.persistGoalState(path, data, ok)
 }
@@ -2314,10 +2238,6 @@ func (c *Controller) SetGoal(goal string) {
 // atomically. Remote Profile transactions persist autoResearchCreateToken
 // before calling this method so crash recovery owns any newly-created task.
 func (c *Controller) SetGoalDurable(goal, autoResearchCreateToken string) error {
-	if c.canEnterAIPHost() {
-		c.setAIPGoalIntent(goal)
-		return nil
-	}
 	snapshot := c.goals.capture()
 	setup := c.prepareAutoResearchTask(goal, GoalResearchAuto, autoResearchCreateToken)
 	path, data, persist := c.goals.set(goal, GoalResearchAuto, setup.taskID, c.goalTodos())
@@ -2345,10 +2265,6 @@ func (c *Controller) SetGoalDurable(goal, autoResearchCreateToken string) error 
 }
 
 func (c *Controller) SetGoalWithResearchMode(goal string, researchMode GoalResearchMode) {
-	if c.canEnterAIPHost() {
-		c.setAIPGoalIntent(goal)
-		return
-	}
 	setup := c.prepareAutoResearchTask(goal, researchMode, "")
 	if setup.notice != "" {
 		c.notice(setup.notice)
@@ -2365,9 +2281,6 @@ func (c *Controller) SetGoalWithResearchMode(goal string, researchMode GoalResea
 // ResumeGoal re-enters a recoverable blocked/stopped Goal without resetting its
 // delivery evidence scope or AutoResearch identity.
 func (c *Controller) ResumeGoal() bool {
-	if c.canEnterAIPHost() {
-		return c.ResumeAIP()
-	}
 	path, data, persist, resumed := c.goals.resume(c.goalTodos())
 	if !resumed {
 		return false
@@ -2734,39 +2647,11 @@ func (c *Controller) ClearGoal() {
 }
 
 func (c *Controller) Goal() string {
-	if c.canEnterAIPHost() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.aipGoalIntent
-	}
 	return c.goals.goalText()
 }
 
 func (c *Controller) GoalStatus() string {
-	if c.canEnterAIPHost() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if strings.TrimSpace(c.aipGoalIntent) != "" {
-			return GoalStatusRunning
-		}
-		return GoalStatusStopped
-	}
 	return c.goals.statusForDisplay()
-}
-
-func (c *Controller) setAIPGoalIntent(goal string) {
-	goal = strings.TrimSpace(goal)
-	c.mu.Lock()
-	c.aipGoalIntent = goal
-	switch {
-	case c.planMode:
-		c.aipMode = AIPModePlan
-	case goal != "":
-		c.aipMode = AIPModeGoal
-	default:
-		c.aipMode = AIPModeNormal
-	}
-	c.mu.Unlock()
 }
 
 // Compact runs one compaction pass on the executor's session on demand.
@@ -3333,13 +3218,9 @@ func (c *Controller) SwitchBranch(ref string) (agent.BranchInfo, error) {
 	c.mu.Unlock()
 	c.setActiveJobSession(match.Path)
 	c.rebindCheckpoints(match.Path)
-	if c.sessionUsesCurrentAIPRuntime(match.Path) {
-		c.restoreTerminalGoalTodos(match.Path)
-		c.loadRecoveryState(match.Path)
-	} else {
-		c.resetLegacySessionExecutionState()
-	}
+	c.restoreTerminalGoalTodos(match.Path)
 	c.loadGuardianSession()
+	c.loadRecoveryState(match.Path)
 	c.snapshotMu.Unlock()
 	c.sink.Emit(event.Event{Kind: event.Notice, Level: event.LevelInfo,
 		Text: fmt.Sprintf("switched to branch %s", branchDisplayName(match))})
@@ -3457,17 +3338,13 @@ func (c *Controller) Resume(s *agent.Session, path string) {
 	c.mu.Unlock()
 	c.setActiveJobSession(path)
 	c.rebindCheckpoints(path)
-	if c.sessionUsesCurrentAIPRuntime(path) {
-		c.goals.restoreFromState(path)
-		if c.executor != nil {
-			c.executor.RestoreDeliveryCheckpoint(c.goals.deliveryState())
-		}
-		c.restoreTerminalGoalTodos(path)
-		c.loadRecoveryState(path)
-	} else {
-		c.resetLegacySessionExecutionState()
+	c.goals.restoreFromState(path)
+	if c.executor != nil {
+		c.executor.RestoreDeliveryCheckpoint(c.goals.deliveryState())
 	}
+	c.restoreTerminalGoalTodos(path)
 	c.loadGuardianSession()
+	c.loadRecoveryState(path)
 	c.snapshotMu.Unlock()
 	c.recoverInterruptedTurn(path)
 	c.maybeColdResumePrune(path)
@@ -3974,19 +3851,7 @@ func (c *Controller) markInFlightTurn(startMessageIndex int, preserveUser bool) 
 	if path == "" {
 		return
 	}
-	claim := c.activeAIPTurnClaim()
-	marker := agent.InFlightTurnMeta{
-		StartMessageIndex: startMessageIndex,
-		PreserveUser:      preserveUser,
-		StartedAt:         time.Now().UTC(),
-	}
-	if claim.Active {
-		marker.Owner = "aip"
-		marker.TurnID = claim.TurnID
-		marker.RunID = claim.RunID
-		marker.Disposition = string(claim.Disposition)
-	}
-	if err := agent.SetSessionInFlightTurn(path, marker); err != nil {
+	if err := agent.MarkSessionInFlightTurn(path, startMessageIndex, preserveUser); err != nil {
 		slog.Warn("controller: mark in-flight turn", "err", err)
 	}
 }
@@ -4042,12 +3907,6 @@ func (c *Controller) recoverInterruptedTurn(path string) {
 		return
 	}
 	marker := meta.InFlightTurn
-	if marker.Owner == "aip" && marker.Disposition == string(TurnDispositionExecute) && marker.ResumeRequired {
-		// A prior startup already converted this crashed Execute turn into an
-		// explicit pause. Reopening the session must not strip more context or
-		// silently resume the old execution authority.
-		return
-	}
 	if interruptedTurnContinuedOnRecoveryBranch(path, marker) {
 		// The "interrupted" turn did not die with a runtime: a recovery branch
 		// forked off this session after the marker was set, so the turn kept
@@ -4072,16 +3931,6 @@ func (c *Controller) recoverInterruptedTurn(path string) {
 		if err := c.snapshot(false, true, false); err != nil {
 			slog.Warn("controller: post-interrupted-turn snapshot", "err", err)
 		}
-	}
-	if marker.Owner == "aip" && marker.Disposition == string(TurnDispositionExecute) {
-		marker.ResumeRequired = true
-		marker.PreserveUser = true
-		marker.StartMessageIndex = c.messageCount()
-		if err := agent.SetSessionInFlightTurn(path, *marker); err != nil {
-			slog.Warn("controller: persist paused AIP turn", "err", err)
-		}
-		c.notice(i18n.M.InterruptedRecovery)
-		return
 	}
 	if err := agent.ClearSessionInFlightTurn(path); err != nil {
 		slog.Warn("controller: clear stale in-flight turn", "err", err)
@@ -5845,6 +5694,260 @@ func approvalTruncate(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "..."
 }
 
+type seedTodo struct {
+	Content string `json:"content"`
+	Status  string `json:"status"`
+	Level   int    `json:"level,omitempty"`
+}
+
+// seedPlanTodos turns an approved plan into a starter task list and emits it as a
+// synthetic todo_write event, so the live task panel populates the instant the
+// user approves — a structural guarantee, not a prompt the model might ignore.
+// The model still flips item status as it works (only it knows its own
+// progress); this just makes the list exist. No-op when the plan has no list.
+func (c *Controller) seedPlanTodos(plan string) string {
+	args := PlanTodosJSON(plan)
+	if args == "" {
+		return ""
+	}
+	t := event.Tool{ID: "plan-seed", Name: "todo_write", Args: args, ReadOnly: true}
+	c.sink.Emit(event.Event{Kind: event.ToolDispatch, Tool: t})
+	t.Output = "task list seeded from the approved plan"
+	c.sink.Emit(event.Event{Kind: event.ToolResult, Tool: t})
+	c.seedAgentTodoState(args)
+	return args
+}
+
+func (c *Controller) seedAgentTodoState(args string) {
+	if c.executor == nil {
+		return
+	}
+	todos := agentTodoStateFromArgs(args)
+	if len(todos) == 0 {
+		return
+	}
+	c.executor.SeedTodoState(todos)
+}
+
+func (c *Controller) completePlanTodos(args string) {
+	if args == "" {
+		return
+	}
+	done := completedPlanTodosJSON(args)
+	if done == "" {
+		return
+	}
+	t := event.Tool{ID: "plan-seed", Name: "todo_write", Args: done, ReadOnly: true}
+	c.sink.Emit(event.Event{Kind: event.ToolDispatch, Tool: t})
+	t.Output = "approved plan finished"
+	c.sink.Emit(event.Event{Kind: event.ToolResult, Tool: t})
+	c.replaceAgentTodoState(done)
+}
+
+func (c *Controller) replaceAgentTodoState(args string) {
+	if c.executor == nil {
+		return
+	}
+	todos := agentTodoStateFromArgs(args)
+	if len(todos) == 0 {
+		return
+	}
+	c.executor.ReplaceTodoState(todos)
+}
+
+func agentTodoStateFromArgs(args string) []evidence.TodoItem {
+	var payload struct {
+		Todos []evidence.TodoItem `json:"todos"`
+	}
+	if err := json.Unmarshal([]byte(args), &payload); err != nil {
+		return nil
+	}
+	return payload.Todos
+}
+
+// PlanTodosJSON parses an approved plan's markdown into todo_write-shaped args
+// JSON ({"todos":[...]}), or "" when the plan has no list items. The exit_plan_mode
+// path seeds via seedPlanTodos (an event); a frontend whose own approval flow
+// bypasses exit_plan_mode (the chat TUI's text-plan approval) calls this directly
+// to render the same starter checklist. Shared parsing keeps the two consistent.
+func PlanTodosJSON(plan string) string {
+	items := parsePlanTodos(plan)
+	if len(items) == 0 {
+		return ""
+	}
+	// Host-generated state must obey the same contract as a model todo_write.
+	// Returning no seed is safer than showing a list the agent cannot advance.
+	if err := evidence.ValidateSerialTodos(seedTodoEvidenceState(items)); err != nil {
+		return ""
+	}
+	b, err := json.Marshal(map[string]any{"todos": items})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func completedPlanTodosJSON(args string) string {
+	var p struct {
+		Todos []seedTodo `json:"todos"`
+	}
+	if err := json.Unmarshal([]byte(args), &p); err != nil || len(p.Todos) == 0 {
+		return ""
+	}
+	for i := range p.Todos {
+		p.Todos[i].Status = "completed"
+	}
+	b, err := json.Marshal(map[string]any{"todos": p.Todos})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// parsePlanTodos extracts a starter task list from an approved plan's markdown
+// list items (bulleted or numbered), capped so a long plan can't flood the panel.
+// A flat list starts its first item; a layered list starts the first sub-step and
+// keeps its phase pending until every child is complete, matching todo_write's
+// serial state machine. It understands ONLY markdown lists
+// — an unambiguous, standard structure — and deliberately does not guess at prose,
+// tables, or arrow sequences (those need brittle, language-specific heuristics).
+// The plan-mode marker steers the model to present its plan as a list, so this
+// catches the normal case; anything it misses is covered by the model's own
+// todo_write calls as it executes.
+func parsePlanTodos(plan string) []seedTodo {
+	var todos []seedTodo
+	for _, raw := range strings.Split(plan, "\n") {
+		item, level, ok := listItem(raw)
+		if !ok {
+			continue
+		}
+		todos = append(todos, seedTodo{Content: item, Status: "pending", Level: level})
+		if len(todos) >= 20 {
+			break
+		}
+	}
+	if len(todos) == 0 {
+		return nil
+	}
+	// Be tolerant of a model that emits an indented bullet before a phase
+	// heading: promote the first item so the host never seeds an orphan L1.
+	if todos[0].Level == 1 {
+		todos[0].Level = 0
+	}
+	normalized := evidence.NormalizeSerialTodos(seedTodoEvidenceState(todos))
+	for i := range todos {
+		todos[i].Status = normalized[i].Status
+		todos[i].Level = normalized[i].Level
+	}
+	return todos
+}
+
+func seedTodoEvidenceState(todos []seedTodo) []evidence.TodoItem {
+	state := make([]evidence.TodoItem, len(todos))
+	for i, todo := range todos {
+		state[i] = evidence.TodoItem{
+			Content: todo.Content,
+			Status:  todo.Status,
+			Level:   todo.Level,
+		}
+	}
+	return state
+}
+
+func (c *Controller) sessionMessageCount() int {
+	if c.executor == nil {
+		return 0
+	}
+	return c.executor.Session().Len()
+}
+
+// hasTodoUpdateSince reports whether the model emitted its own todo_write after
+// index start, so the seeded plan todos aren't auto-completed over the model's
+// own bookkeeping.
+func (c *Controller) hasTodoUpdateSince(start int) bool {
+	if c.executor == nil {
+		return false
+	}
+	msgs := c.executor.Session().Messages
+	if start < 0 || start > len(msgs) {
+		start = len(msgs)
+	}
+	_, ok := latestTodoArgsSince(msgs, start)
+	return ok
+}
+
+func latestTodoArgsSince(msgs []provider.Message, start int) (string, bool) {
+	for i := len(msgs) - 1; i >= start; i-- {
+		for j := len(msgs[i].ToolCalls) - 1; j >= 0; j-- {
+			tc := msgs[i].ToolCalls[j]
+			if tc.Name == "todo_write" {
+				return tc.Arguments, true
+			}
+		}
+	}
+	return "", false
+}
+
+// listItem parses a markdown list line ("- x", "* x", "1. x", "2) x") into its
+// task text and a nesting level derived from leading indentation (0 for a
+// top-level item, 1 for an indented sub-step — capped at 1 since the plan is
+// two-level). ok is false when the line isn't a list item. Light inline-markdown
+// stripping keeps the checklist readable.
+func listItem(line string) (content string, level int, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if trimmed == "" {
+		return "", 0, false
+	}
+	indent := 0
+	for _, c := range line[:len(line)-len(trimmed)] {
+		if c == '\t' {
+			indent += 4
+		} else {
+			indent++
+		}
+	}
+	s := trimmed
+	// A numbered markdown heading ("### 1. Add the loader") is how models often
+	// write a phase even when asked for a list; strip the heading marker and
+	// treat it as a top-level phase. A heading without a number (a section
+	// title like "## Plan") falls through and is ignored.
+	heading := false
+	if h := strings.TrimLeft(s, "#"); h != s && strings.HasPrefix(h, " ") {
+		heading = true
+		s = strings.TrimSpace(h)
+	}
+	switch {
+	case strings.HasPrefix(s, "- "), strings.HasPrefix(s, "* "), strings.HasPrefix(s, "+ "):
+		s = s[2:]
+	default:
+		// numbered: leading digits, then "." or ")", then a space
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == 0 || i+1 >= len(s) || (s[i] != '.' && s[i] != ')') || s[i+1] != ' ' {
+			return "", 0, false
+		}
+		s = s[i+2:]
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "[ ] ")
+	s = strings.TrimPrefix(s, "[x] ")
+	s = strings.ReplaceAll(s, "`", "")
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", 0, false
+	}
+	if heading {
+		return s, 0, true // a heading is always a top-level phase
+	}
+	if indent >= 2 {
+		return s, 1, true
+	}
+	return s, 0, true
+}
+
 // parseRewind parses the arguments after "/rewind". The user may provide:
 //
 //	/rewind              → latest checkpoint, both
@@ -5918,16 +6021,16 @@ type approvalDecisionOptions struct {
 	// permission. It may reuse an explicit session grant, but YOLO/auto approval
 	// must not answer or drain the prompt.
 	fresh bool
-	// requireHuman marks an ordinary tool approval that Auto, Guardian, or an
-	// allowing hook must not answer. Unlike fresh it
+	// requireHuman marks an ordinary tool approval that Auto, an approved-plan
+	// window, Guardian, or an allowing hook must not answer. Unlike fresh it
 	// retains the ordinary four-choice UI and YOLO remains an explicit bypass.
 	requireHuman bool
 }
 
 func (c *Controller) requestApprovalDecisionWithOptions(ctx context.Context, tool, subject string, args json.RawMessage, reason string, opts approvalDecisionOptions) (approvalReply, error) {
-	// YOLO/full access auto-allows approval-gated tools without prompting. Plan
-	// approval is a user decision, not a tool permission, so it deliberately
-	// stays interactive.
+	// YOLO/full access and the just-approved-plan execution window auto-allow
+	// approval-gated tools without prompting. Plan approval is a user decision,
+	// not a tool permission, so it deliberately stays interactive.
 	if c.approval.preApprovedForDecisionOptions(tool, subject, args, opts.fresh, opts.requireHuman) {
 		return approvalReply{allow: true}, nil
 	}
@@ -6054,7 +6157,7 @@ func hasFile(dir, name string) bool {
 func listSourceDirs(root string, maxDepth int) []string {
 	skip := map[string]bool{
 		".git": true, ".github": true, "node_modules": true,
-		"vendor": true, ".aip": true, ".reasonix": true, "desktop": true,
+		"vendor": true, ".reasonix": true, "desktop": true,
 		"dist": true, "build": true, ".cache": true, "bin": true,
 	}
 	var dirs []string

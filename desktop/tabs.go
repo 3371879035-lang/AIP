@@ -21,7 +21,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"reasonix/internal/agent"
-	"reasonix/internal/aip/contract"
 	"reasonix/internal/boot"
 	"reasonix/internal/config"
 	"reasonix/internal/control"
@@ -164,7 +163,8 @@ type WorkspaceTab struct {
 	topicTitleSource    string             // auto or manual; controls localization at API boundaries
 	SessionPath         string             // exact .jsonl file this tab continues
 	ReadOnly            bool               // true for external channel transcripts opened for browsing
-	Ctrl                control.SessionAPI // nil while booting / on error
+	Ctrl                control.SessionAPI // legacy capability runtime; retired from the product turn path during P3
+	AIP                 *desktopAIPSession // sole local product-turn session
 	Label               string             // model label (for the tab badge)
 	Ready               bool               // true once boot.Build completes
 	StartupErr          string             // build error, surfaced to the frontend
@@ -3754,11 +3754,32 @@ func (a *App) buildTabControllerWithContextAdmissionHeld(tab *WorkspaceTab, load
 		toolApprovalMode: buildToolApprovalMode,
 	}).normalizedRuntime()
 
+	aipSession, err := composeDesktopAIPSession(
+		buildCtx,
+		cfg,
+		root,
+		tab.ID,
+		model,
+		buildEffort,
+		buildToolApprovalMode,
+		buildSink,
+	)
+	if err != nil {
+		a.recordTabStartupFailure(tab, buildGeneration, wailsCtx, err)
+		return
+	}
+	a.mu.Lock()
+	if a.tabBuildSupersededLocked(tab, buildGeneration) {
+		a.mu.Unlock()
+		return
+	}
+	tab.AIP = aipSession
+	a.mu.Unlock()
+
 	sharedHost := a.acquireSharedHost(rootKey)
 	sink := a.desktopControllerSink(buildSink, cfg.Notifications)
 
 	ctrl, err := boot.Build(buildCtx, boot.Options{
-		ForceNativeAIP:           true,
 		Model:                    model,
 		RequireKey:               false,
 		AutoPricingCurrency:      a.desktopAutoPricingCurrency(),
@@ -5686,41 +5707,31 @@ func (a *App) localizedTopicTitle(title, source string) string {
 }
 
 func topicTitlesPath(workspaceRoot string) string {
-	return topicWorkspaceDataPath(workspaceRoot, topicTitlesFile)
+	if workspaceRoot == "" {
+		return filepath.Join(desktopConfigDir(), "global", topicTitlesFile)
+	}
+	return filepath.Join(workspaceRoot, ".reasonix", topicTitlesFile)
 }
 
 func topicTitleSourcesPath(workspaceRoot string) string {
-	return topicWorkspaceDataPath(workspaceRoot, topicTitleSourcesFile)
+	if workspaceRoot == "" {
+		return filepath.Join(desktopConfigDir(), "global", topicTitleSourcesFile)
+	}
+	return filepath.Join(workspaceRoot, ".reasonix", topicTitleSourcesFile)
 }
 
 func topicCreatedAtsPath(workspaceRoot string) string {
-	return topicWorkspaceDataPath(workspaceRoot, topicCreatedAtsFile)
+	if workspaceRoot == "" {
+		return filepath.Join(desktopConfigDir(), "global", topicCreatedAtsFile)
+	}
+	return filepath.Join(workspaceRoot, ".reasonix", topicCreatedAtsFile)
 }
 
 func topicAutoTitleMetaPath(workspaceRoot string) string {
-	return topicWorkspaceDataPath(workspaceRoot, topicAutoTitlesFile)
-}
-
-func topicWorkspaceDataPath(workspaceRoot, name string) string {
 	if workspaceRoot == "" {
-		return filepath.Join(desktopConfigDir(), "global", name)
+		return filepath.Join(desktopConfigDir(), "global", topicAutoTitlesFile)
 	}
-	return filepath.Join(workspaceRoot, ".aip", name)
-}
-
-func topicWorkspaceDataLoadPath(workspaceRoot, name string) string {
-	primary := topicWorkspaceDataPath(workspaceRoot, name)
-	if workspaceRoot == "" {
-		return primary
-	}
-	if _, err := os.Stat(primary); err == nil {
-		return primary
-	}
-	legacy := filepath.Join(workspaceRoot, ".reasonix", name)
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	return primary
+	return filepath.Join(workspaceRoot, ".reasonix", topicAutoTitlesFile)
 }
 
 const topicFileReadTimeout = 200 * time.Millisecond
@@ -5758,7 +5769,7 @@ func readFileWithTimeout(path string, timeout time.Duration) ([]byte, error) {
 
 func loadTopicTitles(workspaceRoot string) map[string]string {
 	m := map[string]string{}
-	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicTitlesFile), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicTitlesPath(workspaceRoot), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5768,7 +5779,7 @@ func loadTopicTitles(workspaceRoot string) map[string]string {
 
 func loadTopicTitleSources(workspaceRoot string) map[string]string {
 	m := map[string]string{}
-	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicTitleSourcesFile), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicTitleSourcesPath(workspaceRoot), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5778,7 +5789,7 @@ func loadTopicTitleSources(workspaceRoot string) map[string]string {
 
 func loadTopicCreatedAts(workspaceRoot string) map[string]int64 {
 	m := map[string]int64{}
-	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicCreatedAtsFile), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicCreatedAtsPath(workspaceRoot), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5795,7 +5806,7 @@ type topicAutoTitleMeta struct {
 
 func loadTopicAutoTitleMeta(workspaceRoot string) map[string]topicAutoTitleMeta {
 	m := map[string]topicAutoTitleMeta{}
-	b, err := readFileWithTimeout(topicWorkspaceDataLoadPath(workspaceRoot, topicAutoTitlesFile), topicFileReadTimeout)
+	b, err := readFileWithTimeout(topicAutoTitleMetaPath(workspaceRoot), topicFileReadTimeout)
 	if err != nil {
 		return m
 	}
@@ -5820,7 +5831,7 @@ func loadStringMapForUpdate(path string) (map[string]string, error) {
 
 func loadTopicAutoTitleMetaForUpdate(workspaceRoot string) (map[string]topicAutoTitleMeta, error) {
 	m := map[string]topicAutoTitleMeta{}
-	path := topicWorkspaceDataLoadPath(workspaceRoot, topicAutoTitlesFile)
+	path := topicAutoTitleMetaPath(workspaceRoot)
 	b, err := readFileUTF8(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -5850,15 +5861,15 @@ func loadInt64MapForUpdate(path string) (map[string]int64, error) {
 }
 
 func loadTopicTitlesForUpdate(workspaceRoot string) (map[string]string, error) {
-	return loadStringMapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicTitlesFile))
+	return loadStringMapForUpdate(topicTitlesPath(workspaceRoot))
 }
 
 func loadTopicTitleSourcesForUpdate(workspaceRoot string) (map[string]string, error) {
-	return loadStringMapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicTitleSourcesFile))
+	return loadStringMapForUpdate(topicTitleSourcesPath(workspaceRoot))
 }
 
 func loadTopicCreatedAtsForUpdate(workspaceRoot string) (map[string]int64, error) {
-	return loadInt64MapForUpdate(topicWorkspaceDataLoadPath(workspaceRoot, topicCreatedAtsFile))
+	return loadInt64MapForUpdate(topicCreatedAtsPath(workspaceRoot))
 }
 
 func saveTopicTitles(workspaceRoot string, m map[string]string) error {
@@ -6044,6 +6055,11 @@ func (a *App) tabSessionRecoveryMeta(tab *WorkspaceTab) func(control.SessionReco
 		if ctrl != nil {
 			mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 			toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
+			if g := strings.TrimSpace(ctrl.Goal()); g != "" && ctrl.GoalStatus() == control.GoalStatusRunning {
+				goal = g
+			} else {
+				goal = ""
+			}
 		}
 		if scope != "project" {
 			scope = "global"
@@ -8212,30 +8228,6 @@ func (a *App) ContextPanel(tabID string) ContextPanelInfo {
 	return info
 }
 
-// AIPWorkbench returns the active tab's safe, read-only AIP run projection.
-// It intentionally shares the existing Overview surface rather than creating
-// a competing workbench or an action API.
-func (a *App) AIPWorkbench(tabID string) contract.AIPWorkbenchView {
-	ctrl := a.ctrlByTabID(tabID)
-	if provider, ok := ctrl.(interface {
-		AIPWorkbench() contract.AIPWorkbenchView
-	}); ok {
-		return provider.AIPWorkbench()
-	}
-	return contract.AIPWorkbenchView{}
-}
-
-// ResumeAIPForTab starts a fresh AIP turn for an Execute task paused by a
-// process interruption. The controller validates the durable pause marker;
-// this method cannot resume an ordinary or already-finished turn.
-func (a *App) ResumeAIPForTab(tabID string) bool {
-	ctrl := a.ctrlByTabID(tabID)
-	if resumer, ok := ctrl.(interface{ ResumeAIP() bool }); ok {
-		return resumer.ResumeAIP()
-	}
-	return false
-}
-
 // --- utility ----------------------------------------------------------------
 
 func (a *App) newUniqueTabIDLocked() string {
@@ -8315,12 +8307,18 @@ func currentTabGoal(tab *WorkspaceTab) string {
 	if tab == nil {
 		return ""
 	}
+	if tab.Ctrl != nil {
+		return tab.Ctrl.Goal()
+	}
 	return strings.TrimSpace(tab.goal)
 }
 
 func currentTabGoalStatus(tab *WorkspaceTab) string {
 	if tab == nil {
 		return control.GoalStatusStopped
+	}
+	if tab.Ctrl != nil {
+		return tab.Ctrl.GoalStatus()
 	}
 	if strings.TrimSpace(tab.goal) != "" {
 		return control.GoalStatusRunning
@@ -8443,10 +8441,16 @@ func (s tabRuntimeSnapshot) currentMode() string {
 }
 
 func (s tabRuntimeSnapshot) currentGoal() string {
+	if s.ctrl != nil {
+		return s.ctrl.Goal()
+	}
 	return strings.TrimSpace(s.goal)
 }
 
 func (s tabRuntimeSnapshot) currentGoalStatus() string {
+	if s.ctrl != nil {
+		return s.ctrl.GoalStatus()
+	}
 	if strings.TrimSpace(s.goal) != "" {
 		return control.GoalStatusRunning
 	}
@@ -8481,9 +8485,15 @@ func (s tabRuntimeSnapshot) normalizedRuntime() normalizedTabRuntime {
 	plan := tabModeHasPlan(normalizeTabMode(s.mode))
 	approvalMode := normalizeToolApprovalMode(s.toolApprovalMode)
 	goal := strings.TrimSpace(s.goal)
+	goalStatus := control.GoalStatusStopped
+	if goal != "" {
+		goalStatus = control.GoalStatusRunning
+	}
 	if s.ctrl != nil {
 		plan = s.ctrl.PlanMode()
 		approvalMode = normalizeToolApprovalMode(s.ctrl.ToolApprovalMode())
+		goal = strings.TrimSpace(s.ctrl.Goal())
+		goalStatus = s.ctrl.GoalStatus()
 	}
 
 	runtime := normalizedTabRuntime{
@@ -8494,7 +8504,7 @@ func (s tabRuntimeSnapshot) normalizedRuntime() normalizedTabRuntime {
 	switch {
 	case plan:
 		runtime.collaborationMode = "plan"
-	case goal != "":
+	case goal != "" && goalStatus == control.GoalStatusRunning:
 		runtime.collaborationMode = "goal"
 		runtime.legacyGoal = goal
 	}
@@ -8705,6 +8715,11 @@ func (a *App) saveTabSessionMeta(tab *WorkspaceTab, path string) error {
 	if ctrl != nil {
 		snap.mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 		snap.toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
+		if goal := strings.TrimSpace(ctrl.Goal()); goal != "" && ctrl.GoalStatus() == control.GoalStatusRunning {
+			snap.goal = goal
+		} else {
+			snap.goal = ""
+		}
 	}
 	return saveTabSessionMetaSnapshot(snap)
 }
@@ -8766,6 +8781,11 @@ func (a *App) tabSessionMetaSnapshotForCurrentSession(tab *WorkspaceTab) (tabSes
 		activeWork = status.Running || status.PendingPrompt || status.BackgroundJobs > 0
 		mode = tabModeFromAxes(ctrl.PlanMode(), ctrl.AutoApproveTools())
 		toolApprovalMode = normalizeToolApprovalMode(ctrl.ToolApprovalMode())
+		if ctrl.GoalStatus() == control.GoalStatusRunning {
+			goal = strings.TrimSpace(ctrl.Goal())
+		} else {
+			goal = ""
+		}
 	}
 
 	currentPath := ctrlPath

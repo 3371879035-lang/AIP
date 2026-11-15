@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -182,13 +181,15 @@ func estimateTextTokens(s string) int {
 	}
 	// A conservative cross-language approximation: English-ish text trends near
 	// four bytes per token, while CJK-heavy text is closer to one rune per token.
-	bytes := len(s)
-	runes := utf8.RuneCountInString(s)
-	byBytes := (bytes + 3) / 4
-	if runes > byBytes {
-		return runes
+	ascii, nonASCII := 0, 0
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			ascii++
+		} else {
+			nonASCII++
+		}
 	}
-	return byBytes
+	return (ascii+3)/4 + nonASCII
 }
 
 // compact summarizes the older middle of the session and replaces it in place:
@@ -669,26 +670,31 @@ func charsOfMessages(msgs []provider.Message) int {
 // is appended to the system prompt as extra focus guidance (from /compact <focus>
 // and/or a PreCompact hook).
 func (a *Agent) summarize(ctx context.Context, region []provider.Message, instructions string) (string, error) {
+	sink := event.FuncSink(func(item event.Event) {
+		item.ModelRef, item.Pricing = a.modelRef, a.pricing
+		a.sink.Emit(item)
+	})
+	return summarizeTranscript(ctx, a.prov, sink, renderTranscript(region), instructions, provider.OptionalTemperature(a.temperature), 0)
+}
+
+// summarizeTranscript is shared transport mechanics; it owns no Agent or task state.
+func summarizeTranscript(ctx context.Context, model provider.Provider, sink event.Sink, transcript, instructions string, temperature *float64, maxTokens int) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, summaryTimeout)
 	defer cancel()
 	ctx = provider.WithRequestAttemptCounter(ctx)
-	sys := summarySystemPrompt
-	if strings.TrimSpace(instructions) != "" {
-		sys += "\n\nAdditional focus for this compaction (prioritize keeping this):\n" + strings.TrimSpace(instructions)
-	}
 	var usage *provider.Usage
 	defer func() {
 		usage = provider.UsageWithRequestAttemptCount(ctx, usage)
 		if usage != nil && (usage.TotalTokens > 0 || usage.RequestCount > 0) {
-			a.sink.Emit(event.Event{Kind: event.Usage, ModelRef: a.modelRef, Usage: usage, Pricing: a.pricing, UsageSource: event.UsageSourceCompaction})
+			emitProtocol(sink, event.Event{Kind: event.Usage, Usage: usage, UsageSource: event.UsageSourceCompaction})
 		}
 	}()
-	ch, err := a.prov.Stream(ctx, provider.Request{
+	ch, err := model.Stream(ctx, provider.Request{
 		Messages: []provider.Message{
-			{Role: provider.RoleSystem, Content: sys},
-			{Role: provider.RoleUser, Content: renderTranscript(region)},
+			{Role: provider.RoleSystem, Content: compactionPrompt(instructions)},
+			{Role: provider.RoleUser, Content: transcript},
 		},
-		Temperature: provider.OptionalTemperature(a.temperature),
+		Temperature: temperature, MaxTokens: maxTokens,
 	})
 	if err != nil {
 		return "", err
@@ -697,12 +703,19 @@ func (a *Agent) summarize(ctx context.Context, region []provider.Message, instru
 	// select on ctx.Done so a stalled stream (open but never delivering or closing)
 	// unblocks on timeout instead of pinning the "compacting…" placeholder forever.
 	var b strings.Builder
+	completed := false
 	for {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case chunk, ok := <-ch:
 			if !ok {
+				if !completed {
+					return "", fmt.Errorf("summarizer stream ended without completion")
+				}
+				if usage != nil && usage.FinishReason != "" && usage.FinishReason != "stop" {
+					return "", fmt.Errorf("summarizer did not finish: %s", usage.FinishReason)
+				}
 				s := strings.TrimSpace(b.String())
 				if s == "" {
 					return "", fmt.Errorf("summarizer returned empty output")
@@ -715,10 +728,22 @@ func (a *Agent) summarize(ctx context.Context, region []provider.Message, instru
 			case provider.ChunkUsage:
 				usage = chunk.Usage
 			case provider.ChunkError:
+				if chunk.Err == nil {
+					return "", fmt.Errorf("summarizer reported an unspecified stream error")
+				}
 				return "", chunk.Err
+			case provider.ChunkDone:
+				completed = true
 			}
 		}
 	}
+}
+
+func compactionPrompt(instructions string) string {
+	if strings.TrimSpace(instructions) == "" {
+		return summarySystemPrompt
+	}
+	return summarySystemPrompt + "\n\nAdditional focus for this compaction (prioritize keeping this):\n" + strings.TrimSpace(instructions)
 }
 
 // summarizeWithRetry retries one non-timeout failure (a transient stream drop or
@@ -797,18 +822,24 @@ func archiveMessages(dir string, msgs []provider.Message) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, time.Now().Format("20060102-150405.000")+".jsonl")
-	f, err := os.Create(path)
+	f, err := os.CreateTemp(dir, time.Now().Format("20060102-150405.000")+"-*.jsonl")
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	path := f.Name()
 
 	enc := json.NewEncoder(f)
 	for _, m := range msgs {
 		if err := enc.Encode(m); err != nil {
 			return "", err
 		}
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
 	}
 	return path, nil
 }

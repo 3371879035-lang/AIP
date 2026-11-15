@@ -15,7 +15,7 @@ var (
 	// likely to carry credentials. Bare "pwd" is intentionally excluded: it
 	// only counts with a leading separator (DB_PWD, MYSQL-PWD), so the POSIX
 	// PWD / OLDPWD working-directory variables never match.
-	secretKeyNamePattern = regexp.MustCompile(`(?i)((^|[_-])(api[_-]?key|access[_-]?key|private[_-]?key|secret|token|password|passwd)([_-]|$)|[_-]pwd([_-]|$))`)
+	secretKeyNamePattern = regexp.MustCompile(`(?i)((^|[_-])(api[_-]?key|access[_-]?key|private[_-]?key|credential|secret|token|password|passwd|signature|sig)([_-]|$)|[_-]pwd([_-]|$))`)
 	// cookieHeaderPattern captures Cookie/Set-Cookie header values so every
 	// name=value pair gets its value masked; attribute flags without a value
 	// (HttpOnly, Secure) pass through untouched.
@@ -112,6 +112,65 @@ func EnvKeySensitive(key string) bool {
 		return false
 	}
 	return secretKeyNamePattern.MatchString(key)
+}
+
+// CredentialFieldSensitive reports whether a structured field name identifies
+// credential material. It tokenizes separators and camel-case boundaries so
+// JSON names such as refreshToken and proxyAuthorization are handled without
+// treating ordinary words such as tokenizer or secretary as secrets.
+func CredentialFieldSensitive(key string) bool {
+	words := credentialFieldWords(strings.TrimSpace(key))
+	for index, word := range words {
+		singular := strings.TrimSuffix(word, "s")
+		switch singular {
+		case "auth", "authorization", "cookie", "credential", "password", "passwd", "secret", "sig", "signature", "token":
+			return true
+		case "key":
+			if index > 0 {
+				switch words[index-1] {
+				case "api", "access", "private":
+					return true
+				}
+			}
+		}
+	}
+	compact := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
+	return strings.Contains(compact, "apikey") || strings.Contains(compact, "accesskey") || strings.Contains(compact, "privatekey")
+}
+
+func credentialFieldWords(key string) []string {
+	words := make([]string, 0, 4)
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && end > start {
+			words = append(words, strings.ToLower(key[start:end]))
+		}
+		start = -1
+	}
+	for index := 0; index < len(key); index++ {
+		current := key[index]
+		letter := current >= 'a' && current <= 'z' || current >= 'A' && current <= 'Z'
+		digit := current >= '0' && current <= '9'
+		if !letter && !digit {
+			flush(index)
+			continue
+		}
+		if start < 0 {
+			start = index
+			continue
+		}
+		upper := current >= 'A' && current <= 'Z'
+		previous := key[index-1]
+		previousLowerOrDigit := previous >= 'a' && previous <= 'z' || previous >= '0' && previous <= '9'
+		nextLower := index+1 < len(key) && key[index+1] >= 'a' && key[index+1] <= 'z'
+		previousUpper := previous >= 'A' && previous <= 'Z'
+		if upper && (previousLowerOrDigit || previousUpper && nextLower) {
+			flush(index)
+			start = index
+		}
+	}
+	flush(len(key))
+	return words
 }
 
 // FilterEnv removes sensitive KEY=value assignments from an environment vector.
@@ -303,6 +362,9 @@ func credentialTextKeySensitive(key string) bool {
 		strings.Contains(compact, "APIKEY") ||
 		strings.Contains(compact, "ACCESSKEY") ||
 		strings.Contains(compact, "PRIVATEKEY") ||
+		strings.Contains(compact, "CREDENTIAL") ||
+		strings.Contains(compact, "SIGNATURE") ||
+		upper == "SIG" || strings.HasSuffix(upper, "_SIG") || strings.HasSuffix(upper, "-SIG") || strings.HasSuffix(upper, ".SIG") ||
 		strings.Contains(upper, "SECRET") ||
 		strings.Contains(upper, "TOKEN") ||
 		strings.Contains(upper, "PASSWORD") ||

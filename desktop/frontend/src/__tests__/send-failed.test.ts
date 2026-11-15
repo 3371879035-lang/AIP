@@ -226,7 +226,7 @@ eq(recoveryNotice.kind === "notice" && recoveryNotice.level, "info", "recovery_p
 eq(recoveryNotice.kind === "notice" && Boolean(recoveryNotice.title), true, "recovery_paused shows a product title");
 eq(
   recoveryNotice.kind === "notice" && recoveryNotice.text,
-  "AIP stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
+  "Reasonix stopped repeated attempts and kept completed work. Send “Continue” to start a fresh attempt, or add instructions to change direction.",
   "recovery_paused uses the localized product copy",
 );
 eq(
@@ -252,15 +252,6 @@ const mcpReady = reducer(beforeMcpReady, { type: "event", e: { kind: "mcp_surfac
 eq(mcpReady, beforeMcpReady, "mcp_surface_ready is accepted as a deliberate no-op");
 const pendingMcpReady = reducer(sent, { type: "event", e: { kind: "mcp_surface_ready" } as WireEvent });
 eq(pendingMcpReady, sent, "mcp_surface_ready does not confirm a pending submit");
-const pendingAipState = reducer(sent, {
-  type: "event",
-  e: {
-    kind: "aip_state_changed",
-    aip: { runId: "aip-1", stage: "verifier", state: "verifying", role: "verifier", risk: "medium" },
-  } as WireEvent,
-});
-eq(pendingAipState.aip?.stage, "verifier", "AIP state event updates the active graph stage");
-eq(pendingAipState.pendingUser, "hello", "AIP state event does not confirm an optimistic user bubble");
 const failedAfterMcpReady = reducer(pendingMcpReady, { type: "send_failed", error: "Send failed: bridge unavailable" });
 const failedAfterMcpReadyBubble = failedAfterMcpReady.items.find((it) => it.kind === "user");
 eq(
@@ -275,8 +266,6 @@ const typesSource = readFileSync(resolve(here, "../lib/types.ts"), "utf8");
 const controllerSource = readFileSync(resolve(here, "../lib/useController.ts"), "utf8");
 eq(typesSource.includes('"mcp_surface_ready"'), true, "TypeScript EventKind declares mcp_surface_ready");
 eq(controllerSource.includes('e.kind === "mcp_surface_ready"'), true, "reducer handles mcp_surface_ready before optimistic confirmation");
-eq(typesSource.includes('"aip_state_changed"'), true, "TypeScript EventKind declares aip_state_changed");
-eq(controllerSource.includes('e.kind === "aip_state_changed"'), true, "reducer consumes AIP state before optimistic confirmation");
 eq(
   /state\.approval!\.tool === "exit_plan_mode" && allow\) await applyCollaborationMode\("normal"\);/.test(appSource),
   true,

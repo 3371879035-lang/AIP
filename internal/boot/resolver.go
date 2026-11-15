@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	aipmodel "reasonix/internal/aip/model"
 	"reasonix/internal/config"
 	"reasonix/internal/netclient"
 	"reasonix/internal/provider"
@@ -66,7 +67,7 @@ func (r *LocalProviderResolver) Resolve(selection provider.Selection) (provider.
 	if selection.Effort != nil {
 		entry.Effort = *selection.Effort
 	}
-	return NewProviderWithProxy(entry, r.proxy)
+	return aipmodel.NewProviderWithProxy(entry, r.proxy)
 }
 
 func resolveProvider(opts Options, cfg *config.Config, proxy netclient.ProxySpec, selection provider.Selection) (provider.Provider, error) {
@@ -99,7 +100,7 @@ func resolveModelEntry(opts Options, cfg *config.Config, modelName string) (*con
 	if entry, ok := cfg.ResolveModel(modelName); ok {
 		return entry, modelRefFromEntry(entry), nil
 	}
-	return nil, "", fmt.Errorf("%w %q (configured: %s); note: defining [[providers]] replaces the built-in presets, so add a [[providers]] entry for it or use a configured name, or run `aip setup` to reconfigure", ErrUnknownModel, modelName, providerNames(cfg))
+	return nil, "", fmt.Errorf("%w %q (configured: %s); note: defining [[providers]] replaces the built-in presets, so add a [[providers]] entry for it or use a configured name, or run `reasonix setup` to reconfigure", ErrUnknownModel, modelName, providerNames(cfg))
 }
 
 func resolveOptionalEntry(opts Options, cfg *config.Config, ref string) (*config.ProviderEntry, bool) {

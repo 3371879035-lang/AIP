@@ -46,6 +46,11 @@ type approvalManager struct {
 	// terminal); bot/headless frontends set it so a walked-away user can't wedge
 	// the session forever (#4626, #4402). Write-once at construction.
 	approvalTimeout time.Duration
+	// planAutoApprove auto-allows the ordinary writer fallback while a
+	// just-approved plan executes. Explicit ask/deny rules and fresh decisions
+	// remain authoritative, matching Auto rather than YOLO semantics.
+	planAutoApprove bool
+
 	// promptMu serializes outstanding prompts so at most one user decision is in
 	// flight. Held across the blocking wait, so it must never be taken by the
 	// resolve paths (Approve/AnswerQuestion). sink.Emit also runs under it (Ask,
@@ -186,7 +191,7 @@ func (g *freshHumanHeadlessGate) ExplicitlyDenies(toolName string, args json.Raw
 }
 
 // preApproved reports whether a tool call can skip the prompt — either the
-// posture bypasses it (YOLO) or a session grant already
+// posture bypasses it (YOLO / plan-execution window) or a session grant already
 // covers the scope.
 func (a *approvalManager) preApproved(tool, subject string, args json.RawMessage) bool {
 	a.mu.Lock()
@@ -196,7 +201,7 @@ func (a *approvalManager) preApproved(tool, subject string, args json.RawMessage
 
 // preApprovedForDecision reports whether a prompt can be skipped for a decision
 // class. Fresh user decisions may reuse an explicit session grant, but they are
-// never answered by YOLO/full-access.
+// never answered by YOLO/full-access or the approved-plan execution window.
 func (a *approvalManager) preApprovedForDecision(tool, subject string, args json.RawMessage, fresh bool) bool {
 	return a.preApprovedForDecisionOptions(tool, subject, args, fresh, false)
 }
@@ -422,6 +427,13 @@ func (a *approvalManager) setMode(mode string) []drainedApproval {
 	return nil
 }
 
+// setPlanAutoApprove toggles the just-approved-plan execution window.
+func (a *approvalManager) setPlanAutoApprove(on bool) {
+	a.mu.Lock()
+	a.planAutoApprove = on
+	a.mu.Unlock()
+}
+
 // waitContext bounds the blocking wait by approvalTimeout when set.
 func (a *approvalManager) waitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if a.approvalTimeout <= 0 {
@@ -462,7 +474,15 @@ func (a *approvalManager) bypassAllowsLocked(tool, subject string, args json.Raw
 	if a.toolApprovalMode == ToolApprovalYolo {
 		return true
 	}
-	return false
+	if !a.planAutoApprove {
+		return false
+	}
+	policy := a.policy
+	policy.Mode = permission.Allow
+	if len(args) > 0 {
+		return policy.Decide(tool, false, args) == permission.Allow
+	}
+	return policy.DecideSubject(tool, false, subject) == permission.Allow
 }
 
 func (a *approvalManager) autoApprovalWouldAllowLocked(tool, subject string) bool {

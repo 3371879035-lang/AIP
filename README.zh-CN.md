@@ -1,91 +1,55 @@
 # AIP
 
-> 人-AI协作编程工具
+[English](README.md)
 
-AIP 是一个面向个人使用和比赛展示的 AI 编程工作工具 Alpha。它在
-[DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix) 的 MIT
-开源代码基础上继续开发，但不是 Reasonix 的官方版本、插件或附属产品。
+AIP 是人-AI 协作编程工具：交互层帮助用户说清想要的结果，工作层由模型自主决定如何实现。连续实现失败时，先进行独立的事实诊断，而不是继续盲目叠补丁。
 
-## 第一版解决什么
+## 开始使用
 
-用户不必先知道文件、语言、命令或实现方案，也不应在 AI 写出大量代码后
-逐行核对。AIP 第一版把责任分开：
+打开已安装的 AIP。右上角齿轮进入模型设置，可以添加或修改服务商；已有模型配置和密钥会继续使用。需要处理项目时选择工作区，添加输入文件，再描述想得到的结果。
 
-```text
-用户：说明想要的结果、边界和价值取舍
-  ↓
-L1 父会话：复述理解、发现真正的歧义、最后解释结果
-  ↓
-模型自身连续 Agent Loop：查看、编写、运行、观察、修正
-  ↓
-按需 L2：复杂规划、调研、失败后的方法重设计
-  ↓
-Harness + 独立上下文 Checker：确认环境中实际发生了什么
-  ↓
-L1：用人能检查的方式交付
-```
+普通聊天不创建任务。清楚的任务直接开始；只有目标不清楚或确实需要用户决定时才澄清，不要求每条消息都确认。多个对话可以同时工作；执行期间可以补充要求或暂停，暂停后可以继续当前任务，也可以取消。
 
-执行仍是同一个模型的连续工作过程。L2 是按需出现的“方法与恢复责任”，
-不是每个任务都强制启动的第二个编程 Agent。
+自动交付会将结果应用到项目，并保留可恢复的原文件备份。明确要求先审阅时，只保留候选结果。任务状态、验证强度和交付状态分开显示，模型说“完成”不等于验证通过。
 
-## 面向人的交互
+日常任务默认不额外调用独立复核模型，交付明确标为“未验证”。需要时点击“独立复核成果”，复核同一个任务的已保存结果，不重新执行工作或重复应用。连续失败后的隔离诊断仍会运行。
 
-- L1 会用用户能理解的方式复述目标、边界和不做什么。
-- 清晰且低风险的任务可直接开始；只有价值、权限或不可逆风险不清楚时，
-  才每轮询问一个真正需要用户决定的问题。
-- 从零创建时，交付按文件、模块和功能说明；修改已有工程时，按模块和行为
-  变化说明，不要求用户逐行检查代码。
-- 交付必须区分已验证、部分完成、未知和人工验收项，并说明理由、替代方案、
-  风险、回滚路径，以及任何成功概率的依据。
-
-## 自由与约束
-
-在已授权的项目沙箱内，模型可以自行选择正常的文件、命令、测试和修正方式。
-AIP 不把具体实现硬编码成固定步骤，但会机械保护：
-
-- 冻结的用户目标、授权范围和验收标准；
-- 工作区边界、禁止路径、隐藏验收隔离和危险操作；
-- 最多三次写代码尝试，以及候选代码在尝试之间的连续保留；
-- 对“相同候选、相同方法、相同证据”的重复尝试拒绝；
-- 只有 Harness 能确认技术验证，且需要独立 Checker 和 ClaimSet 才能交付。
-
-YOLO 只取消普通工具审批，不能绕过 AIP 的目录、沙箱、隐藏验收或危险操作
-边界。Docker、gamecore 等需要用户亲自启动的条件会被记录为
-`human-prerequisite` 暂停，不会被误判为代码失败，也不消耗写代码次数。
-
-## 使用与数据隔离
-
-新配置优先级如下：
+## 命令行
 
 ```powershell
-$env:AIP_HOME = "D:\AIP\home"
-$env:AIP_STATE_HOME = "D:\AIP\state"
+aip
+aip chat --workspace C:\work\project
+aip run --workspace C:\work\project --input C:\docs\requirements.docx "完成文档要求的结果"
+aip version
 ```
 
-旧的 `REASONIX_HOME` 与 `REASONIX_STATE_HOME` 仅作为继承内核的兼容回退。
-当新旧变量同时存在时，AIP 变量优先。
+交互命令：`/stop` 暂停、`/continue` 继续、`/verify` 独立复核当前成果、`/cancel` 取消、`/confirm` 确认当前理解、`/history` 查看记录、`/apply` 应用候选、`/exit` 退出。需要授权时，会显示具体操作及编号，使用 `/approve 编号` 或 `/deny 编号` 决定。执行中发送普通文字会补充到当前工作，不会再开一套 Agent Loop。启动命令加 `--verify` 可明确要求交付前复核。
 
-Windows 计划发布的文件名为：
+`aip serve` 提供类型化 NDJSON 接口；`aip acp` 和 `aip remote` 使用同一个 AIP 产品会话。各命令的参数可通过 `--help` 查看。
 
-```text
-AIP.exe
-cli\aip.exe
-AIP-v1-windows-amd64-portable.zip
+## Windows 构建与安装
+
+准备 [go.mod](go.mod) 指定的 Go 工具链、Node.js 和 PowerShell 7。在当前源码目录执行：
+
+```powershell
+$env:CGO_ENABLED = "0"
+npm ci --prefix desktop/electron
+./scripts/build-aip-windows.ps1 -Version v1-local -OutputRoot ./artifacts/AIP-v1-local
+./scripts/install-aip-windows.ps1 -CandidateRoot ./artifacts/AIP-v1-local
 ```
 
-Windows 不区分 `AIP.exe` 与 `aip.exe` 的文件名大小写，因此桌面端保留在
-发布包根目录，CLI 明确放在 `cli\\aip.exe`。
+安装包包含 Electron 运行时，安装后不需要源码或开发服务器。已有匹配运行时可用 `-ElectronRoot` 指定。安装器同步更新桌面与 CLI 入口，保留旧程序用于回滚，不重置用户数据。
 
-比赛构建不会访问上游 Reasonix 的官方更新服务，应通过 AIP 发布包更新。
+只构建命令行：`go build -o bin/aip.exe ./cmd/aip`。
 
-## 第一版边界
+## 实现来源与运行边界
 
-第一版是个人使用与比赛 Alpha，不宣称公共环境下的无人监督可靠性。它不包含
-自动生成 Skill、自动跨项目学习、模型微调、新编程语言、独立云服务或自动能力
-进化。真实研究实验成功与否会被如实记录，不能替代工程验证。
+AIP 负责交互、任务连续性、权限、证据、验证策略和交付。模型调用、上下文、工具、终端与插件等成熟实现主要复用自 [DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix)，桌面窗口生命周期也复用了 DeepSeek Harness 的实现。
 
-## 来源与许可证
+为兼容已有用户，配置路径仍保留 `reasonix` 名称，但运行入口不再选择旧 Reasonix 产品。来源与许可证保留在 [LICENSE](LICENSE) 和 [Open Source Notices](OPEN_SOURCE_NOTICES.md)。
 
-上游 MIT 许可证保留在 [LICENSE](./LICENSE)。来源和主要依赖说明见
-[OPEN_SOURCE_NOTICES.md](./OPEN_SOURCE_NOTICES.md)。第一版技术验收记录见
-[docs/AIP_V1_ALPHA_ACCEPTANCE.zh-CN.md](./docs/AIP_V1_ALPHA_ACCEPTANCE.zh-CN.md)。
+本次交付为 **AIP V1 可信本地使用版**，用于你自己的可信项目和文件。保留现有授权、暂停恢复、交付备份和真实验证状态；不以额外的语言、命令或固定文件路径规则限制正常工作。
+
+本版不承诺隔离恶意脚本或不可信仓库。Windows Shell 默认使用当前用户身份；已有的专用工作进程方案只有显式配置后才启用，不会默认创建账户或修改系统权限。AIP 私有认证材料的强隔离后续完善，相关负向测试和未解决记录保留，不表示问题已经关闭。
+
+开发检查：`go test ./cmd/aip`；在 `desktop/` 下执行 `go test ./cmd/aip-desktop`。付费模型测试默认关闭。

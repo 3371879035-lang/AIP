@@ -30,24 +30,3 @@ func TestDesktopBuildLinksSharedSourceRevision(t *testing.T) {
 		t.Fatal("desktop-build.sh must capture the source revision before mutating packaging metadata")
 	}
 }
-
-func TestAIPReleaseBuildLinksSharedSourceRevision(t *testing.T) {
-	data, err := os.ReadFile("../scripts/build-aip-alpha4.ps1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(data)
-	for _, want := range []string{
-		`$sourceRevision = (& git -C $repoRoot rev-parse HEAD).Trim()`,
-		`$sourceRevision = "$sourceRevision+dirty"`,
-		`$sourceRevisionLDFlag = "-X reasonix/internal/remote/protocol.linkedSourceRevision=$sourceRevision"`,
-		`-X main.version=$Version $sourceRevisionLDFlag`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("build-aip-alpha4.ps1 does not preserve the shared build identity %q", want)
-		}
-	}
-	if !strings.Contains(script, `[string]$Version = "v1.0.0-alpha.9"`) {
-		t.Fatal("AIP release script does not default to the alpha.9 competition candidate")
-	}
-}

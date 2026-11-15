@@ -46,7 +46,8 @@ func newFromConfig(cfg provider.Config) (provider.Provider, error) {
 	keySource, _ := cfg.Extra["api_key_source"].(string)
 	maxOutputTokens, _ := cfg.Extra["max_output_tokens"].(int)
 	return New(Config{
-		Name: cfg.Name, APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: cfg.Model,
+		ContextWindow: cfg.ContextWindow,
+		Name:          cfg.Name, APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, Model: cfg.Model,
 		Effort: effort, Mode: mode, Stateful: stateful, Proxy: proxy,
 		KeyEnv: keyEnv, KeySource: keySource, MaxOutputTokens: maxOutputTokens,
 	}), nil
@@ -54,16 +55,17 @@ func newFromConfig(cfg provider.Config) (provider.Provider, error) {
 
 // Config holds Responses API provider settings.
 type Config struct {
-	Name      string
-	APIKey    string
-	BaseURL   string
-	Model     string
-	Effort    string
-	Mode      string // stateful | stateless; empty uses vendor detection.
-	Stateful  *bool  // legacy form of Mode; nil preserves vendor detection.
-	Proxy     netclient.ProxySpec
-	KeyEnv    string
-	KeySource string
+	ContextWindow int
+	Name          string
+	APIKey        string
+	BaseURL       string
+	Model         string
+	Effort        string
+	Mode          string // stateful | stateless; empty uses vendor detection.
+	Stateful      *bool  // legacy form of Mode; nil preserves vendor detection.
+	Proxy         netclient.ProxySpec
+	KeyEnv        string
+	KeySource     string
 	// MaxOutputTokens is the total provider output budget. Zero enables Reasonix's
 	// 32K reasoning safety default on official DeepSeek and otherwise omits the
 	// field; thinking-disabled DeepSeek requests and negative values omit it.
@@ -108,6 +110,7 @@ func DetectVendor(baseURL string) string {
 }
 
 type client struct {
+	contextWindow                   int
 	name, apiKey, keyEnv, keySource string
 	baseURL, model, effort          string
 	vendor, mode                    string
@@ -141,7 +144,8 @@ func New(cfg Config) provider.Provider {
 		httpClient = built
 	}
 	return &client{
-		name: cfg.Name, apiKey: cfg.APIKey, keyEnv: cfg.KeyEnv, keySource: cfg.KeySource,
+		contextWindow: cfg.ContextWindow,
+		name:          cfg.Name, apiKey: cfg.APIKey, keyEnv: cfg.KeyEnv, keySource: cfg.KeySource,
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"), model: cfg.Model, effort: cfg.Effort,
 		vendor: vendor, mode: cfg.mode(), sessionCache: sessionCache, maxOutputTokens: maxOutputTokens,
 		http: httpClient, idleTimeout: defaultStreamIdleTimeout,
@@ -158,6 +162,8 @@ func responsesReasoningDisabled(effort string) bool {
 }
 
 func (c *client) Name() string { return c.name }
+
+func (c *client) ContextWindow() int { return c.contextWindow }
 
 // RequiresToolCallReasoning tells the agent to preserve DeepSeek reasoning on
 // assistant tool-call turns so the stateless follow-up can replay it.
@@ -187,6 +193,9 @@ func (c *client) ResetContext() {
 }
 
 func (c *client) Stream(ctx context.Context, req provider.Request) (<-chan provider.Chunk, error) {
+	if err := provider.ValidateRequiredTool(req); err != nil {
+		return nil, err
+	}
 	requestCtx := provider.WithRequestAttemptCounter(ctx)
 	body, usedPrevious, wireMessages := c.buildRequestBody(req)
 	resp, err := c.send(requestCtx, body)
@@ -274,6 +283,12 @@ func (c *client) buildRequestBody(req provider.Request) (map[string]any, bool, [
 			})
 		}
 		body["tools"] = tools
+	}
+	if req.RequiredTool != "" {
+		body["tool_choice"] = map[string]any{
+			"type": "function",
+			"name": strings.TrimSpace(req.RequiredTool),
+		}
 	}
 	instructions, rest := splitInstructions(messages)
 	if instructions != "" {

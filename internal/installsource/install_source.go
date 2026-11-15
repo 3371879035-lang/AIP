@@ -125,7 +125,7 @@ func (*installSourceTool) Name() string   { return "install_source" }
 func (*installSourceTool) ReadOnly() bool { return false }
 
 func (*installSourceTool) Description() string {
-	return "Plan, install, or uninstall an AIP skill, MCP server, or plugin package from a URL, local file/folder, .mcp.json, executable, or package name. Two-phase: with apply=false (default) returns a deterministic plan with per-action risk level; with apply=true copies/registers skills, connects/persists MCP servers, or installs plugin packages after validation. op='uninstall' removes a previously installed skill, MCP server, or plugin package by name."
+	return "Plan, install, or uninstall a Reasonix skill, MCP server, or plugin package from a URL, local file/folder, .mcp.json, executable, or package name. Two-phase: with apply=false (default) returns a deterministic plan with per-action risk level; with apply=true copies/registers skills, connects/persists MCP servers, or installs plugin packages after validation. op='uninstall' removes a previously installed skill, MCP server, or plugin package by name."
 }
 
 func (*installSourceTool) Schema() json.RawMessage {
@@ -215,7 +215,7 @@ func (t *installSourceTool) Execute(ctx context.Context, raw json.RawMessage) (s
 			Mode:     req.Mode,
 			PlanID:   planID,
 			Warnings: warnings,
-			Next:     "No installable AIP skill, MCP server, or plugin package was detected. Ask the user for a direct SKILL.md, skill root, .mcp.json, plugin manifest, MCP endpoint, or package name.",
+			Next:     "No installable Reasonix skill, MCP server, or plugin package was detected. Ask the user for a direct SKILL.md, skill root, .mcp.json, plugin manifest, MCP endpoint, or package name.",
 		}
 		return marshalJSON(out), nil
 	}
@@ -484,27 +484,22 @@ func (t *installSourceTool) resolveSkillPath(name, scope string) (string, bool) 
 	if !config.IsValidSkillName(name) {
 		return "", false
 	}
-	var roots []string
+	var root string
 	if scope == "global" {
 		if t.reasonixHome == "" {
 			return "", false
 		}
-		roots = []string{filepath.Join(t.reasonixHome, skill.SkillsDirname)}
+		root = filepath.Join(t.reasonixHome, skill.SkillsDirname)
 	} else {
-		roots = []string{
-			filepath.Join(t.root, ".aip", skill.SkillsDirname),
-			filepath.Join(t.root, ".reasonix", skill.SkillsDirname),
-		}
+		root = filepath.Join(t.root, ".reasonix", skill.SkillsDirname)
 	}
-	for _, root := range roots {
-		flat := filepath.Join(root, name+".md")
-		if _, err := lstat(flat); err == nil {
-			return flat, true
-		}
-		dir := filepath.Join(root, name)
-		if _, err := lstat(filepath.Join(dir, skill.SkillFile)); err == nil {
-			return dir, true
-		}
+	flat := filepath.Join(root, name+".md")
+	if _, err := lstat(flat); err == nil {
+		return flat, true
+	}
+	dir := filepath.Join(root, name)
+	if _, err := lstat(filepath.Join(dir, skill.SkillFile)); err == nil {
+		return dir, true
 	}
 	return "", false
 }
@@ -555,7 +550,7 @@ func (t *installSourceTool) configPath(scope string) string {
 			return p
 		}
 	}
-	return config.ProjectConfigPathForRoot(t.root)
+	return filepath.Join(t.root, "reasonix.toml")
 }
 
 func (t *installSourceTool) normalizeScope(scope string) (string, bool) {

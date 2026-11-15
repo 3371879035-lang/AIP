@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
+  <title>AIP</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="brand-row">
+        <div class="brand">AIP</div>
+        <button id="themeButton" class="icon-button" title="切换明暗模式" aria-label="切换明暗模式">◐</button>
+      </header>
+      <button id="newSessionButton" class="primary-command">＋ 新任务</button>
+      <div class="section-label">任务</div>
+      <nav id="sessionList" class="session-list"></nav>
+      <footer class="sidebar-footer">
+        <span id="connectionState" class="status-dot">本地</span>
+        <button id="aboutButton" class="text-button" title="关于 AIP"><span id="versionLabel">AIP</span></button>
+      </footer>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="title-stack">
+          <h1 id="sessionTitle">新任务</h1>
+          <div id="workspaceLabel" class="subtle">请选择工作区</div>
+        </div>
+        <div class="topbar-actions">
+          <button id="settingsButton" class="icon-button" title="模型设置" aria-label="模型设置">⚙</button>
+          <button id="workspaceButton" class="icon-button" title="选择工作区" aria-label="选择工作区">▣</button>
+          <button id="refreshButton" class="icon-button" title="刷新任务状态" aria-label="刷新任务状态">↻</button>
+        </div>
+      </header>
+
+      <section id="transcript" class="transcript" aria-live="polite">
+        <div class="empty-state">
+          <strong>告诉 AIP 你想完成什么</strong>
+          <span>普通问题会直接回答，需要持续执行的工作会形成可恢复的 Run。</span>
+        </div>
+      </section>
+
+      <section id="decisionPanel" class="decision-panel hidden">
+        <div>
+          <strong id="decisionTitle">需要你决定</strong>
+          <p id="decisionText"></p>
+        </div>
+        <div class="decision-actions">
+          <button id="confirmButton" class="primary-command">确认并继续</button>
+          <button id="correctButton" class="secondary-command">补充或纠正</button>
+        </div>
+      </section>
+
+      <section class="composer">
+        <div id="attachments" class="attachments"></div>
+        <textarea id="prompt" rows="3" placeholder="给 AIP 发消息…"></textarea>
+        <div class="composer-footer">
+          <div class="composer-tools">
+            <button id="attachButton" class="icon-button" title="添加文件" aria-label="添加文件">＋</button>
+            <select id="authoritySelect" title="权限模式">
+              <option value="protected">保护</option>
+              <option value="auto" selected>自动</option>
+              <option value="full-access">完全访问</option>
+            </select>
+            <label class="toggle"><input id="networkToggle" type="checkbox"> 网络</label>
+            <select id="modelSelect" title="模型"><option value="">默认模型</option></select>
+          </div>
+          <div class="composer-actions">
+            <button id="stopButton" class="secondary-command hidden">停止</button>
+            <button id="sendButton" class="send-button" title="发送" aria-label="发送">↑</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="inspector">
+      <header class="inspector-tabs">
+        <button class="tab active" data-panel="overview">概览</button>
+        <button class="tab" data-panel="details">技术详情</button>
+      </header>
+      <section id="overviewPanel" class="inspector-panel">
+        <div class="axis">
+          <span>Run</span><strong id="runState">未开始</strong>
+        </div>
+        <div class="axis">
+          <span>验证</span><strong id="verificationState">无</strong>
+        </div>
+        <div class="axis">
+          <span>交付</span><strong id="deliveryState">无</strong>
+        </div>
+        <div class="divider"></div>
+        <h2>当前状态</h2>
+        <p id="summaryText">尚未开始工作。</p>
+        <p id="nextText" class="subtle"></p>
+        <section class="hidden">
+          <h2>应用时发现的冲突</h2>
+          <ul id="deliveryConflicts" class="result-limits"></ul>
+        </section>
+        <div id="runActions" class="run-actions"></div>
+      </section>
+      <section id="detailsPanel" class="inspector-panel hidden">
+        <section class="hidden">
+          <h2>尚未通过验证的部分</h2>
+          <ul id="verificationLimits" class="result-limits"></ul>
+        </section>
+        <pre id="technicalDetail">暂无技术详情。</pre>
+      </section>
+    </aside>
+  </div>
+  <dialog id="settingsDialog" class="about-dialog settings-dialog">
+    <form id="settingsForm">
+      <header><strong>模型设置</strong><button id="closeSettingsButton" type="button" class="icon-button" aria-label="关闭">×</button></header>
+      <label>服务商<select id="providerSelect"></select></label>
+      <label>名称<input id="providerName" required></label>
+      <label>API 协议<select id="providerKind"></select></label>
+      <label>API 地址<input id="providerURL" type="url" required placeholder="https://…"></label>
+      <label>模型 ID<textarea id="providerModels" rows="3" required></textarea></label>
+      <label>API Key<input id="providerKey" type="password" autocomplete="new-password"></label>
+      <label class="toggle"><input id="providerDefault" type="checkbox"> 默认服务商</label>
+      <p id="settingsError" role="alert"></p>
+      <footer><button id="saveSettingsButton" type="submit" class="primary-command">保存</button></footer>
+    </form>
+  </dialog>
+  <dialog id="aboutDialog" class="about-dialog">
+    <header><strong>关于 AIP</strong><button id="closeAboutButton" class="icon-button" aria-label="关闭">×</button></header>
+    <p>人-AI协作编程工具</p>
+    <p>AIP 基于多个开源 Agent 项目的成熟能力重新组合开发，主要源码基座是 DeepSeek-Reasonix。</p>
+    <p>AIP 独立负责用户交互、任务连续性、权限、验证、证据与交付；模型、工具、终端和插件能力来自重新组合后的执行引擎。</p>
+    <p class="subtle">AIP 是独立修改发行版，不是 DeepSeek-Reasonix 官方版本。开源来源与许可证见 OPEN_SOURCE_NOTICES.md 和 LICENSE。</p>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>

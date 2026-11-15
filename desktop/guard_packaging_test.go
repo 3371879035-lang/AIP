@@ -1,12 +1,24 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"reasonix/internal/sandbox"
 )
+
+func packagingScript(t *testing.T, script string, args ...string) *exec.Cmd {
+	t.Helper()
+	shell := sandbox.ResolveShell("bash", "", io.Discard)
+	if shell.Kind != sandbox.ShellBash {
+		t.Fatal("packaging script tests require a native Bash installation")
+	}
+	return exec.Command(shell.Path, append([]string{filepath.ToSlash(script)}, args...)...)
+}
 
 func writePortableFixture(t *testing.T, dir, name, content string) {
 	t.Helper()
@@ -15,33 +27,8 @@ func writePortableFixture(t *testing.T, dir, name, content string) {
 	}
 }
 
-func bashQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func bashReadablePath(t *testing.T, path string) string {
-	t.Helper()
-	normalize := `
-if command -v wslpath >/dev/null 2>&1; then
-  wslpath -a ` + bashQuote(path) + `
-elif command -v cygpath >/dev/null 2>&1; then
-  cygpath -u ` + bashQuote(path) + `
-else
-  printf '%s\n' ` + bashQuote(filepath.ToSlash(path)) + `
-fi
-`
-	command := exec.Command("bash", "-c", normalize)
-	out, err := command.Output()
-	if err != nil {
-		t.Fatalf("normalize path for bash: %v", err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func TestVerifyWindowsPortableVersionedLayout(t *testing.T) {
-	// This path is consumed by Bash, not by the Windows filesystem APIs. Keep
-	// POSIX separators so Bash does not treat Windows backslashes as escapes.
-	verify := "../scripts/verify-windows-portable.sh"
+	verify := filepath.Join("..", "scripts", "verify-windows-portable.sh")
 	good := t.TempDir()
 	// versioned-v1 root entries
 	writePortableFixture(t, good, "reasonix-launcher.exe", "launcher")
@@ -62,7 +49,7 @@ func TestVerifyWindowsPortableVersionedLayout(t *testing.T) {
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("bash", verify, bashReadablePath(t, good)).CombinedOutput(); err != nil {
+	if out, err := packagingScript(t, verify, filepath.ToSlash(good)).CombinedOutput(); err != nil {
 		t.Fatalf("valid versioned portable failed: %v\n%s", err, out)
 	}
 
@@ -78,7 +65,7 @@ func TestVerifyWindowsPortableVersionedLayout(t *testing.T) {
 	} {
 		writePortableFixture(t, flat, name, name)
 	}
-	if out, err := exec.Command("bash", verify, bashReadablePath(t, flat)).CombinedOutput(); err == nil {
+	if out, err := packagingScript(t, verify, filepath.ToSlash(flat)).CombinedOutput(); err == nil {
 		t.Fatalf("flat portable with guard should fail, output=%s", out)
 	}
 }

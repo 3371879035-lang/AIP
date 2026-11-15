@@ -74,7 +74,7 @@ func (r *MigrationResult) Notice() string {
 		fmt.Fprintf(&b, " (%d MCP server(s))", r.Plugins)
 	}
 	if r.KeyToEnv {
-		b.WriteString("; API key saved to AIP's credentials store")
+		b.WriteString("; API key saved to reasonix's credentials store")
 	}
 	b.WriteString(". The old files were left untouched.")
 	for _, w := range r.Warnings {
@@ -158,7 +158,7 @@ func MigrateLegacyIfNeededForRoot(root string) (*MigrationResult, error) {
 	}
 	if qqSecret := strings.TrimSpace(legacy.QQ.AppSecret); qqSecret != "" {
 		envLines = append(envLines, "QQ_BOT_APP_SECRET="+qqSecret)
-		res.Warnings = append(res.Warnings, "your previous QQ Bot App Secret was saved to AIP's credentials store")
+		res.Warnings = append(res.Warnings, "your previous QQ Bot App Secret was saved to reasonix's credentials store")
 	}
 	migrateLegacyQQConfig(cfg, legacy.QQ)
 

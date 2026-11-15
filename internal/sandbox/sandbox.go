@@ -15,15 +15,15 @@
 package sandbox
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"runtime"
-	"time"
 )
 
 // Spec describes how to confine one command. The zero value (Mode == "") does
 // not enforce, so an unconfigured caller runs commands unchanged.
 type Spec struct {
+	// AccessToken is a borrowed Windows execution token. It selects an OS
+	// identity, not product permissions or a filesystem/network guarantee.
+	AccessToken uintptr `json:"-"`
 	// Mode is "enforce" to wrap the command, anything else (incl. "off" and "")
 	// to run it unwrapped.
 	Mode string
@@ -60,13 +60,6 @@ type Spec struct {
 	// Path) means the tool resolves one itself; the composition root sets it from
 	// [tools.shell] so the configured choice rides along with the spec.
 	Shell Shell
-	// WindowsLockWait bounds the wait for the per-workspace Windows helper lock.
-	WindowsLockWait time.Duration
-}
-
-func WindowsSandboxFailureMarker(payload string) string {
-	sum := sha256.Sum256([]byte(payload))
-	return aipWindowsSandboxFailureMarker + hex.EncodeToString(sum[:])
 }
 
 // Enforce reports whether the spec asks for confinement.
@@ -87,7 +80,7 @@ func UnavailableRemediation() string {
 	case "darwin":
 		return "Ensure `sandbox-exec` is available on PATH or set [sandbox] bash = \"off\" in config.toml / Settings -> Sandbox to restore pre-1.16 unconfined shell execution."
 	case "windows":
-		return "Windows does not currently provide an AIP OS-level Bash sandbox; the effective setting is fixed to \"off\" and shell commands run unconfined."
+		return "Windows does not currently provide a Reasonix OS-level Bash sandbox; the effective setting is fixed to \"off\" and shell commands run unconfined."
 	default:
 		return "Set [sandbox] bash = \"off\" in config.toml / Settings -> Sandbox to run shell commands unconfined on this platform."
 	}
@@ -104,6 +97,6 @@ func BackendUnavailableReason() string {
 	case "windows":
 		return "the AppContainer helper or required Windows sandbox APIs are unavailable"
 	default:
-		return "this platform has no supported AIP sandbox backend"
+		return "this platform has no supported Reasonix sandbox backend"
 	}
 }

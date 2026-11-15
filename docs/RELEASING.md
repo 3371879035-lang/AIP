@@ -1,5 +1,11 @@
 # Releasing Reasonix
 
+> Historical upstream procedure, not an AIP release guide. Its workflows now
+> live in `testdata/upstream-release/workflows` as inert compatibility fixtures.
+> The Actions entries below are retired in this checkout. AIP packages use
+> `scripts/build-aip-windows.ps1` and the root Makefile; do not use upstream
+> domains, npm identities or signing credentials to publish AIP.
+
 Reasonix has one user-facing release line: the official `X.Y.Z` version. The
 release engine keeps the proven Stable publication topology: three immutable
 Git tags on one `main-v2` commit and one protected orchestrator.

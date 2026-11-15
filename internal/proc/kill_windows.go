@@ -111,6 +111,29 @@ func assignJob(cmd *exec.Cmd) uintptr {
 	if cmd == nil || cmd.Process == nil {
 		return 0
 	}
+	return AssignJob(cmd.Process.Pid)
+}
+
+// AssignJob attaches an already-started native process to the existing lifecycle
+// mechanism. PTY callers must attach before submitting any user command.
+func AssignJob(pid int) uintptr {
+	if pid <= 0 {
+		return 0
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return AssignJobProcess(uintptr(h))
+}
+
+// AssignJobProcess consumes the caller's existing native process handle without
+// reopening it under Host credentials. The caller retains ownership of the handle.
+func AssignJobProcess(process uintptr) uintptr {
+	if process == 0 || windows.Handle(process) == windows.InvalidHandle {
+		return 0
+	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return 0
@@ -125,13 +148,7 @@ func assignJob(cmd *exec.Cmd) uintptr {
 		_ = windows.CloseHandle(job)
 		return 0
 	}
-	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
-	if err != nil {
-		_ = windows.CloseHandle(job)
-		return 0
-	}
-	defer func() { _ = windows.CloseHandle(h) }()
-	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+	if err := windows.AssignProcessToJobObject(job, windows.Handle(process)); err != nil {
 		_ = windows.CloseHandle(job)
 		return 0
 	}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aip.local/schemas/clean-core-first-slice-smoke.schema.json",
+  "title": "AIP Clean Core first-slice real-model smoke receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "recorded_at",
+    "outcome",
+    "attribution",
+    "provider",
+    "user_prompt",
+    "contract",
+    "tool_names",
+    "facts",
+    "source_hash",
+    "findings",
+    "state",
+    "metrics"
+  ],
+  "properties": {
+    "schema_version": {"const": "aip.clean-core.first-slice-smoke.v1"},
+    "recorded_at": {"type": "string", "format": "date-time"},
+    "outcome": {"enum": ["passed", "failed"]},
+    "attribution": {"enum": ["none", "AIP", "model", "adapter", "environment"]},
+    "error": {"type": "string"},
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reference", "name", "kind", "model"],
+      "properties": {
+        "reference": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"type": "string"},
+        "model": {"type": "string"}
+      }
+    },
+    "user_prompt": {"type": "string"},
+    "contract": {"type": "object"},
+    "tool_names": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "facts": {"type": "array", "items": {"type": "object"}},
+    "source_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "candidate_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "findings": {"type": "array", "items": {"type": "object"}},
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "verification", "delivery"],
+      "properties": {
+        "run": {"type": "string"},
+        "verification": {"enum": ["verified", "partially_verified", "unverified"]},
+        "delivery": {"enum": ["none", "candidate", "delivered"]}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "cache_hit_tokens",
+        "cache_miss_tokens",
+        "reasoning_tokens",
+        "latency_ms",
+        "estimated_cost",
+        "usage_estimated"
+      ],
+      "properties": {
+        "calls": {"type": "integer", "minimum": 0},
+        "prompt_tokens": {"type": "integer", "minimum": 0},
+        "completion_tokens": {"type": "integer", "minimum": 0},
+        "total_tokens": {"type": "integer", "minimum": 0},
+        "cache_hit_tokens": {"type": "integer", "minimum": 0},
+        "cache_miss_tokens": {"type": "integer", "minimum": 0},
+        "reasoning_tokens": {"type": "integer", "minimum": 0},
+        "latency_ms": {"type": "integer", "minimum": 0},
+        "estimated_cost": {"type": "number", "minimum": 0},
+        "currency": {"type": "string"},
+        "usage_estimated": {"type": "boolean"}
+      }
+    }
+  }
+}

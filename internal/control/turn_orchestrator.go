@@ -30,7 +30,6 @@ type orchestratedTurn struct {
 	display          string
 	editedOriginal   string
 	synthetic        bool
-	internalAIP      bool
 	goalContinuation *goalContinuationSnapshot
 }
 
@@ -48,13 +47,6 @@ func (o *turnOrchestrator) runEditedTurnWithRawDisplay(ctx context.Context, inpu
 
 func (o *turnOrchestrator) runSyntheticTurnWithRawDisplay(ctx context.Context, input, raw, display string) error {
 	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: raw, display: display, synthetic: true})
-}
-
-// runAIPReadOnlyTurn keeps an internal AIP role in the normal foreground-turn
-// lifecycle, but marks it synthetic so it cannot open a user-facing planning
-// or approval flow. The transient AIP permission gate remains authoritative.
-func (o *turnOrchestrator) runAIPReadOnlyTurn(ctx context.Context, input string) error {
-	return o.runOrchestratedTurn(ctx, orchestratedTurn{input: input, raw: input, synthetic: true, internalAIP: true})
 }
 
 func (o *turnOrchestrator) runGoalContinuationTurnWithRawDisplay(
@@ -194,12 +186,7 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 	ctx = agent.WithRawUserInput(ctx, turn.raw)
 	continuation := turn.goalContinuation
 	var input string
-	if turn.internalAIP {
-		// Structured AIP contracts are not user turns. In particular, do not
-		// inject language, memory, delivery, or planning presentation context
-		// into an independent verifier/critic/planner prompt.
-		input = turn.input
-	} else if continuation != nil {
+	if continuation != nil {
 		input = c.composeWithGoal(
 			turn.input,
 			turn.raw,
@@ -332,10 +319,16 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 		return nil
 	}
 	c.SetPlanMode(false)
-	execStart := c.messageCount()
+	todoArgs := c.seedPlanTodos(proposal)
+	execStart := c.sessionMessageCount()
 	// Starting plan execution is a real Recovery Episode boundary even though
 	// the follow-up turn is synthetic.
 	c.beginRecoveryEpisode()
+	// The plan is the go-ahead: don't re-prompt for each write of the approved
+	// work. Auto-approve writers for the duration of this execution turn only; a
+	// later turn (even "continue") falls back to the normal per-tool approval.
+	c.approval.setPlanAutoApprove(true)
+	defer c.approval.setPlanAutoApprove(false)
 	err = func() error {
 		c.markInFlightTurn(execStart, false)
 		defer c.clearInFlightTurn()
@@ -346,6 +339,9 @@ func (o *turnOrchestrator) runOrchestratedTurn(ctx context.Context, turn orchest
 			c.stripInterruptedSyntheticTurnMessagesAfter(execStart)
 		}
 		return err
+	}
+	if todoArgs != "" && !c.hasTodoUpdateSince(execStart) {
+		c.completePlanTodos(todoArgs)
 	}
 	return nil
 }

@@ -3,8 +3,10 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"reasonix/internal/evidence"
@@ -73,7 +75,10 @@ func (bashOutput) Execute(ctx context.Context, args json.RawMessage) (string, er
 	}
 	header := fmt.Sprintf("[%s] %s", p.JobID, status)
 	if strings.TrimSpace(text) == "" {
-		return header + "\n(no new output)", nil
+		text = "(no new output)"
+	}
+	if status == jobs.Failed {
+		return header + "\n" + text, fmt.Errorf("background job %q failed", p.JobID)
 	}
 	return header + "\n" + text, nil
 }
@@ -136,7 +141,7 @@ type waitJob struct{}
 func (waitJob) Name() string { return "wait" }
 
 func (waitJob) Description() string {
-	return "Block until background jobs finish, then return each job's status and final output/answer. Use to collect the result of a task(run_in_background) or bash(run_in_background) before continuing. Omit job_ids to wait for every running job."
+	return "Block until background jobs finish, then return each job's status and final output/answer. Use to collect the result of a task(run_in_background) or bash(run_in_background) before continuing. Omit job_ids to wait for every running job. Explicit job IDs must exist in the current session; unavailable jobs are errors, not completed work."
 }
 
 func (waitJob) Schema() json.RawMessage {
@@ -160,11 +165,21 @@ func (waitJob) Execute(ctx context.Context, args json.RawMessage) (string, error
 		return "", fmt.Errorf("background jobs are not available in this context")
 	}
 	results := jm.WaitForSession(ctx, jobs.SessionFromContext(ctx), p.JobIDs, p.TimeoutSeconds)
-	if len(results) == 0 {
+	var missing []string
+	for _, id := range p.JobIDs {
+		if !slices.ContainsFunc(results, func(result jobs.Result) bool { return result.ID == id }) {
+			missing = append(missing, id)
+		}
+	}
+	if len(results) == 0 && len(missing) == 0 {
 		return "No background jobs to wait for.", nil
 	}
 	var b strings.Builder
+	var failed []string
 	for i, r := range results {
+		if r.Status == jobs.Failed {
+			failed = append(failed, r.ID)
+		}
 		if r.Status != jobs.Running {
 			collectBackgroundEvidence(ctx, jm, r.ID)
 		}
@@ -180,7 +195,14 @@ func (waitJob) Execute(ctx context.Context, args json.RawMessage) (string, error
 			b.WriteString("\n" + r.Output)
 		}
 	}
-	return b.String(), nil
+	var resultErr error
+	if len(missing) != 0 {
+		resultErr = fmt.Errorf("background jobs unavailable in this session: %q", missing)
+	}
+	if len(failed) != 0 {
+		resultErr = errors.Join(resultErr, fmt.Errorf("background jobs failed: %s", strings.Join(failed, ", ")))
+	}
+	return b.String(), resultErr
 }
 
 func collectBackgroundEvidence(ctx context.Context, jm *jobs.Manager, jobID string) {

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestAppIconPNGUsesAIPFullCanvasRoundedBackground(t *testing.T) {
+func TestAppIconPNGUsesBlueFullCanvasRoundedBackground(t *testing.T) {
 	f, err := os.Open("build/appicon.png")
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestAppIconPNGUsesAIPFullCanvasRoundedBackground(t *testing.T) {
 	assertFullCanvasRoundedIcon(t, img, 1024)
 }
 
-func TestWindowsICOUsesAIPFullCanvasRoundedBackground(t *testing.T) {
+func TestWindowsICOUsesBlueFullCanvasRoundedBackground(t *testing.T) {
 	for _, size := range []int{16, 24, 32, 48, 64, 256} {
 		t.Run(fmt.Sprintf("%dx%d", size, size), func(t *testing.T) {
 			img := decodeICOImage(t, "build/windows/icon.ico", size)
@@ -90,17 +90,17 @@ func assertFullCanvasRoundedIcon(t *testing.T, img image.Image, size int) {
 		if a == 0 {
 			t.Fatalf("%s edge must contain visible rounded-rect background", point.name)
 		}
-		assertAIPBackground(t, point.name, img.At(point.x, point.y))
+		assertReasonixBlue(t, point.name, img.At(point.x, point.y))
 	}
 }
 
-func assertAIPBackground(t *testing.T, name string, colorValue color.Color) {
+func assertReasonixBlue(t *testing.T, name string, colorValue color.Color) {
 	t.Helper()
 
 	r16, g16, b16, _ := colorValue.RGBA()
 	r, g, b := uint8(r16>>8), uint8(g16>>8), uint8(b16>>8)
-	if !near(r, 0x0f, 2) || !near(g, 0x15, 2) || !near(b, 0x1a, 2) {
-		t.Fatalf("%s edge must use the AIP dark background, got #%02x%02x%02x", name, r, g, b)
+	if !near(r, 0x01, 2) || !near(g, 0x53, 2) || !near(b, 0xe5, 2) {
+		t.Fatalf("%s edge must use Reasonix blue background, got #%02x%02x%02x", name, r, g, b)
 	}
 }
 

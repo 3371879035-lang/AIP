@@ -23,10 +23,8 @@ type Dict = Record<DictKey, string>;
 
 const DICTS: Partial<Record<Locale, Dict>> = { en };
 const localeLoads = new Map<Locale, Promise<void>>();
-const STORAGE_KEY = "aip-lang";
+const STORAGE_KEY = "reasonix-lang";
 
-// The source tree retains upstream-compatible package names, but the desktop
-// product surface is always AIP.
 // currentLocale mirrors the active locale for callers outside React (lib/tools.ts).
 let currentLocale: Locale = "en";
 
@@ -99,19 +97,10 @@ export function clearLegacyLangPref(): void {
 
 // translate resolves a key for a locale and fills {placeholders}. Missing keys fall
 // back to English, then to the raw key, so the UI never renders blank.
-export function productSurfaceText(value: string): string {
-  return value
-    .replace(/\.reasonix\b/g, ".aip")
-    .replace(/\bReasonix\b/g, "AIP")
-    .replace(/\breasonix\b/g, "aip");
-}
-
 function translate(locale: Locale, key: DictKey, vars?: Record<string, string | number>): string {
   const s = DICTS[locale]?.[key] ?? en[key] ?? key;
-  const interpolated = !vars
-    ? s
-    : s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
-	return productSurfaceText(interpolated);
+  if (!vars) return s;
+  return s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
 }
 
 // t is the non-reactive translator for code outside React (e.g. lib/tools.ts). It

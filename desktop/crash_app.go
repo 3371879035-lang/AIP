@@ -15,11 +15,6 @@ import (
 // reports are sent on an explicit user click. Native fatal/lifecycle reports are
 // queued locally and sent on a later launch only when desktop telemetry is on.
 
-// AIP distributions do not send diagnostics to the upstream product service.
-// The HTTP encoder remains for local test coverage and future AIP-owned opt-in
-// reporting, but production calls are closed before a request is constructed.
-const aipExternalReportingEnabled = false
-
 var crashEndpoint = "https://crash.reasonix.io/v1/report"
 
 const maxCrashDetailBytes = 16 << 10
@@ -254,9 +249,6 @@ func (a *App) ReportCrash(kind, detail string) error {
 	r, err := crashReportFromDetail(kind, detail)
 	if err != nil {
 		return err
-	}
-	if !aipExternalReportingEnabled {
-		return fmt.Errorf("AIP external crash reporting is disabled")
 	}
 	c, err := httpClient()
 	if err != nil {

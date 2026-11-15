@@ -12,11 +12,9 @@ import { ToastProvider } from "./lib/toast";
 import { initFontFamily } from "./lib/fontFamily";
 import { initTextSize } from "./lib/textSize";
 import { initTypographyPreferences } from "./lib/typographyPreferences";
-import { applyTheme, initTheme } from "./lib/theme";
+import { initTheme } from "./lib/theme";
 import { initConversationWidth } from "./lib/conversationWidth";
 import "./styles.css";
-
-document.documentElement.setAttribute("data-product", "aip");
 
 // Install first so startup/runtime failures paint a useful error instead of a
 // featureless webview background, with the recent console trail attached.
@@ -44,7 +42,6 @@ function initTypographyPlatform() {
 
 initTypographyPlatform();
 initTheme();
-applyTheme("dark", "carbon");
 initConversationWidth();
 initTextSize();
 initFontFamily();

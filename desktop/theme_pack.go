@@ -24,7 +24,7 @@ const (
 	themePackMaxNameLen       = 80
 	themePackMaxTextLen       = 240
 	themePackManifestName     = "theme.json"
-	themePackExt              = ".aip-theme"
+	themePackExt              = ".reasonix-theme"
 	themeStateFileName        = "desktop-theme-state.json"
 	// Schema v2: activeThemeId may only reference official or user packs.
 	// Base style ids (graphite/…) live exclusively in desktop.theme_style.
@@ -536,7 +536,7 @@ func builtinThemePacks() []ThemePackManifest {
 			SchemaVersion: themePackSchemaVersion,
 			ID:            id,
 			Name:          names[id],
-			Author:        "AIP",
+			Author:        "Reasonix",
 			Description:   "Built-in visual direction",
 			License:       "Apache-2.0",
 			BaseStyle:     id,

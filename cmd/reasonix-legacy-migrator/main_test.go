@@ -39,9 +39,6 @@ func writeInstallerStaging(t *testing.T, root, label string, includeLauncher boo
 
 func TestMigrateFlatInstallToVersioned(t *testing.T) {
 	root := t.TempDir()
-	stateRoot := t.TempDir()
-	t.Setenv("AIP_HOME", filepath.Join(stateRoot, "config"))
-	t.Setenv("AIP_STATE_HOME", filepath.Join(stateRoot, "state"))
 	// Flat release unit.
 	for _, name := range installlayout.AllowedVersionMembers() {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("flat-"+name), 0o755); err != nil {

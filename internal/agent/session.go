@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"reflect"
 	"sync"
 
 	"reasonix/internal/provider"
@@ -157,6 +158,22 @@ func (s *Session) Rewrite(msgs []provider.Message) {
 	s.version++
 }
 
+// UpdateMessages accepts a single-writer transcript update and marks changed
+// history for rewrite. It does not replace the persistence conflict checks.
+func (s *Session) UpdateMessages(msgs []provider.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.Messages
+	if len(previous) == 0 {
+		previous = nil // Match Snapshot's historical empty-slice normalization.
+	}
+	if len(msgs) < len(previous) || !reflect.DeepEqual(previous, msgs[:len(previous)]) {
+		s.rewriteVersion++
+	}
+	s.Messages = msgs
+	s.version++
+}
+
 // Snapshot returns a copy of the messages, safe to read from another goroutine
 // while a turn appends. Frontends (History, Save) use it instead of touching the
 // live slice.
@@ -186,19 +203,7 @@ func (s *Session) CloneWithMessages(msgs []provider.Message) *Session {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	version := s.version
-	if !messagesEqualForStorageList(s.Messages, msgs) {
-		version++
-	}
-	return &Session{
-		Messages:                append([]provider.Message(nil), msgs...),
-		version:                 version,
-		rewriteVersion:          s.rewriteVersion,
-		persistedRewriteVersion: s.persistedRewriteVersion,
-		persisted:               s.persisted,
-		normalizedDirty:         s.normalizedDirty,
-		eventLogDamaged:         s.eventLogDamaged,
-	}
+	return s.cloneWithMessagesLocked(msgs)
 }
 
 // CloneWithMessagesIfCompatible preserves the persistence baseline only when
@@ -214,6 +219,11 @@ func (s *Session) CloneWithMessagesIfCompatible(msgs []provider.Message) (*Sessi
 	if !messagesCompatibleForStorageBaseline(s.Messages, msgs) {
 		return nil, false
 	}
+	return s.cloneWithMessagesLocked(msgs), true
+}
+
+// The caller holds s.mu for reading, including any compatibility check.
+func (s *Session) cloneWithMessagesLocked(msgs []provider.Message) *Session {
 	version := s.version
 	if !messagesEqualForStorageList(s.Messages, msgs) {
 		version++
@@ -226,7 +236,7 @@ func (s *Session) CloneWithMessagesIfCompatible(msgs []provider.Message) (*Sessi
 		persisted:               s.persisted,
 		normalizedDirty:         s.normalizedDirty,
 		eventLogDamaged:         s.eventLogDamaged,
-	}, true
+	}
 }
 
 // snapshotWithVersion returns the messages together with the version and

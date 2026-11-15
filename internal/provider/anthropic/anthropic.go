@@ -109,6 +109,7 @@ func New(cfg provider.Config) (provider.Provider, error) {
 		root = defaultBaseURL
 	}
 	return &client{
+		contextWindow:    cfg.ContextWindow,
 		name:             name,
 		apiKey:           cfg.APIKey,
 		keyEnv:           keyEnv,
@@ -135,6 +136,7 @@ func newHTTPClient(cfg provider.Config) (*http.Client, error) {
 }
 
 type client struct {
+	contextWindow    int
 	name             string
 	apiKey           string
 	keyEnv           string // api_key_env name, surfaced in auth errors
@@ -156,6 +158,8 @@ type client struct {
 }
 
 func (c *client) Name() string { return c.name }
+
+func (c *client) ContextWindow() int { return c.contextWindow }
 
 func (c *client) deepSeekThinkingEnabled() bool {
 	return c != nil && c.deepseek && c.thinking != "disabled" && c.effort != "disabled"
@@ -258,6 +262,9 @@ var bufPool = sync.Pool{
 }
 
 func (c *client) Stream(ctx context.Context, req provider.Request) (<-chan provider.Chunk, error) {
+	if err := provider.ValidateRequiredTool(req); err != nil {
+		return nil, err
+	}
 	requestCtx := provider.WithRequestAttemptCounter(ctx)
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -422,6 +429,13 @@ func (c *client) buildRequest(req provider.Request) anthRequest {
 		Messages:  msgs,
 		Tools:     tools,
 		Stream:    true,
+	}
+	if req.RequiredTool != "" {
+		r.ToolChoice = &anthToolChoice{
+			Type:               "tool",
+			Name:               strings.TrimSpace(req.RequiredTool),
+			DisableParallelUse: true,
+		}
 	}
 	// Extended thinking is provider-specific. DeepSeek defaults to enabled and
 	// accepts output_config.effort alongside its binary toggle. Anthropic proper
@@ -756,10 +770,17 @@ type anthRequest struct {
 	System       []textBlock     `json:"system,omitempty"`
 	Messages     []anthMessage   `json:"messages"`
 	Tools        []anthTool      `json:"tools,omitempty"`
+	ToolChoice   *anthToolChoice `json:"tool_choice,omitempty"`
 	Temperature  *float64        `json:"temperature,omitempty"`
 	Thinking     *thinkingConfig `json:"thinking,omitempty"`
 	OutputConfig *outputConfig   `json:"output_config,omitempty"`
 	Stream       bool            `json:"stream"`
+}
+
+type anthToolChoice struct {
+	Type               string `json:"type"`
+	Name               string `json:"name"`
+	DisableParallelUse bool   `json:"disable_parallel_tool_use,omitempty"`
 }
 
 type thinkingConfig struct {

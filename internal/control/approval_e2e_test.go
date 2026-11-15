@@ -15,16 +15,14 @@ import (
 	"reasonix/internal/tool"
 )
 
-func TestPlanApprovedMessageEntersAIPExecutionWithoutToolChoreography(t *testing.T) {
-	for _, want := range []string{"AIP execution path", "current authority boundary", "choose the useful tools and sequence yourself", "verify observable results"} {
+func TestPlanApprovedMessageStatesAutoSemantics(t *testing.T) {
+	for _, want := range []string{"ordinary writer fallback", "explicit ask/deny rules", "forced fresh reviews"} {
 		if !strings.Contains(planApprovedMessage, want) {
 			t.Fatalf("planApprovedMessage missing %q: %s", want, planApprovedMessage)
 		}
 	}
-	for _, forbidden := range []string{"ordinary writer fallback", "forced fresh reviews", "todo_write", "complete_step", "without asking again"} {
-		if strings.Contains(planApprovedMessage, forbidden) {
-			t.Fatalf("planApprovedMessage contains obsolete choreography %q: %s", forbidden, planApprovedMessage)
-		}
+	if strings.Contains(planApprovedMessage, "without asking again") {
+		t.Fatalf("planApprovedMessage overstates the approval window: %s", planApprovedMessage)
 	}
 }
 
@@ -175,7 +173,7 @@ func TestPlanModeApprovalPostureMatrix(t *testing.T) {
 	}
 }
 
-func TestApprovedPlanExecutionPreservesToolApprovalSemantics(t *testing.T) {
+func TestApprovedPlanExecutionUsesAutoSemantics(t *testing.T) {
 	policy := permission.New("ask", nil, []string{"sensitive_writer"}, nil)
 	approvalTools := make(chan string, 3)
 	var c *Controller
@@ -201,8 +199,8 @@ func TestApprovedPlanExecutionPreservesToolApprovalSemantics(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if allow {
-			t.Error("plan approval must not auto-approve an ordinary writer")
+		if !allow {
+			t.Error("ordinary writer fallback should be auto-approved in the approved-plan execution window")
 		}
 
 		allow, _, err = gate.Check(ctx, "sensitive_writer", json.RawMessage(`{"path":"sensitive.txt"}`), false)
@@ -221,7 +219,7 @@ func TestApprovedPlanExecutionPreservesToolApprovalSemantics(t *testing.T) {
 		t.Fatal("approved plan did not enter its execution window")
 	}
 
-	for i, want := range []string{planApprovalTool, "ordinary_writer", "sensitive_writer"} {
+	for i, want := range []string{planApprovalTool, "sensitive_writer"} {
 		select {
 		case got := <-approvalTools:
 			if got != want {
@@ -230,6 +228,11 @@ func TestApprovedPlanExecutionPreservesToolApprovalSemantics(t *testing.T) {
 		default:
 			t.Fatalf("missing approval prompt %d for %q", i+1, want)
 		}
+	}
+	select {
+	case got := <-approvalTools:
+		t.Fatalf("unexpected approval prompt for %q; ordinary fallback should not prompt", got)
+	default:
 	}
 }
 

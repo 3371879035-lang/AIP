@@ -1,0 +1,120 @@
+[
+  {
+    "round": "20260921-release-delivery",
+    "case": "architecture-1",
+    "candidate_oracle_passed": true,
+    "run_status": "completed",
+    "verification": "partially_verified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": null,
+    "calls": 14,
+    "estimated_cost": 0.0052026464,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery",
+    "case": "architecture-2",
+    "candidate_oracle_passed": true,
+    "run_status": "blocked",
+    "verification": "unverified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": [
+      "inspection judgment has no observed evidence"
+    ],
+    "calls": 17,
+    "estimated_cost": 0.0053678576,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery",
+    "case": "work-1",
+    "candidate_oracle_passed": true,
+    "run_status": "completed",
+    "verification": "partially_verified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": null,
+    "calls": 14,
+    "estimated_cost": 0.0030143568,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery",
+    "case": "work-2",
+    "candidate_oracle_passed": true,
+    "run_status": "blocked",
+    "verification": "unverified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": [
+      "inspection cited unknown, truncated or duplicate observation"
+    ],
+    "calls": 16,
+    "estimated_cost": 0.0040101600000000005,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery-recheck",
+    "case": "architecture-1",
+    "candidate_oracle_passed": true,
+    "run_status": "completed",
+    "verification": "unverified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": null,
+    "calls": 16,
+    "estimated_cost": 0.004719965600000001,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery-recheck",
+    "case": "architecture-2",
+    "candidate_oracle_passed": true,
+    "run_status": "completed",
+    "verification": "partially_verified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": null,
+    "calls": 17,
+    "estimated_cost": 0.0046758208,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery-recheck",
+    "case": "work-1",
+    "candidate_oracle_passed": true,
+    "run_status": "blocked",
+    "verification": "unverified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": [
+      "decode inspection: unexpected EOF"
+    ],
+    "calls": 15,
+    "estimated_cost": 0.0055698888000000005,
+    "currency": "$"
+  },
+  {
+    "round": "20260921-release-delivery-recheck",
+    "case": "work-2",
+    "candidate_oracle_passed": true,
+    "run_status": "completed",
+    "verification": "partially_verified",
+    "delivery": "delivered",
+    "applied_tree_matches_candidate": true,
+    "delivery_state_inspected": true,
+    "verification_errors": null,
+    "calls": 13,
+    "estimated_cost": 0.0029680168000000002,
+    "currency": "$"
+  }
+]

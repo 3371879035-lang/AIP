@@ -177,7 +177,7 @@ func (c *Config) SetProviderEffort(name, effort string) error {
 	return fmt.Errorf("set provider effort: no provider %q", name)
 }
 
-// SetLanguage pins the CLI UI/model language; empty/auto clears the override so runtime detection falls back to AIP_LANG / locale.
+// SetLanguage pins the CLI UI/model language; empty/auto clears the override so runtime detection falls back to REASONIX_LANG / locale.
 func (c *Config) SetLanguage(lang string) error {
 	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "", "auto":
@@ -406,7 +406,7 @@ func (c *Config) SetCLIUpdateChannel(channel string) error {
 	case "", "stable", "preview", "canary", "beta", "next":
 		c.CLI.UpdateChannel = ""
 	default:
-		return fmt.Errorf("CLI update channel %q is unsupported; AIP uses local release packages", channel)
+		return fmt.Errorf("CLI update channel %q is unsupported; Reasonix now uses the official release channel", channel)
 	}
 	return nil
 }
@@ -908,14 +908,14 @@ func ClearPluginAuthenticationInSource(name string) (PluginEntry, bool, string, 
 // user switches tabs while the action is waiting on a lifecycle lock.
 func ClearPluginAuthenticationInSourceForRoot(root, name string) (PluginEntry, bool, string, error) {
 	resolvedRoot := resolveRoot(root)
-	projectTOML := ProjectConfigPathForRoot(root)
-	legacyProjectTOML := LegacyProjectConfigPathForRoot(root)
+	projectTOML := "reasonix.toml"
 	projectMCPJSON := mcpJSONFile
 	if resolvedRoot != "." {
+		projectTOML = filepath.Join(resolvedRoot, "reasonix.toml")
 		projectMCPJSON = filepath.Join(resolvedRoot, mcpJSONFile)
 	}
 	lockPaths := append([]string{}, userConfigCandidatePaths()...)
-	lockPaths = append(lockPaths, projectTOML, legacyProjectTOML, projectMCPJSON)
+	lockPaths = append(lockPaths, projectTOML, projectMCPJSON)
 	if legacy := legacyConfigPath(); strings.TrimSpace(legacy) != "" {
 		lockPaths = append(lockPaths, legacy)
 	}
@@ -935,12 +935,6 @@ func ClearPluginAuthenticationInSourceForRoot(root, name string) (PluginEntry, b
 	}
 	path := MCPConfigPathForEntry(root, entry)
 	if entry.Source != MCPSourceProjectMCPJSON {
-		if entry.Source == MCPSourceProjectConfig {
-			path, err = ensureProjectConfigForWrite(root)
-			if err != nil {
-				return PluginEntry{}, false, path, err
-			}
-		}
 		cfg, err := LoadForEditReadOnlyStrict(path)
 		if err != nil {
 			return PluginEntry{}, false, path, err
@@ -964,7 +958,10 @@ func ClearPluginAuthenticationInSourceForRoot(root, name string) (PluginEntry, b
 }
 
 func pluginTOMLSourcePathForRoot(root, name string) string {
-	projectTOML := ProjectConfigLoadPathForRoot(root)
+	projectTOML := "reasonix.toml"
+	if resolved := resolveRoot(root); resolved != "." {
+		projectTOML = filepath.Join(resolved, "reasonix.toml")
+	}
 	paths := append([]string{projectTOML}, userConfigCandidatePaths()...)
 	for _, path := range paths {
 		if strings.TrimSpace(path) == "" {
@@ -973,9 +970,6 @@ func pluginTOMLSourcePathForRoot(root, name string) string {
 		cfg := LoadForEdit(path)
 		for _, p := range cfg.Plugins {
 			if p.Name == name {
-				if samePath(path, LegacyProjectConfigPathForRoot(root)) && ProjectConfigName() == "aip.toml" {
-					return ProjectConfigPathForRoot(root)
-				}
 				return path
 			}
 		}
@@ -989,9 +983,10 @@ func pluginTOMLSourcePathForRoot(root, name string) string {
 // the highest priority.
 func MCPConfigPathForEntry(root string, entry PluginEntry) string {
 	resolvedRoot := resolveRoot(root)
-	projectTOML := ProjectConfigPathForRoot(root)
+	projectTOML := "reasonix.toml"
 	projectMCPJSON := mcpJSONFile
 	if resolvedRoot != "." {
+		projectTOML = filepath.Join(resolvedRoot, "reasonix.toml")
 		projectMCPJSON = filepath.Join(resolvedRoot, mcpJSONFile)
 	}
 	switch entry.Source {
@@ -1026,7 +1021,6 @@ func MCPConfigPathForEntry(root string, entry PluginEntry) string {
 // project entries remain in their original project file.
 func UpsertPluginInSourceForRoot(root string, entry PluginEntry) (string, error) {
 	path := MCPConfigPathForEntry(root, entry)
-	var err error
 	switch entry.Source {
 	case MCPSourceProjectMCPJSON:
 		unlock, err := LockConfigFileEdits(path)
@@ -1041,23 +1035,7 @@ func UpsertPluginInSourceForRoot(root string, entry PluginEntry) (string, error)
 	case MCPSourcePluginPackage:
 		return "", fmt.Errorf("MCP server %q is managed by an installed plugin package", entry.Name)
 	case MCPSourceProjectConfig:
-		unlock, lockErr := LockConfigFilesEdits(ProjectConfigPathForRoot(root), LegacyProjectConfigPathForRoot(root))
-		if lockErr != nil {
-			return path, lockErr
-		}
-		defer unlock()
-		path, err = ensureProjectConfigForWrite(root)
-		if err != nil {
-			return path, err
-		}
-		cfg, loadErr := LoadForEditReadOnlyStrict(path)
-		if loadErr != nil {
-			return path, loadErr
-		}
-		if err := cfg.UpsertPlugin(entry); err != nil {
-			return path, err
-		}
-		return path, cfg.SaveTo(path)
+		// Keep the project path selected above.
 	default:
 		path = UserConfigPath()
 		if strings.TrimSpace(path) == "" {
@@ -1223,15 +1201,6 @@ func RemovePluginFromEffectiveSourceForRoot(root, name string) (PluginEntry, boo
 		return PluginEntry{}, false, "", nil
 	}
 	path := MCPConfigPathForEntry(root, entry)
-	if entry.Source == MCPSourceProjectConfig {
-		// A legacy project declaration is import-only in AIP. Promote it before
-		// removing the effective entry so this mutation never rewrites
-		// reasonix.toml and subsequent reads see the AIP-owned result.
-		path, err = ensureProjectConfigForWrite(root)
-		if err != nil {
-			return PluginEntry{}, false, path, err
-		}
-	}
 	removed, path, err := removePluginFromSourceForRootLocked(entry, path)
 	return entry, removed, path, err
 }
@@ -1243,14 +1212,14 @@ func RemovePluginFromEffectiveSourceForRoot(root, name string) (PluginEntry, boo
 // of a now-shadowed source.
 func mcpConfigSourcePathsForRoot(root string) []string {
 	resolvedRoot := resolveRoot(root)
-	projectTOML := ProjectConfigPathForRoot(root)
-	legacyProjectTOML := LegacyProjectConfigPathForRoot(root)
+	projectTOML := "reasonix.toml"
 	projectMCPJSON := mcpJSONFile
 	if resolvedRoot != "." {
+		projectTOML = filepath.Join(resolvedRoot, "reasonix.toml")
 		projectMCPJSON = filepath.Join(resolvedRoot, mcpJSONFile)
 	}
 	paths := append([]string{}, userConfigCandidatePaths()...)
-	paths = append(paths, projectTOML, legacyProjectTOML, projectMCPJSON)
+	paths = append(paths, projectTOML, projectMCPJSON)
 	if legacy := legacyConfigPath(); strings.TrimSpace(legacy) != "" {
 		paths = append(paths, legacy)
 	}
@@ -1448,8 +1417,10 @@ func RemovePluginFromSourcesForRoot(root, name string) (bool, error) {
 
 	userPaths := userConfigCandidatePaths()
 	resolvedRoot := resolveRoot(root)
-	projectTOML := ProjectConfigPathForRoot(root)
-	legacyProjectTOML := LegacyProjectConfigPathForRoot(root)
+	projectTOML := "reasonix.toml"
+	if resolvedRoot != "." {
+		projectTOML = filepath.Join(resolvedRoot, "reasonix.toml")
+	}
 	isUserPath := false
 	for _, path := range userPaths {
 		if samePath(path, projectTOML) {
@@ -1464,7 +1435,7 @@ func RemovePluginFromSourcesForRoot(root, name string) (bool, error) {
 	legacyPath := legacyConfigPath()
 	lockPaths := append([]string{}, userPaths...)
 	if !isUserPath {
-		lockPaths = append(lockPaths, projectTOML, legacyProjectTOML)
+		lockPaths = append(lockPaths, projectTOML)
 	}
 	lockPaths = append(lockPaths, mcpPath)
 	if legacyPath != "" {
@@ -1493,9 +1464,6 @@ func RemovePluginFromSourcesForRoot(root, name string) (bool, error) {
 		}
 	}
 	if !isUserPath {
-		if _, err := ensureProjectConfigForWrite(root); err != nil {
-			return false, err
-		}
 		if err := planTOML(projectTOML); err != nil {
 			return false, err
 		}
@@ -2388,13 +2356,13 @@ func IsUserConfigPath(path string) bool {
 	return isUserConfigPath(path)
 }
 
-// Save writes to the active product's project config. In an AIP session a
-// legacy upstream project file may be read for compatibility, but an explicit
-// save creates aip.toml rather than mutating that legacy file.
+// Save writes the configuration back to the file it was loaded from
+// (SourcePath), or to ./reasonix.toml when none exists yet — the conventional
+// project-local target a fresh GUI session would create.
 func (c *Config) Save() error {
 	path := SourcePath()
-	if path == "" || (ProjectConfigName() == "aip.toml" && samePath(path, LegacyProjectConfigPathForRoot("."))) {
-		path = ProjectConfigPathForRoot(".")
+	if path == "" {
+		path = "reasonix.toml"
 	}
 	return c.SaveTo(path)
 }
@@ -2404,15 +2372,11 @@ func (c *Config) Save() error {
 // are edited from their own TOML only, never from a runtime user+project merge.
 func (c *Config) SaveForRoot(root string) error {
 	root = resolveRoot(root)
-	projectTOML := ProjectConfigLoadPathForRoot(root)
+	projectTOML := "reasonix.toml"
+	if root != "." {
+		projectTOML = filepath.Join(root, "reasonix.toml")
+	}
 	if _, err := os.Stat(projectTOML); err == nil {
-		if ProjectConfigName() == "aip.toml" {
-			var writeErr error
-			projectTOML, writeErr = ensureProjectConfigForWrite(root)
-			if writeErr != nil {
-				return writeErr
-			}
-		}
 		projectCfg := LoadForEditWithoutCredentials(projectTOML)
 		return projectCfg.SaveTo(projectTOML)
 	}
@@ -2423,33 +2387,4 @@ func (c *Config) SaveForRoot(root string) error {
 		return c.SaveTo(uc)
 	}
 	return c.SaveTo(projectTOML)
-}
-
-// ensureProjectConfigForWrite promotes a legacy project configuration exactly
-// once when AIP first mutates it. Reads remain backward-compatible, while no
-// AIP settings action rewrites the upstream project's reasonix.toml.
-// Callers performing source selection must hold the relevant config locks.
-func ensureProjectConfigForWrite(root string) (string, error) {
-	primary := ProjectConfigPathForRoot(root)
-	if ProjectConfigName() != "aip.toml" {
-		return primary, nil
-	}
-	if _, err := os.Stat(primary); err == nil {
-		return primary, nil
-	} else if !os.IsNotExist(err) {
-		return primary, err
-	}
-	legacy := LegacyProjectConfigPathForRoot(root)
-	if _, err := os.Stat(legacy); err == nil {
-		cfg, loadErr := LoadForEditReadOnlyStrict(legacy)
-		if loadErr != nil {
-			return primary, fmt.Errorf("import legacy project config: %w", loadErr)
-		}
-		if saveErr := cfg.SaveTo(primary); saveErr != nil {
-			return primary, fmt.Errorf("write AIP project config: %w", saveErr)
-		}
-	} else if !os.IsNotExist(err) {
-		return primary, err
-	}
-	return primary, nil
 }

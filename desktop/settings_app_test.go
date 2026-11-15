@@ -966,13 +966,11 @@ func TestOfficialMimoAPITemplateRemoved(t *testing.T) {
 
 func TestOfficialDeepSeekTemplateUsesRegionalPricing(t *testing.T) {
 	for _, tt := range []struct {
-		language    string
-		currency    string
-		flashOutput float64
-		proOutput   float64
+		language string
+		currency string
 	}{
-		{language: "en", currency: "$", flashOutput: 0.28, proOutput: 0.87},
-		{language: "zh", currency: "¥", flashOutput: 2, proOutput: 6},
+		{language: "en", currency: "$"},
+		{language: "zh", currency: "¥"},
 	} {
 		entries, keyEnv, err := officialProviderTemplate("deepseek", tt.language)
 		if err != nil {
@@ -982,11 +980,12 @@ func TestOfficialDeepSeekTemplateUsesRegionalPricing(t *testing.T) {
 			t.Fatalf("template = %v/%q, want one DEEPSEEK_API_KEY entry", entries, keyEnv)
 		}
 		got := entries[0]
-		if price := got.Prices["deepseek-v4-flash"]; price == nil || price.Currency != tt.currency || price.Output != tt.flashOutput {
-			t.Fatalf("%s deepseek-v4-flash price = %+v", tt.language, price)
+		want := config.DeepSeekV4PricesForCurrency(tt.currency)
+		if price := got.Prices["deepseek-v4-flash"]; !reflect.DeepEqual(price, want["deepseek-v4-flash"]) {
+			t.Fatalf("%s deepseek-v4-flash price = %+v, want %+v", tt.language, price, want["deepseek-v4-flash"])
 		}
-		if price := got.Prices["deepseek-v4-pro"]; price == nil || price.Currency != tt.currency || price.Output != tt.proOutput {
-			t.Fatalf("%s deepseek-v4-pro price = %+v", tt.language, price)
+		if price := got.Prices["deepseek-v4-pro"]; !reflect.DeepEqual(price, want["deepseek-v4-pro"]) {
+			t.Fatalf("%s deepseek-v4-pro price = %+v, want %+v", tt.language, price, want["deepseek-v4-pro"])
 		}
 	}
 }
@@ -1144,8 +1143,9 @@ func TestSetDesktopCurrencyPersistsRegionalOfficialPricing(t *testing.T) {
 	}
 	cfg := config.LoadForEdit(config.UserConfigPath())
 	flash, ok := cfg.Provider("deepseek-flash")
-	if !ok || flash.Price == nil || flash.Price.Output != 2 || flash.Price.Currency != "¥" {
-		t.Fatalf("saved DeepSeek flash price = %+v, want CNY official price", flash)
+	want := config.DeepSeekV4PricesForCurrency("CNY")["deepseek-v4-flash"]
+	if !ok || !reflect.DeepEqual(flash.Price, want) {
+		t.Fatalf("saved DeepSeek flash provider = %+v, want price %+v", flash, want)
 	}
 }
 
@@ -1498,7 +1498,7 @@ func TestProjectHooksSettingsUseActiveWorkspaceRootAndLoadByDefault(t *testing.T
 	if len(view.Hooks) != 1 || view.Hooks[0].Event != string(hook.Stop) || view.Hooks[0].Description != "Turn done" {
 		t.Fatalf("project hooks = %+v", view.Hooks)
 	}
-	if _, err := os.Stat(filepath.Join(project, ".aip", "settings.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(project, ".reasonix", "settings.json")); err != nil {
 		t.Fatalf("project hooks settings file missing: %v", err)
 	}
 	loaded := hook.Load(hook.LoadOptions{ProjectRoot: project})
@@ -1535,10 +1535,10 @@ func TestSaveHooksSettingsForRootUsesDisplayedProjectRoot(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("SaveHooksSettingsForRoot: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(projectA, ".aip", "settings.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(projectA, ".reasonix", "settings.json")); err != nil {
 		t.Fatalf("displayed project root settings missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(projectB, ".aip", "settings.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(projectB, ".reasonix", "settings.json")); err == nil {
 		t.Fatal("active project root was written instead of displayed project root")
 	}
 }

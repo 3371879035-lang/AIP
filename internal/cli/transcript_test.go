@@ -22,8 +22,8 @@ func TestAssistantMarkdownHasIdentityAndIndentedBody(t *testing.T) {
 	if len(lines) < 4 {
 		t.Fatalf("assistant block should contain a header, gap, and wrapped body:\n%s", rendered)
 	}
-	if lines[0] != "  ◆ AIP" {
-		t.Fatalf("assistant header = %q, want %q", lines[0], "  ◆ AIP")
+	if lines[0] != "  ◆ Reasonix" {
+		t.Fatalf("assistant header = %q, want %q", lines[0], "  ◆ Reasonix")
 	}
 	if lines[1] != "" {
 		t.Fatalf("assistant header/body separator = %q, want blank row", lines[1])
@@ -35,32 +35,6 @@ func TestAssistantMarkdownHasIdentityAndIndentedBody(t *testing.T) {
 		if width := visibleWidth(line); width > 32 {
 			t.Fatalf("assistant row %d width = %d, want <= 32: %q", i+2, width, line)
 		}
-	}
-}
-
-func TestAssistantMarkdownUsesAIPProductIdentity(t *testing.T) {
-	t.Setenv("AIP_PRODUCT_SURFACE", "1")
-	defer restoreThemeForTest(activeColorProfile, activeCLITheme)
-	activeColorProfile = colorprofile.NoTTY
-	configureCLITheme("dark")
-
-	plain := ansi.Strip(renderAssistantMarkdown("Hello", 80))
-	if !strings.HasPrefix(plain, "  ◆ AIP\n\n") {
-		t.Fatalf("AIP assistant header = %q", plain)
-	}
-	if strings.Contains(plain, "Reasonix") {
-		t.Fatalf("AIP assistant header exposes upstream product: %q", plain)
-	}
-}
-
-func TestTUIBannerUsesAIPProductIdentity(t *testing.T) {
-	t.Setenv("AIP_PRODUCT_SURFACE", "1")
-	plain := ansi.Strip(renderTUIBanner("deepseek-v4-flash", "", 80))
-	if !strings.Contains(plain, "◆ AIP  · deepseek-v4-flash") {
-		t.Fatalf("AIP banner = %q", plain)
-	}
-	if strings.Contains(strings.ToLower(plain), "reasonix") {
-		t.Fatalf("AIP banner leaked upstream product identity: %q", plain)
 	}
 }
 
@@ -76,7 +50,7 @@ func TestReplaySectionsKeepAssistantIdentity(t *testing.T) {
 	if len(sections) != 2 {
 		t.Fatalf("replay sections = %d, want user and assistant", len(sections))
 	}
-	if plain := ansi.Strip(sections[1]); !strings.HasPrefix(plain, "  ◆ AIP\n\n  Version 1.2.3") {
+	if plain := ansi.Strip(sections[1]); !strings.HasPrefix(plain, "  ◆ Reasonix\n\n  Version 1.2.3") {
 		t.Fatalf("replayed assistant answer lost its identity: %q", plain)
 	}
 }

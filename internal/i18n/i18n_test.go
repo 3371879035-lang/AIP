@@ -125,10 +125,9 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-// TestDetectLanguagePriority verifies override beats env, AIP_LANG beats the
-// legacy product key, and the legacy key still beats LANG.
+// TestDetectLanguagePriority verifies override beats env and that REASONIX_LANG
+// beats LANG. With a clean env we fall back to English.
 func TestDetectLanguagePriority(t *testing.T) {
-	t.Setenv("AIP_LANG", "")
 	t.Setenv("REASONIX_LANG", "")
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LC_MESSAGES", "")
@@ -147,11 +146,6 @@ func TestDetectLanguagePriority(t *testing.T) {
 	t.Setenv("REASONIX_LANG", "en")
 	if got := DetectLanguage(""); got != "en" {
 		t.Errorf("REASONIX_LANG=en overriding LANG=zh: got %q, want en", got)
-	}
-
-	t.Setenv("AIP_LANG", "zh-TW")
-	if got := DetectLanguage(""); got != "zh-TW" {
-		t.Errorf("AIP_LANG=zh-TW overriding legacy key: got %q, want zh-TW", got)
 	}
 
 	if got := DetectLanguage("zh"); got != "zh" {

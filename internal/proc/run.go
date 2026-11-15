@@ -57,6 +57,9 @@ type TrackedCommand struct {
 // kills the tracked process tree and returns after a bounded wait even if the
 // platform wait path remains wedged.
 func RunCommand(ctx context.Context, cmd *exec.Cmd, opts RunOptions) (*TrackedCommand, error) {
+	if err := ApplyAccessToken(cmd, AccessToken(ctx)); err != nil {
+		return nil, err
+	}
 	opts = normalizeRunOptions(opts)
 	if !opts.Track {
 		SetCancelKillsTree(cmd)
@@ -70,7 +73,11 @@ func RunCommand(ctx context.Context, cmd *exec.Cmd, opts RunOptions) (*TrackedCo
 		tracked.Kill()
 		return context.Canceled
 	}
-	job, err := StartTracked(cmd)
+	start := StartTracked
+	if AccessToken(ctx) != 0 {
+		start = StartTrackedRequired
+	}
+	job, err := start(cmd)
 	if err != nil {
 		return tracked, err
 	}

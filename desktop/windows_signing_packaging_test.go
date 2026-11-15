@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,7 +46,7 @@ func parseSignPathConfiguration(t *testing.T, name string) signPathArtifactConfi
 }
 
 func TestWindowsReleaseSignsPayloadBeforeRepackaging(t *testing.T) {
-	workflow := readTestFile(t, "../.github/workflows/release-desktop.yml")
+	workflow := readTestFile(t, "../testdata/upstream-release/workflows/release-desktop.yml")
 	orderedSteps := []string{
 		"name: Upload unsigned Windows payload for SignPath",
 		"name: Submit Windows payload for Authenticode signing",
@@ -214,9 +213,8 @@ func TestWindowsPackagerRejectsMissingOrPartialRequiredPayloadManifest(t *testin
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command("bash", bashTestPath(t, "../scripts/package-windows-desktop.sh"), "amd64", bashTestPath(t, payload))
-			wslEnv := strings.Trim(strings.TrimSpace(os.Getenv("WSLENV"))+":REASONIX_REQUIRE_PAYLOAD_MANIFEST/u", ":")
-			cmd.Env = append(os.Environ(), "REASONIX_REQUIRE_PAYLOAD_MANIFEST=1", "WSLENV="+wslEnv)
+			cmd := packagingScript(t, "../scripts/package-windows-desktop.sh", "amd64", filepath.ToSlash(payload))
+			cmd.Env = append(os.Environ(), "REASONIX_REQUIRE_PAYLOAD_MANIFEST=1")
 			output, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(output), tc.want) {
 				t.Fatalf("packager error = %v, output = %q, want %q", err, output, tc.want)
@@ -226,8 +224,8 @@ func TestWindowsPackagerRejectsMissingOrPartialRequiredPayloadManifest(t *testin
 }
 
 func TestProductionSigningRunsOnlyFromProtectedControlPlane(t *testing.T) {
-	stable := readTestFile(t, "../.github/workflows/release-stable.yml")
-	desktop := readTestFile(t, "../.github/workflows/release-desktop.yml")
+	stable := readTestFile(t, "../testdata/upstream-release/workflows/release-stable.yml")
+	desktop := readTestFile(t, "../testdata/upstream-release/workflows/release-desktop.yml")
 	if strings.Contains(stable, "\n  push:\n") || strings.Contains(desktop, "\n  push:\n") {
 		t.Fatal("production workflows must not run directly with a tag-shaped SignPath origin")
 	}
@@ -238,13 +236,13 @@ func TestProductionSigningRunsOnlyFromProtectedControlPlane(t *testing.T) {
 		`signing_preflight_verified: true`,
 		`needs: [authorize, signpath-preflight]`,
 	} {
-		if !strings.Contains(stable+"\n"+readTestFile(t, "../.github/workflows/release-stable-trigger.yml"), want) {
+		if !strings.Contains(stable+"\n"+readTestFile(t, "../testdata/upstream-release/workflows/release-stable-trigger.yml"), want) {
 			t.Errorf("stable relay is missing normal-release recovery guard %q", want)
 		}
 	}
 
 	for _, path := range []string{
-		"../.github/workflows/release-stable-trigger.yml",
+		"../testdata/upstream-release/workflows/release-stable-trigger.yml",
 	} {
 		relay := readTestFile(t, path)
 		for _, want := range []string{

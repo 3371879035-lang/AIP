@@ -2,7 +2,7 @@
 
 export const REMOTE_SCHEMA_FORMAT = "reasonix.remote.schema.v1" as const;
 export const REMOTE_PROTOCOL_VERSION = "1" as const;
-export const REMOTE_SCHEMA_HASH = "sha256:11239c7439acee145cc3e41c5978a6fb9934ccc544e9f501557556792846262b" as const;
+export const REMOTE_SCHEMA_HASH = "sha256:9e6946d39d1d4d0ee4a2ffd6bc0456707c1966b8284f9fc8ec0d16ce9f5bc1a0" as const;
 
 export const REMOTE_FIXED_RESOURCES = {
   "protocol": {
@@ -133,19 +133,10 @@ export type RemoteCapabilitiesHydrated = {
   };
 };
 
-export const REMOTE_EVENT_KINDS = ["aip_state_changed", "approval_request", "ask_request", "compaction_done", "compaction_started", "guardian_assessment", "mcp_surface_ready", "message", "notice", "phase", "reasoning", "retrying", "steer", "text", "tool_dispatch", "tool_progress", "tool_result", "turn_done", "turn_started", "usage"] as const;
+export const REMOTE_EVENT_KINDS = ["approval_request", "ask_request", "compaction_done", "compaction_started", "guardian_assessment", "mcp_surface_ready", "message", "notice", "phase", "reasoning", "retrying", "steer", "text", "tool_dispatch", "tool_progress", "tool_result", "turn_done", "turn_started", "usage"] as const;
 export const REMOTE_EVENT_EXTERNALIZABLE_JSON_POINTERS = ["/approval/reason", "/approval/subject", "/ask/questions/*/options/*/description", "/ask/questions/*/prompt", "/compaction/archive", "/compaction/summary", "/detail", "/err", "/guardian/rationale", "/reasoning", "/text", "/tool/args", "/tool/diff", "/tool/err", "/tool/output"] as const;
 export type RemoteEventKind = (typeof REMOTE_EVENT_KINDS)[number];
 export type RemoteEventRaw = {
-  "aip"?: {
-    "needsInput"?: boolean;
-    "risk"?: string;
-    "role"?: string;
-    "runId": string;
-    "stage": string;
-    "state": string;
-    "stopReason"?: string;
-  };
   "approval"?: {
     "fresh"?: boolean;
     "id": string;
@@ -227,7 +218,7 @@ export type RemoteEventRaw = {
     };
     "user_authorization"?: string;
   };
-  "kind": "aip_state_changed" | "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
+  "kind": "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
   "level"?: string;
   "memoryCitations"?: Array<{
     "id"?: string;
@@ -297,15 +288,6 @@ export type RemoteEventRaw = {
   };
 };
 export type RemoteEventHydrated = {
-  "aip"?: {
-    "needsInput"?: boolean;
-    "risk"?: string;
-    "role"?: string;
-    "runId": string;
-    "stage": string;
-    "state": string;
-    "stopReason"?: string;
-  };
   "approval"?: {
     "fresh"?: boolean;
     "id": string;
@@ -387,7 +369,7 @@ export type RemoteEventHydrated = {
     };
     "user_authorization"?: string;
   };
-  "kind": "aip_state_changed" | "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
+  "kind": "approval_request" | "ask_request" | "compaction_done" | "compaction_started" | "guardian_assessment" | "mcp_surface_ready" | "message" | "notice" | "phase" | "reasoning" | "retrying" | "steer" | "text" | "tool_dispatch" | "tool_progress" | "tool_result" | "turn_done" | "turn_started" | "usage";
   "level"?: string;
   "memoryCitations"?: Array<{
     "id"?: string;
@@ -527,7 +509,7 @@ export const REMOTE_ERROR_CONTRACTS = [
     "message": "The running daemon does not match the installed CLI.",
     "retryable": false,
     "action": "restart_daemon",
-    "suggestedCommand": "aip remote restart"
+    "suggestedCommand": "reasonix remote restart"
   },
   {
     "reasonixCode": "DIRECTORY_NOT_FOUND",
@@ -567,10 +549,10 @@ export const REMOTE_ERROR_CONTRACTS = [
   {
     "reasonixCode": "HOST_STOPPED",
     "jsonRpcCode": -32000,
-    "message": "AIP Remote is not running on the Host.",
+    "message": "Reasonix Remote is not running on the Host.",
     "retryable": true,
     "action": "run_command",
-    "suggestedCommand": "aip remote start"
+    "suggestedCommand": "reasonix remote start"
   },
   {
     "reasonixCode": "INVALID_PROFILE",
@@ -673,10 +655,10 @@ export const REMOTE_ERROR_CONTRACTS = [
   {
     "reasonixCode": "REMOTE_NOT_INSTALLED",
     "jsonRpcCode": -32000,
-    "message": "AIP Remote is not installed on the Host.",
+    "message": "Reasonix Remote is not installed on the Host.",
     "retryable": false,
     "action": "run_command",
-    "suggestedCommand": "aip remote install"
+    "suggestedCommand": "reasonix remote install"
   },
   {
     "reasonixCode": "REQUEST_ID_CONFLICT",
@@ -3080,15 +3062,6 @@ export type SessionCreateResultHydrated = {
 
 export type SessionEventRaw = {
   "event": {
-    "aip"?: {
-      "needsInput"?: boolean;
-      "risk"?: string;
-      "role"?: string;
-      "runId": string;
-      "stage": string;
-      "state": string;
-      "stopReason"?: string;
-    };
     "approval"?: {
       "fresh"?: boolean;
       "id": string;
@@ -3261,15 +3234,6 @@ export type SessionEventRaw = {
 };
 export type SessionEventHydrated = {
   "event": {
-    "aip"?: {
-      "needsInput"?: boolean;
-      "risk"?: string;
-      "role"?: string;
-      "runId": string;
-      "stage": string;
-      "state": string;
-      "stopReason"?: string;
-    };
     "approval"?: {
       "fresh"?: boolean;
       "id": string;
@@ -4350,15 +4314,6 @@ export type SessionSubscribeResultRaw = {
       "lastError"?: string | null;
       "lastOutcome"?: "cancelled" | "completed" | "failed" | "interrupted";
       "liveEvents": Array<{
-        "aip"?: {
-          "needsInput"?: boolean;
-          "risk"?: string;
-          "role"?: string;
-          "runId": string;
-          "stage": string;
-          "state": string;
-          "stopReason"?: string;
-        };
         "approval"?: {
           "fresh"?: boolean;
           "id": string;
@@ -4782,15 +4737,6 @@ export type SessionSubscribeResultHydrated = {
       "lastError"?: string;
       "lastOutcome"?: "cancelled" | "completed" | "failed" | "interrupted";
       "liveEvents": Array<{
-        "aip"?: {
-          "needsInput"?: boolean;
-          "risk"?: string;
-          "role"?: string;
-          "runId": string;
-          "stage": string;
-          "state": string;
-          "stopReason"?: string;
-        };
         "approval"?: {
           "fresh"?: boolean;
           "id": string;

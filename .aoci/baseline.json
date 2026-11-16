@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-10-23T12:41:14Z",
-  "updated_at": "2026-11-08T14:46:06Z",
+  "updated_at": "2026-11-16T16:09:36Z",
   "files": {
     ".codex/config.toml": {
       "role": "index",
@@ -88,9 +88,9 @@
     },
     ".github/workflows/codeql.yml": {
       "role": "index",
-      "sha256": "3100d40eedef1efdce84f84eb23138f41a54a65437a7906d856178bdba6409fc",
-      "size": 1251,
-      "normalized_sha256": "3100d40eedef1efdce84f84eb23138f41a54a65437a7906d856178bdba6409fc"
+      "sha256": "44edebeeeee97021e7fb70f914ce4006dc1cffd2d9dcdfc816a627291cb2c62a",
+      "size": 1773,
+      "normalized_sha256": "44edebeeeee97021e7fb70f914ce4006dc1cffd2d9dcdfc816a627291cb2c62a"
     },
     ".github/workflows/e2e-bot.yml": {
       "role": "index",
@@ -220,9 +220,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "fc73689bf514fb50d34e327fcb87003dbc5d7286056096b734058b98cffda41c",
-      "size": 312658,
-      "normalized_sha256": "fc73689bf514fb50d34e327fcb87003dbc5d7286056096b734058b98cffda41c"
+      "sha256": "e99a28c909643c3317608c06b682c64a7fdd54c6bc1e489a94e4b4b57901df0d",
+      "size": 312529,
+      "normalized_sha256": "e99a28c909643c3317608c06b682c64a7fdd54c6bc1e489a94e4b4b57901df0d"
     },
     "aoci.meta.txt": {
       "role": "index",

@@ -42,7 +42,7 @@ feature_request.yml[FO2T]: F:Collects feature proposals and upstream release-lin
 ===D:/AI编程项目/AIP-Clean-Core/.github/workflows/===
 cache-impact.yml[OQ5T]: F:Checks cache-sensitive PR metadata using trusted base-branch scripts | R:code:scripts/check-cache-impact.sh | A:pull_request_target main-v2 cache guard | S:Checks out base SHA rather than executing PR-head code
 ci.yml[OQ6L]: F:Defines path-gated Go, desktop, frontend, packaging and site CI for main-v2 | R:code:scripts/build-aip-windows.ps1,code:desktop/go.mod | A:OS test matrix,race,lint,Windows AIP package job | S:Root and desktop are separate Go modules; Windows package job uses AIP builder
-codeql.yml[OQ4T]: F:Schedules Go, JavaScript and Actions CodeQL analysis | R:- | A:main-v2 push and PR scans,weekly scan | S:-
+codeql.yml[OQ4T]: F:Schedules Go, JavaScript and Actions scans; skips unsupported private repositories | R:- | A:main push/PR,weekly,manual; licensed private opt-in via AIP_CODEQL_ENABLED | S:-
 e2e-bot.yml[OQ5S]: F:Retains comment-triggered upstream paid-provider E2E benchmark workflow | R:code:benchmarks/e2e/tasks/compaction/task.toml | A:/e2e,/e2e diff | S:Executes PR-head code only after trusted-author and environment gates
 issue-auto-label.yml[OO3T]: F:Classify new GitHub issues into fixed area, platform, and severity labels using a DeepSeek request. | R:code:.github/labeler.yml | A:issues opened/reopened,DEEPSEEK_API_KEY | S:Only labels from the allowed set are applied.
 issue-version-label.yml[OO3T]: F:Derives mutually exclusive v1/v2 issue labels from form and version data | R:code:.github/ISSUE_TEMPLATE/bug_report.yml | A:issues opened and edited | S:Exact version overrides the release-line dropdown
@@ -50,7 +50,6 @@ pr-auto-label.yml[OO3T]: F:Applies PR area labels from changed paths without exe
 pr-version-label.yml[OO2T]: F:Assigns exclusive upstream v1/v2 PR labels from base branch | R:- | A:v1 and main-v2 branch mapping | S:-
 release-notes.yml[OQ4T]: F:Validates release-note metadata and generator tests for affected PRs | R:code:scripts/release-notes.mjs,code:scripts/release-notes.test.mjs | A:Node release-note validation job | S:-
 stale-report-sweep.yml[OO3T]: F:Tests and conditionally runs the upstream stale-issue sweeper | R:code:scripts/stale-report-sweep.mjs | A:scheduled and manual sweep,dry-run input | S:Posting requires upstream identity and enable flag
-update-acknowledgments.yml[OO2T]: F:Refreshes README contributor tables and proposes a documentation PR | R:code:scripts/update-acknowledgments.mjs | A:weekly and manual contributor refresh | S:-
 update-star-history.yml[OO2T]: F:Regenerates and publishes upstream star-history SVG assets | R:code:scripts/update-star-history.mjs | A:scheduled chart branch update | S:Publishes only in the upstream repository
 
 ===D:/AI编程项目/AIP-Clean-Core/cmd/aip-execution/===

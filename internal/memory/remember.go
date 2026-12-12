@@ -34,8 +34,8 @@ func NewRememberTool(store Store) tool.Tool { return rememberTool{store: store} 
 func (rememberTool) Name() string { return "remember" }
 
 func (rememberTool) Description() string {
-	return "Save or update a durable background fact, not standing instructions or facts already in the repo. " +
-		"Check memory first to avoid duplicates. Use project scope by default; global only for cross-project facts. " +
+	return "Save or update a fact the user wants remembered beyond this conversation, not the current task. " +
+		"Check memory first to avoid duplicates. Use project scope unless the user requests sharing across projects. " +
 		"For feedback, retain the user's own words and scope, not inferred reasons or exceptions."
 }
 
@@ -48,7 +48,7 @@ func (rememberTool) Schema() json.RawMessage {
 			"name": {"type": "string", "description": "Recalled project/name.md or global/name.md reference to update, or new slug. Omit to derive from description."},
 			"title": {"type": "string", "description": "Index label; defaults to name."},
 			"description": {"type": "string", "description": "Specific one-line index summary."},
-			"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "Category of the fact."},
+			"type": {"type": "string", "enum": ["user", "feedback", "lesson", "project", "reference"], "description": "Use lesson for a reusable experience the user wants saved. Describe when it applies and a discriminating check, not project-specific details or a standing rule."},
 			"scope": {"type": "string", "enum": ["project", "global"], "description": "Omit to preserve existing scope or default new facts to project."},
 			"body": {"type": "string", "description": "Only the durable fact or preference. Preserve explicit limits and exact wording."}
 		},
@@ -63,6 +63,9 @@ func (t rememberTool) Execute(ctx context.Context, args json.RawMessage) (string
 	}
 	if in.Description == "" || in.Body == "" {
 		return "", fmt.Errorf("description and body are required")
+	}
+	if NormalizeType(in.Type) == TypeLesson && rememberRequestSensitive(in) {
+		return "", fmt.Errorf("omit private details before saving a reusable lesson")
 	}
 	scope := strings.ToLower(strings.TrimSpace(in.Scope))
 	if scope != "" && scope != string(FactScopeProject) && scope != string(FactScopeGlobal) {

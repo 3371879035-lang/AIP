@@ -319,7 +319,7 @@ func (h *TurnHost) startRun(ctx context.Context, request TurnRequest, prepared p
 		return Receipt{}, err
 	}
 	receipt, err := h.executeWithAcquiredActivity(ctx, preparedRun.run.ConversationID(), preparedRun.run.ID(), runLease, func(runCtx context.Context) (Receipt, error) {
-		return h.executeAttempt(runCtx, preparedRun.contract, preparedRun.run, preparedRun.attempt, preparedRun.grant, preparedRun.candidate, preparedRun.identity)
+		return h.executeAttempt(runCtx, preparedRun.contract, preparedRun.run, preparedRun.attempt, preparedRun.grant, preparedRun.candidate, preparedRun.identity, result.Lesson)
 	})
 	receipt.RequestID, receipt.TurnID, receipt.ConversationID = prepared.request.RequestID, prepared.request.TurnID, prepared.request.ConversationID
 	receipt.UnderstandingID, receipt.Understanding = result.UnderstandingID, result.Contract.Clone()
@@ -805,12 +805,12 @@ func (h *TurnHost) continueRun(ctx context.Context, runID string, identity event
 		guidance = append(guidance, "Independent repair diagnosis (not new authority): "+string(repairDiagnosis.Scope)+"\n"+repairDiagnosis.Explanation+"\n"+repairDiagnosis.NextStep)
 		guidance = append(guidance, "The user requested continuation. Use the diagnosis as advice, not a prescribed implementation or proof that the blocker is resolved. Check current facts and decide whether to inspect, change the approach, repair, or report a remaining prerequisite. The confirmed goal and permissions remain unchanged.")
 	}
-	receipt, err := h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate, identity, guidance...)
+	receipt, err := h.executeAttempt(ctx, contract, resumedRun, nextAttempt, grant, candidate, identity, proposal.Lesson, guidance...)
 	receipt.TurnID = resumedRun.ActionTurnID()
 	return receipt, err
 }
 
-func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity, observations ...string) (Receipt, error) {
+func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContractRevision, run work.RunRecord, attempt work.AttemptRecord, grant authority.Grant, candidate work.Candidate, identity eventIdentity, lesson string, observations ...string) (Receipt, error) {
 	identity.runID = run.ID()
 	identity.attemptID = attempt.ID()
 	sourceWorkspace := run.SourceWorkspace()
@@ -847,7 +847,7 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	executionRequest.Review = review.observe
 	inputOwner, acceptsInput := h.dependencies.Decider.(workInputOwner)
 	if acceptsInput {
-		executionRequest.Preferences = inputOwner.WorkFeedback(sourceWorkspace, grant)
+		executionRequest.Preferences, executionRequest.RepairAnalogy = inputOwner.WorkMemory(sourceWorkspace, grant, lesson)
 		executionRequest.DeliveryPreference = inputOwner.DeliveryPreferenceTool(run.ConversationID(), run.ID(), contract.ID())
 		executionRequest.AdditionalInputs = func() ([]work.InputArtifact, error) {
 			return inputOwner.WorkInputArtifacts(run.ConversationID(), run.ID())

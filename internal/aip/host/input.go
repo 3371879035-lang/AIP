@@ -17,7 +17,7 @@ type workInputOwner interface {
 	ReceiveInput(context.Context, string, string, []provider.Message) ([]provider.Message, error)
 	HasPendingInput(string, string) (bool, error)
 	WorkInputArtifacts(string, string) ([]work.InputArtifact, error)
-	WorkFeedback(string, authority.Grant) []string
+	WorkMemory(string, authority.Grant, string) ([]string, string)
 	DeliveryPreference(string, string, string, bool) (bool, error)
 	DeliveryPreferenceTool(string, string, string) tool.Tool
 }

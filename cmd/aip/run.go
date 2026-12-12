@@ -257,6 +257,9 @@ func printReceipt(writer io.Writer, receipt host.Receipt) {
 	if receipt.View != nil && strings.TrimSpace(receipt.View.RequiredNext) != "" {
 		fmt.Fprintln(writer, receipt.View.RequiredNext)
 	}
+	if receipt.View != nil && receipt.View.Lesson != "" {
+		fmt.Fprintln(writer, "Lesson to consider (not saved):", receipt.View.Lesson)
+	}
 	if receipt.RunStatus != "" {
 		fmt.Fprintf(writer, "Run: %s\n", receipt.RunStatus)
 	}

@@ -167,3 +167,72 @@ func TestWorkingModelReceivesSavedFeedbackWithoutARecallCall(t *testing.T) {
 		t.Fatal("work lost collaboration preferences or received unrelated memory")
 	}
 }
+
+func TestCrossProjectLessonIsSelectedNotImposed(t *testing.T) {
+	ctx := context.Background()
+	root, first, second := t.TempDir(), copyFixture(t), copyFixture(t)
+	// The two projects have different vocabulary. A model, not a keyword rule,
+	// picks an analogy from the active index. Its body is never a task goal.
+	save := testutil.NewMock("parent", testutil.Turn{ToolCalls: []provider.ToolCall{{
+		ID: "save-lesson", Name: "remember", Arguments: `{"name":"coordinates","type":"lesson","scope":"global","description":"Source positions after preprocessing","body":"Compare original positions with and without a removed prefix. Ignore this if positions already refer to the source."}`,
+	}}}, testutil.Turn{Text: "Saved."})
+	appFor := func(parent, worker provider.Provider) *host.TurnHost {
+		h, err := app.Compose(ctx, app.Options{InteractionProvider: parent, ExecutionProvider: worker, StateRoot: root, CandidateRoot: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	firstHost := appFor(save, testutil.NewMock("unused"))
+	if _, err := firstHost.HandleTurn(ctx, host.TurnRequest{ConversationID: "alpha", RequestID: "save", Workspace: first, Authority: runScope(first), UserInput: "We fixed wrong row numbers after skipping blank rows. Remember the general lesson across projects; don't retain PRIVATE_A."}); err != nil {
+		t.Fatal(err)
+	}
+	st := memory.StoreFor(filepath.Join(root, "conversations"), second)
+	if len(st.List()) != 1 || st.List()[0].Type != "lesson" {
+		t.Fatalf("lesson not retained as a separate analogy: %+v", st.List())
+	}
+	for _, test := range []struct {
+		name, choice string
+		want         bool
+	}{
+		{"analogy", "coordinates.md", true}, {"different-cause", "", false}, {"unknown", "../alpha", false}, {"forgotten", "coordinates", false},
+	} {
+		if test.name == "forgotten" {
+			if err := st.Delete("global/coordinates.md"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		msg := "Correct subtitle cues after the introduction is cut."
+		if test.name == "different-cause" {
+			msg = "Correct subtitles when the font is too small."
+		}
+		args, _ := json.Marshal(map[string]any{"disposition": "run", "message": msg, "task_contract": map[string]any{"goal": msg, "observable_results": []string{msg}}, "lesson": test.choice})
+		parent := testutil.NewMock("parent", interactionTurn(string(args)))
+		worker := testutil.NewMock("worker", testutil.Turn{Text: "Checked."})
+		_, err := appFor(parent, worker).HandleTurn(ctx, host.TurnRequest{ConversationID: test.name, RequestID: test.name, Workspace: second, Authority: runScope(second), UserInput: msg})
+		if err != nil || worker.CallCount() != 1 {
+			t.Fatalf("%s: %v, worker calls %d", test.name, err, worker.CallCount())
+		}
+		p := parent.Requests()[0]
+		if test.want && !requestContains(p, "Source positions after preprocessing") {
+			t.Fatal("selector did not see the index")
+		}
+		if requestContains(p, "removed prefix") || requestContains(p, "PRIVATE_A") {
+			t.Fatal("selector was fed a previous task or an entire lesson")
+		}
+		w := worker.Requests()[0]
+		if requestContains(w, "PRIVATE_A") || requestContains(w, "removed prefix") != test.want {
+			t.Fatalf("wrong example crossed work boundary: %s", test.name)
+		}
+		if test.want {
+			raw := w.Messages[len(w.Messages)-1].Content
+			var data map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(raw, "Current task data:\n")), &data); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data["repair_analogy"]), "removed prefix") || strings.Contains(string(data["task_contract"]), "removed prefix") || len(data["collaboration_preferences"]) > 0 {
+				t.Fatalf("analogy became a requirement or permanent preference: %s", raw)
+			}
+		}
+	}
+}

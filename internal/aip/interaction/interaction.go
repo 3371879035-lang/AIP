@@ -48,6 +48,7 @@ type Request struct {
 type Result struct {
 	Disposition     Disposition         `json:"disposition"`
 	Message         string              `json:"message"`
+	Lesson          string              `json:"lesson,omitempty"` // optional memory reference, outside the contract
 	Contract        *work.ContractDraft `json:"task_contract,omitempty"`
 	RunID           string              `json:"run_id,omitempty"`
 	BaseContractID  string              `json:"base_contract_id,omitempty"`

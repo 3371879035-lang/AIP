@@ -32,6 +32,13 @@ is delivered as unverified. Choose **独立复核成果** to inspect the saved r
 the same Run without rerunning implementation or application. Independent diagnosis
 after repeated implementation failures remains enabled.
 
+**Across projects:** ask AIP to remember a cause and a way to check it in
+other projects. A successful on-demand inspection can also suggest a lesson
+for you to consider. The interaction model can select a relevant entry from
+the memory index for a new task. The worker receives it as a hypothesis,
+not a permanent preference, an instruction or evidence. You can ask AIP to
+correct or forget it.
+
 ## Command Line
 
 ```powershell

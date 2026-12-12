@@ -65,7 +65,8 @@ test('workspace permissions are user choices, isolated by conversation, and not 
 
 test('independent review is an explicit same-Run action, not another worker submission', async t => {
   const reviews=[];
-  const s=await shell(t,{Continue:async(id,request)=>{reviews.push({id,request});return {...receipt(id),verification:'verified',delivery:'delivered',view:{candidate:'result'}};}});
+  const lesson='Compare the final file with the <source> before blaming the importer.';
+  const s=await shell(t,{Continue:async(id,request)=>{reviews.push({id,request});return {...receipt(id),verification:'verified',delivery:'delivered',view:{candidate:'result',lesson}};}});
   s.w.acceptReceipt({...receipt('a'),verification:'unverified',delivery:'delivered',view:{candidate:'result'}});
   assert.equal(reviews.length,0);
   const button=Array.from(s.get('runActions').children).find(b=>b.textContent==='独立复核成果');
@@ -77,6 +78,15 @@ test('independent review is an explicit same-Run action, not another worker subm
   assert.equal(s.submissions.length,0);
   assert.equal(s.applies.length,0);
   assert.equal(s.w.sessionState().receipt.verification,'verified');
+  const details=s.get('runActions').querySelector('details');
+  assert.equal(details.open,false);
+  assert.equal(details.querySelector('p').textContent,lesson);
+  await s.activate('b');
+  assert.equal(s.get('runActions').querySelector('details'),null);
+  await s.activate('a');
+  s.w.acceptReceipt({...receipt('a'),verification:'unverified',view:{lesson}});
+  assert.equal(s.get('runActions').querySelector('details'),null);
+  assert.equal(s.submissions.length,0);
 });
 
 test('result review opens the Host result without applying it or calling the model', async t => {

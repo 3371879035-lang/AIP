@@ -559,6 +559,17 @@ function renderReceipt() {
   if (!view.busy && !view.approvals.size) {
     addResultActions(actions, activeSession(), receipt);
     if (receipt.view?.candidate && ["completed", "blocked"].includes(receipt.run_status)) addAction(actions, "独立复核成果", () => continueWork(true), false);
+    if (receipt.verification === "verified" && receipt.view?.lesson) {
+      const details = document.createElement("details");
+      const label = document.createElement("summary");
+      const lesson = document.createElement("p"), hint = document.createElement("p");
+      label.textContent = "值得借鉴的经验";
+      lesson.textContent = receipt.view.lesson;
+      hint.className = "subtle";
+      hint.textContent = "不会自动写入记忆。想在其他项目参考时，可以说：“跨项目记住这条经验。”";
+      details.append(label, lesson, hint);
+      actions.appendChild(details);
+    }
   }
   renderWorkReport();
 }

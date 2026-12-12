@@ -152,8 +152,7 @@ func (s *Set) BackgroundBlock() string {
 	if idx := strings.TrimSpace(s.Index); idx != "" {
 		b.WriteString("\n## Background memory index\n\n")
 		b.WriteString("Facts you saved in earlier sessions. They reflect what was true when written and may now be stale — treat them as background, not standing instructions. " +
-			"Read a relevant linked fact with the `memory` tool, and before acting on one that names a file, function, or flag, verify it still exists. " +
-			"Save new durable facts with the `remember` tool; archive ones that turn out wrong with `forget`.\n\n")
+			"Use `memory` to read a relevant entry. Check its assumptions against the current project.\n\n")
 		b.WriteString(idx)
 	}
 	return strings.TrimSpace(b.String())

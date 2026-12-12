@@ -61,7 +61,7 @@ func NewInspectionHarnessWithWorkspace(model provider.Provider, root string) (*I
 var submitInspection = provider.ToolSchema{
 	Name:        "aip_submit_inspection",
 	Description: "Assess the task using independent observations. This is an assessment report, not a defects-only list.",
-	Parameters:  json.RawMessage(`{"type":"object","properties":{"findings":{"type":"array","minItems":1,"description":"Assess acceptance_conditions, including pass and unavailable, not only failures. Quote a part separately when only that part is established. An empty list is not a valid report.","items":{"type":"object","properties":{"id":{"type":"string"},"condition":{"type":"string","description":"Copy an acceptance_conditions target exactly, or quote an assessed part of it exactly. Other diagnostics do not create task requirements."},"status":{"type":"string","enum":["pass","fail","unavailable"]},"scope":{"type":"string","enum":["artifact","execution","work_history","unknown"],"description":"What the condition claims, not what evidence happens to be available. artifact: final content/structure; execution: behavior of an actual inspected process; work_history: what happened throughout implementation; unknown: cannot determine."},"explanation":{"type":"string","description":"Explain what the observations establish and any verification-method limitations. A method limitation is not an extra task requirement."},"unverified_parts":{"type":"array","items":{"type":"string","minLength":1},"description":"Exact quotations from condition of every part not established by the observations, including parts outside scope. Use [] when the whole original condition is established. Do not paraphrase, add requirements or put method caveats here; explain reasons in explanation."},"observation_ids":{"type":"array","items":{"type":"string"}}},"required":["id","condition","status","scope","explanation","unverified_parts","observation_ids"],"additionalProperties":false}}},"required":["findings"],"additionalProperties":false}`),
+	Parameters:  json.RawMessage(`{"type":"object","properties":{"findings":{"type":"array","minItems":1,"description":"Assess acceptance_conditions, including pass and unavailable, not only failures. Quote a part separately when only that part is established. An empty list is not a valid report.","items":{"type":"object","properties":{"id":{"type":"string"},"condition":{"type":"string","description":"Copy an acceptance_conditions target exactly, or quote an assessed part of it exactly. Other diagnostics do not create task requirements."},"status":{"type":"string","enum":["pass","fail","unavailable"]},"scope":{"type":"string","enum":["artifact","execution","work_history","unknown"],"description":"What the condition claims, not what evidence happens to be available. artifact: final content/structure; execution: behavior of an actual inspected process; work_history: what happened throughout implementation; unknown: cannot determine."},"explanation":{"type":"string","description":"Explain what the observations establish and any verification-method limitations. A method limitation is not an extra task requirement."},"lesson":{"type":"string","description":"Optional for one substantiated pass: if a non-obvious fix was observed, state when it may transfer, what worked and a check that could rule it out. Match the conversation language. Omit routine advice, project details and private data."},"unverified_parts":{"type":"array","items":{"type":"string","minLength":1},"description":"Exact quotations from condition of every part not established by the observations, including parts outside scope. Use [] when the whole original condition is established. Do not paraphrase, add requirements or put method caveats here; explain reasons in explanation."},"observation_ids":{"type":"array","items":{"type":"string"}}},"required":["id","condition","status","scope","explanation","unverified_parts","observation_ids"],"additionalProperties":false}}},"required":["findings"],"additionalProperties":false}`),
 }
 
 const inspectionPrompt = `Independently check the result the user will actually get. Look for a concrete counterexample to the main assumption, not just evidence that the implementation agrees with its own tests.
@@ -439,6 +439,7 @@ func decodeInspection(raw string, observations *inspectionObservations) ([]Findi
 			Status          FindingStatus `json:"status"`
 			Scope           string        `json:"scope"`
 			Explanation     string        `json:"explanation"`
+			Lesson          string        `json:"lesson"`
 			UnverifiedParts []string      `json:"unverified_parts"`
 			ObservationIDs  []string      `json:"observation_ids"`
 		} `json:"findings"`
@@ -528,6 +529,9 @@ func decodeInspection(raw string, observations *inspectionObservations) ([]Findi
 		if evidenceProblem == "" && item.Status == FindingPass && (item.UnverifiedParts == nil || len(item.UnverifiedParts) != 0) {
 			finding.Status = FindingUnavailable
 			evidenceProblem = "inspection does not establish the full condition"
+		}
+		if finding.Status == FindingPass && secrets.Redact(item.Lesson) == item.Lesson {
+			finding.Lesson = strings.TrimSpace(item.Lesson)
 		}
 		boundary := ""
 		network := ""

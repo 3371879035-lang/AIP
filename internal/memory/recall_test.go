@@ -54,7 +54,7 @@ func TestRecallToolSchemaIsCacheStable(t *testing.T) {
 			"operation": {"type": "string", "enum": ["search", "read", "list"]},
 			"query": {"type": "string", "description": "Search query for operation=search."},
 			"name": {"type": "string", "description": "For read: stable id, project/name.md, global/name.md or slug."},
-			"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "Optional memory type filter for search or list."},
+			"type": {"type": "string", "enum": ["user", "feedback", "lesson", "project", "reference"], "description": "Optional memory type filter for search or list."},
 			"scope": {"type": "string", "enum": ["project", "global"], "description": "Optional scope filter for search or list."},
 			"limit": {"type": "integer", "description": "Maximum search/list results to return, default 8, max 20."}
 		},

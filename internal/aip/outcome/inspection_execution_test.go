@@ -46,12 +46,15 @@ func TestInspectionUsesExecutionEvidenceWithoutPromotingItToHistoryOrFinalArtifa
 				t.Fatal(err)
 			}
 			r.ExecutionEvidence = []outcome.EvidenceRecord{record}
-			raw, _ := json.Marshal(map[string]any{"findings": []any{map[string]any{"id": "check", "condition": "the report exists", "status": tc.status, "scope": tc.scope, "explanation": "Judgment from actual returned output only.", "unverified_parts": []string{}, "observation_ids": []string{record.ID()}}}})
+			raw, _ := json.Marshal(map[string]any{"findings": []any{map[string]any{"id": "check", "condition": "the report exists", "status": tc.status, "scope": tc.scope, "lesson": "Test a hypothesis.", "explanation": "Judgment from actual returned output only.", "unverified_parts": []string{}, "observation_ids": []string{record.ID()}}}})
 			model := testutil.NewMock("checker", inspectCall("finish", "aip_submit_inspection", string(raw)))
 			h, _ := outcome.NewInspectionHarness(model)
 			findings, err := h.Verify(context.Background(), r)
 			if err != nil || len(findings) != 1 || findings[0].Status != tc.want {
 				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			if (findings[0].Lesson != "") != (tc.want == outcome.FindingPass) {
+				t.Fatal("lesson was not tied to a supported pass")
 			}
 			payload := model.Requests()[0].Messages[1].Content
 			if !strings.Contains(payload, "observed output") || strings.Contains(payload, "private justification") || strings.Contains(payload, "auth_tag") || strings.Contains(payload, "ghp_abcdefghijklmnopqrstuvwxyz") {

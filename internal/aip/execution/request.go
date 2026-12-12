@@ -29,6 +29,7 @@ type Request struct {
 	Sink               event.Sink
 	Observations       []string
 	Preferences        []string
+	RepairAnalogy      string
 	// ContextPath is Host-owned private history, outside the candidate tree.
 	ContextPath string
 	// Session and SaveMessages are supplied by the conversation owner. Execution

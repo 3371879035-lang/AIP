@@ -88,7 +88,7 @@ func AssessRememberWrite(store Store, args json.RawMessage) RememberAssessment {
 
 func rememberRequestSensitive(in rememberRequest) bool {
 	text := strings.Join([]string{in.Name, in.Title, in.Description, in.Body}, "\n")
-	if secrets.Redact(text) != text || rememberEmailPattern.MatchString(text) {
+	if secrets.Redact(text) != text || rememberEmailPattern.MatchString(text) || localHomePath.MatchString(text) {
 		return true
 	}
 	upper := strings.ToUpper(text)

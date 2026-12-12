@@ -46,11 +46,14 @@ func TestDefaultDeliveryDoesNotCallIndependentModel(t *testing.T) {
 		t.Fatalf("default delivery: %q %v", data, err)
 	}
 	worker.Append(testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "observed-result", Name: "read_file", Arguments: `{"path":"result.txt"}`}}},
-		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspection", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"result","condition":"Update result.txt to after.","status":"pass","scope":"artifact","explanation":"The sealed result.txt contains after.","unverified_parts":[],"observation_ids":["observed-result"]}]}`}}})
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "inspection", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"result","condition":"Update result.txt to after.","status":"pass","scope":"artifact","explanation":"The sealed result.txt contains after.","unverified_parts":[],"observation_ids":["observed-result"],"lesson":"Check the final artifact, not the staging copy."}]}`}}})
 	review := host.TurnRequest{ConversationID: "default-delivery", RequestID: "review", ContinueRunID: receipt.RunID, VerificationOnly: true}
 	verified, err := h.HandleTurn(context.Background(), review)
 	if err != nil || verified.Verification != outcome.Verified || verified.RunID != receipt.RunID || verified.AttemptID != receipt.AttemptID || verified.DeliveryID != receipt.DeliveryID || verified.Delivery != outcome.Delivered {
 		t.Fatalf("on-demand review lost work or delivery: %+v %v", verified, err)
+	}
+	if receipt.View.Lesson != "" || verified.View.Lesson != "Check the final artifact, not the staging copy." {
+		t.Fatal("a lesson should only be suggested by the requested, successful inspection")
 	}
 	if len(worker.Requests()) != 4 || interaction.CallCount() != 1 {
 		t.Fatal("review reran work or interaction")
@@ -82,7 +85,7 @@ func TestDefaultDeliveryDoesNotCallIndependentModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rechecked.Verification != outcome.Unverified || rechecked.View.Summary == receipt.View.Summary || rechecked.View.RequiredNext == receipt.View.RequiredNext || rechecked.DeliveryID != receipt.DeliveryID {
+	if rechecked.Verification != outcome.Unverified || rechecked.View.Lesson != "" || rechecked.View.Summary == receipt.View.Summary || rechecked.View.RequiredNext == receipt.View.RequiredNext || rechecked.DeliveryID != receipt.DeliveryID {
 		t.Errorf("an inconclusive review looked like an unrequested one or changed delivery: %+v", rechecked.View)
 	}
 	restored, err := h.InspectRun("default-delivery", receipt.RunID)

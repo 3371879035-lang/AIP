@@ -322,3 +322,27 @@ func TestImportDiamondAndCycle(t *testing.T) {
 		t.Errorf("expected import cycle to be detected and reported. Body:\n%s", bodyCycle)
 	}
 }
+
+func TestWorkingLessonMatchesVisibleIndexAndScope(t *testing.T) {
+	root := t.TempDir()
+	here, there := StoreFor(root, t.TempDir()), StoreFor(root, t.TempDir())
+	for _, item := range []Memory{
+		{Name: "global/case.md", Scope: FactScopeGlobal, Type: TypeLesson, Description: "Shared index", Body: "shared"},
+		{Name: "project/case.md", Scope: FactScopeProject, Type: TypeLesson, Description: "Local index", Body: "local"},
+		{Name: "mine", Scope: FactScopeProject, Type: TypeLesson, Description: "Local only", Body: "private"},
+		{Name: "rule", Scope: FactScopeGlobal, Type: TypeFeedback, Description: "My preference", Body: "brief"},
+	} {
+		if _, err := here.Save(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(here.Index(), "Local index") || here.WorkingLesson("case.md") != "local" || here.WorkingLesson("global/case.md") != "" {
+		t.Fatalf("index and handoff disagree: %s", here.Index())
+	}
+	if there.WorkingLesson("global/case.md") != "shared" || there.WorkingLesson("mine") != "" || there.WorkingLesson("rule") != "" || there.WorkingLesson("../case.md") != "" {
+		t.Fatal("handoff crossed a scope or type boundary")
+	}
+	if err := here.Delete("project/case.md"); err != nil || here.WorkingLesson("case") != "shared" {
+		t.Fatal("deleted local override still shadows global", err)
+	}
+}

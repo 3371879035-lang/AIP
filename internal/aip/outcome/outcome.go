@@ -51,6 +51,8 @@ type Finding struct {
 	// A user-relevant counterexample from the reviewer. Only Status, not this
 	// explanation, determines what the observations establish.
 	Concern string `json:"concern,omitempty"`
+	// A possible analogy for future work, never an assessment or instruction.
+	Lesson string `json:"lesson,omitempty"`
 }
 
 func (f Finding) Validate() error {

@@ -15,6 +15,7 @@ type View struct {
 	Summary string `json:"summary"`
 	// Report is the model's public explanation, not a verification finding.
 	Report string `json:"report,omitempty"`
+	Lesson string `json:"lesson,omitempty"`
 	// StopReason is the Run owner's recorded reason, for technical details only.
 	StopReason               string                       `json:"stop_reason,omitempty"`
 	RequiredNext             string                       `json:"required_next,omitempty"`
@@ -64,6 +65,9 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 			continue
 		}
 		reviewed = true
+		if run.Status() == work.RunCompleted && verification == outcome.Verified && f.Required && f.Status == outcome.FindingPass && view.Lesson == "" {
+			view.Lesson = f.Lesson
+		}
 		if f.Concern != "" {
 			label := "待核实："
 			if f.Status == outcome.FindingFail {

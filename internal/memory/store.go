@@ -38,13 +38,14 @@ type Type string
 const (
 	TypeUser      Type = "user"      // who the user is: role, preferences, expertise
 	TypeFeedback  Type = "feedback"  // guidance on how to work (with why + how-to-apply)
+	TypeLesson    Type = "lesson"    // a conditional analogy, not an instruction or project fact
 	TypeProject   Type = "project"   // ongoing work / goals / constraints not in the code
 	TypeReference Type = "reference" // pointers to external resources (URLs, tickets)
 )
 
 // validTypes is the closed set the `remember` tool accepts; anything else
 // normalises to TypeProject.
-var validTypes = map[Type]bool{TypeUser: true, TypeFeedback: true, TypeProject: true, TypeReference: true}
+var validTypes = map[Type]bool{TypeUser: true, TypeFeedback: true, TypeLesson: true, TypeProject: true, TypeReference: true}
 
 // NormalizeType coerces an arbitrary string to a known Type, defaulting to
 // TypeProject so a sloppy tool argument never blocks a save.
@@ -135,9 +136,9 @@ func (s Store) dirs() []string {
 // Index returns the MEMORY.md contents (the per-line index of saved memories),
 // or "" if there are none yet. This is what loads into the cached prefix.
 // When both GlobalDir and Dir have indexes, they are merged with deduplication
-// (global first).
+// (project overrides global, matching Read).
 func (s Store) Index() string {
-	memories := s.List()
+	memories := s.listPreferring(FactScopeProject)
 	if len(memories) == 0 {
 		return ""
 	}
@@ -555,35 +556,22 @@ func renderIndexLine(name string, m Memory) string {
 // merging results. Files that fail to parse are skipped so one bad file never
 // hides the rest.
 func (s Store) List() []Memory {
-	if s.Dir == "" && s.GlobalDir == "" {
-		return nil
-	}
-	var out []Memory
-	seen := map[string]bool{}
-	for _, dir := range s.dirs() {
-		if dir == "" {
+	// Preserve the global-first behavior of the legacy memory panel.
+	return s.listPreferring(FactScopeGlobal)
+}
+
+func (s Store) listPreferring(scope FactScope) []Memory {
+	all := s.ListAll()
+	out := all[:0]
+	for _, m := range all {
+		if n := len(out); n > 0 && out[n-1].Name == m.Name {
+			if m.Scope == scope {
+				out[n-1] = m
+			}
 			continue
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() || e.Name() == indexFile || !strings.HasSuffix(e.Name(), ".md") {
-				continue
-			}
-			if m, ok := loadMemory(filepath.Join(dir, e.Name())); ok {
-				if m.Scope == "" {
-					m.Scope = s.scopeForDir(dir)
-				}
-				if !seen[m.Name] {
-					out = append(out, m)
-					seen[m.Name] = true
-				}
-			}
-		}
+		out = append(out, m)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -717,6 +705,20 @@ func (s Store) WorkingFeedback() []string {
 		}
 	}
 	return feedback
+}
+
+// WorkingLesson resolves only an active lesson from this workspace's memory.
+// A model selects an index entry, never a filename to open or text to inject.
+func (s Store) WorkingLesson(ref string) string {
+	if ref = strings.TrimSpace(ref); ref == "" {
+		return ""
+	}
+	for _, m := range s.listPreferring(FactScopeProject) {
+		if m.Type == TypeLesson && (m.Name == strings.TrimSuffix(ref, ".md") || providerMemoryReference(m) == ref) {
+			return m.Body
+		}
+	}
+	return ""
 }
 
 // ListArchived returns archived memories parsed from .archive/, newest first.

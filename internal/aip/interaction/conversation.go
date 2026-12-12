@@ -46,6 +46,7 @@ type committedTurn struct {
 	Disposition            Disposition         `json:"disposition"`
 	RunID                  string              `json:"run_id,omitempty"`
 	BaseContractID         string              `json:"base_contract_id,omitempty"`
+	Lesson                 string              `json:"lesson,omitempty"`
 	Message                string              `json:"message"`
 	Contract               *work.ContractDraft `json:"task_contract,omitempty"`
 	UnderstandingID        string              `json:"understanding_id,omitempty"`
@@ -155,7 +156,7 @@ func (state *conversationState) commit(request Request, modelInput string, resul
 	state.Turns = append(state.Turns, committedTurn{
 		Sequence: uint64(len(state.Turns) + 1), RequestID: request.RequestID, RequestHash: hash,
 		TurnID: request.TurnID, UserInput: request.UserInput, ModelInput: modelInput,
-		Disposition: result.Disposition, Message: result.Message, RunID: result.RunID, BaseContractID: result.BaseContractID,
+		Disposition: result.Disposition, Message: result.Message, RunID: result.RunID, BaseContractID: result.BaseContractID, Lesson: result.Lesson,
 		Contract: result.Contract.Clone(), UnderstandingID: result.UnderstandingID,
 		ConfirmedUnderstanding: request.ConfirmUnderstandingID != "",
 		Inputs:                 append([]work.InputArtifact(nil), request.Inputs...),
@@ -172,7 +173,7 @@ func (state *conversationState) commit(request Request, modelInput string, resul
 
 func (turn committedTurn) result() Result {
 	return Result{
-		Disposition: turn.Disposition, Message: turn.Message, RunID: turn.RunID, BaseContractID: turn.BaseContractID,
+		Disposition: turn.Disposition, Message: turn.Message, RunID: turn.RunID, BaseContractID: turn.BaseContractID, Lesson: turn.Lesson,
 		Contract: turn.Contract.Clone(), UnderstandingID: turn.UnderstandingID, TurnID: turn.TurnID,
 	}
 }

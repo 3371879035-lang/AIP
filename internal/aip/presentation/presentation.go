@@ -18,6 +18,7 @@ type View struct {
 	StopReason               string                       `json:"stop_reason,omitempty"`
 	RequiredNext             string                       `json:"required_next,omitempty"`
 	Candidate                string                       `json:"candidate,omitempty"`
+	BackupCount              int                          `json:"backup_count,omitempty"`
 	Verification             outcome.VerificationStrength `json:"verification"`
 	Limits                   []string                     `json:"limits,omitempty"`
 	Conflicts                []string                     `json:"conflicts,omitempty"`
@@ -42,6 +43,9 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		view.Candidate = delivery.CandidatePath()
 		view.Limits = delivery.RemainingLimits()
 		for _, item := range delivery.ApplicationItems() {
+			if item.BackupPath != "" {
+				view.BackupCount++
+			}
 			if item.State == outcome.ApplicationConflicted {
 				view.Conflicts = append(view.Conflicts, item.Path)
 			}
@@ -69,8 +73,8 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 			view.Summary = "已有结果，部分事项尚未验证。"
 			view.RequiredNext = "使用结果前，请查看尚未验证的事项。"
 		case outcome.Unverified:
-			view.Summary = "已有结果，但尚未通过验证。"
-			view.RequiredNext = "使用结果前，请查看验证限制。"
+			view.Summary = "已有结果，尚未验证。"
+			view.RequiredNext = "需要确认时，可独立复核已有成果。"
 		}
 	default:
 		return View{}, fmt.Errorf("invalid Run status %q", run.Status())
@@ -93,11 +97,8 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		default:
 			view.Summary += "交付已记录。"
 		}
-		for _, item := range delivery.ApplicationItems() {
-			if item.BackupPath != "" {
-				view.Summary += "原内容已备份。"
-				break
-			}
+		if view.BackupCount > 0 {
+			view.Summary += "原内容已备份。"
 		}
 	}
 	view.TechnicalDetailAvailable = view.TechnicalDetailAvailable || view.StopReason != ""

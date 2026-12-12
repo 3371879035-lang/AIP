@@ -84,6 +84,32 @@ func validateProtocolFinalJSON(call provider.ToolCall) error {
 	return nil
 }
 
+func TestProtocolPrivateTextDoesNotSurviveToolOutputOrResume(t *testing.T) {
+	ctx := WithPrivateTextFilter(context.Background(), strings.NewReplacer("private-marker", "[hidden]").Replace)
+	model := testutil.NewMock("local",
+		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},
+		testutil.Turn{Text: "done"})
+	registry := tool.NewRegistry()
+	registry.Add(&protocolTool{name: "read", value: "public observation: private-marker"})
+	history := []provider.Message{{Role: provider.RoleUser, Content: "previous private-marker"}}
+	result, err := RunProtocol(ctx, ProtocolRequest{
+		Provider: model, Tools: registry, Gate: protocolGate{allow: true}, Messages: history, ContextData: "document private-marker",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range model.Requests() {
+		for _, m := range request.Messages {
+			if strings.Contains(m.Content, "private-marker") {
+				t.Fatal("private text reached the model")
+			}
+		}
+	}
+	if !strings.Contains(result.Messages[2].Content, "public observation: [hidden]") || history[0].Content != "previous private-marker" {
+		t.Fatal("filter should preserve the public result and the caller's original history")
+	}
+}
+
 func TestProtocolRefreshesContextDataWithoutPersistingAnotherHistory(t *testing.T) {
 	model := testutil.NewMock("context-data",
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "read-1", Name: "read", Arguments: `{}`}}},

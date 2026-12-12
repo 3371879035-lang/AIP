@@ -21,6 +21,14 @@ const (
 	Custom     Profile = "custom"
 )
 
+// WorkspaceOptions selects the editable parts of Auto. The CLI can instead
+// supply a complete explicit Custom scope; the two are never merged.
+type WorkspaceOptions struct {
+	Ask      bool `json:"ask"`
+	Commands bool `json:"commands"`
+	Apply    bool `json:"apply"`
+}
+
 // Selection is a user decision, not a Worker proposal. AccessRoots extend
 // writes beyond the task candidate in full-access mode. Standard local reads
 // use the existing permission policy, not a per-task evidence allowlist.
@@ -29,6 +37,7 @@ type Selection struct {
 	Network     bool
 	AccessRoots []string
 	Custom      *Scope
+	Options     *WorkspaceOptions
 }
 
 // ScopeFingerprint identifies the complete normalized product Authority
@@ -74,7 +83,7 @@ func ScopeFingerprint(scope Scope) (string, error) {
 }
 
 func (s Selection) IsZero() bool {
-	return s.Profile == "" && !s.Network && len(s.AccessRoots) == 0 && s.Custom == nil
+	return s.Profile == "" && !s.Network && len(s.AccessRoots) == 0 && s.Custom == nil && s.Options == nil
 }
 
 // CompileSelection is the only translation from product permission choices
@@ -84,24 +93,36 @@ func CompileSelection(selection Selection, workspace string, inputs []work.Input
 		return Scope{}, nil
 	}
 	var scope Scope
-	if selection.Profile == Custom {
-		if selection.Custom == nil || selection.Network || len(selection.AccessRoots) != 0 {
+	if selection.Custom != nil {
+		if selection.Profile != Custom || selection.Options != nil || selection.Network || len(selection.AccessRoots) != 0 {
 			return Scope{}, fmt.Errorf("custom selection requires only an explicit Scope")
 		}
 		scope = *selection.Custom
 	} else {
-		if selection.Custom != nil || (selection.Profile != FullAccess && len(selection.AccessRoots) != 0) {
+		if (selection.Profile == Custom) != (selection.Options != nil) || (selection.Profile != FullAccess && len(selection.AccessRoots) != 0) {
 			return Scope{}, fmt.Errorf("selection contains conflicting permission fields")
 		}
 		policy := permission.New("allow", nil, nil, nil).WithAllowDynamicBashFallback(true)
 		switch selection.Profile {
 		case Protected:
 			policy.Mode = permission.Deny
-		case Auto, FullAccess:
-			scope.Capabilities = append(scope.Capabilities, WriteOrDelete, ExecuteLocalProcess, UnconfinedHostProcess)
+		case Auto, FullAccess, Custom:
+			options := WorkspaceOptions{Commands: true, Apply: true}
+			if selection.Options != nil {
+				options = *selection.Options
+			}
+			if options.Ask {
+				policy.Mode = permission.Ask
+			}
+			scope.Capabilities = append(scope.Capabilities, WriteOrDelete)
+			if options.Commands {
+				scope.Capabilities = append(scope.Capabilities, ExecuteLocalProcess, UnconfinedHostProcess)
+			}
 			if strings.TrimSpace(workspace) != "" {
 				scope.WriteRoots = append(scope.WriteRoots, workspace)
-				scope.Capabilities = append(scope.Capabilities, AutomaticDelivery)
+				if options.Apply {
+					scope.Capabilities = append(scope.Capabilities, AutomaticDelivery)
+				}
 			}
 		default:
 			return Scope{}, fmt.Errorf("unknown authority profile %q", selection.Profile)

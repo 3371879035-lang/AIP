@@ -49,6 +49,7 @@ type Dependencies struct {
 	Diagnoser          Diagnoser
 	Harness            outcome.Harness
 	InspectionOnDemand bool
+	PrivateTextFilter  func(string) string
 	Store              *state.Store
 	WorkGovernor       *work.Governor
 	AuthorityGovernor  *authority.Governor
@@ -137,6 +138,9 @@ func (h *TurnHost) SubscribeEvents(ctx context.Context, conversationID string, a
 func (h *TurnHost) HandleTurn(ctx context.Context, request TurnRequest) (receipt Receipt, err error) {
 	if h == nil {
 		return Receipt{}, fmt.Errorf("AIP TurnHost is required")
+	}
+	if h.dependencies.PrivateTextFilter != nil {
+		ctx = agent.WithPrivateTextFilter(ctx, h.dependencies.PrivateTextFilter)
 	}
 	runID := strings.TrimSpace(request.ContinueRunID)
 	explicitContinuation := runID != ""

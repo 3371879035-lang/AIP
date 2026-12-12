@@ -570,7 +570,7 @@ func quoteJSON(t *testing.T, value string) string {
 }
 
 func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
-	request, _ := newRequest(t)
+	request := backgroundRequest(t)
 	path := filepath.Join(request.Workspace, "config.json")
 	if err := os.WriteFile(path, []byte(`{"enabled":false}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -633,7 +633,7 @@ func TestEngineDirectlyComposesFileCapabilities(t *testing.T) {
 }
 
 func TestEngineAdvertisesTerminalAsAIPExecutionCapability(t *testing.T) {
-	request, _ := newRequest(t)
+	request := backgroundRequest(t)
 	model := testutil.NewMock("aip-terminal-advertisement", testutil.Turn{Text: "no command requested"})
 	engine, err := execution.NewEngine(model)
 	if err != nil {

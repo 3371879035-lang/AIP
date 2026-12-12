@@ -33,6 +33,17 @@ type ownerMaterial struct {
 	Key     string `json:"key"`
 }
 
+// PrivateTextFilter removes this store's literal signing keys, not unrelated
+// hashes, paths or file types. It does not isolate an untrusted process.
+func PrivateTextFilter(owners ...*Owner) func(string) string {
+	var pairs []string
+	for _, owner := range owners {
+		key := hex.EncodeToString(owner.key[:])
+		pairs = append(pairs, key, "[AIP private key]", strings.ToUpper(key), "[AIP private key]")
+	}
+	return strings.NewReplacer(pairs...).Replace
+}
+
 // NewPersistableOwner creates one authentication identity and its opaque
 // persistence representation. Product modules receive only Owner; State is
 // responsible for storing the returned material.

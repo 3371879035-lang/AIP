@@ -17,14 +17,7 @@ func compactProtocolContext(ctx context.Context, request ProtocolRequest, messag
 		return messages, nil
 	}
 	window := capacity.ContextWindow()
-	var tools []provider.ToolSchema
-	if request.Tools != nil {
-		tools = request.Tools.Schemas()
-	}
-	if request.FinalTool != nil {
-		tools = append(tools, *request.FinalTool)
-	}
-	encoded, err := json.Marshal(tools)
+	encoded, err := json.Marshal(request.schemas())
 	if err != nil {
 		return messages, err
 	}

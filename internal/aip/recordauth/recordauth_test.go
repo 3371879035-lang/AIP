@@ -2,10 +2,39 @@ package recordauth_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"reasonix/internal/aip/recordauth"
 )
+
+func TestPrivateFilterOnlyHidesThisStoresSigningKeys(t *testing.T) {
+	var owners []*recordauth.Owner
+	var keys []string
+	for range 3 {
+		owner, material, err := recordauth.NewPersistableOwner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored struct{ Key string }
+		if err := json.Unmarshal(material, &stored); err != nil {
+			t.Fatal(err)
+		}
+		owners = append(owners, owner)
+		keys = append(keys, stored.Key)
+	}
+	filter := recordauth.PrivateTextFilter(owners...)
+	public := owners[0].ID() + " " + owners[1].Sign([]byte("reference"))
+	if filter(public) != public {
+		t.Fatal("ordinary hashes must not be hidden")
+	}
+	for _, key := range keys {
+		if strings.Contains(strings.ToLower(filter(key+" "+strings.ToUpper(key))), key) {
+			t.Fatal("a signing key was retained")
+		}
+	}
+}
 
 func TestOwnerAuthenticatesContentWithoutSharingOwnership(t *testing.T) {
 	owner := recordauth.NewOwner()

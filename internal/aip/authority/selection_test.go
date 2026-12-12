@@ -178,6 +178,34 @@ func TestSelectionProfilesPreserveTargetsAndCapabilities(t *testing.T) {
 	}
 }
 
+func TestWorkspaceOptionsReuseProjectAuthority(t *testing.T) {
+	root := t.TempDir()
+	selection := authority.Selection{Profile: authority.Custom, Options: &authority.WorkspaceOptions{Ask: true}}
+	scope, err := authority.CompileSelection(selection, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.ToolPolicy.Mode != permission.Ask || !slices.Equal(scope.WriteRoots, []string{root}) ||
+		!slices.Contains(scope.Capabilities, authority.WriteOrDelete) || !slices.Contains(scope.Capabilities, authority.DiscloseToModel) {
+		t.Fatalf("review-only project should allow working on the candidate: %+v", scope)
+	}
+	for _, disabled := range []authority.Capability{authority.AutomaticDelivery, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess, authority.SendToNetwork} {
+		if slices.Contains(scope.Capabilities, disabled) {
+			t.Errorf("unexpected %s", disabled)
+		}
+	}
+	selection.Options = &authority.WorkspaceOptions{Commands: true, Apply: true}
+	selection.Network = true
+	enabled, err := authority.CompileSelection(selection, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	automatic, err := authority.CompileSelection(authority.Selection{Profile: authority.Auto, Network: true}, root, nil)
+	if err != nil || !reflect.DeepEqual(enabled, automatic) {
+		t.Fatalf("equivalent choices diverged from Auto: %+v, %v", enabled, err)
+	}
+}
+
 func TestSelectionCustomDoesNotInferDisclosureOrInputs(t *testing.T) {
 	root := t.TempDir()
 	custom := authority.Scope{Capabilities: []authority.Capability{authority.ReadLocal}, ReadRoots: []string{root}}

@@ -151,6 +151,35 @@ func ValidateTool(candidate tool.Tool) error {
 	return nil
 }
 
+// A tool with no possible grant should not be advertised. This is the same
+// capability check as dispatch; path and approval decisions need actual args.
+func (g *Gate) CanOfferTool(name string) bool {
+	_, reason := g.action(name)
+	return reason == ""
+}
+
+func (g *Gate) action(name string) (actionPolicy, string) {
+	policy, supported := actionPolicies[name]
+	if !supported {
+		policy, supported = g.plugins[name]
+	}
+	if !supported {
+		return policy, "tool is unavailable in this AIP runtime"
+	}
+	if g.readScope != nil && (!policy.readOnly || !policy.pathBound) {
+		return policy, "tool is not an inspection read"
+	}
+	if name == "bash" && !sandbox.Available() {
+		policy.required = append(policy.required, UnconfinedHostProcess)
+	}
+	for _, capability := range policy.required {
+		if !g.grant.Allows(capability) {
+			return policy, fmt.Sprintf("current Authority does not grant %s", capability)
+		}
+	}
+	return policy, ""
+}
+
 // Check implements agent.Gate. The mapping describes generic execution
 // capabilities, not tasks, languages, command forms, or user types.
 func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
@@ -161,32 +190,18 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		return false, "tool is unavailable in this AIP runtime", nil
 	}
 	registered, exists := g.tools.Get(toolName)
-	policy, supported := actionPolicies[toolName]
-	if !supported {
-		policy, supported = g.plugins[toolName]
+	policy, reason := g.action(toolName)
+	if !exists {
+		reason = "tool is unavailable in this AIP runtime"
 	}
-	if !exists || !supported {
-		reason := "tool is unavailable in this AIP runtime"
-		return g.deny(toolName, "", nil, reason), reason, nil
+	if reason != "" {
+		return g.deny(toolName, "", policy.required, reason), reason, nil
 	}
 	if readOnly != policy.readOnly || registered.ReadOnly() != policy.readOnly {
 		reason := "registered tool metadata does not match the AIP action"
 		return g.deny(toolName, "", policy.required, reason), reason, nil
 	}
-	if g.readScope != nil && (!readOnly || !policy.pathBound) {
-		reason := "tool is not an inspection read"
-		return g.deny(toolName, "", policy.required, reason), reason, nil
-	}
-	required := append([]Capability(nil), policy.required...)
-	if toolName == "bash" && !sandbox.Available() {
-		required = append(required, UnconfinedHostProcess)
-	}
-	for _, capability := range required {
-		if !g.grant.Allows(capability) {
-			reason := fmt.Sprintf("current Authority does not grant %s", capability)
-			return g.deny(toolName, "", required, reason), reason, nil
-		}
-	}
+	required := policy.required
 	decision := permission.Allow
 	if g.grant.toolPolicy != nil {
 		decision = g.grant.toolPolicy.Decide(toolName, readOnly, args)

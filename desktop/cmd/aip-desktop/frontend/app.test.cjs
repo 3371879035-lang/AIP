@@ -35,6 +35,34 @@ function receipt(id) {
   return { conversation_id: `c${id}`, run_id: `run-${id}`, delivery_id: `delivery-${id}`, run_status: 'completed', delivery: 'candidate', message: `${id} result` };
 }
 
+test('workspace permissions are user choices, isolated by conversation, and not reset by model changes', async t => {
+  const updates = [];
+  const s = await shell(t, { UpdateSession: async (id, request) => {
+    updates.push([id, JSON.parse(JSON.stringify(request))]);
+    return request;
+  }});
+  const mode=s.get('authoritySelect'), dialog=s.get('permissionsDialog');
+  dialog.showModal=()=>{ dialog.open=true; };
+  dialog.close=()=>{ dialog.open=false; };
+  mode.value='custom'; await mode.onchange();
+  assert.equal(dialog.open,true);
+  assert.equal(updates.length,0);
+  s.get('askChanges').checked=true;
+  s.get('allowCommands').checked=false;
+  s.get('autoApply').checked=false;
+  await s.get('savePermissions').onclick();
+  const options={ask:true,commands:false,apply:false};
+  assert.deepEqual(updates[0][1].workspace_options,options);
+  assert.equal(updates[0][1].authority,'custom');
+  await s.activate('b'); assert.equal(mode.value,'auto');
+  await s.activate('a'); assert.equal(mode.value,'custom');
+  await s.get('modelSelect').onchange();
+  assert.deepEqual(updates.at(-1)[1].workspace_options,options);
+  mode.value='auto'; await mode.onchange();
+  assert.ok(!updates.at(-1)[1].workspace_options);
+  assert.equal(s.submissions.length,0);
+});
+
 test('independent review is an explicit same-Run action, not another worker submission', async t => {
   const reviews=[];
   const s=await shell(t,{Continue:async(id,request)=>{reviews.push({id,request});return {...receipt(id),verification:'verified',delivery:'delivered',view:{candidate:'result'}};}});
@@ -408,7 +436,7 @@ test('packaged backend retains a projectless request through explicit workspace 
     await new Promise(resolve => server.close(resolve));
     if (process.env.AIP_DESKTOP_RETRY_RECEIPTS) fs.writeFileSync(process.env.AIP_DESKTOP_RETRY_RECEIPTS,JSON.stringify({passed,provider:'localhost scripted provider',paid:false,native_window:false,frontend:'production JavaScript in JSDOM',frontend_root:frontend,fixture:root,records,events,requests,errors,host_stopped:true},null,2));
   });
-  const api = Object.fromEntries(['Version','Models','History','CreateSession','UpdateSession','PendingApprovals','Submit','Stop','Inspect','ApplyDelivery'].map(method => [method,async (...args) => {
+  const api = Object.fromEntries(['Version','Models','History','CreateSession','UpdateSession','PendingApprovals','Submit','Stop','Continue','Inspect','ApplyDelivery'].map(method => [method,async (...args) => {
     try { const result = await rpc.invoke(method,args); records.push({method,args,result}); return result; }
     catch (error) { records.push({method,args,error:error.message}); throw error; }
   }]));
@@ -431,6 +459,13 @@ test('packaged backend retains a projectless request through explicit workspace 
   assert.equal(session.conversation_id,conversation);
   assert.equal(s.w.sessionState().receipt.run_status,'completed');
   assert.equal(s.w.sessionState().receipt.delivery,'candidate');
+  const candidate = s.w.sessionState().receipt;
+  assert.equal(candidate.verification,'unverified','the worker cannot verify its own result');
+  assert.equal(s.get('verificationState').textContent,'尚未验证');
+  assert.equal(requests.length,4,'no model inspection without a user request');
+  await Array.from(s.get('runActions').children).find(button=>button.textContent==='独立复核成果').onclick();
+  assert.equal(s.w.sessionState().receipt.run_id,candidate.run_id);
+  assert.equal(s.w.sessionState().receipt.delivery_id,candidate.delivery_id);
   assert.equal(s.w.sessionState().receipt.verification,'partially_verified');
   const assertPresentation = () => {
     const result = s.get('transcript').querySelector('.work-report');
@@ -482,8 +517,8 @@ test('packaged UI Stop and goal correction restore the same work before delivery
   const configuration = path.join(root,'config'), workspace = path.join(root,'workspace');
   fs.mkdirSync(configuration); fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace,'keep.txt'),'preserve this');
-  const started = deferred(), records = [], requests = [], errors = [];
-  let rpc, s, run, phase = 'initial', writes = 0, inspections = 0, passed = false;
+  const records = [], requests = [], errors = [];
+  let rpc, s, run, started = deferred(), phase = 'initial', writes = 0, inspections = 0, passed = false;
   const server = http.createServer(async (req,res) => {
     try {
       let body = '';
@@ -526,7 +561,7 @@ test('packaged UI Stop and goal correction restore the same work before delivery
     await rpc.stop(); server.closeAllConnections(); await new Promise(resolve=>server.close(resolve));
     if (process.env.AIP_DESKTOP_REVISION_RECEIPTS) fs.writeFileSync(process.env.AIP_DESKTOP_REVISION_RECEIPTS,JSON.stringify({passed,provider:'localhost scripted provider',paid:false,native_window:false,frontend_root:frontend,fixture:root,records,requests,errors,host_stopped:true},null,2));
   });
-  const api=Object.fromEntries(['Version','Models','History','CreateSession','PendingApprovals','Submit','Stop','Inspect','ApplyDelivery'].map(method=>[method,async(...args)=>{
+  const api=Object.fromEntries(['Version','Models','History','CreateSession','PendingApprovals','Submit','Stop','Continue','Inspect','ApplyDelivery'].map(method=>[method,async(...args)=>{
     const result=await rpc.invoke(method,args); records.push({method,args,result}); return result;
   }]));
   const saved={activeId:'revision',sessions:[{session_id:'revision',conversation_id:'ui-revision',workspace,authority:'auto',network:false}]};
@@ -539,16 +574,28 @@ test('packaged UI Stop and goal correction restore the same work before delivery
   assert.equal(first.run_status,'blocked');
   assert.ok(records.some(record=>record.method==='Stop'&&record.args[0]==='revision'&&record.args[1]===''));
   assert.equal(fs.existsSync(path.join(workspace,'report.txt')),false);
-  await rpc.stop(); phase='revision'; rpc=launch();
+  await rpc.stop(); rpc=launch();
   s=await shell(t,api,saved,frontend);
   assert.equal(s.w.sessionState().receipt.run_id,run);
   assert.equal(s.w.sessionState().receipt.run_status,'blocked');
+  started=deferred();
+  const beforeResume=requests.length, resumed=s.w.continueRun();
+  await Promise.race([started.promise,resumed.then(()=>{throw new Error('Resume did not restart the worker');})]);
+  assert.equal(requests.length,beforeResume+1,'empty Continue goes straight to the worker');
+  await s.w.stopRun(); await resumed;
+  assert.equal(s.w.sessionState().receipt.run_id,run);
+  assert.equal(s.w.sessionState().receipt.run_status,'blocked');
+  phase='revision';
   s.get('prompt').value='Correction: use revised-marker instead, preserve keep.txt and continue this task. Still prepare a candidate for review; do not apply yet.';
   await s.w.submit();
   const revised=s.w.sessionState().receipt;
   assert.equal(revised.run_id,run); assert.equal(revised.contract_revision_id,'task-contract-0002');
   assert.equal(revised.run_status,'completed'); assert.equal(revised.delivery,'candidate');
-  assert.equal(revised.verification,'partially_verified');
+  assert.equal(revised.verification,'unverified');
+  assert.equal(inspections,0);
+  await Array.from(s.get('runActions').children).find(button=>button.textContent==='独立复核成果').onclick();
+  assert.equal(s.w.sessionState().receipt.verification,'partially_verified');
+  assert.equal(inspections,2);
   assert.equal(s.get('decisionPanel').classList.contains('hidden'),true);
   assert.equal(fs.readFileSync(path.join(revised.view.candidate,'report.txt'),'utf8'),'revised-marker');
   assert.equal(fs.existsSync(path.join(workspace,'report.txt')),false);
@@ -558,7 +605,7 @@ test('packaged UI Stop and goal correction restore the same work before delivery
   assert.equal(fs.readFileSync(path.join(workspace,'report.txt'),'utf8'),'revised-marker');
   await rpc.stop(); rpc=launch(); s=await shell(t,api,saved,frontend);
   assert.equal(s.w.sessionState().receipt.run_id,run); assert.equal(s.w.sessionState().receipt.delivery,'delivered');
-  assert.equal(s.w.sessionState().receipt.verification,revised.verification); assert.equal(requests.length,count);
+  assert.equal(s.w.sessionState().receipt.verification,'partially_verified'); assert.equal(requests.length,count);
   assert.equal(fs.readFileSync(path.join(workspace,'keep.txt'),'utf8'),'preserve this');
   assert.deepEqual(errors,[]); passed=true;
 });
@@ -1195,6 +1242,67 @@ test('verification limits follow their receipt, not another conversation or newe
   } finally {s.pending.a.resolve({disposition:'chat',message:'Just an explanation.'});await running;}
   assert.equal(s.get('verificationLimits').parentElement.classList.contains('hidden'),true);
   assert.equal(s.get('deliveryConflicts').parentElement.classList.contains('hidden'),true);
+});
+
+test('empty Continue resumes exactly the paused work without inventing a new message', async t => {
+  const resumed = [], result = deferred();
+  const s = await shell(t, { Continue: (id, request) => { resumed.push({id, request}); return result.promise; } });
+  s.w.acceptReceipt({...receipt('a'), run_status:'blocked', delivery:'none'});
+  const operation = s.w.continueRun();
+  await flush();
+  assert.equal(s.submissions.length, 0);
+  assert.equal(resumed.length, 1);
+  assert.equal(resumed[0].id, 'a');
+  assert.equal(resumed[0].request.run_id, 'run-a');
+  assert.ok(!resumed[0].request.verification_only && resumed[0].request.request_id);
+  await s.w.stopRun();
+  assert.deepEqual(s.stops, [['a', '']]);
+  result.resolve(receipt('a'));
+  await operation;
+  assert.equal(s.w.sessionState().receipt.run_status, 'completed');
+});
+
+test('an attachment on Continue is new user input, not a blind resume', async t => {
+  const s = await shell(t);
+  s.w.acceptReceipt({...receipt('a'), run_status:'blocked', delivery:'none'});
+  s.w.sessionState().attachments.push({path:'notes.docx'});
+  const operation = s.w.continueRun();
+  await flush();
+  assert.equal(s.submissions[0].request.text, '');
+  assert.equal(s.submissions[0].request.inputs[0].path, 'notes.docx');
+  s.pending.a.resolve(receipt('a'));
+  await operation;
+});
+
+test('earlier work remains accessible after chat without replacing the current turn', async t => {
+  const inspections = [], exports = [];
+  const s = await shell(t, {
+    History: async () => [
+      {disposition:'run',run_id:'run-a',message:'开始处理。'},
+      {disposition:'continue',run_id:'run-a',message:'已补充。'},
+      {disposition:'chat',message:'下面只讨论。'},
+    ],
+    Inspect: async (id, run) => {
+      inspections.push([id, run]);
+      return {...receipt(id),delivery:'delivered',verification:'unverified',
+        view:{report:'调整了导出设置。', summary:'已保留原件。',backup_count:1}};
+    },
+    ExportBackups: async (...args) => exports.push(args),
+  });
+  const history = s.get('transcript').querySelectorAll('details');
+  assert.equal(history.length, 1);
+  assert.equal(inspections.length, 0);
+  history[0].open = true;
+  await new Promise(resolve => history[0].addEventListener('toggle', resolve, {once:true}));
+  await flush();
+  assert.deepEqual(inspections, [['a','run-a']]);
+  assert.match(history[0].textContent, /调整了导出设置/);
+  assert.match(history[0].textContent, /尚未验证/);
+  await history[0].querySelector('button').onclick();
+  assert.deepEqual(exports, [['a','run-a','delivery-a']]);
+  assert.equal(s.w.sessionState().receipt.disposition,'chat');
+  assert.equal(s.submissions.length, 0);
+  assert.equal(s.applies.length, 0);
 });
 
 test('continue uses normal submission and preserves the user follow-up', async t => {

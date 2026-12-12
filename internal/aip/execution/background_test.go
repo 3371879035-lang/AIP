@@ -184,6 +184,13 @@ func TestEngineBackgroundToolsDoNotGrantProcessAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, schema := range model.Requests()[0].Tools {
+		if schema.Name == "bash" || schema.Name == "kill_shell" {
+			t.Errorf("advertised %s with local commands disabled", schema.Name)
+		}
+	}
+	// A stale or unsolicited call is still checked, not trusted because its
+	// schema was hidden.
 	for _, fact := range result.Facts {
 		if fact.CapabilityRequest != nil && fact.CapabilityRequest.ToolName == "bash" {
 			return

@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -63,6 +64,39 @@ func (r DeliveryRecord) DestinationPath() string { return r.destinationPath }
 func (r DeliveryRecord) ApplicationItems() []ApplicationItem {
 	return append([]ApplicationItem(nil), r.applicationItems...)
 }
+
+// ExportBackups restores the original names, never the live workspace. The
+// selected directory may already contain newer files with those same names.
+func (r DeliveryRecord) ExportBackups(parent string) (string, error) {
+	var dir string
+	for _, item := range r.applicationItems {
+		if item.BackupPath == "" {
+			continue
+		}
+		data, err := os.ReadFile(item.BackupPath)
+		if err != nil || digest(data) != item.BaselineHash {
+			return "", fmt.Errorf("无法还原 %s：备份缺失或内容已改变", item.Path)
+		}
+		if dir == "" {
+			dir, err = os.MkdirTemp(parent, "AIP-修改前-")
+			if err != nil {
+				return "", err
+			}
+		}
+		name := filepath.Join(dir, filepath.FromSlash(item.Path))
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(name, data, os.FileMode(item.BaselineMode).Perm()); err != nil {
+			return "", err
+		}
+	}
+	if dir == "" {
+		return "", fmt.Errorf("本次没有需要还原的原文件")
+	}
+	return dir, nil
+}
+
 func (r DeliveryRecord) ApplicationPlanned() bool       { return r.applicationPlanned }
 func (r DeliveryRecord) Strength() VerificationStrength { return r.strength }
 func (r DeliveryRecord) RemainingLimits() []string {

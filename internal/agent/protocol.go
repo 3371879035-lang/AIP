@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"reasonix/internal/event"
@@ -13,6 +14,21 @@ import (
 )
 
 var ErrProtocol = errors.New("invalid model-tool protocol")
+
+type privateTextFilterKey struct{}
+
+// WithPrivateTextFilter binds the caller's private values to this conversation
+// only. The model provider and tool implementations need no access to them.
+func WithPrivateTextFilter(ctx context.Context, filter func(string) string) context.Context {
+	return context.WithValue(ctx, privateTextFilterKey{}, filter)
+}
+
+func filterPrivateText(ctx context.Context, text string) string {
+	if filter, _ := ctx.Value(privateTextFilterKey{}).(func(string) string); filter != nil {
+		return filter(text)
+	}
+	return text
+}
 
 // ProtocolRequest describes the model/tool protocol mechanics shared by AIP
 // Interaction and Execution. It carries no Run, Authority issuer, acceptance,
@@ -75,6 +91,11 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (result ProtocolR
 		return ProtocolResult{}, fmt.Errorf("%w: provider is required", ErrProtocol)
 	}
 	messages := append([]provider.Message(nil), request.Messages...)
+	// Restored conversations and input documents can predate the current turn.
+	request.ContextData = filterPrivateText(ctx, request.ContextData)
+	for i := range messages {
+		messages[i].Content = filterPrivateText(ctx, messages[i].Content)
+	}
 	defer func() { result.Messages = messages }()
 	save := func() error {
 		if request.SaveMessages == nil {
@@ -110,6 +131,9 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (result ProtocolR
 			}
 		}
 		messages = append(history, inputs...)
+		for i := len(history); i < len(messages); i++ {
+			messages[i].Content = filterPrivateText(ctx, messages[i].Content)
+		}
 		return true, ctx.Err()
 	}
 	for step := 0; request.MaxSteps <= 0 || step < request.MaxSteps; step++ {
@@ -213,7 +237,7 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (result ProtocolR
 						messages = append(messages, provider.Message{Role: provider.RoleTool, ToolCallID: pending.ID, Name: pending.Name,
 							Content: "Not executed: review guidance requires reconsidering queued actions."})
 					}
-					messages = append(messages, provider.Message{Role: provider.RoleUser, Content: note})
+					messages = append(messages, provider.Message{Role: provider.RoleUser, Content: filterPrivateText(ctx, note)})
 					if err := save(); err != nil {
 						return ProtocolResult{}, err
 					}
@@ -225,15 +249,22 @@ func RunProtocol(ctx context.Context, request ProtocolRequest) (result ProtocolR
 	return ProtocolResult{}, fmt.Errorf("%w: model exceeded %d protocol steps", ErrProtocol, request.MaxSteps)
 }
 
+func (r ProtocolRequest) schemas() []provider.ToolSchema {
+	var schemas []provider.ToolSchema
+	if r.Tools != nil {
+		schemas = r.Tools.Schemas()
+		if gate, ok := r.Gate.(interface{ CanOfferTool(string) bool }); ok {
+			schemas = slices.DeleteFunc(schemas, func(s provider.ToolSchema) bool { return !gate.CanOfferTool(s.Name) })
+		}
+	}
+	if r.FinalTool != nil {
+		schemas = append(schemas, *r.FinalTool)
+	}
+	return schemas
+}
+
 func collectProtocolTurn(ctx context.Context, request ProtocolRequest, messages []provider.Message) (protocolTurn, error) {
-	schemas := []provider.ToolSchema(nil)
-	if request.Tools != nil {
-		schemas = request.Tools.Schemas()
-	}
-	if request.FinalTool != nil {
-		schemas = append(schemas, *request.FinalTool)
-	}
-	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: schemas, RequiredTool: request.RequiredTool}
+	transport := provider.Request{Messages: provider.ModelMessages(messages), Tools: request.schemas(), RequiredTool: request.RequiredTool}
 	if request.ContextData != "" {
 		head := 0
 		for head < len(transport.Messages) && transport.Messages[head].Role == provider.RoleSystem {
@@ -371,11 +402,12 @@ func executeProtocolCall(ctx context.Context, sink event.Sink, item protocolCall
 	} else {
 		output, err = item.visible.Execute(ctx, jsonRaw(item.call.Arguments))
 	}
-	modelOutput, truncationNotice := truncateToolOutput(output)
+	// Filter before truncation, evidence collection, and conversation storage.
+	modelOutput, truncationNotice := truncateToolOutput(filterPrivateText(ctx, output))
 	errText := ""
 	exitObserved := false
 	if err != nil {
-		errText = err.Error()
+		errText = filterPrivateText(ctx, err.Error())
 		var exitErr interface{ ExitCode() int }
 		exitObserved = errors.As(err, &exitErr)
 		if strings.TrimSpace(modelOutput) == "" {

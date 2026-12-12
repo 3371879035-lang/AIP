@@ -72,6 +72,10 @@ h1 { margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-ove
 .message { max-width: 780px; margin: 0 auto 22px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.user { width: fit-content; max-width: min(780px, 85%); margin-right: 0; padding: 13px 16px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 7px; background: var(--accent-soft); }
 .message .meta { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.earlier-work { border-left: 2px solid var(--line); padding-left: 14px; }
+.earlier-work summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.earlier-work > div { margin-top: 10px; }
+.earlier-work .secondary-command { margin: 0 6px 4px 0; }
 .work-conclusion { border-top: 1px solid var(--line); padding-top: 10px; }
 .message-action { display: block; margin: 8px 0 0 auto; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
 .result-limits { padding-left: 20px; overflow-wrap: anywhere; }

@@ -44,6 +44,18 @@ function startPrimary() {
         if (directory) return result.canceled ? '' : result.filePaths[0];
         return result.canceled ? [] : result.filePaths.map(path => ({ path, display_name: basename(path) }));
       }
+      if (method === 'ExportBackups') {
+        const result = await dialog.showOpenDialog(window, {
+          title: '选择保存位置（会新建文件夹，不覆盖现有文件）',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+        if (result.canceled) return;
+        const [session, run, delivery] = args;
+        const folder = await host.invoke(method, [session, run, delivery, result.filePaths[0]]);
+        const error = await shell.openPath(folder);
+        if (error) throw new Error('原件已导出到 ' + folder + '，但无法自动打开文件夹。');
+        return;
+      }
       if (method === 'RevealResult') {
         const receipt = await host.invoke('Inspect', args);
         if (!receipt.view?.candidate) throw new Error('当前没有可查看的成果文件。');

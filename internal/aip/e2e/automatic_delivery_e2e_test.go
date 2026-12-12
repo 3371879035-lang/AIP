@@ -23,6 +23,68 @@ import (
 	"reasonix/internal/provider"
 )
 
+func TestExportOriginalsAfterRestartDoesNotOverwriteLaterWork(t *testing.T) {
+	h, store, wg, og, request, source, before, deps := automaticDeliveryFixture(t, false, "")
+	request.Authority = authority.Selection{Profile: authority.Auto}
+	first, err := h.HandleTurn(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err = host.New(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := h.InspectRun(first.ConversationID, first.RunID)
+	if err != nil || receipt.View.BackupCount != 1 {
+		t.Fatalf("restored backup count: %+v %v", receipt.View, err)
+	}
+	dir := t.TempDir()
+	if _, err := h.ExportBackups("another-conversation", first.RunID, first.DeliveryID, dir); err == nil {
+		t.Fatal("another conversation could export private originals")
+	}
+	project := filepath.Join(source, "config", "app.json")
+	if err := os.WriteFile(project, []byte("later edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := h.ExportBackups(first.ConversationID, first.RunID, first.DeliveryID, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(exported, "config", "app.json")); err != nil || string(data) != string(before) {
+		t.Fatalf("original not recoverable: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(project); err != nil || string(data) != "later edit" {
+		t.Fatalf("project changed while exporting: %q %v", data, err)
+	}
+	delivery, err := store.LoadDelivery(og, wg, receipt.RunID, receipt.DeliveryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(delivery.ApplicationItems()[0].BackupPath, []byte("wrong bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ExportBackups(first.ConversationID, first.RunID, first.DeliveryID, dir); err == nil {
+		t.Fatal("changed backup was exported as the original")
+	}
+}
+
+func TestCustomReviewAppliesOnlyWhenRequested(t *testing.T) {
+	h, _, _, _, req, source, before, _ := automaticDeliveryFixture(t, false, "")
+	req.Authority = authority.Selection{Profile: authority.Custom, Options: &authority.WorkspaceOptions{}}
+	ctx := context.Background()
+	first, err := h.HandleTurn(ctx, req)
+	if err != nil || first.Delivery != outcome.DeliveryCandidate {
+		t.Fatalf("expected a reviewable result without enabling commands: %v, %v", first.Delivery, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(source, "config", "app.json")); err != nil || string(got) != before {
+		t.Fatal("manual review wrote to the project before approval")
+	}
+	applied, err := h.ApplyDelivery(ctx, first.ConversationID, first.RunID, first.DeliveryID)
+	if err != nil || applied.Delivery != outcome.Delivered || applied.View.BackupCount != 1 {
+		t.Fatalf("manual application did not preserve original: %v, %v", applied.Delivery, err)
+	}
+}
+
 func TestAutomaticNoChangeDeliveryDoesNotClaimProjectWasModified(t *testing.T) {
 	_, store, wg, og, request, source, before, dependencies := automaticDeliveryFixture(t, false, "")
 	request.Authority = authority.Selection{Profile: authority.Auto}
@@ -106,7 +168,7 @@ func TestAutomaticDeliverySeparatesInspectionOutageFromStoppedOrFailedWork(t *te
 			if err != nil || string(backup) != string(before) {
 				t.Fatal("original backup lost", err)
 			}
-			if !strings.Contains(receipt.View.Summary, "尚未通过验证") {
+			if !strings.Contains(receipt.View.Summary, "尚未验证") {
 				t.Fatal("unverified delivery was misrepresented")
 			}
 		})
@@ -183,7 +245,7 @@ func TestAutomaticDeliveryAppliesAndBacksUpWithoutAnotherUserAction(t *testing.T
 				if first.View == nil || !strings.Contains(first.View.Summary, "已应用到项目") || !strings.Contains(first.View.Summary, "已备份") {
 					t.Fatalf("public result hides actual delivery and recovery: %+v", first.View)
 				}
-				if strength == outcome.Unverified && (!strings.Contains(first.View.Summary, "尚未通过验证") || len(first.View.Limits) == 0) {
+				if strength == outcome.Unverified && (!strings.Contains(first.View.Summary, "尚未验证") || len(first.View.Limits) == 0) {
 					t.Fatal("automatic application hid the verification limit")
 				}
 				actual, err := os.ReadFile(filepath.Join(source, "config", "app.json"))

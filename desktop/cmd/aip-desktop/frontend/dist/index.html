@@ -39,7 +39,7 @@
       <section id="transcript" class="transcript" aria-live="polite">
         <div class="empty-state">
           <strong>告诉 AIP 你想完成什么</strong>
-          <span>普通问题会直接回答，需要持续执行的工作会形成可恢复的 Run。</span>
+          <span>普通问题直接回答。选好项目后，可以让 AIP 动手修改，随时暂停或继续。</span>
         </div>
       </section>
 
@@ -60,12 +60,14 @@
         <div class="composer-footer">
           <div class="composer-tools">
             <button id="attachButton" class="icon-button" title="添加文件" aria-label="添加文件">＋</button>
-            <select id="authoritySelect" title="权限模式">
+            <select id="authoritySelect" title="新任务权限，恢复已有任务时沿用原授权">
               <option value="protected">保护</option>
               <option value="auto" selected>自动</option>
               <option value="full-access">完全访问</option>
+              <option value="custom">自定义</option>
+              <option value="edit-custom" hidden>调整自定义…</option>
             </select>
-            <label class="toggle"><input id="networkToggle" type="checkbox"> 网络</label>
+            <label class="toggle" title="控制新任务的网络工具，不隔离本机命令"><input id="networkToggle" type="checkbox"> 网络</label>
             <select id="modelSelect" title="模型"><option value="">默认模型</option></select>
           </div>
           <div class="composer-actions">
@@ -83,7 +85,7 @@
       </header>
       <section id="overviewPanel" class="inspector-panel">
         <div class="axis">
-          <span>Run</span><strong id="runState">未开始</strong>
+          <span>任务</span><strong id="runState">未开始</strong>
         </div>
         <div class="axis">
           <span>验证</span><strong id="verificationState">无</strong>
@@ -110,6 +112,15 @@
       </section>
     </aside>
   </div>
+  <dialog id="permissionsDialog" class="about-dialog settings-dialog" aria-labelledby="permissionsTitle">
+    <header><strong id="permissionsTitle">自定义工作权限</strong><button id="closePermissions" class="icon-button" aria-label="取消">×</button></header>
+    <p>适用于新开始的工作，已开始的任务沿用原授权。AIP 可读取项目、使用附件，在工作副本上修改文件。</p>
+    <label class="toggle"><input id="askChanges" type="checkbox"> 写文件、运行命令前先问我</label>
+    <label class="toggle"><input id="allowCommands" type="checkbox"> 允许运行本机命令</label>
+    <label class="toggle"><input id="autoApply" type="checkbox"> 完成后自动应用到项目并备份原件</label>
+    <p class="subtle">关闭自动应用可先查看成果再决定。网络工具由输入框下的“网络”控制。本机命令不受该开关隔离，仅在可信项目中开启。</p>
+    <footer><button id="savePermissions" class="primary-command">使用这些设置</button></footer>
+  </dialog>
   <dialog id="settingsDialog" class="about-dialog settings-dialog">
     <form id="settingsForm">
       <header><strong>模型设置</strong><button id="closeSettingsButton" type="button" class="icon-button" aria-label="关闭">×</button></header>

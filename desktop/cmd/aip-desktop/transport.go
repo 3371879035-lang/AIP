@@ -11,7 +11,7 @@ import (
 )
 
 // Transport replaces Wails binding only; App and the AIP Host still own all work.
-var desktopMethods = strings.Fields("Version CreateSession UpdateSession Submit Continue QueueInput History Inspect PendingApprovals AnswerApproval Stop Cancel ApplyDelivery Models ModelSettings SaveModelSettings")
+var desktopMethods = strings.Fields("Version CreateSession UpdateSession Submit Continue QueueInput History Inspect PendingApprovals AnswerApproval Stop Cancel ApplyDelivery ExportBackups Models ModelSettings SaveModelSettings")
 
 type desktopRequest struct {
 	ID     uint64            `json:"id"`

@@ -29,6 +29,7 @@ type Endpoint interface {
 	StopExecution(context.Context, string, string) error
 	CancelRun(context.Context, string, string, string) (host.Receipt, error)
 	ApplyDelivery(context.Context, string, string, string) (host.Receipt, error)
+	ExportBackups(string, string, string, string) (string, error)
 }
 
 type SessionOptions struct {
@@ -209,6 +210,10 @@ func (session *Session) Inspect(runID string) (host.Receipt, error) {
 	return session.endpoint.InspectRun(session.conversationID, strings.TrimSpace(runID))
 }
 
+func (session *Session) ExportBackups(runID, deliveryID, parent string) (string, error) {
+	return session.endpoint.ExportBackups(session.conversationID, runID, deliveryID, parent)
+}
+
 func (session *Session) PendingApprovals() ([]host.PendingApproval, error) {
 	if session == nil || session.endpoint == nil {
 		return nil, fmt.Errorf("AIP product Session is unavailable")
@@ -255,6 +260,10 @@ func randomIdentity(kind string) (string, error) {
 func cloneSelection(selection authority.Selection) authority.Selection {
 	copy := selection
 	copy.AccessRoots = append([]string(nil), selection.AccessRoots...)
+	if selection.Options != nil {
+		options := *selection.Options
+		copy.Options = &options
+	}
 	if selection.Custom != nil {
 		scope := *selection.Custom
 		scope.Capabilities = append([]authority.Capability(nil), selection.Custom.Capabilities...)

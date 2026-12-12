@@ -160,6 +160,10 @@ func (session *blockingSession) ApplyDelivery(context.Context, string, string) (
 	return host.Receipt{}, nil
 }
 
+func (session *blockingSession) ExportBackups(runID, deliveryID, parent string) (string, error) {
+	return parent, nil
+}
+
 func TestIndependentDesktopSessionsSubmitConcurrently(t *testing.T) {
 	release := make(chan struct{})
 	sessions := []*blockingSession{

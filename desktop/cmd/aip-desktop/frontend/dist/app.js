@@ -53,13 +53,14 @@ function saveShellState() {
 
 function activeSession() { return state.sessions.find(item => item.session_id === state.activeId); }
 
-async function createSession(workspace = "") {
+async function createSession(workspace = "", options = activeSession()?.workspace_options) {
   const draft = activeSession() ? "" : el("prompt").value;
   const session = {
     session_id: makeId("session"), conversation_id: "", workspace,
     model: el("modelSelect").value, authority: el("authoritySelect").value,
     network: el("networkToggle").checked, title: "新任务",
   };
+  if (session.authority === "custom") session.workspace_options = options;
   const view = await backend().CreateSession(session);
   Object.assign(session, view);
   state.sessions.unshift(session);
@@ -80,6 +81,7 @@ async function chooseWorkspace() {
     await runAction(session, async () => {
       const view = await backend().UpdateSession(session.session_id, {
         workspace, model: session.model || "", authority: session.authority || "auto", network: Boolean(session.network),
+        workspace_options: session.workspace_options,
       });
       Object.assign(session, view); saveShellState(); render();
       await loadModels(session);
@@ -180,8 +182,15 @@ function renderHistory(items) {
   transcript.innerHTML = "";
   const progress = sessionState().progress;
   if (!items.length && !progress.length && !sessionState().receipt?.view?.report) {
-    transcript.innerHTML = '<div class="empty-state"><strong>告诉 AIP 你想完成什么</strong><span>普通问题会直接回答，需要持续执行的工作会形成可恢复的 Run。</span></div>';
+    transcript.innerHTML = '<div class="empty-state"><strong>告诉 AIP 你想完成什么</strong><span>普通问题直接回答。选好项目后，可以让 AIP 动手修改，随时暂停或继续。</span></div>';
     return;
+  }
+  // The transcript keeps pointers, not copies of past results. Inspect only
+  // when requested and keep the latest conversation intent in the sidebar.
+  const latest = items.findLast(item => item.disposition && !item.pending_input);
+  const prior = new Map();
+  for (const item of items) {
+    if (item.run_id && item.run_id !== latest?.run_id && ["run", "continue"].includes(item.disposition)) prior.set(item.run_id, item);
   }
   for (const item of items) {
     if (item.user_input || item.inputs?.length) {
@@ -196,28 +205,56 @@ function renderHistory(items) {
       node.appendChild(edit);
     }
     if (item.message) appendMessage(item.message, "assistant", "AIP");
+    if (prior.get(item.run_id) === item) appendEarlierWork(activeSession(), item.run_id);
   }
   for (const item of progress) appendMessage(item.text, item.kind, item.label);
   renderWorkReport();
   transcript.scrollTop = transcript.scrollHeight;
 }
 
+function appendEarlierWork(session, runId) {
+  const panel = document.createElement("details"), heading = document.createElement("summary");
+  panel.className = "message earlier-work";
+  heading.textContent = "查看这次工作";
+  panel.appendChild(heading);
+  el("transcript").appendChild(panel);
+  panel.ontoggle = async () => {
+    if (!panel.open) return;
+    const body = document.createElement("div");
+    body.textContent = "读取中…";
+    panel.replaceChildren(heading, body);
+    try {
+      const receipt = await backend().Inspect(session.session_id, runId);
+      body.textContent = workLabel(receipt);
+      fillReport(body, receipt.view);
+      addResultActions(body, session, receipt);
+    } catch { body.textContent = "未能读取这次工作，重新展开可再试。"; }
+  };
+}
+
+function workLabel(receipt) {
+  return `AIP · ${[receipt.run_status, receipt.verification, receipt.delivery].map(value => statusLabels[value]).filter(Boolean).join(" · ")}`;
+}
+
 function renderWorkReport() {
   const previous = el("transcript").querySelector(".work-report");
   const view = sessionState(), receipt = view.receipt;
-  const label = `AIP · ${[receipt?.run_status, receipt?.verification, receipt?.delivery].map(value => statusLabels[value]).filter(Boolean).join(" · ")}`;
   previous?.remove();
   if (view.busy || !receipt?.view || !(receipt.view.summary || receipt.view.report)) return;
-  const node = appendMessage("", "assistant", label);
+  const node = appendMessage("", "assistant", workLabel(receipt));
   node.classList.add("work-report");
-  if (receipt.view.report) {
+  fillReport(node, receipt.view);
+}
+
+function fillReport(node, view) {
+  if (view.report) {
     const heading = document.createElement("span"), report = document.createElement("div");
     heading.className = "meta"; heading.textContent = "工作说明";
-    report.className = "model-report"; report.textContent = receipt.view.report;
+    report.className = "model-report"; report.textContent = view.report;
     node.append(heading, report);
   }
   const conclusion = document.createElement("p"); conclusion.className = "work-conclusion";
-  conclusion.textContent = [receipt.view.summary, receipt.view.required_next].filter(Boolean).join("\n");
+  conclusion.textContent = [view.summary, view.required_next].filter(Boolean).join("\n");
   node.appendChild(conclusion);
 }
 
@@ -264,7 +301,7 @@ async function submit(overrides = {}) {
       if (!await ensureSession(session) || view.stopping) return;
       // Retry only the same input and backend-acknowledged session configuration.
       const identity = JSON.stringify([body, session.workspace, session.authority, session.network,
-        session.access_roots, session.model, session.effort]);
+        session.access_roots, session.workspace_options, session.model, session.effort]);
       if (view.submission?.identity !== identity) view.submission = {identity, request: {request_id: makeId("request"), ...body}};
       const request = view.submission.request;
       view.dispatched = true;
@@ -355,18 +392,24 @@ function beginCorrection() {
 }
 
 async function continueRun() {
-  if (!sessionState().receipt?.run_id) return;
-  await submit({ text: el("prompt").value.trim() || "继续当前任务。" });
+  if (el("prompt").value.trim() || sessionState().attachments.length) return submit();
+  return continueWork(false);
 }
 
-async function verifyResult() {
-	const session = activeSession(), receipt = sessionState(session).receipt;
-	if (!receipt?.run_id) return;
-	await runAction(session, async () => {
-		acceptReceipt(await backend().Continue(session.session_id, {
-			request_id: makeId("request"), run_id: receipt.run_id, verification_only: true,
-		}), session);
-	});
+async function continueWork(verificationOnly) {
+  const session = activeSession(), view = sessionState(session), runId = view.receipt?.run_id;
+  if (!runId) return;
+  await runAction(session, async () => {
+    view.dispatched = true;
+    const receipt = await backend().Continue(session.session_id, {
+      request_id: makeId("request"), run_id: runId, verification_only: verificationOnly,
+    });
+    acceptReceipt(receipt, session);
+    if (!verificationOnly) {
+      view.progress = [];
+      await loadHistory(session);
+    }
+  }, !verificationOnly);
 }
 
 async function stopRun() {
@@ -396,11 +439,15 @@ async function cancelRun() {
   });
 }
 
-async function revealResult() {
-  const session = activeSession(), receipt = sessionState(session).receipt;
-  if (!receipt?.run_id) return;
-  try { await backend().RevealResult(session.session_id, receipt.run_id); }
-  catch (error) { showError(error, session); }
+function addResultActions(container, session, receipt) {
+  if (receipt.view?.candidate) addAction(container, "查看成果文件", async () => {
+    try { await backend().RevealResult(session.session_id, receipt.run_id); }
+    catch (error) { showError(error, session); }
+  }, false);
+  if (receipt.view?.backup_count) addAction(container, `导出修改前的文件（${receipt.view.backup_count}）`, async () => {
+    try { await backend().ExportBackups(session.session_id, receipt.run_id, receipt.delivery_id); }
+    catch (error) { showError(error, session); }
+  }, false);
 }
 
 async function addAttachments() {
@@ -432,6 +479,7 @@ function render() {
   if (session) {
     el("modelSelect").value = session.model || "";
     el("authoritySelect").value = session.authority || "auto";
+    el("authoritySelect").querySelector('[value="edit-custom"]').hidden = session.authority !== "custom";
     el("networkToggle").checked = Boolean(session.network);
   }
   for (const id of ["sendButton", "modelSelect", "authoritySelect", "networkToggle", "confirmButton", "correctButton", "workspaceButton"]) el(id).disabled = view.busy || Boolean(view.approvals.size);
@@ -461,7 +509,9 @@ function renderSessions() {
   for (const session of state.sessions) {
     const button = document.createElement("button"); button.className = `session-item${session.session_id === state.activeId ? " active" : ""}`;
     button.innerHTML = `<strong></strong><span></span>`;
-    button.querySelector("strong").textContent = (sessionState(session).approvals.size ? "待授权 · " : "") + (session.title || "新任务");
+    const view = sessionState(session);
+    const status = view.approvals.size ? "待授权" : view.busy && view.cancellable ? "进行中" : view.pending ? "待补充" : view.receipt?.run_status === "blocked" ? "已暂停" : "";
+    button.querySelector("strong").textContent = (status ? status + " · " : "") + (session.title || "新任务");
     button.querySelector("span").textContent = session.workspace || "";
     button.onclick = () => activateSession(session);
     list.appendChild(button);
@@ -504,8 +554,10 @@ function renderReceipt() {
     addAction(actions, "取消任务", cancelRun, false);
   }
   if (!view.busy && !view.approvals.size && receipt.delivery === "candidate" && receipt.delivery_id) addAction(actions, "应用交付", applyDelivery, true);
-  if (!view.busy && !view.approvals.size && receipt.view?.candidate) addAction(actions, "查看成果文件", revealResult, false);
-  if (!view.busy && !view.approvals.size && receipt.view?.candidate && ["completed", "blocked"].includes(receipt.run_status)) addAction(actions, "独立复核成果", verifyResult, false);
+  if (!view.busy && !view.approvals.size) {
+    addResultActions(actions, activeSession(), receipt);
+    if (receipt.view?.candidate && ["completed", "blocked"].includes(receipt.run_status)) addAction(actions, "独立复核成果", () => continueWork(true), false);
+  }
   renderWorkReport();
 }
 
@@ -584,21 +636,40 @@ function bindUI() {
   el("themeButton").onclick = () => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; saveShellState(); };
   el("aboutButton").onclick = () => el("aboutDialog").showModal();
   el("closeAboutButton").onclick = () => el("aboutDialog").close();
-  const reconfigure = async () => {
+  const reconfigure = async (options = activeSession()?.workspace_options) => {
     const session = activeSession();
-    if (!session || sessionState(session).busy || sessionState(session).approvals.size) return;
+    if (!session) {
+      if (options) await createSession("", options);
+      return;
+    }
+    if (sessionState(session).busy || sessionState(session).approvals.size) return;
     const configuration = {
       workspace: session.workspace, model: el("modelSelect").value,
       authority: el("authoritySelect").value, network: el("networkToggle").checked,
+      workspace_options: el("authoritySelect").value === "custom" ? options : null,
     };
     await runAction(session, async () => {
       const view = await backend().UpdateSession(session.session_id, configuration);
       Object.assign(session, view); saveShellState(); render();
     });
   };
-  el("modelSelect").onchange = reconfigure;
-  el("authoritySelect").onchange = reconfigure;
-  el("networkToggle").onchange = reconfigure;
+  el("modelSelect").onchange = el("networkToggle").onchange = () => reconfigure();
+  const mode = el("authoritySelect"), dialog = el("permissionsDialog");
+  mode.onchange = () => {
+    if (mode.value !== "custom" && mode.value !== "edit-custom") return reconfigure();
+    const options = activeSession()?.workspace_options;
+    mode.value = activeSession()?.authority || "auto";
+    el("askChanges").checked = options?.ask ?? false;
+    el("allowCommands").checked = options?.commands ?? true;
+    el("autoApply").checked = options?.apply ?? true;
+    dialog.showModal();
+  };
+  el("closePermissions").onclick = () => dialog.close();
+  el("savePermissions").onclick = () => {
+    dialog.close();
+    mode.value = "custom";
+    return reconfigure({ask: el("askChanges").checked, commands: el("allowCommands").checked, apply: el("autoApply").checked});
+  };
   document.querySelectorAll(".tab").forEach(tab => tab.onclick = () => {
     document.querySelectorAll(".tab").forEach(item => item.classList.toggle("active", item === tab));
     el("overviewPanel").classList.toggle("hidden", tab.dataset.panel !== "overview");

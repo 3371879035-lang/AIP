@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -56,6 +57,22 @@ func (h *TurnHost) CancelRun(ctx context.Context, conversationID, runID, reason 
 // the resulting authenticated change set.
 func (h *TurnHost) ApplyDelivery(ctx context.Context, conversationID, runID, deliveryID string) (Receipt, error) {
 	return h.applyDelivery(ctx, conversationID, runID, deliveryID, false)
+}
+
+// Only user-selected work can supply backup identities, never the renderer or a Worker.
+func (h *TurnHost) ExportBackups(conversationID, runID, deliveryID, parent string) (string, error) {
+	run, err := h.dependencies.Store.LoadRun(h.dependencies.WorkGovernor, runID)
+	if err != nil {
+		return "", err
+	}
+	if run.ConversationID() != conversationID || !slices.Contains(run.DeliveryRecordIDs(), deliveryID) {
+		return "", fmt.Errorf("找不到属于本次对话的交付记录")
+	}
+	delivery, err := h.dependencies.Store.LoadDelivery(h.dependencies.OutcomeGovernor, h.dependencies.WorkGovernor, runID, deliveryID)
+	if err != nil {
+		return "", err
+	}
+	return delivery.ExportBackups(parent)
 }
 
 func (h *TurnHost) automaticApplicationSelected(run work.RunRecord, contract work.TaskContractRevision, grant authority.Grant) (bool, error) {

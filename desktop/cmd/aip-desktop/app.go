@@ -35,6 +35,7 @@ type sessionAPI interface {
 	Stop(context.Context, string) error
 	Cancel(context.Context, string, string) (host.Receipt, error)
 	ApplyDelivery(context.Context, string, string) (host.Receipt, error)
+	ExportBackups(string, string, string) (string, error)
 }
 
 type sessionFactory func(context.Context, SessionRequest) (sessionAPI, error)
@@ -59,24 +60,26 @@ type sessionRecord struct {
 }
 
 type SessionRequest struct {
-	SessionID            string   `json:"session_id"`
-	ConversationID       string   `json:"conversation_id,omitempty"`
-	Workspace            string   `json:"workspace"`
-	Model                string   `json:"model,omitempty"`
-	Effort               string   `json:"effort,omitempty"`
-	Authority            string   `json:"authority"`
-	Network              bool     `json:"network"`
-	VerifyBeforeDelivery bool     `json:"verify_before_delivery,omitempty"`
-	AccessRoots          []string `json:"access_roots,omitempty"`
+	SessionID            string                      `json:"session_id"`
+	ConversationID       string                      `json:"conversation_id,omitempty"`
+	Workspace            string                      `json:"workspace"`
+	Model                string                      `json:"model,omitempty"`
+	Effort               string                      `json:"effort,omitempty"`
+	Authority            string                      `json:"authority"`
+	Network              bool                        `json:"network"`
+	VerifyBeforeDelivery bool                        `json:"verify_before_delivery,omitempty"`
+	AccessRoots          []string                    `json:"access_roots,omitempty"`
+	WorkspaceOptions     *authority.WorkspaceOptions `json:"workspace_options,omitempty"`
 }
 
 type SessionView struct {
-	SessionID      string `json:"session_id"`
-	ConversationID string `json:"conversation_id"`
-	Workspace      string `json:"workspace"`
-	Model          string `json:"model,omitempty"`
-	Authority      string `json:"authority"`
-	Network        bool   `json:"network"`
+	SessionID        string                      `json:"session_id"`
+	ConversationID   string                      `json:"conversation_id"`
+	Workspace        string                      `json:"workspace"`
+	Model            string                      `json:"model,omitempty"`
+	Authority        string                      `json:"authority"`
+	Network          bool                        `json:"network"`
+	WorkspaceOptions *authority.WorkspaceOptions `json:"workspace_options"`
 }
 
 type InputRequest struct {
@@ -315,6 +318,14 @@ func (app *App) ApplyDelivery(sessionID string, request DeliveryRequest) (host.R
 	return record.session.ApplyDelivery(app.context(), request.RunID, request.DeliveryID)
 }
 
+func (app *App) ExportBackups(sessionID, runID, deliveryID, parent string) (string, error) {
+	record, err := app.session(sessionID)
+	if err != nil {
+		return "", err
+	}
+	return record.session.ExportBackups(runID, deliveryID, parent)
+}
+
 func (app *App) Models(workspace string) ([]ModelView, error) {
 	root, err := cleanWorkspace(workspace)
 	if err != nil {
@@ -390,6 +401,7 @@ func sessionView(id string, record *sessionRecord) SessionView {
 	return SessionView{
 		SessionID: id, ConversationID: record.session.ConversationID(), Workspace: record.session.Workspace(),
 		Model: record.request.Model, Authority: record.request.Authority, Network: record.request.Network,
+		WorkspaceOptions: record.request.WorkspaceOptions,
 	}
 }
 
@@ -452,15 +464,10 @@ func productAuthority(request SessionRequest) (authority.Selection, error) {
 	selection := authority.Selection{
 		Profile: authority.Profile(strings.TrimSpace(request.Authority)), Network: request.Network,
 		AccessRoots: append([]string(nil), request.AccessRoots...),
+		Options:     request.WorkspaceOptions,
 	}
-	switch selection.Profile {
-	case authority.Protected, authority.Auto:
-		if len(selection.AccessRoots) != 0 {
-			return authority.Selection{}, fmt.Errorf("additional write roots require full-access")
-		}
-	case authority.FullAccess:
-	default:
-		return authority.Selection{}, fmt.Errorf("unknown Authority profile %q", request.Authority)
+	if _, err := authority.CompileSelection(selection, request.Workspace, nil); err != nil {
+		return authority.Selection{}, err
 	}
 	return selection, nil
 }

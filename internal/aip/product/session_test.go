@@ -102,6 +102,10 @@ func (endpoint *recordingEndpoint) ApplyDelivery(_ context.Context, conversation
 	return host.Receipt{ConversationID: conversationID, RunID: runID, DeliveryID: deliveryID}, nil
 }
 
+func (endpoint *recordingEndpoint) ExportBackups(conversationID, runID, deliveryID, parent string) (string, error) {
+	return parent, nil
+}
+
 func TestSessionSubmitsExactlyOneCorrelatedAIPTurn(t *testing.T) {
 	endpoint := &recordingEndpoint{}
 	session, err := product.NewSession(product.SessionOptions{

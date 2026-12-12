@@ -15,6 +15,7 @@ import (
 	"reasonix/internal/aip/interaction"
 	"reasonix/internal/aip/model"
 	"reasonix/internal/aip/outcome"
+	"reasonix/internal/aip/recordauth"
 	"reasonix/internal/aip/state"
 	"reasonix/internal/aip/toolset"
 	"reasonix/internal/aip/work"
@@ -155,6 +156,7 @@ func Compose(ctx context.Context, options Options) (*host.TurnHost, error) {
 	turnHost, err := host.New(host.Dependencies{
 		Decider: decider, Engine: engine, Diagnoser: diagnoser, Harness: options.Harness,
 		InspectionOnDemand: !inspectByDefault,
+		PrivateTextFilter:  recordauth.PrivateTextFilter(workOwner, authorityOwner, outcomeOwner),
 		Store:              store, WorkGovernor: workGovernor,
 		AuthorityGovernor: authorityGovernor, OutcomeGovernor: outcomeGovernor,
 		ApplyManager:  applyManager,

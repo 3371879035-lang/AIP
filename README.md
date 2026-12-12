@@ -21,6 +21,12 @@ Automatic delivery applies results to the project with recoverable backups.
 Asking to review first keeps a candidate instead. Work status, verification and
 delivery remain separate; a model's completion claim is not verification.
 
+On desktop, **自定义** lets you choose whether to ask before changes, enable
+local commands and apply results automatically for new tasks. Continue with
+an empty composer to resume the same work directly. To recover originals,
+choose **导出修改前的文件**. It restores names and folders into a new directory,
+without overwriting later work. Expand **查看这次工作** to find earlier results.
+
 Ordinary work does not make an additional independent-model inspection call and
 is delivered as unverified. Choose **独立复核成果** to inspect the saved result in
 the same Run without rerunning implementation or application. Independent diagnosis
@@ -81,9 +87,10 @@ verification labels remain in place without new language or command restrictions
 It does not promise isolation from malicious scripts or untrusted repositories.
 Windows shell execution uses the current user's identity unless the existing
 dedicated-worker configuration is explicitly provisioned; setup does not silently
-create an account or change system permissions. Strong isolation of AIP private
-authentication material remains future work. Its negative tests and unresolved
-records are retained, not reclassified as passing.
+create an account or change system permissions. Literal record signing keys of
+the current store are filtered from tool output and conversation text. This
+does not prevent a local process from reading files or transforming their
+contents. The network-tools toggle is not a firewall for local commands.
 
 Developer checks: `go test ./cmd/aip`; from `desktop/`,
 `go test ./cmd/aip-desktop`. Paid model tests are opt-in.

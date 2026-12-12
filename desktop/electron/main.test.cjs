@@ -49,6 +49,7 @@ test('native picker cancellation preserves backend state; renderer receives no e
   const owned = { sender: window.webContents, senderFrame: { url: page } };
   assert.equal(await handler(owned, 'ChooseWorkspace', []), '');
   assert.equal((await handler(owned, 'ChooseInputs', [])).length, 0);
+  await handler(owned, 'ExportBackups', ['a','run','delivery']);
   assert.equal(backendCalls.length, 0);
   assert.equal(dialogs[0].properties[0], 'openDirectory');
   result = { canceled: false, filePaths: ['C:\\notes.docx'] };
@@ -66,6 +67,11 @@ test('native picker cancellation preserves backend state; renderer receives no e
   assert.equal(opened.length,1);
   inspected = {view:{candidate:'C:\\AIP-results\\review'}};openError='File manager failed';
   await assert.rejects(handler(owned, 'RevealResult', ['session-a','run-a']), /File manager failed/);
+  openError = '';
+  result = {canceled:false, filePaths:['chosen-directory']};
+  await handler(owned, 'ExportBackups', ['a','run','delivery','renderer-supplied-path']);
+  assert.deepEqual(Array.from(backendCalls.at(-1)[1]), ['a','run','delivery','chosen-directory']);
+  assert.equal(opened.at(-1),'backend-result');
   let prevented = 0;
   app.emit('before-quit', { preventDefault() { prevented++; } });
   assert.equal(prevented, 1); assert.equal(stops, 1); assert.equal(quits, 0);

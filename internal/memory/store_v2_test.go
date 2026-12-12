@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestStoreV2DisplayNameCannotMoveAnExistingFactByID(t *testing.T) {
+	store := StoreFor(t.TempDir(), t.TempDir())
+	first, err := store.SaveWithOptions(Memory{Name: "shared", Scope: FactScopeGlobal, Type: TypeLesson, Description: "Keep", Body: "Original"}, SaveOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.SaveWithOptions(Memory{
+		ID: "shared", Name: "other", Scope: FactScopeProject, Type: TypeUser, Description: "Other", Body: "New",
+	}, SaveOptions{ExpectedRevision: 1, RequireExpectedRevision: true})
+	got, ok := store.Read("global/shared.md")
+	if err == nil || !ok || got.ID != first.Memory.ID || got.Body != "Original" || got.Revision != 1 || len(store.ListAll()) != 1 {
+		t.Fatalf("display name was treated as a stable ID: %+v err=%v", got, err)
+	}
+}
+
 func TestStoreV2StableIDSurvivesRenameAndRevisionIncrements(t *testing.T) {
 	store := Store{Dir: t.TempDir()}
 	first, err := store.SaveWithOptions(Memory{Name: "alpha", Description: "first", Body: "v1"}, SaveOptions{})

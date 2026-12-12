@@ -102,7 +102,8 @@ func (s Store) SaveWithOptions(m Memory, opts SaveOptions) (SaveResult, error) {
 	var exists bool
 	if inputID != "" {
 		existing, existingPath, exists = s.findActive(inputID)
-		if !exists {
+		// A name is valid for reads but cannot authorize an ID-based rename.
+		if !exists || existing.ID != inputID {
 			return SaveResult{}, fmt.Errorf("memory id %q not found", m.ID)
 		}
 	} else if inputRef.raw != "" {

@@ -65,6 +65,9 @@ func TestRestartContinuationRetainsExecutionContextWithoutReplayingTools(t *test
 	if err != nil || first.RunStatus != work.RunBlocked {
 		t.Fatalf("interrupted: %+v, %v", first, err)
 	}
+	// Production evidence IDs are random. Make the final report sort before
+	// the progress message saved when this same Attempt was interrupted.
+	ids.counts["evidence"] = 100
 	secondModel := testutil.NewMock("restarted-worker",
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "repair", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
 		testutil.Turn{Text: "candidate prepared"},
@@ -78,6 +81,10 @@ func TestRestartContinuationRetainsExecutionContextWithoutReplayingTools(t *test
 	continued, err := restarted.HandleTurn(ctx, host.TurnRequest{ConversationID: "continuity", RequestID: "continue", ContinueRunID: first.RunID})
 	if err != nil || continued.RunID != first.RunID || continued.AttemptID != first.AttemptID || continued.RunStatus != work.RunCompleted {
 		t.Fatalf("continued: %+v, %v", continued, err)
+	}
+	restored, err := compose(secondModel).InspectRun("continuity", first.RunID)
+	if err != nil || continued.View.Report != "candidate prepared" || restored.View.Report != continued.View.Report {
+		t.Fatalf("resume displayed stale progress: %q, restored %v, err %v", continued.View.Report, restored.View, err)
 	}
 	messages := secondModel.Requests()[0].Messages
 	foundRead, foundWrite, foundWorkingContext := false, false, false

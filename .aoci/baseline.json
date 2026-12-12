@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-10-23T12:41:14Z",
-  "updated_at": "2026-12-12T11:00:24Z",
+  "updated_at": "2026-12-12T11:10:54Z",
   "files": {
     ".codex/config.toml": {
       "role": "index",
@@ -220,9 +220,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "7deeeb2a05fe8d5c9fb50409f9c75fe81d93528f2b6ee4383e6e0205495f0f2a",
-      "size": 312100,
-      "normalized_sha256": "7deeeb2a05fe8d5c9fb50409f9c75fe81d93528f2b6ee4383e6e0205495f0f2a"
+      "sha256": "44f473ac8d11cd5e9f6c6238bdff97b6132d14548f3799f77803be657850ae4e",
+      "size": 312113,
+      "normalized_sha256": "44f473ac8d11cd5e9f6c6238bdff97b6132d14548f3799f77803be657850ae4e"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2370,10 +2370,10 @@
     },
     "internal/aip/e2e/recovery_e2e_test.go": {
       "role": "index",
-      "sha256": "37098a460888673194cdc3ed9a84550058f0023e7ca2842b7cf1a79b58644a42",
-      "size": 31354,
-      "normalized_sha256": "37098a460888673194cdc3ed9a84550058f0023e7ca2842b7cf1a79b58644a42",
-      "format_sha256": "37098a460888673194cdc3ed9a84550058f0023e7ca2842b7cf1a79b58644a42",
+      "sha256": "bca391301e5b004f074d2b892d5f0bfcd6019c8b9f7b816af27e2ee5dc3b3844",
+      "size": 31838,
+      "normalized_sha256": "bca391301e5b004f074d2b892d5f0bfcd6019c8b9f7b816af27e2ee5dc3b3844",
+      "format_sha256": "bca391301e5b004f074d2b892d5f0bfcd6019c8b9f7b816af27e2ee5dc3b3844",
       "format_kind": "gofmt"
     },
     "internal/aip/e2e/repair_checkpoint_live_test.go": {
@@ -2798,10 +2798,10 @@
     },
     "internal/aip/host/inspect.go": {
       "role": "index",
-      "sha256": "ad3f5625b2346ae17f520e2685b36ab24cb6193f1dee753fed499424f932957e",
-      "size": 10209,
-      "normalized_sha256": "ad3f5625b2346ae17f520e2685b36ab24cb6193f1dee753fed499424f932957e",
-      "format_sha256": "ad3f5625b2346ae17f520e2685b36ab24cb6193f1dee753fed499424f932957e",
+      "sha256": "7274cce2c4deef452b3955f243fdc749cbbcb47a6cb2dea4fcfe37732581a22e",
+      "size": 10484,
+      "normalized_sha256": "7274cce2c4deef452b3955f243fdc749cbbcb47a6cb2dea4fcfe37732581a22e",
+      "format_sha256": "7274cce2c4deef452b3955f243fdc749cbbcb47a6cb2dea4fcfe37732581a22e",
       "format_kind": "gofmt"
     },
     "internal/aip/host/inspect_history_test.go": {

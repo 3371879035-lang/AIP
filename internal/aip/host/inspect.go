@@ -253,6 +253,12 @@ func (h *TurnHost) inspectRun(run work.RunRecord) (Receipt, error) {
 	}
 	if len(attemptIDs) != 0 {
 		for _, record := range records {
+			// An interrupted and a finished execution can share one Attempt.
+			// After assessment only the sealed candidate can describe the result;
+			// lexical evidence IDs do not encode execution order.
+			if acceptance != nil && record.CandidateID() == "" {
+				continue
+			}
 			if fact, ok := record.ExecutionFact(); ok && fact.WorkerOutput != nil {
 				view.Report = fact.WorkerOutput.Text
 			}

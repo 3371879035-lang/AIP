@@ -245,7 +245,7 @@ func cliAuthoritySelection(profile string, network bool, accessRoots []string) (
 
 func printReceipt(writer io.Writer, receipt host.Receipt) {
 	if receipt.View != nil && strings.TrimSpace(receipt.View.Report) != "" {
-		fmt.Fprintf(writer, "Model report (not verification):\n%s\n\n", receipt.View.Report)
+		fmt.Fprintf(writer, "Model report (not verification):\n%s\n\nCurrent result:\n", receipt.View.Report)
 	}
 	message := strings.TrimSpace(receipt.Message)
 	if receipt.View != nil && strings.TrimSpace(receipt.View.Summary) != "" {

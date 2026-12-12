@@ -1206,7 +1206,8 @@ test('visible work explanations cannot replace the recorded AIP conclusion', asy
     const result = s.get('transcript').querySelector('.work-report');
     assert.equal(result.querySelector('.model-report').closest('details'),null);
     assert.equal(result.querySelector('.model-report').textContent,report);
-    assert.match(result.textContent,/工作说明/);
+    assert.equal(result.querySelector('.model-report').previousElementSibling.textContent,'工作说明 · 交付前记录');
+    assert.equal(result.querySelector('.work-conclusion').previousElementSibling.textContent,'当前结果');
     assert.ok(result.lastChild.classList.contains('work-conclusion'));
     assert.equal(result.lastChild.textContent,'AIP recorded conclusion.\nReview the remaining evidence.');
     assert.doesNotMatch(result.lastChild.textContent,/ALL PASS|任务达成|全程未联网/);

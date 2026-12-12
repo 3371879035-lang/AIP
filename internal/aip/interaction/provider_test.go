@@ -149,7 +149,7 @@ func TestTaskContractSchemaDescribesIntentWithoutRestrictingImplementation(t *te
 		"constraints":["remain offline"]}
 	}`))
 	result, err := NewProviderDecider(model).Decide(context.Background(), interactionRequest("Use node report.js as the command interface and remain offline. Implement it."))
-	if err != nil || result.Contract == nil || result.Contract.ObservableResults[0] != "node report.js prints the requested report" || model.CallCount() != 1 {
+	if err != nil || result.Contract == nil || result.Contract.ObservableResults[0] != "node report.js prints the requested report" || len(result.Contract.Constraints) != 1 || result.Contract.Constraints[0] != "remain offline" || model.CallCount() != 1 {
 		t.Fatalf("user-required technical outcome was filtered or reinterpreted: result=%+v err=%v", result, err)
 	}
 	var schema struct {
@@ -167,7 +167,10 @@ func TestTaskContractSchemaDescribesIntentWithoutRestrictingImplementation(t *te
 		t.Fatal(err)
 	}
 	contract := schema.Properties["task_contract"]
-	for _, field := range []string{"observable_results", "constraints", "non_goals"} {
+	if _, exists := contract.Properties["non_goals"]; exists {
+		t.Fatal("intake should not solicit extra exclusions alongside actual user constraints")
+	}
+	for _, field := range []string{"observable_results", "constraints"} {
 		if contract.Description == "" || contract.Properties[field].Description == "" || len(contract.Properties[field].Items.Enum) != 0 {
 			t.Fatalf("%s has no intent semantics or limits the model to preset implementations", field)
 		}

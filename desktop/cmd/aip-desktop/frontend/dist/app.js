@@ -249,9 +249,11 @@ function renderWorkReport() {
 function fillReport(node, view) {
   if (view.report) {
     const heading = document.createElement("span"), report = document.createElement("div");
-    heading.className = "meta"; heading.textContent = "工作说明";
+    heading.className = "meta"; heading.textContent = "工作说明 · 交付前记录";
     report.className = "model-report"; report.textContent = view.report;
-    node.append(heading, report);
+    const status = document.createElement("span");
+    status.className = "meta"; status.textContent = "当前结果";
+    node.append(heading, report, status);
   }
   const conclusion = document.createElement("p"); conclusion.className = "work-conclusion";
   conclusion.textContent = [view.summary, view.required_next].filter(Boolean).join("\n");

@@ -103,11 +103,15 @@ func TestEngineKeepsTaskMeaningInDataRatherThanSystemInstructions(t *testing.T) 
 		}
 		var data struct {
 			Contract   work.ContractDraft `json:"task_contract"`
+			Source     string             `json:"task_contract_source"`
 			Workspace  string             `json:"candidate_workspace"`
 			WriteRoots []string           `json:"authorized_write_roots"`
 		}
 		if json.Unmarshal(taskContextData(t, call.Messages), &data) != nil {
 			t.Fatal("execution did not receive a separate current task data record")
+		}
+		if data.Source == "" {
+			t.Fatal("a conversational task summary must be distinguished from the user's own words")
 		}
 		if !reflect.DeepEqual(data.Contract, drafts[i]) || data.Workspace != request.Workspace {
 			t.Fatal("task boundaries, required interface or current workspace were silently rewritten")

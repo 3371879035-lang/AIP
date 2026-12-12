@@ -55,8 +55,7 @@ var (
 						"goal":{"type":"string"},
 						"candidate_only":{"type":"boolean","description":"True only if the user asks for a candidate to review, not application to their project."},
 						"observable_results":{"type":"array","items":{"type":"string"},"description":"What the user will obtain or observe when done. Evidence must support these outcomes; your chosen inspection steps are not additional outcomes."},
-						"constraints":{"type":"array","items":{"type":"string"},"description":"Boundaries required by the user or project, not restrictions invented from your chosen approach."},
-						"non_goals":{"type":"array","items":{"type":"string"},"description":"Meaningful excluded outcomes or scope. Do not repeat constraints or enumerate unchosen implementation options."},
+						"constraints":{"type":"array","items":{"type":"string"},"description":"Only requirements and exclusions stated by the user or established by the project. An option not requested is not forbidden. Omit if none."},
 						"unresolved_decisions":{"type":"array","items":{"type":"string"},"description":"Only decisions the USER must make about goal, scope, value, permission or acceptance. Never list implementation choices. For run or confirmation of a complete contract use []; for an unanswered question include exactly one decision. Do not put the confirmation question itself here."}
 					},
 					"required":["goal"],

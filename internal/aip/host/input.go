@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 	"reasonix/internal/tool"
@@ -16,6 +17,7 @@ type workInputOwner interface {
 	ReceiveInput(context.Context, string, string, []provider.Message) ([]provider.Message, error)
 	HasPendingInput(string, string) (bool, error)
 	WorkInputArtifacts(string, string) ([]work.InputArtifact, error)
+	WorkFeedback(string, authority.Grant) []string
 	DeliveryPreference(string, string, string, bool) (bool, error)
 	DeliveryPreferenceTool(string, string, string) tool.Tool
 }

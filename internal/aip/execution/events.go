@@ -17,12 +17,13 @@ type dispatchedTool struct {
 }
 
 type eventFacts struct {
-	workspace string
-	process   processBoundaryFacts
-	facts     []Fact
-	dispatch  map[string]dispatchedTool
-	message   string
-	tools     *tool.Registry
+	workspace           string
+	process             processBoundaryFacts
+	facts               []Fact
+	dispatch            map[string]dispatchedTool
+	message             string
+	tools               *tool.Registry
+	foregroundSucceeded bool
 }
 
 type processBoundaryFacts struct {
@@ -82,16 +83,6 @@ func (s *eventFacts) recordProcessBoundary(command string) {
 	s.facts = append(s.facts, NewProcessBoundaryFact(
 		command, s.workspace, s.process.enforcement, s.process.writeRoots, s.process.network,
 	))
-}
-
-func commandFromArgs(args string) string {
-	var parameters struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal([]byte(args), &parameters) != nil {
-		return ""
-	}
-	return strings.TrimSpace(parameters.Command)
 }
 
 func (s *eventFacts) recordDenial(request authority.Request) {

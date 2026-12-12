@@ -4,6 +4,7 @@ package presentation
 
 import (
 	"fmt"
+	"slices"
 
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/work"
@@ -25,7 +26,7 @@ type View struct {
 	TechnicalDetailAvailable bool                         `json:"technical_detail_available"`
 }
 
-func Project(run work.RunRecord, verification outcome.VerificationStrength, delivery *outcome.DeliveryRecord, evidenceIDs []string) (View, error) {
+func Project(run work.RunRecord, verification outcome.VerificationStrength, delivery *outcome.DeliveryRecord, evidenceIDs []string, records ...outcome.EvidenceRecord) (View, error) {
 	if !validVerification(verification) {
 		return View{}, fmt.Errorf("invalid verification strength %q", verification)
 	}
@@ -41,7 +42,9 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 			return View{}, fmt.Errorf("Delivery does not match the projected Run and Verification")
 		}
 		view.Candidate = delivery.CandidatePath()
-		view.Limits = delivery.RemainingLimits()
+		if sameAssessment {
+			view.Limits = delivery.RemainingLimits()
+		}
 		for _, item := range delivery.ApplicationItems() {
 			if item.BackupPath != "" {
 				view.BackupCount++
@@ -51,6 +54,24 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 			}
 		}
 	}
+	// One Attempt can have several assessments. Only the current one's
+	// findings belong in this reply, not the whole journal or raw tool output.
+	reviewed := false
+	var concerns []string
+	for _, r := range records {
+		f, ok := r.Finding()
+		if !ok || !slices.Contains(evidenceIDs, r.ID()) {
+			continue
+		}
+		reviewed = true
+		if f.Concern != "" {
+			label := "待核实："
+			if f.Status == outcome.FindingFail {
+				label = "未通过："
+			}
+			concerns = append(concerns, label+f.Concern)
+		}
+	}
 	switch run.Status() {
 	case work.RunRunning:
 		view.Summary = "正在处理你的任务。"
@@ -58,6 +79,10 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		view.StopReason = run.BlockReason()
 		view.Summary = "任务已暂停，当前进度和证据已保留。"
 		view.RequiredNext = "查看暂停原因后，可以继续当前任务。"
+		if view.StopReason == work.BlockedRepairReview {
+			view.Summary = "任务已暂停。修改后接连遇到问题，原因还没查清，已保留当前进度。"
+			view.RequiredNext = "继续当前任务即可接着排查，不用重新描述需求。"
+		}
 	case work.RunFailed:
 		view.StopReason = run.TerminalReason()
 		view.Summary = "任务未完成，已有结果和证据已保留。"
@@ -75,9 +100,24 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 		case outcome.Unverified:
 			view.Summary = "已有结果，尚未验证。"
 			view.RequiredNext = "需要确认时，可独立复核已有成果。"
+			view.Limits = []string{"本次未进行独立复核。"}
+			if reviewed {
+				view.Summary = "复核未得出结论，结果尚未验证。"
+				view.RequiredNext = "可以单独重试复核，不用重新执行任务。"
+				view.Limits = []string{"独立复核未能确认结果是否符合要求。"}
+			}
 		}
 	default:
 		return View{}, fmt.Errorf("invalid Run status %q", run.Status())
+	}
+	if len(concerns) > 0 && (run.Status() == work.RunBlocked || run.Status() == work.RunCompleted) {
+		view.Limits = concerns
+		if run.Status() == work.RunBlocked {
+			view.Summary = "复核发现问题，任务已暂停。"
+		} else {
+			view.Summary = "复核提出了待核实的问题。"
+		}
+		view.RequiredNext = "请先查看详情中的复核意见。"
 	}
 	if delivery != nil && delivery.Status() == outcome.DeliveryCandidate {
 		if len(view.Conflicts) != 0 {
@@ -85,7 +125,9 @@ func Project(run work.RunRecord, verification outcome.VerificationStrength, deli
 			view.RequiredNext = "继续当前对话，合并两边改动后再应用。"
 		} else {
 			view.Summary += "结果尚未应用到项目，已保留供你查看。"
-			view.RequiredNext = "查看结果后，再决定是否应用。"
+			if len(concerns) == 0 {
+				view.RequiredNext = "查看结果后，再决定是否应用。"
+			}
 		}
 	}
 	if delivery != nil && delivery.Status() == outcome.Delivered {

@@ -36,7 +36,7 @@ func (rememberTool) Name() string { return "remember" }
 func (rememberTool) Description() string {
 	return "Save or update a durable background fact, not standing instructions or facts already in the repo. " +
 		"Check memory first to avoid duplicates. Use project scope by default; global only for cross-project facts. " +
-		"Feedback should explain why and how it applies. The index loads in future sessions."
+		"For feedback, retain the user's own words and scope, not inferred reasons or exceptions."
 }
 
 func (rememberTool) Schema() json.RawMessage {
@@ -50,7 +50,7 @@ func (rememberTool) Schema() json.RawMessage {
 			"description": {"type": "string", "description": "Specific one-line index summary."},
 			"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "Category of the fact."},
 			"scope": {"type": "string", "enum": ["project", "global"], "description": "Omit to preserve existing scope or default new facts to project."},
-			"body": {"type": "string", "description": "Durable fact in Markdown, including why and how it applies."}
+			"body": {"type": "string", "description": "Only the durable fact or preference. Preserve explicit limits and exact wording."}
 		},
 		"required": ["description", "body"]
 	}`)

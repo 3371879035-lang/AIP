@@ -233,23 +233,21 @@ func (h *TurnHost) inspectRun(run work.RunRecord) (Receipt, error) {
 	olderDelivery := delivery != nil && len(attemptIDs) != 0 && delivery.AttemptID() != attemptIDs[len(attemptIDs)-1]
 	verification := outcome.Unverified
 	var evidenceIDs []string
-	var limits []string
 	if acceptance != nil {
 		acceptanceID = acceptance.ID()
 		verification = acceptance.Strength()
 		evidenceIDs = acceptance.EvidenceIDs()
-		limits = acceptance.UnmetConditions()
 	}
 	currentDelivery := delivery
 	if olderDelivery {
 		currentDelivery = nil
 	}
-	view, err := presentation.Project(run, verification, currentDelivery, evidenceIDs)
+	view, err := presentation.Project(run, verification, currentDelivery, evidenceIDs, records...)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("project Run: %w", err)
 	}
-	if acceptanceID != "" {
-		view.Limits = limits
+	if acceptance != nil && len(view.Limits) == 0 {
+		view.Limits = acceptance.UnmetConditions()
 	}
 	if len(attemptIDs) != 0 {
 		for _, record := range records {

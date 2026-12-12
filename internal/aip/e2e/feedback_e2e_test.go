@@ -135,3 +135,35 @@ func TestFeedbackCannotBecomeAcceptanceOrCompletionAuthority(t *testing.T) {
 		t.Fatal("feedback changed source data or applied an unverified result")
 	}
 }
+
+func TestWorkingModelReceivesSavedFeedbackWithoutARecallCall(t *testing.T) {
+	ctx := context.Background()
+	root, source := t.TempDir(), copyFixture(t)
+	store := memory.StoreFor(filepath.Join(root, "conversations"), source)
+	for _, item := range []memory.Memory{
+		{Name: "status", Scope: memory.FactScopeGlobal, Type: memory.TypeFeedback, Description: "Status format", Body: "Use one sentence for status."},
+		{Name: "project", Scope: memory.FactScopeProject, Type: memory.TypeFeedback, Description: "Audience", Body: "Explain impact for shop owners."},
+		{Name: "other", Scope: memory.FactScopeProject, Type: memory.TypeReference, Description: "Other notes", Body: "unrelated-reference-body"},
+	} {
+		if _, err := store.Save(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := testutil.NewMock("interaction", interactionTurn(`{"disposition":"run","message":"Enable export.","task_contract":{"goal":"Enable export","observable_results":["export is enabled"]}}`))
+	worker := testutil.NewMock("worker", testutil.Turn{Text: "No change."})
+	h, err := app.Compose(ctx, app.Options{InteractionProvider: parent, ExecutionProvider: worker,
+		StateRoot: root, CandidateRoot: t.TempDir(), Harness: newAppConfigHarness(t, source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.HandleTurn(ctx, host.TurnRequest{ConversationID: "work", RequestID: "prefs", UserInput: "Enable export.", Workspace: source, Authority: runScope(source)})
+	if err != nil || worker.CallCount() != 1 {
+		t.Fatalf("work request: %v, calls=%d", err, worker.CallCount())
+	}
+	messages := worker.Requests()[0].Messages
+	message := messages[len(messages)-1] // current task follows the conversation's last reply
+	if message.Role != provider.RoleUser || !strings.Contains(message.Content, "collaboration_preferences") || !strings.Contains(message.Content, "Use one sentence") ||
+		!strings.Contains(message.Content, "shop owners") || strings.Contains(message.Content, "unrelated-reference-body") {
+		t.Fatal("work lost collaboration preferences or received unrelated memory")
+	}
+}

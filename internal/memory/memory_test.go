@@ -141,6 +141,9 @@ func TestLoadProjectFactSuppressesEquivalentGlobalGuidance(t *testing.T) {
 	if !strings.Contains(block, "Answer in Chinese.") {
 		t.Fatalf("unshadowed global guidance missing from stable prefix:\n%s", block)
 	}
+	if got := store.WorkingFeedback(); len(got) != 1 || got[0] != "Be concise in this project." {
+		t.Fatalf("working feedback must exclude the profile and shadowed advice: %q", got)
+	}
 }
 
 // TestDiscoverPrecedenceOrder checks user → ancestor → project → local ordering,

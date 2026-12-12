@@ -180,6 +180,18 @@ func (g *Gate) action(name string) (actionPolicy, string) {
 	return policy, ""
 }
 
+func (g Grant) toolDecision(name string, readOnly bool, args json.RawMessage) permission.Decision {
+	if g.toolPolicy == nil {
+		return permission.Allow
+	}
+	return g.toolPolicy.Decide(name, readOnly, args)
+}
+
+// Background context cannot prompt for a memory read or silently approve Ask.
+func (g Grant) AllowsMemoryBackground() bool {
+	return g.ID() != "" && g.toolDecision("memory", true, json.RawMessage(`{"operation":"list"}`)) == permission.Allow
+}
+
 // Check implements agent.Gate. The mapping describes generic execution
 // capabilities, not tasks, languages, command forms, or user types.
 func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage, readOnly bool) (bool, string, error) {
@@ -202,10 +214,7 @@ func (g *Gate) Check(ctx context.Context, toolName string, args json.RawMessage,
 		return g.deny(toolName, "", policy.required, reason), reason, nil
 	}
 	required := policy.required
-	decision := permission.Allow
-	if g.grant.toolPolicy != nil {
-		decision = g.grant.toolPolicy.Decide(toolName, readOnly, args)
-	}
+	decision := g.grant.toolDecision(toolName, readOnly, args)
 	if !policy.pathBound {
 		return g.resolvePolicyDecision(ctx, decision, toolName, "", required, args)
 	}

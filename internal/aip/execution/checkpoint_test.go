@@ -48,9 +48,9 @@ func testReviewObservedVersions(t *testing.T, fixture string) {
 		testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "check2", Name: "read_file", Arguments: `{"path":"missing-check.txt"}`}}},
 		testutil.Turn{Text: "paused"},
 	)
-	var observations [][]execution.Fact
-	request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
-		observations = append(observations, facts)
+	var observations []execution.RepairCheckpoint
+	request.Review = func(_ context.Context, checkpoint execution.RepairCheckpoint) (string, error) {
+		observations = append(observations, checkpoint)
 		return "Review the actual architecture before another edit.", nil
 	}
 	engine, err := execution.NewEngine(model)
@@ -63,12 +63,10 @@ func testReviewObservedVersions(t *testing.T, fixture string) {
 	if len(observations) != 2 {
 		t.Fatalf("observed changed failure checkpoints = %d, want 2", len(observations))
 	}
-	for i, facts := range observations {
+	for i, checkpoint := range observations {
 		var diff string
-		for _, fact := range facts {
-			if fact.FileChange != nil {
-				diff += fact.FileChange.Change
-			}
+		for _, change := range checkpoint.Changes {
+			diff += change.Change
 		}
 		if diff == "" || (i == 1 && (!strings.Contains(diff, "first") || !strings.Contains(diff, "second"))) {
 			t.Fatalf("checkpoint %d has no actual diff: %s", i, diff)
@@ -84,9 +82,9 @@ func TestRepairObservationIncludesShellEdits(t *testing.T) {
 		testutil.Turn{Text: "observed"},
 	)
 	var changes int
-	request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
-		for _, fact := range facts {
-			if fact.FileChange != nil && strings.Contains(fact.FileChange.Change, "changed") {
+	request.Review = func(_ context.Context, checkpoint execution.RepairCheckpoint) (string, error) {
+		for _, change := range checkpoint.Changes {
+			if strings.Contains(change.Change, "changed") {
 				changes++
 			}
 		}
@@ -148,12 +146,12 @@ func TestRepairObservationRecoversWithoutInventingChanges(t *testing.T) {
 					write([]byte("observed correction"))
 				}
 			})
-			request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
+			request.Review = func(_ context.Context, checkpoint execution.RepairCheckpoint) (string, error) {
 				reviews++
-				if len(facts) != 2 || facts[0].FileChange == nil ||
-					!strings.Contains(facts[0].FileChange.Change, "restored baseline") ||
-					!strings.Contains(facts[0].FileChange.Change, "observed correction") {
-					t.Fatalf("invented a change across an observation gap: %+v", facts)
+				if len(checkpoint.Changes) != 1 ||
+					!strings.Contains(checkpoint.Changes[0].Change, "restored baseline") ||
+					!strings.Contains(checkpoint.Changes[0].Change, "observed correction") {
+					t.Fatalf("invented a change across an observation gap: %+v", checkpoint)
 				}
 				return "", nil
 			}
@@ -181,7 +179,7 @@ func TestRepairObservationLimitsDoNotBlockTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(request.Workspace, "large.bin"), make([]byte, 2<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	request.Review = func(context.Context, []execution.Fact) (string, error) {
+	request.Review = func(context.Context, execution.RepairCheckpoint) (string, error) {
 		t.Fatal("claimed complete observation")
 		return "", nil
 	}
@@ -227,8 +225,8 @@ func TestRepairObservationHonorsReadDenyAndAsk(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(request.Workspace, "private.txt"), []byte("private-old-value"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
-				t.Fatalf("diagnosis read a denied/unapproved file: %+v", facts)
+			request.Review = func(_ context.Context, checkpoint execution.RepairCheckpoint) (string, error) {
+				t.Fatalf("diagnosis read a denied/unapproved file: %+v", checkpoint)
 				return "", nil
 			}
 			model := testutil.NewMock("worker",
@@ -246,7 +244,7 @@ func TestRepairObservationHonorsReadDenyAndAsk(t *testing.T) {
 
 func TestRepeatedReadErrorsWithoutChangesDoNotRequestRepair(t *testing.T) {
 	request, _ := newRequest(t)
-	request.Review = func(context.Context, []execution.Fact) (string, error) {
+	request.Review = func(context.Context, execution.RepairCheckpoint) (string, error) {
 		t.Fatal("read errors were counted as failed changes")
 		return "", nil
 	}

@@ -17,6 +17,8 @@ import (
 
 type RunStatus string
 
+const BlockedRepairReview = "independent repair review needs attention"
+
 const (
 	RunRunning   RunStatus = "running"
 	RunBlocked   RunStatus = "blocked"

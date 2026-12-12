@@ -27,13 +27,15 @@ type repairReview struct {
 	sequence int
 }
 
-func (r *repairReview) observe(ctx context.Context, facts []execution.Fact) (note string, err error) {
+func (r *repairReview) observe(ctx context.Context, checkpoint execution.RepairCheckpoint) (note string, err error) {
 	defer func() { r.stopped = err }()
+	records := r.evidence
 	if r.sequence == 0 && r.attempt.Version() > 1 {
 		history, err := r.host.dependencies.Store.LoadAttemptEvidence(r.host.dependencies.OutcomeGovernor, r.host.dependencies.WorkGovernor, r.run.ID(), r.attempt.Sequence())
 		if err != nil {
 			return "", err
 		}
+		records = history
 		for _, record := range history {
 			if fact, ok := record.ExecutionFact(); ok && fact.RepairCheckpoint != nil && fact.RepairCheckpoint.Sequence > r.sequence {
 				r.sequence = fact.RepairCheckpoint.Sequence
@@ -41,15 +43,7 @@ func (r *repairReview) observe(ctx context.Context, facts []execution.Fact) (not
 			}
 		}
 	}
-	checkpoint := execution.RepairCheckpoint{Sequence: r.sequence + 1}
-	for _, fact := range facts {
-		if fact.FileChange != nil {
-			checkpoint.Changes = append(checkpoint.Changes, *fact.FileChange)
-		}
-		if fact.ToolResult != nil {
-			checkpoint.Failure = *fact.ToolResult
-		}
-	}
+	checkpoint.Sequence = r.sequence + 1
 	// Persist already observed facts even if cancellation arrives now. Only this
 	// bounded journal write survives cancellation, never model or tool execution.
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -62,7 +56,7 @@ func (r *repairReview) observe(ctx context.Context, facts []execution.Fact) (not
 	r.evidence = append(r.evidence, current...)
 	previous := r.previous
 	r.previous = current
-	if len(previous) == 0 {
+	if len(previous) == 0 || newRepairSeries(previous[0], checkpoint, records) {
 		return "", nil
 	}
 	request, err := diagnosis.NewCheckpointRequest(r.contract, r.run, r.attempt, previous, current)
@@ -77,6 +71,29 @@ func (r *repairReview) observe(ctx context.Context, facts []execution.Fact) (not
 	result, _ := record.RepairDiagnosis()
 	return "Independent repair review, not new authority: " + string(result.Scope) + "\n" + result.Explanation + "\n" + result.NextStep +
 		"\nReconsider the queued actions using these findings. This is advice, not a prescribed implementation. Decide whether to inspect, change the approach, repair, or report a remaining prerequisite. The confirmed goal and permissions remain unchanged.", nil
+}
+
+// A different exit after a successful process need not be a failed repair.
+// Start a fresh pair for unrelated changes or a previously reviewed failure.
+// Keep identical failures together even if another command succeeded.
+func newRepairSeries(previous outcome.EvidenceRecord, next execution.RepairCheckpoint, records []outcome.EvidenceRecord) bool {
+	if !next.InterveningSuccess || !next.Failure.ExitObserved {
+		return false
+	}
+	prior, _ := previous.ExecutionFact()
+	if prior.RepairCheckpoint.Failure == next.Failure {
+		return false
+	}
+	for _, record := range records {
+		if result, ok := record.RepairDiagnosis(); ok && len(result.EvidenceIDs) == 2 && result.EvidenceIDs[1] == previous.ID() {
+			return true
+		}
+	}
+	changed := make(map[string]bool, len(prior.RepairCheckpoint.Changes))
+	for _, change := range prior.RepairCheckpoint.Changes {
+		changed[change.Path] = true
+	}
+	return !slices.ContainsFunc(next.Changes, func(change execution.FileChange) bool { return changed[change.Path] })
 }
 
 // Select the latest failure pair before restoring or requesting its diagnosis.
@@ -137,6 +154,10 @@ func (h *TurnHost) restoreRepairReview(ctx context.Context, contract work.TaskCo
 				return a.RepairCheckpoint.Sequence < b.RepairCheckpoint.Sequence
 			})
 			for i := len(checkpoints) - 1; i > 0; i-- {
+				next, _ := checkpoints[i].ExecutionFact()
+				if newRepairSeries(checkpoints[i-1], *next.RepairCheckpoint, byAttempt[index]) {
+					return nil, nil
+				}
 				var err error
 				request, err = diagnosis.NewCheckpointRequest(contract, run, history[index], checkpoints[i-1:i], checkpoints[i:i+1])
 				if err != nil {

@@ -39,6 +39,9 @@ func TestDefaultDeliveryDoesNotCallIndependentModel(t *testing.T) {
 	if len(worker.Requests()) != 2 || receipt.Verification != outcome.Unverified || receipt.Delivery != outcome.Delivered {
 		t.Fatalf("default work performed an unrequested inspection: requests=%d receipt=%+v", len(worker.Requests()), receipt)
 	}
+	if limits := strings.Join(receipt.View.Limits, " "); strings.Contains(limits, "Update result.txt") || !strings.Contains(limits, "未进行独立复核") {
+		t.Errorf("unchecked work echoed the task instead of indicating that review was optional: %s", limits)
+	}
 	if data, err := os.ReadFile(filepath.Join(source, "result.txt")); err != nil || string(data) != "after" {
 		t.Fatalf("default delivery: %q %v", data, err)
 	}
@@ -75,11 +78,39 @@ func TestDefaultDeliveryDoesNotCallIndependentModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker.Append(testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "review", Name: "aip_submit_inspection", Arguments: `{"findings":[{"id":"unknown","condition":"Update result.txt to after.","status":"unavailable","scope":"artifact","explanation":"Review retained backup facts.","unverified_parts":["Update result.txt to after."],"observation_ids":[]}]}`}}})
-	if _, err := h.HandleTurn(context.Background(), host.TurnRequest{ConversationID: "default-delivery", RequestID: "changed-backup-review", ContinueRunID: receipt.RunID, VerificationOnly: true}); err != nil {
+	rechecked, err := h.HandleTurn(context.Background(), host.TurnRequest{ConversationID: "default-delivery", RequestID: "changed-backup-review", ContinueRunID: receipt.RunID, VerificationOnly: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if rechecked.Verification != outcome.Unverified || rechecked.View.Summary == receipt.View.Summary || rechecked.View.RequiredNext == receipt.View.RequiredNext || rechecked.DeliveryID != receipt.DeliveryID {
+		t.Errorf("an inconclusive review looked like an unrequested one or changed delivery: %+v", rechecked.View)
+	}
+	restored, err := h.InspectRun("default-delivery", receipt.RunID)
+	if err != nil || !reflect.DeepEqual(restored.View, rechecked.View) || worker.CallCount() != 5 {
+		t.Fatalf("restore lost the latest review or called the model again: %+v %v", restored.View, err)
 	}
 	if !strings.Contains(worker.Requests()[4].Messages[1].Content, `"backup_status":"changed"`) {
 		t.Fatal("backup claim trusted a path without checking its bytes")
+	}
+	// A counterexample without a valid citation is useful, but not a verdict.
+	worker.Append(testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "review-concern", Name: "aip_submit_inspection", Arguments: `{"findings":[
+		{"id":"suspect","condition":"Update result.txt","status":"fail","scope":"artifact","observation_ids":["old-read"],"unverified_parts":[],"explanation":"The output may be stale."},
+		{"id":"other","condition":"Generate a chart","status":"fail","scope":"artifact","observation_ids":[],"unverified_parts":[],"explanation":"Missing chart."}
+	]}`}}})
+	review.ConversationID, review.RequestID = "default-delivery", "issue"
+	issue, err := h.HandleTurn(context.Background(), review)
+	if err != nil || issue.Verification != outcome.Unverified || issue.RunStatus != work.RunCompleted || issue.DeliveryID != receipt.DeliveryID {
+		t.Fatalf("an unproven suspicion changed the verdict or delivery: %+v %v", issue, err)
+	}
+	text := strings.Join(issue.View.Limits, " ")
+	if !strings.Contains(issue.View.Summary, "待核实") || !strings.Contains(text, "may be stale") || strings.Contains(text, "chart") {
+		t.Errorf("current review issue was lost or an invented requirement was shown: %+v", issue.View)
+	}
+	worker.Append(testutil.Turn{Text: "I did not finish the review."})
+	review.RequestID = "next-review"
+	latest, err := h.HandleTurn(context.Background(), review)
+	if err != nil || latest.Verification != outcome.Unverified || strings.Contains(strings.Join(latest.View.Limits, " "), "stale") {
+		t.Fatalf("historical issue leaked into a different review: %+v %v", latest, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"reasonix/internal/tool"
 )
@@ -14,23 +15,32 @@ import (
 // process that started.
 type observedProcessTool struct {
 	tool.Tool
-	snip    tool.SnipHint
-	observe func(string)
+	snip  tool.SnipHint
+	facts *eventFacts
 }
 
-func observeProcessExecution(candidate tool.Tool, observe func(string)) (tool.Tool, error) {
+func observeProcessExecution(candidate tool.Tool, facts *eventFacts) (tool.Tool, error) {
 	hinter, ok := candidate.(tool.SnipHinter)
 	if !ok {
 		return nil, fmt.Errorf("AIP process capability does not expose output retention metadata")
 	}
-	return observedProcessTool{Tool: candidate, snip: hinter.SnipHint(), observe: observe}, nil
+	return observedProcessTool{Tool: candidate, snip: hinter.SnipHint(), facts: facts}, nil
 }
 
 func (t observedProcessTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	if command := commandFromArgs(string(args)); command != "" && t.observe != nil {
-		t.observe(command)
+	var call struct {
+		Command    string `json:"command"`
+		Background bool   `json:"run_in_background"`
 	}
-	return t.Tool.Execute(ctx, args)
+	if json.Unmarshal(args, &call) != nil || strings.TrimSpace(call.Command) == "" {
+		return t.Tool.Execute(ctx, args)
+	}
+	t.facts.recordProcessBoundary(strings.TrimSpace(call.Command))
+	output, err := t.Tool.Execute(ctx, args)
+	if err == nil && !call.Background {
+		t.facts.foregroundSucceeded = true
+	}
+	return output, err
 }
 
 func (t observedProcessTool) SnipHint() tool.SnipHint { return t.snip }

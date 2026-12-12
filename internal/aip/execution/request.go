@@ -28,6 +28,7 @@ type Request struct {
 	Approver           authority.ActionApprover
 	Sink               event.Sink
 	Observations       []string
+	Preferences        []string
 	// ContextPath is Host-owned private history, outside the candidate tree.
 	ContextPath string
 	// Session and SaveMessages are supplied by the conversation owner. Execution
@@ -40,7 +41,7 @@ type Request struct {
 	AdditionalInputs func() ([]work.InputArtifact, error)
 	// Review observes changed work followed by a tool error, before the next call.
 	// The host supplies governance; the execution engine only supplies facts.
-	Review func(context.Context, []Fact) (string, error)
+	Review func(context.Context, RepairCheckpoint) (string, error)
 }
 
 type Result struct {

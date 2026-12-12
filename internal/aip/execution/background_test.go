@@ -211,10 +211,13 @@ func TestBackgroundFailuresReachExistingRepairReview(t *testing.T) {
 		testutil.Turn{Text: "reviewed both failed versions"},
 	)
 	var reviewed int
-	request.Review = func(_ context.Context, facts []execution.Fact) (string, error) {
-		failure := facts[len(facts)-1].ToolResult
-		if failure == nil || failure.ToolName != "wait" || failure.Error == "" || !strings.Contains(failure.Output, "check-output") {
-			t.Fatalf("review did not receive the actual failed check: %+v", facts)
+	request.Review = func(_ context.Context, checkpoint execution.RepairCheckpoint) (string, error) {
+		failure := checkpoint.Failure
+		if checkpoint.InterveningSuccess {
+			t.Fatal("starting a background job is not a successful process exit")
+		}
+		if failure.ToolName != "wait" || failure.Error == "" || !strings.Contains(failure.Output, "check-output") {
+			t.Fatalf("review did not receive the actual failed check: %+v", checkpoint)
 		}
 		reviewed++
 		return "Inspect the cause before making another change.", nil

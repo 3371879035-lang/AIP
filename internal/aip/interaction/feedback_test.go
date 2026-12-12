@@ -256,7 +256,7 @@ func TestFeedbackUsesExistingPolicyWithoutGrantingProjectWrites(t *testing.T) {
 		t.Fatal("interaction memory enabled engineering writes")
 	}
 	policy := permission.New("allow", nil, nil, []string{"memory"})
-	grant, err := authority.NewGovernor().NewInteractionGrant("authority-two", "private", "two", authority.Scope{ToolPolicy: &policy})
+	grant, err := authority.NewGovernor().NewInteractionGrant("authority-two", "private", "two", authority.Scope{ToolPolicy: &policy, Capabilities: []authority.Capability{authority.DiscloseToModel}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +267,9 @@ func TestFeedbackUsesExistingPolicyWithoutGrantingProjectWrites(t *testing.T) {
 	}
 	if _, err := privateDecider.Decide(context.Background(), Request{ConversationID: "private", RequestID: "private-request", TurnID: "two", Authority: grant, UserInput: "Hello"}); err != nil {
 		t.Fatal(err)
+	}
+	if len(privateDecider.WorkFeedback(workspace, grant)) != 0 {
+		t.Fatal("the working model bypassed explicit memory denial")
 	}
 	for _, request := range privateModel.Requests() {
 		data, _ := json.Marshal(request.Messages)

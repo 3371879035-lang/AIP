@@ -1,11 +1,13 @@
 package work
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -66,6 +68,28 @@ func CandidateChanges(run RunRecord, attempt AttemptRecord, candidate Candidate)
 		case before.hash != after.hash || before.mode.Perm() != after.mode.Perm():
 			changes = append(changes, CandidateChange{Path: path, Kind: ChangeUpdate, BaselineHash: before.hash, BaselineMode: uint32(before.mode.Perm()), CandidateHash: after.hash, Mode: uint32(after.mode.Perm())})
 		}
+	}
+	// Keep tool caches sealed and available for inspection, but don't install
+	// newly tagged cache trees in the project. A tag cannot hide an existing
+	// directory, the project root or a replacement of a user's file.
+	var caches []string
+	for _, change := range changes {
+		dir, tagged := strings.CutSuffix(change.Path, "/CACHEDIR.TAG")
+		if _, existed := baseline[dir]; !tagged || existed || change.Kind != ChangeCreate {
+			continue
+		}
+		data, _, err := ReadCandidateChange(candidate, change)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.HasPrefix(data, []byte("Signature: 8a477f597d28d172789f06886806bc55")) {
+			caches = append(caches, dir)
+		}
+	}
+	for _, dir := range caches {
+		changes = slices.DeleteFunc(changes, func(c CandidateChange) bool {
+			return c.Path == dir || strings.HasPrefix(c.Path, dir+"/")
+		})
 	}
 	sort.SliceStable(changes, func(i, j int) bool { return changeLess(changes[i], changes[j]) })
 	if err := ValidateSealedCandidate(run, attempt, candidate); err != nil {

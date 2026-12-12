@@ -847,6 +847,7 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 	executionRequest.Review = review.observe
 	inputOwner, acceptsInput := h.dependencies.Decider.(workInputOwner)
 	if acceptsInput {
+		executionRequest.Preferences = inputOwner.WorkFeedback(sourceWorkspace, grant)
 		executionRequest.DeliveryPreference = inputOwner.DeliveryPreferenceTool(run.ConversationID(), run.ID(), contract.ID())
 		executionRequest.AdditionalInputs = func() ([]work.InputArtifact, error) {
 			return inputOwner.WorkInputArtifacts(run.ConversationID(), run.ID())
@@ -899,7 +900,7 @@ func (h *TurnHost) executeAttempt(ctx context.Context, contract work.TaskContrac
 		return h.finishStoppedAttempt(ctx, contract, run, attempt, executionResult.Facts, reason, reason, true)
 	}
 	if review.stopped != nil {
-		reason := "independent repair review needs attention"
+		reason := work.BlockedRepairReview
 		return h.finishStoppedAttempt(ctx, contract, run, attempt, executionResult.Facts, reason, reason, true)
 	}
 	if executionResult.CandidateRoot != candidate.WorkspacePath() {

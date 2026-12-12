@@ -703,6 +703,22 @@ func (s Store) globalGuidanceForProject() []Memory {
 	return out
 }
 
+// WorkingFeedback excludes the personal profile, references and project index.
+// Project feedback shadows equivalent global entries just as it does in chat.
+func (s Store) WorkingFeedback() []string {
+	items := s.globalGuidanceForProject()
+	if s.Dir != "" {
+		items = append(items, Store{Dir: s.Dir}.List()...)
+	}
+	var feedback []string
+	for _, item := range items {
+		if item.Type == TypeFeedback && strings.TrimSpace(item.Body) != "" {
+			feedback = append(feedback, item.Body)
+		}
+	}
+	return feedback
+}
+
 // ListArchived returns archived memories parsed from .archive/, newest first.
 // Archived files stay out of List() and the prompt index, so stale facts remain
 // inspectable without being reused as active truth. Reads from both GlobalDir

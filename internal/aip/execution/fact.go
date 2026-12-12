@@ -46,6 +46,8 @@ type RepairCheckpoint struct {
 	Sequence int          `json:"sequence"`
 	Changes  []FileChange `json:"changes"`
 	Failure  ToolResult   `json:"failure"`
+	// A process completed normally in between, not proof of a passing test.
+	InterveningSuccess bool `json:"intervening_success,omitempty"`
 }
 
 type WorkerOutput struct {
@@ -98,7 +100,12 @@ func NewToolResultFact(toolName, output string, err error) Fact {
 }
 
 func NewFileChangeFact(path, change string) Fact {
-	return Fact{Kind: FactFileChange, FileChange: &FileChange{Path: path, Change: secrets.Redact(change)}}
+	item := fileChange(path, change)
+	return Fact{Kind: FactFileChange, FileChange: &item}
+}
+
+func fileChange(path, change string) FileChange {
+	return FileChange{Path: path, Change: secrets.Redact(change)}
 }
 
 func NewCapabilityRequestFact(request authority.Request) Fact {

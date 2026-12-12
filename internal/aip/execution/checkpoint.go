@@ -48,19 +48,18 @@ func reviewCheckpoints(ctx context.Context, request Request, facts *eventFacts) 
 	if err != nil {
 		warn()
 	}
+	cursor := len(facts.facts)
 	return func(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		var failure *Fact
-		for i := len(facts.facts) - 1; i >= 0; i-- {
-			if facts.facts[i].ToolResult != nil {
-				if facts.facts[i].ToolResult.Error != "" {
-					failure = &facts.facts[i]
-				}
-				break
+		var failure *ToolResult
+		for _, fact := range facts.facts[cursor:] {
+			if result := fact.ToolResult; result != nil && result.Error != "" {
+				failure = result
 			}
 		}
+		cursor = len(facts.facts)
 		if failure == nil {
 			return "", nil
 		}
@@ -76,7 +75,9 @@ func reviewCheckpoints(ctx context.Context, request Request, facts *eventFacts) 
 		if len(changes) == 0 {
 			return "", nil
 		}
-		return request.Review(ctx, append(changes, *failure))
+		checkpoint := RepairCheckpoint{Changes: changes, Failure: *failure, InterveningSuccess: facts.foregroundSucceeded}
+		facts.foregroundSucceeded = false
+		return request.Review(ctx, checkpoint)
 	}
 }
 
@@ -145,7 +146,7 @@ func observeFiles(ctx context.Context, request Request, gate *authority.Gate) (f
 	return observation, coverageErr
 }
 
-func observedChanges(workspace string, before, after fileObservation) []Fact {
+func observedChanges(workspace string, before, after fileObservation) []FileChange {
 	paths := make([]string, 0, len(before.files)+len(after.files))
 	for path := range before.files {
 		paths = append(paths, path)
@@ -156,7 +157,7 @@ func observedChanges(workspace string, before, after fileObservation) []Fact {
 		}
 	}
 	slices.Sort(paths)
-	var result []Fact
+	var result []FileChange
 	for _, path := range paths {
 		oldContent, existed := before.files[path]
 		nextContent, exists := after.files[path]
@@ -188,7 +189,7 @@ func observedChanges(workspace string, before, after fileObservation) []Fact {
 		if kind == diff.Create {
 			text = "new file mode\n" + text
 		}
-		result = append(result, NewFileChangeFact(filepath.Join(workspace, filepath.FromSlash(path)), text))
+		result = append(result, fileChange(filepath.Join(workspace, filepath.FromSlash(path)), text))
 	}
 	return result
 }

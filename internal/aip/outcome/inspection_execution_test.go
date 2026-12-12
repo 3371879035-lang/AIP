@@ -64,6 +64,31 @@ func TestInspectionUsesExecutionEvidenceWithoutPromotingItToHistoryOrFinalArtifa
 	}
 }
 
+func TestInspectionDoesNotConfuseWorkerFileReadsWithCurrentObservations(t *testing.T) {
+	r := inspectionRequest(t)
+	r.UserRequests = []string{"Print the correct total and keep the input unchanged."}
+	g := outcome.NewGovernor()
+	old := execution.NewToolResultFact("read_file", "obsolete work-in-progress file", nil)
+	old.ToolResult.Complete = true
+	record, err := g.RecordExecutionFact("earlier", r.Contract, r.Run, r.Attempt, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ExecutionEvidence = []outcome.EvidenceRecord{record}
+	model := testutil.NewMock("checker", inspectCall("submit", "aip_submit_inspection", `{"findings":[
+		{"id":"total","condition":"Print the correct total","status":"fail","scope":"artifact","observation_ids":["earlier"],"unverified_parts":[],"explanation":"The subtotal may be counted twice."},
+		{"id":"extra","condition":"Provide a chart","status":"fail","scope":"artifact","observation_ids":[],"unverified_parts":[],"explanation":"Not a user requirement."}
+	]}`))
+	h, _ := outcome.NewInspectionHarness(model)
+	findings, err := h.Verify(context.Background(), r)
+	if err != nil || len(findings) != 2 || findings[0].Status != outcome.FindingUnavailable {
+		t.Fatalf("unsupported counterexample should remain an advisory, not a verdict: %+v %v", findings, err)
+	}
+	if strings.Contains(model.Requests()[0].Messages[1].Content, "obsolete work-in-progress file") {
+		t.Fatal("inspector was supplied an old file snapshot in place of current evidence")
+	}
+}
+
 func TestInspectionBoundaryAndWorkerExplanationAreNotProcessResults(t *testing.T) {
 	r := inspectionRequest(t)
 	g := outcome.NewGovernor()

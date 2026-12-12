@@ -10,12 +10,76 @@ import (
 	"testing"
 
 	"reasonix/internal/agent/testutil"
+	"reasonix/internal/aip/authority"
 	"reasonix/internal/aip/diagnosis"
 	"reasonix/internal/aip/host"
 	"reasonix/internal/aip/outcome"
 	"reasonix/internal/aip/work"
 	"reasonix/internal/provider"
 )
+
+func TestSeparateChangesAfterSuccessfulProcess(t *testing.T) {
+	for _, repeated := range []bool{false, true} {
+		output, want := "unrelated observation", 0
+		if repeated {
+			output, want = "same failure", 1
+		}
+		turns := []testutil.Turn{
+			{ToolCalls: []provider.ToolCall{{ID: "w1", Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(correctConfig) + `}`}}},
+			{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "bash", Arguments: `{"command":"echo same failure; exit 1"}`}}},
+			{ToolCalls: []provider.ToolCall{{ID: "ok", Name: "bash", Arguments: `{"command":"echo independent > other.dat"}`}}},
+			{ToolCalls: []provider.ToolCall{{ID: "c2", Name: "bash", Arguments: `{"command":"echo ` + output + `; exit 1"}`}}},
+			{Text: "prepared"},
+		}
+		review := testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "review", Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"unknown","explanation":"Check failed.","next_step":"Inspect the observation."}`}}}
+		h, source, _, _, _, _, critic := newRepairHost(t, turns, []testutil.Turn{review})
+		scope := rawRunScope(source)
+		scope.Capabilities = append(scope.Capabilities, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess)
+		receipt, err := h.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: customSelection(scope)})
+		if err != nil || critic.CallCount() != want || receipt.RunStatus != work.RunCompleted {
+			t.Fatalf("repeated=%t reviews=%d status=%s error=%v", repeated, critic.CallCount(), receipt.RunStatus, err)
+		}
+	}
+}
+
+func TestProcessObservationDoesNotReuseAnAlreadyReviewedFailure(t *testing.T) {
+	write := func(id, value string) testutil.Turn {
+		return testutil.Turn{ToolCalls: []provider.ToolCall{{ID: id, Name: "write_file", Arguments: `{"path":"config/app.json","content":` + quoted(value) + `}`}}}
+	}
+	command := func(id, cmd string) testutil.Turn {
+		return testutil.Turn{ToolCalls: []provider.ToolCall{{ID: id, Name: "bash", Arguments: `{"command":` + quoted(cmd) + `}`}}}
+	}
+	turns := []testutil.Turn{
+		write("one", "broken"), command("check1", "echo first; exit 1"),
+		write("two", "still broken"), command("check2", "echo second; exit 1"),
+		write("fix", correctConfig), command("success", "echo result"),
+		{ToolCalls: []provider.ToolCall{{ID: "docs", Name: "write_file", Arguments: `{"path":"notes.txt","content":"release"}`}}},
+		command("observation", "echo different; exit 1"),
+		testutil.ErrorTurn(errors.New("connection interrupted after a comparison")),
+		write("three", "new change"), command("check3", "echo new; exit 1"),
+		write("final", correctConfig), {Text: "prepared"},
+	}
+	finding := testutil.Turn{ToolCalls: []provider.ToolCall{{ID: "review", Name: "aip_submit_repair_diagnosis", Arguments: `{"scope":"local","explanation":"A changed version failed.","next_step":"Inspect the configuration."}`}}}
+	var deps host.Dependencies
+	h, source, _, _, _, _, critic := newRepairHost(t, turns, []testutil.Turn{finding, finding}, func(d *host.Dependencies) { deps = *d })
+	scope := rawRunScope(source)
+	scope.Capabilities = append(scope.Capabilities, authority.ExecuteLocalProcess, authority.UnconfinedHostProcess)
+	first, err := h.HandleTurn(context.Background(), host.TurnRequest{UserInput: "Enable export.", Workspace: source, Authority: customSelection(scope)})
+	if err != nil || first.RunStatus != work.RunBlocked || critic.CallCount() != 1 {
+		t.Fatalf("one later nonzero exit repeated a paid review: reviews=%d status=%s err=%v", critic.CallCount(), first.RunStatus, err)
+	}
+	h, err = host.New(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := h.HandleTurn(context.Background(), host.TurnRequest{ConversationID: first.ConversationID, ContinueRunID: first.RunID})
+	if err != nil || critic.CallCount() != 2 || last.RunStatus != work.RunCompleted {
+		t.Fatalf("fresh pair across restart: reviews=%d status=%s err=%v", critic.CallCount(), last.RunStatus, err)
+	}
+	if input := critic.Requests()[1].Messages[1].Content; !strings.Contains(input, "different") || !strings.Contains(input, "new change") {
+		t.Fatal("review did not use the fresh pair")
+	}
+}
 
 func TestRepairDiagnosisRunsInsideOneAttemptBeforeThirdWrite(t *testing.T) {
 	for _, scenario := range []string{"local", "structural", "non-code", "unknown", "no-change", "semantic", "large-asset", "changing-errors"} {
@@ -236,6 +300,8 @@ func TestLiveRepairReviewSurvivesExplicitContinuation(t *testing.T) {
 			reason := "independent repair review needs attention"
 			if mode == "cancel" || mode == "cancel-evidence" {
 				reason = "execution was stopped"
+			} else if !strings.Contains(first.View.Summary, "原因还没查清") || !strings.Contains(first.View.RequiredNext, "继续当前任务") {
+				t.Fatal("repair interruption lost the cause or continuation in the user view")
 			}
 			attempt, err := store.LoadAttempt(wg, first.RunID, 1)
 			if err != nil || attempt.Status() != work.AttemptInterrupted || attempt.Failure() != "" || attempt.Interruption() != reason {

@@ -48,6 +48,9 @@ type Finding struct {
 	// condition already required by the Task Contract.
 	Required bool   `json:"required"`
 	Detail   string `json:"detail,omitempty"`
+	// A user-relevant counterexample from the reviewer. Only Status, not this
+	// explanation, determines what the observations establish.
+	Concern string `json:"concern,omitempty"`
 }
 
 func (f Finding) Validate() error {
